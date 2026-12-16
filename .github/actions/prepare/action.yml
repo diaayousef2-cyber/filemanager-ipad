@@ -17,7 +17,7 @@ runs:
         path: |
           build/Dependencies
           build/DerivedData/SourcePackages
-        key: packages-${{ hashFiles('project.yml', 'scripts/prepare-archives.py', 'Tests/ArchiveFuzz.c') }}
+        key: packages-${{ runner.arch }}-${{ hashFiles('project.yml', 'scripts/prepare-archives.py', 'Tests/ArchiveFuzz.c') }}
     - name: Archive library and project
       shell: bash
       run: |

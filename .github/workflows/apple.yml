@@ -9,8 +9,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-${{ github.ref }}
-  cancel-in-progress: true
+  group: apple-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   host-checks:
     runs-on: ubuntu-latest
@@ -45,8 +45,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [FileManagerTests, FileManagerUITests]
-    runs-on: macos-26-intel
+        include:
+          - {suite: FileManagerTests, os: macos-26-intel}
+          - {suite: FileManagerUITests, os: macos-26}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
