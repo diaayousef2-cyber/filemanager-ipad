@@ -326,6 +326,9 @@ private struct LibraryFile: Codable {
 
     func tearDown() {
         tornDown = true
+        // Pictures of private pages do not outlive the open library.
+        HistoryPictures.removeAll()
+        snapshots.removeAll()
         if privateLibrary { shield.closePrivateRules() }
         for id in Array(views.keys) { unloadView(id) }
         cancelWebTransfers()
@@ -1229,6 +1232,7 @@ private struct LibraryFile: Codable {
         if session.incognito == true, !sessions.contains(where: { $0.incognito == true && $0.id != id }) {
             incognitoScopes = [:]
             incognitoSites = [:]
+            HistoryPictures.removeAll()
             // Shown selectors from Incognito leave the compiled lists too.
             if shieldStarted { shield.prepare(preferences.shield, user: userCompile()) }
         }

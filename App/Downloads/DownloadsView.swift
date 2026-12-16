@@ -32,7 +32,7 @@ struct DownloadsView: View {
         VStack(spacing: 0) {
             BrowserPanelHeader(title: center.vaultOpen ? "Private Downloads" : "Downloads") {
                 Button {
-                    searchVisible.toggle()
+                    Design.Motion.run(Design.Motion.quick) { searchVisible.toggle() }
                     if !searchVisible { query = "" }
                 } label: { BrowserIcon(symbol: "magnifyingglass", accented: searchVisible) }
                     .accessibilityLabel("Find downloads")
@@ -48,6 +48,7 @@ struct DownloadsView: View {
                 TextField("Find a download", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .padding(.horizontal, 14).padding(.bottom, 8)
+                    .arrives(y: -10)
             }
             Divider()
             List {
@@ -93,6 +94,8 @@ struct DownloadsView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
+            .motion(value: shown.map { "\($0.id)\($0.state == .completed)" })
+            .motion(value: center.refreshing)
         }
         .sheet(isPresented: $settings) {
             NavigationStack {
@@ -176,7 +179,9 @@ struct DownloadRow: View {
                 primaryAction
             }
             if showsProgress {
-                if let progress = item.progress { ProgressView(value: progress).tint(item.state == .paused ? .secondary : Design.accent) }
+                if let progress = item.progress {
+                    ProgressView(value: progress).tint(item.state == .paused ? .secondary : Design.accent).animation(.smooth(duration: 0.5), value: progress)
+                }
                 else { ProgressView().progressViewStyle(.linear) }
             }
         }
@@ -208,6 +213,7 @@ struct DownloadRow: View {
         let tint = item.state.isFailure ? Color.orange : (item.live && item.state.active ? Color.red : Design.color(item.kind))
         return Image(systemName: symbol)
             .font(.title3).foregroundStyle(tint)
+            .contentTransition(.symbolEffect(.replace))
             .frame(width: 44, height: 44)
             .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.control))
             .accessibilityHidden(true)

@@ -558,7 +558,7 @@ enum BrowserPagination {
       const plain = new Set('alt aria-label class colspan datetime dir height lang role rowspan sizes title width'.split(' '));
       let current = location.href, next, busy = false, failures = 0;
       let appended, imageGrid, scroller;
-      let siteHeight = 0, siteScrolls = false;
+      let siteHeight = 0, siteScrolls = false, siteAsked = false;
       const expanders = '[aria-expanded], [aria-haspopup], [aria-controls]';
       const asides = 'article, p, figure, details, aside, nav, header, footer, dialog, form, table';
       const safeURL = (raw, base, sameOrigin = false) => {
@@ -883,6 +883,9 @@ enum BrowserPagination {
       const pageHeight = () => (scroller?.deref() ?? document.scrollingElement ?? document.documentElement).scrollHeight;
       /** Whether the site is adding entries itself near its end; then this stays out of its way. */
       async function siteLoads() {
+        // Settled once for a page: this one adds its pages here, so no later wait is needed.
+        if (siteAsked && !siteScrolls) return false;
+        siteAsked = true;
         const before = pageHeight();
         if (siteScrolls && before > siteHeight + 80) { siteHeight = before; return true; }
         await new Promise(done => setTimeout(done, globalThis.fmPagingPatience ?? 650));
@@ -895,7 +898,7 @@ enum BrowserPagination {
         if (busy || document.hidden) return false;
         if (current !== location.href) {
           current = location.href; next = undefined; failures = 0; chunks.clear(); thumbnails.clear();
-          appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteHeight = 0;
+          appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteAsked = false; siteHeight = 0;
         }
         if (failures >= 2) return false;
         const more = moreButton();

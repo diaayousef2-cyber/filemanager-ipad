@@ -64,6 +64,7 @@ final class StreamTransfer: @unchecked Sendable {
     private var received: Int64 = 0
     /// When a piece last arrived whole: the link and the host still work.
     private var lastSuccess: ContinuousClock.Instant?
+    private var lastSlowdown: ContinuousClock.Instant?
     private static let bufferLimit = 192 * 1_048_576
 
     init(plan: StreamPlan, progress: StreamProgress, http: TransferHTTP, spools: [TransferSpool], connections: Int, recording: RecordingControl?,
@@ -202,12 +203,12 @@ final class StreamTransfer: @unchecked Sendable {
             } catch {
                 var problem = TransferProblem.classify(error)
                 if error is StreamPageError { problem = .expired }
-                if case .throttled = problem { lock.withLock { concurrency = max(1, concurrency - 1) } }
+                if case .throttled = problem { slowDown { max(1, $0 - 1) } }
                 let status = (error as? HTTPStatusError)?.status
                 if status == 403, refusals < 3, working(within: 10) {
                     // Other pieces still arrive, so the link is good: the host limits connections.
                     refusals += 1
-                    lock.withLock { concurrency = max(1, concurrency / 2) }
+                    slowDown { max(1, $0 / 2) }
                     try await Task.sleep(for: .milliseconds(600 * (1 << refusals)))
                     continue
                 }
@@ -226,6 +227,16 @@ final class StreamTransfer: @unchecked Sendable {
                     throw error
                 }
             }
+        }
+    }
+
+    /// Uses fewer connections. Pieces refused together count once, or one refusal of eight
+    /// parallel requests would leave a single connection for the rest of the download.
+    private func slowDown(_ change: (Int) -> Int) {
+        lock.withLock {
+            if let lastSlowdown, ContinuousClock.now - lastSlowdown < .seconds(2) { return }
+            lastSlowdown = .now
+            concurrency = change(concurrency)
         }
     }
 
