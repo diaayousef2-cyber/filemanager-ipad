@@ -1,0 +1,98 @@
+import XCTest
+@testable import FileManager
+import FileManagerCore
+
+@MainActor final class LifecycleTests: XCTestCase {
+    private var root: URL!
+    override func setUp() async throws { root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
+    override func tearDown() async throws { PrivacyShield.shared.hide(); try? FileManager.default.removeItem(at: root) }
+
+    func testLockClearsPresentationAndResumesUnsavedWorkspace() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        try await model.vault.createText(name: "Sample.txt", text: "original", parent: nil)
+        let item = try await model.vault.list(parent: nil)[0]
+        let entry = ExplorerEntry(id: item.id.uuidString, name: item.name, kind: .text, size: item.size, modified: item.modified, vaultID: item.id)
+        model.opened = try await model.open(entry)
+        model.previewWorkspace.note = "unsaved draft"
+        model.previewWorkspace.seconds = 54
+        model.previewWorkspace.edits.contrast = 1.4
+        model.search = "private query"
+        model.lock()
+        XCTAssertFalse(model.inVault); XCTAssertTrue(model.entries.isEmpty); XCTAssertNil(model.opened)
+        XCTAssertEqual(model.search, ""); XCTAssertNil(model.previewWorkspace.note)
+        try await model.unlock("2468")
+        XCTAssertTrue(model.inVault); XCTAssertEqual(model.opened?.entry.vaultID, item.id)
+        XCTAssertEqual(model.previewWorkspace.note, "unsaved draft"); XCTAssertEqual(model.previewWorkspace.seconds, 54)
+        XCTAssertEqual(model.previewWorkspace.edits.contrast, 1.4); XCTAssertEqual(model.search, "private query")
+        model.closePreview(); await model.vault.lock()
+    }
+    /// Control Center or a notification glance only covers the library (B-32).
+    func testInactiveGlanceCoversWithoutPausingOrTiming() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        model.privacyTimeout = .immediately
+        model.sceneInactive()
+        XCTAssertTrue(model.inVault, "an inactive glance never locks, even with Immediately")
+        XCTAssertFalse(model.obscured, "thumbnails and media keep running")
+        XCTAssertNil(model.inactiveSince, "no lock timer starts")
+        await model.becomeActive()
+        XCTAssertTrue(model.inVault); XCTAssertFalse(model.obscured)
+        await model.vault.lock()
+    }
+    func testBackgroundGraceAndImmediateLock() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        model.privacyTimeout = .seconds30; model.sceneBackground()
+        XCTAssertTrue(model.obscured); XCTAssertTrue(model.inVault); XCTAssertNotNil(model.inactiveSince)
+        await model.becomeActive(); XCTAssertFalse(model.obscured); XCTAssertTrue(model.inVault)
+        model.privacyTimeout = .immediately; model.sceneBackground()
+        XCTAssertTrue(model.obscured); XCTAssertFalse(model.inVault)
+        await model.becomeActive(); XCTAssertFalse(model.obscured); XCTAssertFalse(model.inVault)
+        try await model.unlock("2468"); XCTAssertTrue(model.inVault)
+        model.closePreview(); await model.vault.lock()
+    }
+    func testPublicBrowsingIsNotCovered() async throws {
+        let model = AppModel.testing(root)
+        await model.start()
+        model.sceneInactive(); XCTAssertFalse(model.obscured)
+        model.sceneBackground(); XCTAssertFalse(model.obscured, "public screens show normally in the app switcher")
+        await model.becomeActive()
+    }
+    func testPanicLockReturnsToMyFiles() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        let folder = try await model.vault.createFolder(name: "Inside", parent: nil)
+        model.openFolder(AppModel.entry(folder))
+        model.panicLock()
+        XCTAssertFalse(model.inVault); XCTAssertEqual(model.destination, .files); XCTAssertTrue(model.breadcrumbs.isEmpty)
+        // Without the private library open nothing happens.
+        model.panicLock(); XCTAssertEqual(model.destination, .files)
+    }
+    func testSecondPasscodeOpensASeparateLibraryThatLooksTheSame() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        try await model.vault.createText(name: "main.txt", text: "main", parent: nil)
+        try await model.vault.setSecondPasscode("8024")
+        model.lock()
+        try await model.unlock("8024")
+        XCTAssertTrue(model.inVault); XCTAssertEqual(model.title, "Private Library")
+        await model.refresh(); XCTAssertTrue(model.entries.isEmpty)
+        let security = try await model.vault.security(); XCTAssertFalse(security.mainLibrary)
+        model.lock()
+        try await model.unlock("2468"); await model.refresh()
+        XCTAssertEqual(model.entries.map(\.name), ["main.txt"])
+        await model.vault.lock()
+    }
+    func testWrongPasscodesLockOutAndPersist() async throws {
+        let keys = MemoryDeviceKeyStore()
+        let model = AppModel.testing(root, keys: keys)
+        await model.start(); try await model.openTestVault()
+        model.lock()
+        for _ in 0..<6 { do { try await model.unlock("0000"); XCTFail("Wrong passcode accepted") } catch {} }
+        do { try await model.unlock("2468"); XCTFail("Lockout ignored") } catch { if case .lockedOut? = error as? FMError {} else { XCTFail("\(error)") } }
+        let status = await model.lockoutStatus(); XCTAssertEqual(status.failures, 6); XCTAssertGreaterThan(status.remaining, 0)
+        let relaunched = AppModel.testing(root, keys: keys); await relaunched.start()
+        do { try await relaunched.unlock("2468"); XCTFail("Lockout reset by relaunch") } catch {}
+    }
+}

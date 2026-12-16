@@ -1,0 +1,179 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+import CGuard
+
+/// One MiB independently authenticated records allow bounded-memory random access.
+/// Header and record index are authenticated, preventing reordering and truncation.
+///
+/// `domain` separates key families that share the format: file content uses "blob";
+/// the vault's inventory snapshot uses "inventory", so a file's ciphertext can never be
+/// accepted as an inventory.
+public final class CryptoReader: @unchecked Sendable {
+    private let handle: FileHandle
+    private let mutex = NSLock()
+    private var key: SymmetricKey?
+    private var cachedIndex: UInt64?
+    private var cachedPlain: Data?
+    private let header: Data
+    public let size: UInt64
+    /// The storage UUID bound into the header.
+    public let id: UUID
+    public static let chunkSize = 1_048_576
+
+    public init(url: URL, master: SymmetricKey, expectedID: UUID? = nil, domain: String = "blob") throws {
+        let openedHandle = try FileHandle(forReadingFrom: url); handle = openedHandle
+        var accepted = false
+        defer { if !accepted { try? openedHandle.close() } }
+        let raw = try handle.read(upToCount: 64) ?? Data()
+        guard raw.count == 64 else { throw FMError.invalidData }
+        header = Data(raw.prefix(32))
+        var chunk: UInt32 = 0, plainSize: UInt64 = 0
+        guard header.withUnsafeBytes({ fm_parse_header($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &chunk, &plainSize) }) == 1 else { throw FMError.invalidData }
+        var raw16: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        let idBytes = raw.subdata(in: 16..<32)
+        withUnsafeMutableBytes(of: &raw16) { $0.copyBytes(from: idBytes) }
+        id = UUID(uuid: raw16)
+        if let expectedID, expectedID != id { throw FMError.invalidData }
+        let fileKey = Self.derive(master, salt: header.suffix(16), domain: domain)
+        let headerKey = Self.derive(master, salt: header.suffix(16), purpose: "header", domain: domain)
+        guard HMAC<SHA256>.isValidAuthenticationCode(raw.suffix(32), authenticating: header, using: headerKey) else { throw FMError.invalidData }
+        size = plainSize; key = fileKey
+        let count = (size + UInt64(Self.chunkSize) - 1) / UInt64(Self.chunkSize)
+        let expected = 64 + size + count * 28
+        guard try handle.seekToEnd() == expected else { throw FMError.invalidData }
+        accepted = true
+    }
+    deinit { try? handle.close() }
+    public func revoke() { mutex.lock(); defer { mutex.unlock() }; key = nil; cachedIndex = nil; cachedPlain = nil; try? handle.close() }
+    public func read(offset: UInt64, count: Int) throws -> Data {
+        mutex.lock(); defer { mutex.unlock() }
+        guard let key else { throw FMError.locked }
+        guard offset <= size, count >= 0, count <= 8 * Self.chunkSize else { throw FMError.tooLarge }
+        let length = Int(min(UInt64(count), size - offset))
+        if length == 0 { return Data() }
+        var result = Data(); result.reserveCapacity(length)
+        var cursor = offset
+        while result.count < length {
+            let index = cursor / UInt64(Self.chunkSize)
+            var fileOffset: UInt64 = 0, plainLength: UInt32 = 0
+            guard fm_chunk_range(size, UInt32(Self.chunkSize), index, &fileOffset, &plainLength) == 1 else { throw FMError.invalidData }
+            let plain: Data
+            if cachedIndex == index, let cachedPlain { plain = cachedPlain }
+            else {
+                try handle.seek(toOffset: fileOffset)
+                guard let record = try handle.read(upToCount: Int(plainLength) + 28), record.count == Int(plainLength) + 28 else { throw FMError.invalidData }
+                plain = try AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: Self.aad(header, index))
+                cachedIndex = index; cachedPlain = plain
+            }
+            let local = Int(cursor % UInt64(Self.chunkSize))
+            let amount = min(plain.count - local, length - result.count)
+            result.append(plain[local..<(local + amount)]); cursor += UInt64(amount)
+        }
+        return result
+    }
+    public func all(limit: Int = 64 * 1_048_576) throws -> Data {
+        guard limit >= 0, size <= UInt64(limit) else { throw FMError.tooLarge }
+        _ = try read(offset: 0, count: 0)
+        var data = Data(); data.reserveCapacity(Int(size))
+        while data.count < Int(size) {
+            try Task.checkCancellation()
+            data.append(try read(offset: UInt64(data.count), count: min(Self.chunkSize, Int(size) - data.count)))
+        }
+        return data
+    }
+    static func derive(_ master: SymmetricKey, salt: Data, purpose: String = "payload", domain: String = "blob") -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: master, salt: salt, info: Data("FileManager/\(domain)/\(purpose)/v1".utf8), outputByteCount: 32)
+    }
+    static func aad(_ header: Data, _ index: UInt64) -> Data {
+        var data = header; var little = index.littleEndian
+        withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }; return data
+    }
+    public static func write(data: Data, to destination: URL, master: SymmetricKey, id: UUID = UUID()) throws {
+        guard data.count <= 256 * chunkSize else { throw FMError.tooLarge }
+        try writeStream(length: UInt64(data.count), to: destination, master: master, id: id) { offset, amount in
+            data.subdata(in: Int(offset)..<(Int(offset) + amount))
+        }
+    }
+    public static func write(from source: URL, to destination: URL, master: SymmetricKey, id: UUID = UUID()) throws {
+        let attributes = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else { throw FMError.invalidPath }
+        guard let sourceSize = attributes.fileSize, sourceSize >= 0 else { throw FMError.invalidData }
+        let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
+        try writeStream(length: UInt64(sourceSize), to: destination, master: master, id: id) { _, amount in
+            let plain = try input.read(upToCount: amount) ?? Data()
+            guard plain.count == amount else { throw FMError.invalidData }; return plain
+        }
+        guard (try input.read(upToCount: 1) ?? Data()).isEmpty else {
+            try? FileManager.default.removeItem(at: destination); throw FMError.invalidData
+        }
+    }
+    public static func copy(reader: CryptoReader, to destination: URL, master: SymmetricKey, id: UUID) throws {
+        try writeStream(length: reader.size, to: destination, master: master, id: id) { offset, amount in
+            try reader.read(offset: offset, count: amount)
+        }
+    }
+    /// Encrypts `length` bytes produced in order by `read`. With `replacing`, an existing
+    /// destination is swapped atomically once the new file is complete.
+    public static func write(length: UInt64, to destination: URL, master: SymmetricKey, id: UUID, domain: String = "blob", replacing: Bool = false, read: (UInt64, Int) throws -> Data) throws {
+        try writeStream(length: length, to: destination, master: master, id: id, domain: domain, replacing: replacing, read: read)
+    }
+    /// Restore ciphertext in one pass, authenticating each record before writing it.
+    public static func verifiedCopy(from source: URL, to destination: URL, master: SymmetricKey, id: UUID, expectedSize: UInt64? = nil, domain: String = "blob") throws {
+        try Task.checkCancellation()
+        let reader = try CryptoReader(url: source, master: master, expectedID: id, domain: domain)
+        defer { reader.revoke() }
+        guard expectedSize.map({ reader.size == $0 }) ?? true, let key = reader.key else { throw FMError.invalidData }
+        try Data().write(to: destination, options: [.withoutOverwriting, .completeFileProtection])
+        var complete = false
+        defer { if !complete { try? FileManager.default.removeItem(at: destination) } }
+        let output = try FileHandle(forWritingTo: destination); defer { try? output.close() }
+        try output.write(contentsOf: reader.header)
+        let headerKey = derive(master, salt: reader.header.suffix(16), purpose: "header", domain: domain)
+        try output.write(contentsOf: Data(HMAC<SHA256>.authenticationCode(for: reader.header, using: headerKey)))
+        let count = (reader.size + UInt64(chunkSize) - 1) / UInt64(chunkSize)
+        for index in 0..<count {
+            try Task.checkCancellation()
+            var offset: UInt64 = 0, length: UInt32 = 0
+            guard fm_chunk_range(reader.size, UInt32(chunkSize), index, &offset, &length) == 1 else { throw FMError.invalidData }
+            try reader.handle.seek(toOffset: offset)
+            guard let record = try reader.handle.read(upToCount: Int(length) + 28), record.count == Int(length) + 28 else { throw FMError.invalidData }
+            _ = try AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: aad(reader.header, index))
+            try output.write(contentsOf: record)
+        }
+        try output.synchronize(); complete = true
+    }
+    private static func writeStream(length: UInt64, to destination: URL, master: SymmetricKey, id: UUID, domain: String = "blob", replacing: Bool = false, read: (UInt64, Int) throws -> Data) throws {
+        try Task.checkCancellation()
+        guard length <= 1 << 40 else { throw FMError.tooLarge }
+        guard replacing || !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
+        let pending = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: pending) }
+        var header = Data("FMV1".utf8)
+        var chunk = UInt32(chunkSize).littleEndian, size = length.littleEndian
+        withUnsafeBytes(of: &chunk) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: &size) { header.append(contentsOf: $0) }
+        var uuid = id.uuid; withUnsafeBytes(of: &uuid) { header.append(contentsOf: $0) }
+        let key = derive(master, salt: header.suffix(16), domain: domain)
+        try Data().write(to: pending, options: [.withoutOverwriting, .completeFileProtection])
+        let output = try FileHandle(forWritingTo: pending); defer { try? output.close() }
+        try output.write(contentsOf: header)
+        try output.write(contentsOf: Data(HMAC<SHA256>.authenticationCode(for: header, using: derive(master, salt: header.suffix(16), purpose: "header", domain: domain))))
+        var cursor: UInt64 = 0, index: UInt64 = 0
+        while cursor < length {
+            try Task.checkCancellation()
+            let amount = Int(min(UInt64(chunkSize), length - cursor))
+            let plain = try read(cursor, amount)
+            guard plain.count == amount else { throw FMError.invalidData }
+            let box = try AES.GCM.seal(plain, using: key, authenticating: aad(header, index))
+            guard let combined = box.combined else { throw FMError.invalidData }
+            try output.write(contentsOf: combined); cursor += UInt64(amount); index += 1
+        }
+        try output.synchronize(); try output.close(); try Task.checkCancellation()
+        if replacing { try FileSystemSupport.replace(destination, with: pending) }
+        else { try FileManager.default.moveItem(at: pending, to: destination) }
+    }
+}

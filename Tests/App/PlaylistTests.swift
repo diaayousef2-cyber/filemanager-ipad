@@ -1,0 +1,91 @@
+import XCTest
+import UIKit
+@testable import FileManager
+import FileManagerCore
+
+@MainActor final class PlaylistTests: XCTestCase {
+    func testMixedPlaylistNavigationPersistenceAndRename() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).pngData { context in UIColor.cyan.setFill(); context.fill(CGRect(x: 0, y: 0, width: 24, height: 16)) }
+        for name in ["first.png", "last.png"] { let url = try model.publicStore.fileURL("Projects/" + name); try png.write(to: url) }
+        let movie = try model.publicStore.fileURL("Projects/middle.mp4"); try await WorkspaceDebugFixture.makeVideo(movie)
+        let items = try await model.publicStore.allFiles()
+        let queue = try ["first.png", "middle.mp4", "last.png"].map { name -> ExplorerEntry in
+            let item = try XCTUnwrap(items.first { $0.name == name })
+            return ExplorerEntry(id: item.id, name: item.name, kind: item.kind, size: item.size, modified: item.modified, publicPath: item.path)
+        }
+        model.createPlaylist("Mixed collection"); try await settle(model)
+        let id = try XCTUnwrap(model.playlists.first?.id)
+        for item in queue { model.addToPlaylist(item, id: id); try await settle(model) }
+        var list = try XCTUnwrap(model.playlists.first); list.mode = .repeatAll
+        model.savePlaylists([list]); try await settle(model)
+        model.playPlaylist(id); try await settle(model)
+        let workspace = try XCTUnwrap(model.mediaWorkspace); await workspace.start()
+        XCTAssertEqual(workspace.selected?.file.entry.name, "first.png")
+        for name in ["middle.mp4", "last.png", "first.png"] {
+            let pane = try XCTUnwrap(workspace.selected); workspace.advance(pane, direction: 1, automatic: true)
+            let deadline = Date().addingTimeInterval(10)
+            while workspace.selected?.id == pane.id, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(workspace.selected?.file.entry.name, name)
+        }
+        model.closePreview(); model.rename(queue[0], to: "renamed.png"); try await settle(model)
+        XCTAssertEqual(model.playlists.first?.entries.first?.path, "Projects/renamed.png")
+        let reloaded = AppModel.testing(root); await reloaded.start()
+        XCTAssertEqual(reloaded.playlists.first?.entries.count, 3); XCTAssertEqual(reloaded.playlists.first?.mode, .repeatAll)
+        XCTAssertEqual(reloaded.playlists.first?.entries.first?.path, "Projects/renamed.png")
+    }
+    func testFoldersOpenOnOneTapAndSequenceStillUnlocks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); model.lock(); try? FileManager.default.removeItem(at: root) }
+        // A single tap opens a standard folder and counts toward the sequence.
+        let anchor = try XCTUnwrap(model.entries.first { $0.name == "Projects" })
+        model.navigate(anchor); XCTAssertEqual(model.publicFolder, "Projects"); XCTAssertFalse(model.unlockPrompt)
+        model.newFolder("Custom"); try await settle(model)
+        let custom = try XCTUnwrap(model.entries.first { $0.name == "Custom" })
+        model.navigate(custom); XCTAssertEqual(model.publicFolder, "Projects/Custom")
+        model.up(); XCTAssertEqual(model.publicFolder, "Projects")
+        model.goToBreadcrumb(-1); XCTAssertEqual(model.publicFolder, "")
+        do { try await model.publicStore.delete(["Projects"]); XCTFail("Standard folders must remain fixed") } catch { }
+        // The full code opens the unlock prompt and does not open the last folder.
+        for name in FolderSequence.code.dropLast() { model.openStandardFolder(name) }
+        XCTAssertFalse(model.unlockPrompt); XCTAssertEqual(model.publicFolder, FolderSequence.code.dropLast().last)
+        model.openStandardFolder(FolderSequence.code.last!)
+        XCTAssertTrue(model.unlockPrompt); XCTAssertEqual(model.publicFolder, "", "the last tap stays at the top of My Files")
+        try await model.openTestVault()
+        try await model.vault.createFolder(name: "Private folder", parent: nil)
+        let folder = try await model.vault.list(parent: nil)[0]
+        model.navigate(AppModel.entry(folder)); XCTAssertEqual(model.vaultFolder, folder.id)
+    }
+    func testTrashUndoAndPromptsUseTheirText() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        model.openStandardFolder("Documents"); try await settle(model)
+        model.prompt = .newFolder; XCTAssertEqual(model.promptText, "")
+        model.promptText = "Reports"
+        // An alert may clear its binding before running the action; the text must survive.
+        let prompt = try XCTUnwrap(model.prompt); model.prompt = nil
+        model.submitPrompt(prompt); try await settle(model)
+        let folder = try XCTUnwrap(model.entries.first { $0.name == "Reports" })
+        model.delete([folder]); try await settle(model)
+        XCTAssertFalse(model.entries.contains { $0.name == "Reports" })
+        let undo = try XCTUnwrap(model.toast?.action); undo(); try await settle(model)
+        XCTAssertTrue(model.entries.contains { $0.name == "Reports" })
+        model.delete([try XCTUnwrap(model.entries.first { $0.name == "Reports" })]); try await settle(model)
+        model.show(.trash); try await settle(model)
+        let trashed = try XCTUnwrap(model.entries.first { $0.name == "Reports" }); XCTAssertNotNil(trashed.daysLeft)
+        model.deletePermanently([trashed]); try await settle(model)
+        XCTAssertTrue(model.entries.isEmpty)
+        XCTAssertEqual(TimeText.parse("1:05.5"), 65.5); XCTAssertEqual(ExplorerPrompt.poster(trashed).initialText, "0")
+    }
+    private func settle(_ model: AppModel) async throws {
+        // Let refreshes scheduled by navigation start before waiting on them.
+        try await Task.sleep(for: .milliseconds(50))
+        let deadline = Date().addingTimeInterval(10)
+        while model.operations.hasActive || model.loading || model.filtering, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try await model.settled(); XCTAssertFalse(model.operations.hasActive); XCTAssertNil(model.notice)
+    }
+}

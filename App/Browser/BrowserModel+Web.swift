@@ -1,0 +1,631 @@
+import Photos
+import SwiftUI
+import WebKit
+import FileManagerCore
+
+// The web platform around pages (A09): JavaScript dialogs, sign-in and certificate questions, camera,
+// microphone and motion permissions, links to other apps, load failures, link and image actions,
+// bookmarks and history, and clearing browsing data. Everything here is memory only, except website
+// permissions the person chooses to remember (saved with the website settings).
+
+/// A full error page in place of a tab's content.
+struct BrowserPageError: Equatable {
+    var kind: BrowserFailureKind?
+    var url: URL?
+    var detail: String
+    /// The content process ended more than once in a short time.
+    var crashed = false
+    /// The certificate can be trusted for this app session.
+    var canVisitAnyway = false
+
+    var title: String {
+        if crashed { return "This page keeps closing" }
+        switch kind {
+        case .offline: return "You’re offline"
+        case .hostNotFound: return "Server not found"
+        case .cannotConnect: return "Can’t connect to the server"
+        case .timedOut: return "The server didn’t respond"
+        case .connectionLost: return "The connection was lost"
+        case .tooManyRedirects: return "Too many redirects"
+        case .badServerResponse: return "The server sent a bad response"
+        case .insecure: return "This connection isn’t private"
+        case .clientCertificate: return "This site needs a certificate"
+        case .badAddress: return "This address can’t be opened"
+        case .other, nil: return "Page unavailable"
+        }
+    }
+
+    var symbol: String {
+        if crashed { return "exclamationmark.triangle" }
+        switch kind {
+        case .offline: return "wifi.slash"
+        case .insecure, .clientCertificate: return "lock.trianglebadge.exclamationmark"
+        case .hostNotFound, .cannotConnect, .timedOut, .connectionLost: return "network.slash"
+        default: return "exclamationmark.triangle"
+        }
+    }
+
+    var advice: String {
+        if crashed { return "iPadOS closed this page because it used too much memory or stopped responding. Reload to try again." }
+        switch kind {
+        case .offline: return "Check Wi-Fi or cellular data, then reload."
+        case .hostNotFound: return "Check the address for typos. The site may also be down."
+        case .cannotConnect, .timedOut, .connectionLost: return "The site may be busy or down. Try again in a moment."
+        case .tooManyRedirects: return "The site keeps sending the browser elsewhere. Clearing this site’s data can help."
+        case .insecure(let bypassable): return bypassable
+            ? "The site’s certificate isn’t valid. Someone may be pretending to be this site to steal your information."
+            : "A secure connection to this site couldn’t be made."
+        case .clientCertificate: return "This site asks for a personal certificate, which this browser doesn’t support."
+        default: return "Try again, or check the address."
+        }
+    }
+}
+
+/// A short message over a page that stays visible.
+struct BrowserBanner: Identifiable, Equatable {
+    let id = UUID()
+    var title: String
+    var symbol: String
+    var url: URL?
+    /// Typed text that can be searched instead.
+    var search: String?
+    var retry = false
+}
+
+enum BrowserPermissionKind: String, CaseIterable, Identifiable {
+    case camera, microphone, motion
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .camera: "Camera"
+        case .microphone: "Microphone"
+        case .motion: "Motion and Orientation"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .camera: "camera"
+        case .microphone: "mic"
+        case .motion: "gyroscope"
+        }
+    }
+    var setting: WritableKeyPath<BrowserSiteSettings, SitePermission?> {
+        switch self {
+        case .camera: \.camera
+        case .microphone: \.microphone
+        case .motion: \.motion
+        }
+    }
+}
+
+enum BrowserPermissionChoice { case allow, allowWhileVisiting, deny }
+
+struct BrowserPromptAnswer {
+    var accepted = false
+    var text: String?
+    var user = ""
+    var password = ""
+    var permission = BrowserPermissionChoice.deny
+    var blockDialogs = false
+    static let dismissed = BrowserPromptAnswer()
+}
+
+/// One question a page (or a link) asks. Its handler runs exactly once: when answered, or with the
+/// dismissed answer when the tab closes, unloads or navigates away.
+@MainActor final class BrowserPrompt: Identifiable {
+    enum Kind {
+        case alert(String)
+        case confirm(String)
+        case text(String, defaultText: String)
+        case credentials(realm: String?, failed: Bool, secure: Bool)
+        case permission([BrowserPermissionKind])
+        case openApp(URL, ExternalApp)
+    }
+    let id = UUID()
+    let tab: UUID
+    let kind: Kind
+    /// The host asking, as people should read it.
+    let origin: String
+    /// From another site than the page (an embedded frame).
+    let embedded: Bool
+    let offerBlock: Bool
+    private var handler: ((BrowserPromptAnswer) -> Void)?
+
+    init(tab: UUID, kind: Kind, origin: String, embedded: Bool = false, offerBlock: Bool = false, handler: @escaping (BrowserPromptAnswer) -> Void) {
+        self.tab = tab; self.kind = kind; self.origin = origin; self.embedded = embedded; self.offerBlock = offerBlock; self.handler = handler
+    }
+
+    var isDialog: Bool {
+        switch kind {
+        case .alert, .confirm, .text: true
+        default: false
+        }
+    }
+
+    var answered: Bool { handler == nil }
+
+    func resolve(_ answer: BrowserPromptAnswer) {
+        guard let handler else { return }
+        self.handler = nil
+        handler(answer)
+    }
+}
+
+extension BrowserModel {
+    static let promptsPerTab = 8
+
+    // MARK: Prompts
+
+    /// The question to show now: the focused pane's first, then the other pane's.
+    var visiblePrompt: BrowserPrompt? {
+        for id in [selectedTab] + (splitPartner.map { [$0] } ?? []) {
+            if let first = prompts[id]?.first { return first }
+        }
+        return nil
+    }
+
+    func enqueue(_ prompt: BrowserPrompt) {
+        var list = prompts[prompt.tab] ?? []
+        guard list.count < Self.promptsPerTab, tab(prompt.tab) != nil else { prompt.resolve(.dismissed); return }
+        list.append(prompt)
+        prompts[prompt.tab] = list
+    }
+
+    func answer(_ prompt: BrowserPrompt, _ answer: BrowserPromptAnswer) {
+        if var list = prompts[prompt.tab] {
+            list.removeAll { $0.id == prompt.id }
+            prompts[prompt.tab] = list.isEmpty ? nil : list
+        }
+        if answer.blockDialogs { dialogGates[prompt.tab, default: BrowserDialogGate()].block() }
+        prompt.resolve(answer)
+    }
+
+    /// Answers a tab's open questions with "dismissed" (the tab closes, unloads or leaves the page).
+    func resolvePrompts(of tab: UUID, dialogsOnly: Bool = false) {
+        guard let list = prompts[tab], !list.isEmpty else { return }
+        let leaving = dialogsOnly ? list.filter(\.isDialog) : list
+        let staying = dialogsOnly ? list.filter { !$0.isDialog } : []
+        prompts[tab] = staying.isEmpty ? nil : staying
+        for prompt in leaving { prompt.resolve(.dismissed) }
+    }
+
+    /// Queues a question and waits for its answer (always delivered: closing or unloading the tab answers "dismissed").
+    func ask(_ kind: BrowserPrompt.Kind, tab: UUID, origin: String, embedded: Bool) async -> BrowserPromptAnswer {
+        await withCheckedContinuation { (continuation: CheckedContinuation<BrowserPromptAnswer, Never>) in
+            MainActor.assumeIsolated {
+                enqueue(BrowserPrompt(tab: tab, kind: kind, origin: origin, embedded: embedded, handler: { continuation.resume(returning: $0) }))
+            }
+        }
+    }
+
+    /// alert(), confirm() and prompt(): queued per tab, shown when the tab is on screen.
+    func runDialog(_ kind: BrowserPrompt.Kind, frame: WKFrameInfo, in view: WKWebView, tab: UUID, completion: @escaping (BrowserPromptAnswer) -> Void) {
+        guard views[tab] === view else { completion(.dismissed); return }
+        var gate = dialogGates[tab] ?? BrowserDialogGate()
+        let decision = gate.next()
+        dialogGates[tab] = gate
+        guard case .show(let offerBlock) = decision else { completion(.dismissed); return }
+        let host = frame.securityOrigin.host
+        let pageHost = view.url?.host ?? ""
+        let embedded = !frame.isMainFrame && !host.isEmpty && shield.site(host) != shield.site(pageHost)
+        enqueue(BrowserPrompt(tab: tab, kind: kind, origin: host.isEmpty ? "This page" : host, embedded: embedded, offerBlock: offerBlock, handler: completion))
+    }
+
+    // MARK: Sign-in and certificates
+
+    private func credentialKey(_ tab: UUID, _ space: URLProtectionSpace) -> String? {
+        guard let (session, _) = tabLocation(tab) else { return nil }
+        return [sessions[session].id.uuidString, space.protocol ?? "", space.host.lowercased(), String(space.port), space.realm ?? "", space.authenticationMethod].joined(separator: "|")
+    }
+
+    func authenticate(_ challenge: URLAuthenticationChallenge, in view: WKWebView, tab: UUID) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let space = challenge.protectionSpace
+        guard views[tab] === view else { return (.performDefaultHandling, nil) }
+        switch space.authenticationMethod {
+        case NSURLAuthenticationMethodServerTrust:
+            guard let trust = space.serverTrust, let (session, _) = tabLocation(tab),
+                  trustExceptions[sessions[session].id]?.contains(space.host.lowercased()) == true else { return (.performDefaultHandling, nil) }
+            return (.useCredential, URLCredential(trust: trust))
+        case NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM:
+            guard let key = credentialKey(tab, space) else { return (.performDefaultHandling, nil) }
+            if challenge.previousFailureCount == 0, let saved = credentials[key] { return (.useCredential, saved) }
+            if challenge.previousFailureCount > 0 { credentials[key] = nil }
+            guard challenge.previousFailureCount < 4 else { return (.performDefaultHandling, nil) }
+            let kind = BrowserPrompt.Kind.credentials(realm: space.realm.flatMap { $0.isEmpty ? nil : String($0.prefix(200)) },
+                                                      failed: challenge.previousFailureCount > 0, secure: space.receivesCredentialSecurely)
+            let answer = await ask(kind, tab: tab, origin: space.host, embedded: false)
+            guard answer.accepted, !answer.user.isEmpty, views[tab] === view else { return (.performDefaultHandling, nil) }
+            // Kept in memory only; WebKit's own credential storage is not used.
+            let credential = URLCredential(user: answer.user, password: answer.password, persistence: .none)
+            if credentials.count > 200 { credentials.removeAll() }
+            credentials[key] = credential
+            return (.useCredential, credential)
+        default:
+            // Client certificates and Kerberos are not supported; the load fails with an explanation.
+            return (.performDefaultHandling, nil)
+        }
+    }
+
+    /// Trusts the failed page's certificate for this profile until the app quits, and loads it.
+    func visitAnyway(_ tab: UUID) {
+        guard let failure = pageErrors[tab], failure.canVisitAnyway, let url = failure.url, let host = url.host?.lowercased(),
+              let (session, _) = tabLocation(tab) else { return }
+        trustExceptions[sessions[session].id, default: []].insert(host)
+        loadPage(url, in: tab)
+    }
+
+    // MARK: Permissions
+
+    func decidePermission(_ kinds: [BrowserPermissionKind], origin: WKSecurityOrigin, frame: WKFrameInfo, in view: WKWebView, tab: UUID) async -> WKPermissionDecision {
+        guard views[tab] === view, !kinds.isEmpty, let key = siteKey(for: URL(string: origin.protocol + "://" + origin.host)) else { return .deny }
+        let privately = incognitoSession(containing: tab)
+        let settings = siteSettings(key, privately: privately) ?? BrowserSiteSettings()
+        let values = kinds.map { settings[keyPath: $0.setting] ?? .ask }
+        if values.contains(.deny) { return .deny }
+        let granted = visitGrants[tab] ?? []
+        if zip(kinds, values).allSatisfy({ $1 == .allow || granted.contains(key + "|" + $0.rawValue) }) { return .grant }
+        let pageSite = siteKey(for: view.url)
+        let answer = await ask(.permission(kinds), tab: tab, origin: origin.host, embedded: pageSite != key)
+        guard views[tab] === view else { return .deny }
+        switch answer.permission {
+        case .allow where answer.accepted:
+            changeSite(key, privately: privately) { site in for kind in kinds { site[keyPath: kind.setting] = .allow } }
+            return .grant
+        case .allowWhileVisiting where answer.accepted:
+            for kind in kinds { visitGrants[tab, default: []].insert(key + "|" + kind.rawValue) }
+            return .grant
+        default:
+            // A remembered "Don't Allow" needs an explicit answer; dismissing only declines this request.
+            if answer.accepted { changeSite(key, privately: privately) { site in for kind in kinds { site[keyPath: kind.setting] = .deny } } }
+            return .deny
+        }
+    }
+
+    // MARK: Links to other apps
+
+    /// Whether a navigation came from the person (a link tap, a form, or a tap moments ago).
+    func personStarted(_ action: WKNavigationAction, tab: UUID) -> Bool {
+        if action.navigationType == .linkActivated || action.navigationType == .formSubmitted { return true }
+        guard let activation = shieldTabs[tab]?.activation else { return false }
+        return Self.now - activation.time < 1.5
+    }
+
+    /// mailto:, tel:, App Store and other app links: asked first when the person tapped; a page trying it on
+    /// its own is stopped quietly and counted as a blocked redirect (the old "Bad URL" source, B-82).
+    func openExternal(_ url: URL, kind: BrowserLinkKind, action: WKNavigationAction, in view: WKWebView, tab: UUID) {
+        guard views[tab] === view else { return }
+        let person = personStarted(action, tab: tab) && visibleTabs.contains(tab)
+        switch kind {
+        case .intent(let fallback):
+            if person, let fallback { loadPage(fallback, in: tab) }
+        case .app(let app) where person:
+            let host = Self.sourceFrame(action)?.securityOrigin.host ?? view.url?.host ?? "This page"
+            enqueue(BrowserPrompt(tab: tab, kind: .openApp(url, app), origin: host, handler: { [weak self] answer in
+                guard answer.accepted else { return }
+                UIApplication.shared.open(url, options: [:]) { opened in
+                    guard !opened else { return }
+                    MainActor.assumeIsolated {
+                        UIPasteboard.general.string = url.absoluteString
+                        self?.error = "No app on this iPad opened that link. Its address was copied."
+                    }
+                }
+            }))
+        default:
+            shieldTabs[tab, default: ShieldTabState()].stats.redirects += 1
+            shieldTotal &+= 1
+            publishShieldStats(immediately: false)
+        }
+    }
+
+    // MARK: Failures
+
+    func loadFailed(_ error: Error, in view: WKWebView, tab: UUID, provisional: Bool) {
+        guard views[tab] === view else { return }
+        let value = error as NSError
+        let person = provisional && userNavigations.contains(tab)
+        let showing = !provisional || view.backForwardList.currentItem != nil
+        let failing = value.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? value.userInfo["NSErrorFailingURLKey"] as? URL
+        let response = BrowserFailureResponse.respond(domain: value.domain, code: value.code, userInitiated: person, showingPage: showing)
+        if provisional { userNavigations.remove(tab) }
+        switch response {
+        case .ignore:
+            shieldLog.debug("load failure ignored \(value.domain, privacy: .public) \(value.code, privacy: .public)")
+        case .blockedPage:
+            recordBlockedPage(failing, in: view, tab: tab)
+        case .page(let kind):
+            let trust = value.userInfo[NSURLErrorFailingURLPeerTrustErrorKey] != nil
+            var canVisit = false
+            if case .insecure(true) = kind { canVisit = trust && failing.map(Self.allowed) == true }
+            pageErrors[tab] = BrowserPageError(kind: kind, url: failing ?? pageURL(tab), detail: value.localizedDescription, canVisitAnyway: canVisit)
+        case .banner(let kind):
+            let search = kind == .badAddress ? failing.map { $0.absoluteString }.flatMap { $0.utf8.count <= 300 ? $0 : nil } : nil
+            let title = kind == .badAddress ? "That address can’t be opened in the browser." : (BrowserPageError(kind: kind, detail: "").title + ".")
+            showBanner(tab, BrowserBanner(title: title, symbol: "exclamationmark.triangle", url: failing, search: search, retry: kind != .badAddress))
+        }
+    }
+
+    /// The page's content process ended: the visible page reloads once; a second end within a minute shows an error.
+    func contentProcessEnded(_ view: WKWebView, tab: UUID) {
+        guard views[tab] === view else { return }
+        resolvePrompts(of: tab)
+        let now = Self.now
+        if visibleTabs.contains(tab), (delegates[tab]?.lastCrash).map({ now - $0 > 60 }) ?? true, pageURL(tab) != nil {
+            delegates[tab]?.lastCrash = now
+            reload(tab)
+        } else {
+            pageErrors[tab] = BrowserPageError(kind: nil, url: pageURL(tab), detail: "", crashed: true)
+        }
+    }
+
+    func showBanner(_ tab: UUID, _ banner: BrowserBanner) {
+        banners[tab] = banner
+        bannerTimers[tab]?.cancel()
+        bannerTimers[tab] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            self?.banners[tab] = nil
+            self?.bannerTimers[tab] = nil
+        }
+    }
+
+    func dismissBanner(_ tab: UUID) {
+        bannerTimers.removeValue(forKey: tab)?.cancel()
+        if banners[tab] != nil { banners[tab] = nil }
+    }
+
+    func searchInstead(_ text: String, tab: UUID) {
+        dismissBanner(tab)
+        guard let url = preferences.searchEngine.search(text) else { return }
+        loadPage(url, in: tab)
+    }
+
+    // MARK: Page inspection (Reader, site icon, overscroll)
+
+    /// One small script per finished page in its own content world: article check, icon address, and
+    /// whether the page owns overscroll (then pull to refresh stays off).
+    func inspectPage(_ view: WKWebView, tab: UUID, url: URL, privately: Bool) {
+        view.callAsyncJavaScript(ReaderScript.probe, arguments: [:], in: nil, in: ReaderScript.world) { [weak self, weak view] result in
+            guard let self, let view, self.views[tab] === view, view.url == url, case .success(let value) = result,
+                  let info = value as? [String: Any] else { return }
+            if info["reader"] as? Bool == true { self.readerAvailable.insert(tab) } else { self.readerAvailable.remove(tab) }
+            self.delegates[tab]?.setPullToRefresh(info["overscroll"] as? Bool != true)
+            if !privately, let host = url.host {
+                let icon = (info["icon"] as? String).flatMap { $0.utf8.count <= 2_048 ? URL(string: $0) : nil }.flatMap { Self.allowed($0) ? $0 : nil }
+                self.icons.load(host: host, icon: icon, page: url)
+            }
+            if info["reader"] as? Bool == true, self.siteSettings(self.siteKey(for: url), privately: privately)?.reader == true, self.readerArticles[tab] == nil {
+                self.showReader(tab)
+            }
+        }
+    }
+
+    /// Keeps a small picture of a tab for the tab overview (memory only).
+    func captureSnapshot(_ id: UUID) {
+        guard let view = views[id], view.window != nil, view.bounds.width > 40, view.bounds.height > 40, view.url != nil else { return }
+        let configuration = WKSnapshotConfiguration()
+        let bounds = view.bounds
+        configuration.rect = CGRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, bounds.width * 0.75))
+        configuration.snapshotWidth = NSNumber(value: min(360, Double(bounds.width)))
+        configuration.afterScreenUpdates = false
+        view.takeSnapshot(with: configuration) { [weak self] image, _ in
+            guard let self, let image, self.tab(id) != nil else { return }
+            self.snapshots.store(image, for: id)
+        }
+    }
+
+    // MARK: Link and image actions
+
+    func openInNewTab(_ url: URL, background: Bool) {
+        guard Self.allowed(url) else { return }
+        guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
+        let entry = BrowserTab(title: url.host ?? "New Tab", address: url.absoluteString, group: activeTab.group)
+        let opener = selectedTab
+        insertTab(entry, after: opener, select: !background)
+        if background { showShieldNotice(opener, .background(tab: entry.id, host: url.host ?? "a new tab")) }
+    }
+
+    func downloadLinked(_ url: URL, page: URL?, tab: UUID) {
+        guard Self.allowed(url), tabLocation(tab) != nil else { return }
+        if BrowserMediaKind.from(url: url).isManifest { chooseStream(url, page: page, title: self.tab(tab)?.title, tab: tab, record: false); return }
+        startDownload(url, page: page, tab: tab, webFallback: true)
+    }
+
+    /// Image bytes for saving or copying: `data:` addresses decoded here, web addresses fetched with the
+    /// tab's cookies and page as referrer, at most 64 MB.
+    func imageData(_ url: URL, tab: UUID, page: URL?) async throws -> Data {
+        if url.scheme?.lowercased() == "data" {
+            let text = url.absoluteString
+            guard text.utf8.count <= 48 * 1_048_576, let comma = text.firstIndex(of: ","), text[..<comma].lowercased().hasSuffix(";base64"),
+                  let data = Data(base64Encoded: String(text[text.index(after: comma)...]).removingPercentEncoding ?? "") else { throw FMError.invalidData }
+            return data
+        }
+        guard Self.allowed(url), let store = dataStore(forTab: tab) else { throw FMError.invalidData }
+        let cookies = await withCheckedContinuation { continuation in store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) } }
+        var request = HTTPPolicy.request(url, cookies: cookies)
+        DownloadContext(page: page, userAgent: userAgents[tab]).apply(to: &request)
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), response.expectedContentLength <= 64 * 1_048_576 else { throw FMError.invalidData }
+        var data = Data()
+        data.reserveCapacity(Int(max(0, min(response.expectedContentLength, 64 * 1_048_576))))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > 64 * 1_048_576 { throw FMError.tooLarge }
+        }
+        return data
+    }
+
+    func saveImageToPhotos(_ url: URL, tab: UUID, page: URL?) {
+        Task {
+            do {
+                let data = try await imageData(url, tab: tab, page: page)
+                guard UIImage(data: data) != nil else { throw FMError.invalidData }
+                let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                guard status == .authorized || status == .limited else {
+                    error = "Allow File Manager to add photos in Settings › Privacy › Photos, then try again."; return
+                }
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                }
+                showBanner(selectedTab, BrowserBanner(title: "Saved to Photos.", symbol: "photo.badge.checkmark"))
+            } catch { self.error = "The image could not be saved to Photos. It may need the page to be open, or it is not a picture." }
+        }
+    }
+
+    func copyImage(_ url: URL, tab: UUID, page: URL?) {
+        Task {
+            do {
+                let data = try await imageData(url, tab: tab, page: page)
+                guard let image = UIImage(data: data) else { throw FMError.invalidData }
+                UIPasteboard.general.image = image
+            } catch { self.error = "The image could not be copied." }
+        }
+    }
+
+    // MARK: Reader
+
+    func showReader(_ tab: UUID? = nil) {
+        let id = tab ?? selectedTab
+        guard let view = views[id], let url = view.url, Self.allowed(url) else { return }
+        view.callAsyncJavaScript(ReaderScript.extract, arguments: [:], in: nil, in: ReaderScript.world) { [weak self, weak view] result in
+            guard let self, let view, self.views[id] === view, view.url == url else { return }
+            guard case .success(let value) = result, let article = ReaderArticle(value, url: url) else {
+                self.error = "Reader couldn’t find an article on this page."
+                return
+            }
+            self.readerArticles[id] = article
+            self.resetBars()
+        }
+    }
+
+    func closeReader(_ tab: UUID? = nil) { readerArticles[tab ?? selectedTab] = nil }
+
+    func toggleReader(_ tab: UUID? = nil) {
+        let id = tab ?? selectedTab
+        if readerArticles[id] != nil { closeReader(id) } else { showReader(id) }
+    }
+
+    func changeReaderStyle(_ change: (inout ReaderStyle) -> Void) {
+        var style = preferences.reader
+        change(&style)
+        style.size = min(ReaderStyle.sizes.upperBound, max(ReaderStyle.sizes.lowerBound, style.size))
+        if style != preferences.reader { changePreference(\.reader, to: style) }
+    }
+
+    // MARK: Bookmarks
+
+    var isBookmarked: Bool { currentPageURL.map { !bookmarks.bookmarks(address: $0.absoluteString).isEmpty } ?? false }
+
+    @discardableResult
+    private func editBookmarks<T>(_ change: (inout BookmarkTree) throws -> T) -> T? {
+        var tree = bookmarks
+        do {
+            let result = try change(&tree)
+            bookmarks = tree
+            save(.library)
+            return result
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    @discardableResult
+    func addBookmark(title: String, address: String, in folder: UUID?) -> UUID? {
+        editBookmarks { try $0.add(title: title, address: address, in: folder) }
+    }
+
+    /// Adds the current page to Favorites, or removes it from everywhere when it is already bookmarked.
+    func toggleBookmark() {
+        guard !incognito, let url = currentPageURL else { return }
+        let existing = bookmarks.bookmarks(address: url.absoluteString)
+        if existing.isEmpty { addBookmark(title: activeTab.title, address: url.absoluteString, in: BookmarkTree.favoritesID) }
+        else { editBookmarks { tree in for item in existing { try tree.remove(item.id) } } }
+    }
+
+    @discardableResult
+    func newBookmarkFolder(_ title: String, in parent: UUID?) -> UUID? { editBookmarks { try $0.addFolder(title: title, in: parent) } }
+    func updateBookmark(_ id: UUID, title: String?, address: String?) { editBookmarks { try $0.update(id, title: title, address: address) } }
+    func moveBookmark(_ id: UUID, to parent: UUID?) { editBookmarks { try $0.move(id, to: parent) } }
+    func moveBookmarks(in parent: UUID?, from offsets: IndexSet, to destination: Int) { editBookmarks { $0.moveChildren(of: parent, from: offsets, to: destination) } }
+    func deleteBookmark(_ id: UUID) { editBookmarks { try $0.remove(id) } }
+
+    // MARK: History and browsing data
+
+    func deleteHistory(_ ids: Set<UUID>) {
+        history.remove(ids: ids)
+        save(.history)
+    }
+
+    /// Clears the current session's history from `since` on (nil: all of it).
+    func clearHistory(since: Date? = nil) {
+        history.remove(session: selectedSession, since: since)
+        if since == nil { clearRecentlyClosed(selectedSession) }
+        if !incognito { save(.history) }
+    }
+
+    static let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeOfflineWebApplicationCache]
+
+    /// Clears what the person picked in the chosen profiles, from `since` on. Bookmarks are never touched.
+    func clearBrowsingData(profiles: [UUID], since: Date?, history clearHistory: Bool, siteData: Bool, cache: Bool) async {
+        var types = Set<String>()
+        if siteData { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting(Self.cacheTypes)) }
+        if cache { types.formUnion(Self.cacheTypes) }
+        let start = since ?? .distantPast
+        for profile in profiles {
+            if clearHistory {
+                history.remove(session: profile, since: since)
+                if since == nil { clearRecentlyClosed(profile) }
+            }
+            if siteData {
+                trustExceptions[profile] = nil
+                credentials = credentials.filter { !$0.key.hasPrefix(profile.uuidString) }
+            }
+            guard !types.isEmpty, let store = profileStore(profile) else { continue }
+            await awaitProfileCookies(profile)
+            // Vault snapshots represent the current site state as a whole.
+            let cutoff = privateLibrary && siteData ? .distantPast : start
+            await store.removeData(ofTypes: types, modifiedSince: cutoff)
+            if siteData { clearVaultStorage(profile) }
+        }
+        if clearHistory { save(.history) }
+        snapshots.removeAll()
+        if siteData { for id in visibleTabs where pageURL(id) != nil { reload(id) } }
+    }
+
+    struct WebsiteRecord: Identifiable {
+        var id: String { displayName }
+        var displayName: String
+        var dataTypes: Set<String>
+        var native: [WKWebsiteDataRecord] = []
+    }
+
+    func websiteRecords(_ profile: UUID) async -> [WebsiteRecord] {
+        guard let store = profileStore(profile) else { return [] }
+        await awaitProfileCookies(profile)
+        let native = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
+        var rows: [String: WebsiteRecord] = [:]
+        for record in native {
+            let key = record.displayName
+            var row = rows[key] ?? WebsiteRecord(displayName: key, dataTypes: [])
+            row.dataTypes.formUnion(record.dataTypes)
+            row.native.append(record)
+            rows[key] = row
+        }
+        for host in vaultStoredHosts(profile) {
+            let site = shield.site(host)
+            rows[site, default: WebsiteRecord(displayName: site, dataTypes: [])].dataTypes.insert(WKWebsiteDataTypeLocalStorage)
+        }
+        return Array(rows.values)
+    }
+
+    func removeWebsiteRecords(_ records: [WebsiteRecord], profile: UUID) async {
+        guard let store = profileStore(profile), !records.isEmpty else { return }
+        await awaitProfileCookies(profile)
+        let native = records.flatMap(\.native)
+        if !native.isEmpty {
+            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: native)
+        }
+        clearVaultStorage(profile, origins: Set(records.map(\.displayName)))
+        if selectedSession == profile { for id in visibleTabs where pageURL(id) != nil { reload(id) } }
+    }
+}

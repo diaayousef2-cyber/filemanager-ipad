@@ -1,0 +1,240 @@
+import Foundation
+
+// Pure playback rules shared by the player, the editor preview and the tests.
+
+/// Maps between the source timeline and the edited (trimmed, re-timed) preview timeline.
+public struct EditTimeMap: Equatable, Sendable {
+    public let start: Double
+    public let end: Double
+    public let speed: Double
+    public init?(edits: VideoEdits, duration: Double) {
+        guard (try? edits.validate(duration: duration)) != nil else { return nil }
+        start = edits.trimStart; end = edits.end(duration: duration); speed = edits.speed
+    }
+    /// Length of the edited result.
+    public var duration: Double { (end - start) / speed }
+    public func edited(fromSource time: Double) -> Double {
+        guard time.isFinite else { return 0 }
+        return min(duration, max(0, (time - start) / speed))
+    }
+    public func source(fromEdited time: Double) -> Double {
+        guard time.isFinite else { return start }
+        return min(end, max(start, start + time * speed))
+    }
+}
+
+/// A–B repeat. One action cycles: set A → set B → clear.
+public struct ABLoop: Codable, Equatable, Sendable {
+    public static let minimumLength = 0.2
+    public var start: Double
+    public var end: Double?
+    public init(start: Double, end: Double? = nil) { self.start = start; self.end = end }
+    public var complete: Bool { end != nil }
+
+    /// The loop after the A–B action at `time`.
+    public static func next(_ loop: ABLoop?, at time: Double, duration: Double) -> ABLoop? {
+        guard time.isFinite, duration.isFinite, duration > 0 else { return nil }
+        let t = min(duration, max(0, time))
+        guard let loop else { return ABLoop(start: t) }
+        guard loop.end == nil else { return nil }
+        if t - loop.start >= minimumLength { return ABLoop(start: loop.start, end: t) }
+        if loop.start - t >= minimumLength { return ABLoop(start: t, end: loop.start) }
+        return loop
+    }
+
+    /// Where playback should jump at `time`, or nil to keep going.
+    public func jump(at time: Double) -> Double? {
+        guard let end, time.isFinite else { return nil }
+        return time >= end ? start : nil
+    }
+}
+
+/// Double-tap seeking on the left or right of a video: taps in quick succession add up.
+public struct TapSeekAccumulator: Sendable {
+    public static let window = 0.8
+    public static let step = 10.0
+    public private(set) var direction = 0
+    public private(set) var total = 0.0
+    private var last = -Double.infinity
+    public init() {}
+    /// Registers a tap; returns the seconds to seek now (one step) — `total` is the running label.
+    public mutating func tap(direction value: Int, at time: Double) -> Double {
+        let sign = value >= 0 ? 1 : -1
+        if sign != direction || !(time - last <= Self.window && time >= last) { total = 0 }
+        direction = sign; last = time; total += Self.step * Double(sign)
+        return Self.step * Double(sign)
+    }
+    /// True while a following tap would still add up.
+    public func active(at time: Double) -> Bool { time >= last && time - last <= Self.window }
+    public mutating func reset() { direction = 0; total = 0; last = -.infinity }
+}
+
+/// A horizontal swipe across the video seeks; the full width covers a span that grows with
+/// the media's length (all of a short clip, a tenth of a long film, 90 s – 10 min).
+public enum SwipeSeek {
+    public static func span(duration: Double) -> Double {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        return duration <= 90 ? duration : min(600, max(90, duration * 0.1))
+    }
+    public static func target(origin: Double, translation: Double, width: Double, duration: Double) -> Double {
+        guard origin.isFinite, translation.isFinite, width.isFinite, width > 0, duration.isFinite, duration > 0 else { return origin.isFinite ? max(0, origin) : 0 }
+        return min(duration, max(0, origin + translation / width * span(duration: duration)))
+    }
+}
+
+/// Playback positions remembered for long media watched part of the way.
+public struct ResumePoint: Codable, Equatable, Sendable {
+    public var position: Double
+    public var duration: Double
+    public var updated: Date
+    public var name: String
+    public init(position: Double, duration: Double, updated: Date, name: String) {
+        self.position = position; self.duration = duration; self.updated = updated; self.name = name
+    }
+}
+
+public struct ResumeBook: Codable, Equatable, Sendable {
+    public static let capacity = 2_000
+    /// Only media at least this long, watched at least `minimumPosition`, are remembered.
+    public static let minimumDuration = 120.0
+    public static let minimumPosition = 60.0
+    public private(set) var points: [String: ResumePoint] = [:]
+    public init() {}
+
+    /// Nothing is remembered near the end; finishing forgets the position.
+    public static func finished(position: Double, duration: Double) -> Bool {
+        position >= duration - max(15, duration * 0.04)
+    }
+
+    /// Records a position; returns whether the stored book changed meaningfully
+    /// (a new entry, a removal, or a move of at least 5 s).
+    @discardableResult
+    public mutating func record(key: String, name: String, position: Double, duration: Double, now: Date) -> Bool {
+        guard !key.isEmpty, key.utf8.count <= 4096, position.isFinite, duration.isFinite, duration > 0, position >= 0 else { return false }
+        let clamped = min(position, duration)
+        if duration < Self.minimumDuration || clamped < Self.minimumPosition || Self.finished(position: clamped, duration: duration) {
+            // Watching from the start again (or to the end) forgets the old position.
+            guard let old = points[key] else { return false }
+            if clamped < Self.minimumPosition && clamped < old.position || Self.finished(position: clamped, duration: duration) {
+                points[key] = nil; return true
+            }
+            return false
+        }
+        let previous = points[key]
+        points[key] = ResumePoint(position: clamped, duration: duration, updated: now, name: String(name.prefix(255)))
+        if points.count > Self.capacity, let oldest = points.min(by: { $0.value.updated < $1.value.updated })?.key { points[oldest] = nil }
+        return previous == nil || abs(previous!.position - clamped) >= 5
+    }
+
+    public func position(for key: String) -> Double? { points[key]?.position }
+    public mutating func forget(_ key: String) { points[key] = nil }
+
+    /// Most recently watched first.
+    public func recent(limit: Int) -> [(key: String, point: ResumePoint)] {
+        points.sorted { $0.value.updated == $1.value.updated ? $0.key < $1.key : $0.value.updated > $1.value.updated }
+            .prefix(max(0, limit)).map { ($0.key, $0.value) }
+    }
+
+    /// Follows a public rename or move: `from` and every key below `from/` move to `to`.
+    public mutating func relocate(from: String, to: String) {
+        guard from != to, !from.isEmpty, !to.isEmpty else { return }
+        var moved: [String: ResumePoint] = [:]
+        for (key, point) in points where key == from || key.hasPrefix(from + "/") {
+            points[key] = nil
+            var point = point
+            if key == from { point.name = String((to as NSString).lastPathComponent.prefix(255)) }
+            moved[to + key.dropFirst(from.count)] = point
+        }
+        points.merge(moved) { _, new in new }
+    }
+    /// Forgets `path` and everything below it (deleted public items).
+    public mutating func remove(prefix path: String) {
+        points = points.filter { $0.key != path && !$0.key.hasPrefix(path + "/") }
+    }
+
+    public static func decode(_ data: Data) throws -> ResumeBook {
+        guard data.count <= 4 * 1_048_576 else { throw FMError.tooLarge }
+        let book = try JSONDecoder().decode(ResumeBook.self, from: data)
+        guard book.points.count <= capacity, book.points.allSatisfy({ key, point in
+            !key.isEmpty && key.utf8.count <= 4096 && point.position.isFinite && point.duration.isFinite &&
+                point.position >= 0 && point.duration > 0 && point.position <= point.duration && point.name.utf8.count <= 1024
+        }) else { throw FMError.invalidData }
+        return book
+    }
+}
+
+/// Rules of a smart playlist, evaluated live against the library each time it is opened.
+public struct SmartRules: Codable, Equatable, Sendable {
+    public enum Sort: String, Codable, CaseIterable, Sendable {
+        case name, newest, oldest, largest, random
+        public var title: String {
+            switch self { case .name: return "Name"; case .newest: return "Newest first"; case .oldest: return "Oldest first"; case .largest: return "Largest first"; case .random: return "Random" }
+        }
+    }
+    /// `FileKind` raw values among video, audio, image. Empty means all media.
+    public var kinds: [String] = []
+    /// A folder key (public path, or a private folder's UUID string). Nil: the whole library.
+    public var folder: String?
+    public var includeSubfolders = true
+    public var nameContains = ""
+    /// Modified within this many days. Nil: any date.
+    public var modifiedWithinDays: Int?
+    public var sort = Sort.newest
+    public var limit: Int?
+    public init() {}
+
+    public func validate() throws {
+        let allowed: Set<String> = ["video", "audio", "image"]
+        guard kinds.count <= 3, Set(kinds).count == kinds.count, kinds.allSatisfy(allowed.contains), nameContains.utf8.count <= 256,
+              (folder?.utf8.count ?? 0) <= 4096, modifiedWithinDays.map({ (1...36_500).contains($0) }) ?? true,
+              limit.map({ (1...10_000).contains($0) }) ?? true else { throw FMError.invalidData }
+    }
+}
+
+/// What a smart playlist rule sees of one library file.
+public struct SmartCandidate: Sendable {
+    public var name: String
+    public var kind: String
+    /// Folder keys from the top of the library down to the file's own folder.
+    public var ancestors: [String]
+    public var modified: Date
+    public var size: Int64
+    public init(name: String, kind: String, ancestors: [String], modified: Date, size: Int64) {
+        self.name = name; self.kind = kind; self.ancestors = ancestors; self.modified = modified; self.size = size
+    }
+}
+
+public enum SmartPlaylistEngine {
+    public static let media: Set<String> = ["video", "audio", "image"]
+    /// Indices of matching candidates in playlist order.
+    public static func evaluate(_ rules: SmartRules, candidates: [SmartCandidate], now: Date, entropy: UInt64) -> [Int] {
+        let kinds = rules.kinds.isEmpty ? media : Set(rules.kinds)
+        let query = rules.nameContains.trimmingCharacters(in: .whitespaces)
+        let since = rules.modifiedWithinDays.map { now.addingTimeInterval(-Double($0) * 86_400) }
+        var matches = candidates.indices.filter { index in
+            let item = candidates[index]
+            guard kinds.contains(item.kind) else { return false }
+            if let folder = rules.folder {
+                if rules.includeSubfolders { guard item.ancestors.contains(folder) else { return false } }
+                else { guard item.ancestors.last == folder else { return false } }
+            }
+            if let since, item.modified < since { return false }
+            if !query.isEmpty, item.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) == nil { return false }
+            return true
+        }
+        switch rules.sort {
+        case .name: matches.sort { let order = candidates[$0].name.localizedStandardCompare(candidates[$1].name); return order == .orderedSame ? $0 < $1 : order == .orderedAscending }
+        case .newest: matches.sort { candidates[$0].modified == candidates[$1].modified ? $0 < $1 : candidates[$0].modified > candidates[$1].modified }
+        case .oldest: matches.sort { candidates[$0].modified == candidates[$1].modified ? $0 < $1 : candidates[$0].modified < candidates[$1].modified }
+        case .largest: matches.sort { candidates[$0].size == candidates[$1].size ? $0 < $1 : candidates[$0].size > candidates[$1].size }
+        case .random:
+            var state = entropy
+            for index in stride(from: matches.count - 1, to: 0, by: -1) {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                matches.swapAt(index, Int((state >> 33) % UInt64(index + 1)))
+            }
+        }
+        if let limit = rules.limit, matches.count > limit { matches.removeSubrange(limit...) }
+        return matches
+    }
+}

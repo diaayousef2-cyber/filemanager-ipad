@@ -1,0 +1,212 @@
+import Foundation
+import CGuard
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+public enum FMError: LocalizedError, Equatable {
+    case invalidPath, invalidData, locked, tooLarge, conflict, unsupported(String)
+    case wrongPasscode
+    case lockedOut(seconds: Int)
+    public var errorDescription: String? {
+        switch self {
+        case .invalidPath: return "This name or location is not allowed."
+        case .invalidData: return "The file is incomplete, damaged, or not a supported backup."
+        case .locked: return "Open the library again to continue."
+        case .tooLarge: return "This operation exceeds the safe memory or file size limit."
+        case .conflict: return "An item already uses that name."
+        case .unsupported(let message): return message
+        case .wrongPasscode: return "Incorrect passcode."
+        case .lockedOut(let seconds): return "Too many incorrect attempts. Try again in " + FMError.duration(seconds) + "."
+        }
+    }
+    static func duration(_ seconds: Int) -> String {
+        if seconds < 60 { return seconds <= 1 ? "1 second" : "\(seconds) seconds" }
+        let minutes = (seconds + 59) / 60
+        return minutes == 1 ? "1 minute" : "\(minutes) minutes"
+    }
+}
+public enum PathPolicy {
+    public static func validate(_ path: String) throws {
+        let bytes = Array(path.utf8)
+        guard bytes.withUnsafeBufferPointer({ fm_safe_path($0.baseAddress, $0.count) }) == 1 else { throw FMError.invalidPath }
+    }
+    public static func filename(_ name: String) throws {
+        try validate(name)
+        guard !name.contains("/") else { throw FMError.invalidPath }
+    }
+    public static func child(_ path: String, of root: URL) throws -> URL {
+        try validate(path)
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        let result = canonicalRoot.appendingPathComponent(path).standardizedFileURL
+        guard result.path.hasPrefix(canonicalRoot.path + "/") else { throw FMError.invalidPath }
+        // resolvingSymlinksInPath alone does not resolve a nonexistent leaf on Apple platforms.
+        // Inspect each existing ancestor, including dangling links, before accepting a new path.
+        var current = canonicalRoot
+        for component in path.split(separator: "/") {
+            current.appendPathComponent(String(component))
+            var info = stat()
+            if current.path.withCString({ lstat($0, &info) }) == 0 {
+                guard info.st_mode & mode_t(S_IFMT) != mode_t(S_IFLNK) else { throw FMError.invalidPath }
+            } else if errno == ENOENT { break }
+            else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        return result
+    }
+}
+public struct LibraryItem: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var parent: UUID?
+    public var name: String
+    public var folder: Bool
+    public var size: Int64
+    public var modified: Date
+    public var thumbnailTime: Double?
+    public var contentID: UUID?
+    /// Set while the item sits in Recently Deleted. Its descendants are hidden with it.
+    public var trashed: Date?
+    /// When the item entered the library (import, creation or copy), and the original's
+    /// creation date. Moves and renames keep both. Absent on items from before these existed.
+    public var added: Date?
+    public var created: Date?
+    public var storageID: UUID { contentID ?? id }
+    public init(id: UUID = UUID(), parent: UUID? = nil, name: String, folder: Bool = false, size: Int64 = 0) {
+        let now = Date()
+        self.id = id; self.parent = parent; self.name = name; self.folder = folder; self.size = size; self.modified = now
+        self.added = now; self.created = now
+    }
+    public var ext: String { (name as NSString).pathExtension.lowercased() }
+    public var kind: FileKind { folder ? .folder : FileKind(extension: ext) }
+}
+public enum FileKind: String, CaseIterable, Sendable {
+    case folder, image, video, audio, pdf, text, html, archive, document
+    private static let images: Set<String> = ["jpg", "jpeg", "jfif", "png", "heic", "heif", "gif", "webp", "tif", "tiff", "bmp", "avif", "dng", "ico", "jxl"]
+    private static let texts: Set<String> = [
+        "txt", "text", "md", "markdown", "json", "xml", "csv", "tsv", "log", "srt", "vtt", "rtf", "ini", "cfg", "conf", "toml", "yaml", "yml",
+        "swift", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "less", "py", "rb", "php", "java", "kt", "kts", "go", "rs", "c", "h",
+        "cc", "cpp", "hpp", "m", "mm", "cs", "sh", "bash", "zsh", "fish", "ps1", "bat", "sql", "lua", "pl", "r", "dart", "scala", "tex", "bib",
+        "gradle", "properties", "gitignore", "dockerfile", "make", "cmake", "env", "diff", "patch"
+    ]
+    private static let archives: Set<String> = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lz", "lzma", "cpio", "iso", "xar", "cab", "lha", "lzh", "jar", "apk", "ipa"]
+    public init(extension ext: String) {
+        let ext = ext.lowercased()
+        let media = BrowserMediaKind.from(fileExtension: ext)
+        if Self.images.contains(ext) { self = .image }
+        else if media == .video || media.isManifest { self = .video }
+        else if media == .audio { self = .audio }
+        else if ext == "pdf" { self = .pdf }
+        else if Self.texts.contains(ext) { self = .text }
+        else if ["html", "htm", "xhtml"].contains(ext) { self = .html }
+        else if Self.archives.contains(ext) { self = .archive }
+        else { self = .document }
+    }
+    public var media: Bool { self == .image || self == .video || self == .audio }
+    public var symbol: String {
+        switch self {
+        case .folder: return "folder.fill"
+        case .image: return "photo"
+        case .video: return "play.rectangle.fill"
+        case .audio: return "waveform"
+        case .pdf: return "doc.richtext"
+        case .text: return "doc.text"
+        case .html: return "globe"
+        case .archive: return "archivebox"
+        case .document: return "doc"
+        }
+    }
+    public var title: String {
+        switch self {
+        case .folder: return "Folder"
+        case .image: return "Image"
+        case .video: return "Video"
+        case .audio: return "Audio"
+        case .pdf: return "PDF document"
+        case .text: return "Text"
+        case .html: return "Web page"
+        case .archive: return "Archive"
+        case .document: return "Document"
+        }
+    }
+    /// Stable ordering used when sorting by kind.
+    public var rank: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+}
+
+/// Totals for a folder subtree. Hidden, linked and trashed content is excluded.
+public struct FolderStatistics: Sendable, Equatable {
+    public var files = 0
+    public var folders = 0
+    public var bytes: Int64 = 0
+    public init(files: Int = 0, folders: Int = 0, bytes: Int64 = 0) { self.files = files; self.folders = folders; self.bytes = bytes }
+}
+
+/// Collision-free names that stay inside the 255-byte component limit.
+public enum FileNaming {
+    public enum Style: Sendable { case number, copy }
+    /// Splits "Report (2).pdf" into ("Report", "pdf"). Folders keep dots in their name.
+    public static func split(_ name: String, folder: Bool) -> (stem: String, ext: String) {
+        guard !folder else { return (name, "") }
+        let ext = (name as NSString).pathExtension, stem = (name as NSString).deletingPathExtension
+        guard !ext.isEmpty, !stem.isEmpty else { return (name, "") }
+        return (stem, ext)
+    }
+    /// The base name without a previous collision suffix and the number that suffix carried,
+    /// so retries count upward: "Report (2)" → ("Report", 2), "Clip copy" → ("Clip", 1).
+    static func base(_ stem: String, style: Style) -> (base: String, number: Int) {
+        let pattern = style == .number ? #" \((\d{1,5})\)$"# : #" copy(?: (\d{1,5}))?$"#
+        guard let range = stem.range(of: pattern, options: .regularExpression) else { return (stem, 0) }
+        let base = String(stem[..<range.lowerBound])
+        guard !base.isEmpty else { return (stem, 0) }
+        let digits = stem[range].filter(\.isASCII).filter(\.isNumber)
+        return (base, Int(String(digits)) ?? 1)
+    }
+    public static func candidate(_ name: String, folder: Bool, style: Style, index: Int) -> String {
+        guard index > 0 else { return name }
+        let parts = split(name, folder: folder)
+        let parsed = base(parts.stem, style: style)
+        let number = parsed.number + index
+        let suffix: String
+        switch style {
+        case .number: suffix = " (\(number))"
+        case .copy: suffix = number == 1 ? " copy" : " copy \(number)"
+        }
+        let tail = suffix + (parts.ext.isEmpty ? "" : "." + parts.ext)
+        var stem = parsed.base
+        if stem.utf8.count + tail.utf8.count > 255 {
+            while !stem.isEmpty && stem.utf8.count + tail.utf8.count > 255 { stem.removeLast() }
+            while let last = stem.last, last == " " || last == "." { stem.removeLast() }
+        }
+        return (stem.isEmpty ? "Item" : stem) + tail
+    }
+    /// `taken` receives a candidate and reports whether that name is unavailable.
+    public static func unique(_ name: String, folder: Bool, style: Style = .number, limit: Int = 10_000, taken: (String) throws -> Bool) throws -> String {
+        try PathPolicy.filename(name)
+        for index in 0..<max(1, limit) {
+            let value = candidate(name, folder: folder, style: style, index: style == .copy ? index + 1 : index)
+            if (try? PathPolicy.filename(value)) != nil, !(try taken(value)) { return value }
+        }
+        throw FMError.conflict
+    }
+    /// Case- and diacritic-insensitive comparison key, matching APFS and the vault.
+    public static func key(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+}
+
+public struct FolderSequence: Sendable {
+    public static let anchors = ["Documents", "Downloads", "Pictures", "Projects"]
+    public static let code = ["Projects", "Pictures", "Documents", "Projects", "Downloads"]
+    private var recent: [String] = []
+    private var last: Date = .distantPast
+    public init() {}
+    public mutating func tap(_ name: String, now: Date = Date()) -> Bool {
+        if now.timeIntervalSince(last) > 12 { recent.removeAll(keepingCapacity: true) }
+        last = now
+        recent.append(name)
+        if recent.count > Self.code.count { recent.removeFirst() }
+        if recent == Self.code { reset(); return true }
+        return false
+    }
+    public mutating func reset() { recent.removeAll(keepingCapacity: true); last = .distantPast }
+}

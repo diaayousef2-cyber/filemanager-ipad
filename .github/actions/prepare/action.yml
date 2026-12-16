@@ -1,0 +1,25 @@
+name: Prepare the Xcode project
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode 26
+      shell: bash
+      run: |
+        latest=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+        sudo xcode-select -s "$latest" && xcodebuild -version
+    - name: Build tools
+      shell: bash
+      run: |
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        for tool in xcodegen cmake ninja; do command -v "$tool" >/dev/null || brew install "$tool"; done
+    - uses: actions/cache@v4
+      with:
+        path: |
+          build/Dependencies
+          build/DerivedData/SourcePackages
+        key: packages-${{ hashFiles('project.yml', 'scripts/prepare-archives.py', 'Tests/ArchiveFuzz.c') }}
+    - name: Archive library and project
+      shell: bash
+      run: |
+        python3 scripts/prepare-archives.py --no-fuzz
+        xcodegen generate

@@ -1,0 +1,570 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import FileManagerCore
+
+extension UTType {
+    /// In-app drag payload: an item identifier. Never offered to other apps.
+    static let fileManagerItem = UTType(exportedAs: "local.personal.filemanager.item")
+}
+
+/// Everything the collection shows, as values. Built from the model on every SwiftUI update;
+/// the coordinator compares it with the previous one and does only the work that changed.
+struct ExplorerCollectionState {
+    var listing = ExplorerListing()
+    var layout = ExplorerLayout.grid
+    var style = TileStyle()
+    var selection: Set<String> = []
+    var highlighted: String?
+    var cut: Set<String> = []
+    var collapsed: Set<String> = []
+    /// Shows Continue Watching above the root listing and library controls below it.
+    var isLibraryRoot = false
+    /// Photos, GIFs and videos show as a gallery in their own sections (icons view, grouped by kind).
+    var gallery = false
+    /// Gallery videos are about twice as wide.
+    var largeVideos = false
+    /// Changes when another folder, collection or library is shown (no animation, back to top).
+    var context = ""
+}
+
+/// The explorer's icons and list views: a `UICollectionView` with a diffable data source and
+/// compositional layouts. Arrangement happens off the main actor (`ExplorerListing`); here a
+/// changed listing costs one snapshot, and nothing on the main actor grows with the item count
+/// while scrolling. Cells host SwiftUI content and receive plain values, so they never observe
+/// the whole app model.
+struct ExplorerCollectionView: UIViewRepresentable {
+    let model: AppModel
+    let state: ExplorerCollectionState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeCoordinator() -> ExplorerCoordinator { ExplorerCoordinator(model: model) }
+    func makeUIView(context: Context) -> ExplorerUICollectionView { context.coordinator.makeView() }
+    func updateUIView(_ view: ExplorerUICollectionView, context: Context) { context.coordinator.update(state, reduceMotion: reduceMotion) }
+    static func dismantleUIView(_ view: ExplorerUICollectionView, coordinator: ExplorerCoordinator) { coordinator.tearDown() }
+}
+
+/// Keyboard and Edit-menu handling: ⌘C, ⌘X, ⌘V and ⌘A reach the explorer through the responder
+/// chain only when no text field is first responder. Space previews, letters jump to names.
+final class ExplorerUICollectionView: UICollectionView {
+    weak var coordinator: ExplorerCoordinator?
+    override var canBecomeFirstResponder: Bool { true }
+    /// The explorer takes first responder only for Edit commands from a hardware keyboard; UIKit
+    /// would otherwise raise the on-screen keyboard for it (seen with every menu that opened).
+    private let noKeyboard = UIView(frame: .zero)
+    override var inputView: UIView? { noKeyboard }
+    override var inputAccessoryView: UIView? { nil }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, !(UIResponder.currentFirst is UITextInput) { becomeFirstResponder() }
+    }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        switch action {
+        case #selector(copy(_:)), #selector(cut(_:)), #selector(delete(_:)): return coordinator?.hasTargets == true
+        case #selector(paste(_:)): return coordinator?.model.canPaste == true || coordinator?.model.canPasteFromSystem == true
+        case #selector(selectAll(_:)): return coordinator?.model.visible.isEmpty == false
+        default: return super.canPerformAction(action, withSender: sender)
+        }
+    }
+    override func copy(_ sender: Any?) { coordinator?.copyTargets(cut: false) }
+    override func cut(_ sender: Any?) { coordinator?.copyTargets(cut: true) }
+    override func paste(_ sender: Any?) {
+        guard let model = coordinator?.model else { return }
+        // In-app items first; otherwise an image, link or text from another app becomes a file.
+        if model.canPaste { model.paste() } else if model.canPasteFromSystem { model.pasteFromClipboard() }
+    }
+    /// ⌘Z and ⇧⌘Z for file operations, only while the explorer has the keyboard: a text field
+    /// keeps its own Undo.
+    override var keyCommands: [UIKeyCommand]? {
+        let undo = UIKeyCommand(title: coordinator?.model.undoTitle ?? "Undo", action: #selector(undoFileOperation), input: "z", modifierFlags: .command)
+        let redo = UIKeyCommand(title: coordinator?.model.redoTitle ?? "Redo", action: #selector(redoFileOperation), input: "z", modifierFlags: [.command, .shift])
+        undo.wantsPriorityOverSystemBehavior = true; redo.wantsPriorityOverSystemBehavior = true
+        return [undo, redo]
+    }
+    @objc private func undoFileOperation() { coordinator?.model.undo() }
+    @objc private func redoFileOperation() { coordinator?.model.redo() }
+    override func delete(_ sender: Any?) { coordinator?.deleteTargets() }
+    override func selectAll(_ sender: Any?) { coordinator?.model.selectAll() }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let key = presses.first?.key, coordinator?.handle(key) == true { return }
+        super.pressesBegan(presses, with: event)
+    }
+}
+
+extension UIResponder {
+    private static weak var found: UIResponder?
+    /// The current first responder, found by sending an action with no target.
+    static var currentFirst: UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.reportFirstResponder), to: nil, from: nil, for: nil)
+        return found
+    }
+    @objc private func reportFirstResponder() { UIResponder.found = self }
+}
+
+@MainActor final class ExplorerCoordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+    let model: AppModel
+    private(set) var state = ExplorerCollectionState()
+    private var collectionView: ExplorerUICollectionView!
+    private(set) var dataSource: UICollectionViewDiffableDataSource<String, String>!
+    private var sectionInfo: [String: ExplorerSection] = [:]
+    private var appliedRevision = -1
+    private var appliedLayout: ExplorerLayout?
+    private var appliedCollapsed: Set<String> = []
+    private var appliedContext: String?
+    private var appliedItemCount = 0
+    private var scrolledHighlight: String?
+    private var prefetchTokens: [String: [(key: String, requester: UUID)]] = [:]
+    private var reduceMotion = false
+    /// True between the start and end of a two-finger paint selection.
+    private var painting = false
+    var dropActive = false
+    private var typed = ""
+    private var typedAt = Date.distantPast
+    private var pinchBase: Double?
+    private static let rootHeaderKind = "explorer.rootHeader"
+    private static let rootFooterKind = "explorer.rootFooter"
+
+    init(model: AppModel) { self.model = model }
+
+    // MARK: Setup
+
+    func makeView() -> ExplorerUICollectionView {
+        let view = ExplorerUICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+        view.coordinator = self
+        // No shortcut bar either: the explorer has nothing to type.
+        view.inputAssistantItem.leadingBarButtonGroups = []
+        view.inputAssistantItem.trailingBarButtonGroups = []
+        view.backgroundColor = .clear
+        view.alwaysBounceVertical = true
+        view.keyboardDismissMode = .onDrag
+        view.allowsMultipleSelection = true
+        view.allowsSelectionDuringEditing = true
+        view.allowsMultipleSelectionDuringEditing = true
+        view.allowsFocus = true
+        view.selectionFollowsFocus = false
+        view.remembersLastFocusedIndexPath = true
+        view.isSpringLoaded = true
+        view.dragInteractionEnabled = true
+        view.delegate = self
+        view.prefetchDataSource = self
+        view.dragDelegate = self
+        view.dropDelegate = self
+        view.accessibilityIdentifier = "explorer.items"
+        let refresh = UIRefreshControl()
+        refresh.addAction(UIAction { [weak self, weak refresh] _ in
+            guard let self else { return }
+            Task { await self.model.refresh(); refresh?.endRefreshing() }
+        }, for: .valueChanged)
+        view.refreshControl = refresh
+        view.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+        collectionView = view
+        configureDataSource()
+        return view
+    }
+    func tearDown() {
+        for tokens in prefetchTokens.values { for token in tokens { ThumbnailLoader.shared.detach(token.key, requester: token.requester) } }
+        prefetchTokens = [:]
+    }
+
+    private func configureDataSource() {
+        let grid = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, id in self?.configureGrid(cell, id) }
+        let row = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in self?.configureRow(cell, id) }
+        dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collectionView) { [weak self] view, indexPath, id in
+            if self?.state.layout == .list { return view.dequeueConfiguredReusableCell(using: row, for: indexPath, item: id) }
+            return view.dequeueConfiguredReusableCell(using: grid, for: indexPath, item: id)
+        }
+        let header = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, indexPath in
+            self?.configureHeader(view, section: indexPath.section)
+        }
+        let rootHeader = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: Self.rootHeaderKind) { [weak self] view, _, _ in
+            guard let self else { return }
+            view.contentConfiguration = UIHostingConfiguration { ContinueWatchingRow().environmentObject(self.model) }.margins(.all, 0)
+        }
+        let rootFooter = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: Self.rootFooterKind) { [weak self] view, _, _ in
+            guard let self else { return }
+            view.contentConfiguration = UIHostingConfiguration { LibraryRootFooter().environmentObject(self.model) }.margins(.all, 0)
+        }
+        dataSource.supplementaryViewProvider = { view, kind, indexPath in
+            switch kind {
+            case Self.rootHeaderKind: return view.dequeueConfiguredReusableSupplementary(using: rootHeader, for: indexPath)
+            case Self.rootFooterKind: return view.dequeueConfiguredReusableSupplementary(using: rootFooter, for: indexPath)
+            default: return view.dequeueConfiguredReusableSupplementary(using: header, for: indexPath)
+            }
+        }
+    }
+
+    // MARK: Layout
+
+    private func makeLayout() -> UICollectionViewCompositionalLayout {
+        let layout = UICollectionViewCompositionalLayout { [weak self] index, environment in
+            self?.section(index, environment: environment)
+        }
+        layout.configuration = layoutConfiguration()
+        return layout
+    }
+    private func layoutConfiguration() -> UICollectionViewCompositionalLayoutConfiguration {
+        let configuration = UICollectionViewCompositionalLayoutConfiguration()
+        if state.isLibraryRoot {
+            let header = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(1))
+            let footer = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(state.layout == .list ? 92 : state.style.imageHeight + 90))
+            configuration.boundarySupplementaryItems = [
+                NSCollectionLayoutBoundarySupplementaryItem(layoutSize: header, elementKind: Self.rootHeaderKind, alignment: .top),
+                NSCollectionLayoutBoundarySupplementaryItem(layoutSize: footer, elementKind: Self.rootFooterKind, alignment: .bottom)
+            ]
+        }
+        return configuration
+    }
+    private func hasHeader(_ index: Int) -> Bool {
+        guard let id = dataSource?.sectionIdentifier(for: index) else { return false }
+        return sectionInfo[id]?.title != nil
+    }
+    private func section(_ index: Int, environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
+        let header = hasHeader(index)
+        if state.layout == .list {
+            var list = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
+            list.backgroundColor = .clear
+            list.headerMode = header ? .supplementary : .none
+            list.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeActions(indexPath, leading: false) }
+            list.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeActions(indexPath, leading: true) }
+            let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
+            if !header { section.contentInsets.top = index == 0 ? Design.Space.m : 0 }
+            return section
+        }
+        let kind = dataSource.sectionIdentifier(for: index).flatMap { sectionInfo[$0]?.kind }
+        if state.gallery, let kind, kind == .image || kind == .video {
+            return gallerySection(kind: kind, header: header, environment: environment)
+        }
+        let style = state.style
+        let spacing = Design.Space.m, inset = Design.Space.l
+        let available = max(1, environment.container.effectiveContentSize.width - inset * 2)
+        let columns = max(1, Int((available + spacing) / (CGFloat(style.tileSize) + spacing)))
+        let height = Self.tileHeight(style, traits: environment.traitCollection)
+        let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1 / CGFloat(columns)), heightDimension: .absolute(height)))
+        let group = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
+                                                       repeatingSubitem: item, count: columns)
+        group.interItemSpacing = .fixed(spacing)
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = spacing
+        section.contentInsets = NSDirectionalEdgeInsets(top: header ? Design.Space.xs : inset, leading: inset, bottom: inset, trailing: inset)
+        if header { section.boundarySupplementaryItems = [Self.pinnedHeader()] }
+        return section
+    }
+    /// Photos, GIFs and videos: pictures fill their cells and almost touch (2-point gaps).
+    /// Photos are square; videos are 16:9 and, with large video tiles, about twice as wide.
+    private func gallerySection(kind: FileKind, header: Bool, environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
+        let gap = Self.galleryGap, inset = Self.galleryGap * 2
+        let available = max(1, environment.container.effectiveContentSize.width - inset * 2)
+        let video = kind == .video
+        let target = CGFloat(state.style.tileSize) * (video && state.largeVideos ? 1.9 : (video ? 1.2 : 1))
+        let columns = max(1, Int((available + gap) / (target + gap)))
+        let width = (available - gap * CGFloat(columns - 1)) / CGFloat(columns)
+        let height = (width * (video ? 9.0 / 16.0 : 1)).rounded(.down)
+        let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: .absolute(height)))
+        let group = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
+                                                       repeatingSubitem: item, count: columns)
+        group.interItemSpacing = .fixed(gap)
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = gap
+        section.contentInsets = NSDirectionalEdgeInsets(top: header ? gap : inset, leading: inset, bottom: Design.Space.m, trailing: inset)
+        if header { section.boundarySupplementaryItems = [Self.pinnedHeader()] }
+        return section
+    }
+    static let galleryGap: CGFloat = 2
+    private static func pinnedHeader() -> NSCollectionLayoutBoundarySupplementaryItem {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(44))
+        let item = NSCollectionLayoutBoundarySupplementaryItem(layoutSize: size, elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
+        item.pinToVisibleBounds = true
+        return item
+    }
+    /// Fixed standard-tile height (no self-sizing across 100,000 items): padding, picture, two
+    /// name lines, the detail line and the location line, at the current text size.
+    static func tileHeight(_ style: TileStyle, traits: UITraitCollection) -> CGFloat {
+        let padding: CGFloat = 6
+        func line(_ textStyle: UIFont.TextStyle) -> CGFloat { UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traits).lineHeight }
+        // Picture, its bottom padding, then the stack (spacing xs): two name lines, details, location.
+        var height = padding * 2 + style.imageHeight + Design.Space.xs * 2 + line(.subheadline) * 2 + Design.Space.xs + line(.caption1)
+        if style.showsLocations { height += Design.Space.xs + line(.caption2) }
+        return ceil(height + 4)
+    }
+
+    // MARK: Cells
+
+    func entry(at indexPath: IndexPath) -> ExplorerEntry? {
+        guard let id = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        return state.listing.entry(id)
+    }
+    private func cellState(_ entry: ExplorerEntry) -> ExplorerCellState {
+        var style = state.style
+        style.gallery = state.gallery && state.layout == .grid && (entry.kind == .image || entry.kind == .video)
+        return ExplorerCellState(entry: entry, style: style, selected: state.selection.contains(entry.id),
+                          highlighted: state.highlighted == entry.id, cut: state.cut.contains(entry.id))
+    }
+    private func configureGrid(_ cell: UICollectionViewCell, _ id: String) {
+        guard let entry = state.listing.entry(id) else { cell.contentConfiguration = nil; return }
+        let value = cellState(entry), model = model
+        cell.contentConfiguration = UIHostingConfiguration { ExplorerGridCell(state: value, model: model) }.margins(.all, 0)
+        cell.backgroundConfiguration = .clear()
+        cell.accessibilityIdentifier = "item." + entry.name
+    }
+    private func configureRow(_ cell: UICollectionViewListCell, _ id: String) {
+        guard let entry = state.listing.entry(id) else { cell.contentConfiguration = nil; return }
+        let value = cellState(entry), model = model
+        cell.contentConfiguration = UIHostingConfiguration { ExplorerListRow(state: value, model: model) }
+            .margins(.horizontal, Design.Space.l).margins(.vertical, Design.Space.s)
+        var background = UIBackgroundConfiguration.listCell()
+        background.backgroundColor = value.selected || value.highlighted ? UIColor(Design.accent.opacity(0.14)) : .secondarySystemGroupedBackground
+        cell.backgroundConfiguration = background
+        cell.accessibilityIdentifier = "item." + entry.name
+    }
+    private func configureHeader(_ view: UICollectionViewCell, section: Int) {
+        guard let id = dataSource.sectionIdentifier(for: section), let info = sectionInfo[id], let title = info.title else { view.contentConfiguration = nil; return }
+        let collapsed = state.collapsed.contains(id), model = model, list = state.layout == .list
+        view.contentConfiguration = UIHostingConfiguration {
+            ExplorerSectionHeader(title: title, symbol: info.symbol, count: info.count, collapsed: collapsed, list: list) { model.toggleSection(id) }
+        }.margins(.horizontal, list ? 4 : 2).margins(.vertical, 0)
+    }
+    /// Refreshes visible cells and headers in place, without a snapshot.
+    private func reconfigureVisible() {
+        for indexPath in collectionView.indexPathsForVisibleItems {
+            guard let cell = collectionView.cellForItem(at: indexPath), let id = dataSource.itemIdentifier(for: indexPath) else { continue }
+            if let row = cell as? UICollectionViewListCell { configureRow(row, id) } else { configureGrid(cell, id) }
+        }
+        for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(ofKind: UICollectionView.elementKindSectionHeader) {
+            if let view = collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: indexPath) as? UICollectionViewCell {
+                configureHeader(view, section: indexPath.section)
+            }
+        }
+    }
+
+    // MARK: Updates
+
+    func update(_ new: ExplorerCollectionState, reduceMotion: Bool) {
+        let old = state
+        state = new
+        self.reduceMotion = reduceMotion
+        if !painting, collectionView.isEditing != new.style.selecting { collectionView.isEditing = new.style.selecting }
+        let layoutChanged = appliedLayout != new.layout
+        let rootChanged = old.isLibraryRoot != new.isLibraryRoot
+        let geometryChanged = old.style.tileSize != new.style.tileSize || old.style.hideNames != new.style.hideNames
+            || old.style.showsLocations != new.style.showsLocations || rootChanged || old.largeVideos != new.largeVideos || old.gallery != new.gallery
+        if rootChanged || (new.isLibraryRoot && old.layout != new.layout),
+           let layout = collectionView.collectionViewLayout as? UICollectionViewCompositionalLayout {
+            layout.configuration = layoutConfiguration()
+        }
+        if geometryChanged && !layoutChanged { collectionView.collectionViewLayout.invalidateLayout() }
+        if layoutChanged || appliedRevision != new.listing.revision || appliedCollapsed != new.collapsed || (rootChanged && new.listing.sections.isEmpty) {
+            applySnapshot(forceReload: layoutChanged)
+        } else if old.style != new.style || old.gallery != new.gallery || old.selection != new.selection || old.highlighted != new.highlighted || old.cut != new.cut {
+            reconfigureVisible()
+        }
+        scrollToHighlight()
+    }
+
+    /// Applies the listing. Big or unrelated changes reload without diffing; small edits in the
+    /// same place animate. Every visible cell and header is configured again.
+    private func applySnapshot(forceReload: Bool) {
+        let listing = state.listing
+        sectionInfo = Dictionary(listing.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+        // Identifiers are unique by construction; a duplicate would crash the data source, so
+        // a damaged listing is cleaned here rather than trusted.
+        let unique = listing.index.count == listing.items.count
+        var seen = Set<String>()
+        var seenSections = Set<String>()
+        for section in listing.sections where seenSections.insert(section.id).inserted {
+            snapshot.appendSections([section.id])
+            guard !state.collapsed.contains(section.id), section.range.upperBound <= listing.items.count else { continue }
+            let ids = listing.items[section.range].map(\.id)
+            snapshot.appendItems(unique ? ids : ids.filter { seen.insert($0).inserted }, toSection: section.id)
+        }
+        // Keep the root footer available in an empty library.
+        if snapshot.sectionIdentifiers.isEmpty, state.isLibraryRoot { snapshot.appendSections(["root.empty"]) }
+        let contextChanged = appliedContext != state.context
+        let large = snapshot.numberOfItems > 5_000 || appliedItemCount > 5_000
+        let reload = forceReload || contextChanged || large || appliedRevision < 0
+        appliedRevision = listing.revision
+        appliedLayout = state.layout
+        appliedCollapsed = state.collapsed
+        appliedContext = state.context
+        appliedItemCount = snapshot.numberOfItems
+        if forceReload { collectionView.collectionViewLayout.invalidateLayout() }
+        if reload {
+            dataSource.applySnapshotUsingReloadData(snapshot)
+            if contextChanged, state.highlighted == nil {
+                collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
+            }
+            return
+        }
+        dataSource.apply(snapshot, animatingDifferences: !reduceMotion)
+        // Cells and headers keep their identity across a diff; their contents may have changed.
+        reconfigureVisible()
+    }
+
+    private func scrollToHighlight() {
+        guard let id = state.highlighted else { scrolledHighlight = nil; return }
+        guard scrolledHighlight != id, let indexPath = dataSource.indexPath(for: id) else { return }
+        scrolledHighlight = id
+        collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: !reduceMotion)
+    }
+
+    // MARK: Selection and opening
+
+    func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+        collectionView.isEditing || dropActive
+    }
+    func collectionView(_ collectionView: UICollectionView, performPrimaryActionForItemAt indexPath: IndexPath) {
+        guard !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
+        collectionView.becomeFirstResponder()
+        model.navigate(entry)
+    }
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard let entry = entry(at: indexPath) else { return }
+        if collectionView.isEditing {
+            if painting { model.selection.insert(entry.id) }
+            else { model.toggleSelection(entry); collectionView.deselectItem(at: indexPath, animated: false) }
+        } else {
+            // Spring-loaded folder while dragging.
+            collectionView.deselectItem(at: indexPath, animated: false)
+            if entry.folder { model.openFolder(entry) }
+        }
+    }
+    func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
+        guard painting, let entry = entry(at: indexPath) else { return }
+        model.selection.remove(entry.id)
+    }
+    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool { true }
+    func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
+        painting = true
+        collectionView.isEditing = true
+        if !model.selecting { model.selecting = true }
+    }
+    func collectionViewDidEndMultipleSelectionInteraction(_ collectionView: UICollectionView) {
+        painting = false
+        for indexPath in collectionView.indexPathsForSelectedItems ?? [] { collectionView.deselectItem(at: indexPath, animated: false) }
+    }
+    func collectionView(_ collectionView: UICollectionView, shouldSpringLoadItemAt indexPath: IndexPath, with context: UISpringLoadedInteractionContext) -> Bool {
+        guard let entry = entry(at: indexPath), entry.folder, !entry.inTrash else { return false }
+        return !model.dragging.contains(entry.id)
+    }
+
+    // MARK: Prefetching
+
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        for indexPath in indexPaths {
+            guard let entry = entry(at: indexPath), prefetchTokens[entry.id] == nil, !state.style.obscured else { continue }
+            let tokens = ThumbnailLoader.shared.prefetch([entry], model: model)
+            if !tokens.isEmpty { prefetchTokens[entry.id] = tokens }
+        }
+    }
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        for indexPath in indexPaths { if let id = dataSource.itemIdentifier(for: indexPath) { releasePrefetch(id) } }
+    }
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        // The cell's own request takes over from the prefetch.
+        if let id = dataSource.itemIdentifier(for: indexPath) { releasePrefetch(id) }
+    }
+    private func releasePrefetch(_ id: String) {
+        guard let tokens = prefetchTokens.removeValue(forKey: id) else { return }
+        for token in tokens { ThumbnailLoader.shared.detach(token.key, requester: token.requester) }
+    }
+
+    // MARK: Context menus
+
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let first = indexPaths.first, let entry = entry(at: first) else { return nil }
+        let targets = indexPaths.count > 1 ? indexPaths.compactMap { self.entry(at: $0) } : model.targets(entry)
+        let model = model, session = state.style.session
+        return UIContextMenuConfiguration(identifier: entry.id as NSString, previewProvider: {
+            ItemPreviewController(entry: entry, model: model, session: session)
+        }, actionProvider: { _ in ItemMenuBuilder.menu(model: model, entry: entry, targets: targets) })
+    }
+    func collectionView(_ collectionView: UICollectionView, willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionCommitAnimating) {
+        guard let id = configuration.identifier as? String, let entry = state.listing.entry(id) else { return }
+        animator.addCompletion { [weak self] in
+            guard let self else { return }
+            if entry.folder { self.model.openFolder(entry) } else { self.model.navigate(entry) }
+        }
+    }
+
+    // MARK: Swipe actions (list)
+
+    private func swipeActions(_ indexPath: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
+        guard let entry = entry(at: indexPath), !model.selecting else { return nil }
+        let model = model
+        var actions: [UIContextualAction] = []
+        if entry.inTrash {
+            if leading {
+                let restore = UIContextualAction(style: .normal, title: "Restore") { _, _, done in model.restore([entry]); done(true) }
+                restore.image = UIImage(systemName: "arrow.uturn.backward"); restore.backgroundColor = .systemGreen
+                actions = [restore]
+            } else {
+                let purge = UIContextualAction(style: .normal, title: "Delete") { _, _, done in model.confirmation = .deletePermanently([entry]); done(true) }
+                purge.image = UIImage(systemName: "trash.slash"); purge.backgroundColor = .systemRed
+                actions = [purge]
+            }
+        } else if leading {
+            let share = UIContextualAction(style: .normal, title: "Share") { _, _, done in model.share([entry]); done(true) }
+            share.image = UIImage(systemName: "square.and.arrow.up"); share.backgroundColor = .systemBlue
+            let info = UIContextualAction(style: .normal, title: "Info") { _, _, done in model.sheet = .info([entry]); done(true) }
+            info.image = UIImage(systemName: "info.circle"); info.backgroundColor = .systemGray
+            actions = [share, info]
+        } else if !entry.anchor {
+            // Tinted rather than destructive: the row stays until the listing refreshes.
+            let delete = UIContextualAction(style: .normal, title: "Delete") { _, _, done in model.delete([entry]); done(true) }
+            delete.image = UIImage(systemName: "trash"); delete.backgroundColor = .systemRed
+            let rename = UIContextualAction(style: .normal, title: "Rename") { _, _, done in model.prompt = .rename(entry); done(true) }
+            rename.image = UIImage(systemName: "pencil"); rename.backgroundColor = .systemIndigo
+            actions = [delete, rename]
+        }
+        guard !actions.isEmpty else { return nil }
+        let configuration = UISwipeActionsConfiguration(actions: actions)
+        configuration.performsFirstActionWithFullSwipe = leading
+        return configuration
+    }
+
+    // MARK: Keyboard
+
+    private var focusedEntry: ExplorerEntry? {
+        guard let cell = UIFocusSystem.focusSystem(for: collectionView)?.focusedItem as? UICollectionViewCell,
+              let indexPath = collectionView.indexPath(for: cell) else { return nil }
+        return entry(at: indexPath)
+    }
+    var hasTargets: Bool { !model.selection.isEmpty || focusedEntry != nil }
+    private var keyboardTargets: [ExplorerEntry] {
+        if !model.selection.isEmpty { return model.selectedEntries }
+        return focusedEntry.map { [$0] } ?? []
+    }
+    func copyTargets(cut: Bool) { model.copyToClipboard(keyboardTargets, cut: cut) }
+    func deleteTargets() { model.delete(keyboardTargets) }
+    /// Space previews (folders show Get Info); letters jump to the first matching name.
+    func handle(_ key: UIKey) -> Bool {
+        guard key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty else { return false }
+        if key.keyCode == .keyboardSpacebar, let entry = focusedEntry {
+            if entry.folder { model.sheet = .info([entry]) } else { model.navigate(entry) }
+            return true
+        }
+        let characters = key.charactersIgnoringModifiers
+        guard characters.count == 1, let scalar = characters.unicodeScalars.first, CharacterSet.alphanumerics.contains(scalar) else { return false }
+        let now = Date()
+        typed = now.timeIntervalSince(typedAt) > 1 ? characters.lowercased() : typed + characters.lowercased()
+        typedAt = now
+        let prefix = typed
+        if let match = state.listing.items.first(where: { $0.name.lowercased().hasPrefix(prefix) }) { model.highlighted = match.id }
+        return true
+    }
+
+    // MARK: Pinch
+
+    @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        guard state.layout == .grid else { return }
+        switch gesture.state {
+        case .began: pinchBase = model.tileSize
+        case .changed:
+            // Steps of 20 points: the layout changes at most a dozen times per pinch.
+            guard let base = pinchBase else { return }
+            let next = ViewOptionsMenu.clamp(base * Double(gesture.scale))
+            if next != model.tileSize { model.tileSize = next }
+        default: pinchBase = nil
+        }
+    }
+}

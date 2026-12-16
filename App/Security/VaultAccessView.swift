@@ -1,0 +1,242 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import FileManagerCore
+
+/// The screen behind the folder sequence: unlock, first-time setup, and restoring a
+/// backup. The passcode is the only secret.
+struct VaultAccessView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    enum Step: Equatable {
+        case unlock
+        case create
+        case confirm(String)
+        /// The backup's own passcode opens it.
+        case restore(URL)
+    }
+
+    @State private var step = Step.unlock
+    @State private var digits = ""
+    @State private var failures = 0
+    @State private var message: String?
+    @State private var working = false
+    @State private var lockout: LockoutStatus?
+    @State private var choosingBackup = false
+    @State private var triedBiometrics = false
+    @State private var biometricReady = false
+    /// Looked up once: each lookup creates an LAContext.
+    @State private var biometricKind = BiometricKind.none
+    @State private var forgotHelp = false
+    @AppStorage("shufflePasscodeKeys") private var shuffled = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 26) {
+                    header
+                    content
+                    if let message {
+                        Text(message).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
+                            .frame(maxWidth: 420).accessibilityIdentifier("vault.message")
+                    }
+                    if working { ProgressView().controlSize(.large) }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24).padding(.vertical, 36)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(Design.canvas.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { digits = ""; dismiss() }.disabled(working).accessibilityIdentifier("vault.cancel")
+                }
+                if showsBack {
+                    ToolbarItem(placement: .navigation) { Button("Back") { go(model.hasVault ? .unlock : .create) }.disabled(working) }
+                }
+            }
+        }
+        .interactiveDismissDisabled(working)
+        .onAppear(perform: start)
+        .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url): go(.restore(url))
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
+        .alert("Forgot your passcode?", isPresented: $forgotHelp) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Copy the Index folder (Documents › System Resources) to a computer and open it with File Manager Recovery for Windows. Its Find Passcode button tries every passcode: a 4-digit one is found in minutes, a 6-digit one within hours. Your files stay exactly as they are.")
+        }
+    }
+
+    private var showsBack: Bool {
+        switch step {
+        case .confirm: return true
+        case .restore: return !model.hasVault
+        default: return false
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(spacing: 12) {
+            Image(systemName: headerSymbol)
+                .font(.system(size: 44, weight: .regular))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(Design.accent)
+                .frame(width: 84, height: 84)
+                .background(Circle().fill(Design.accent.opacity(0.12)))
+                .accessibilityHidden(true)
+            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
+            if let subtitle { Text(subtitle).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440) }
+        }
+    }
+    private var headerSymbol: String {
+        switch step {
+        case .unlock: return "lock.fill"
+        case .create, .confirm: return "lock.badge.clock"
+        case .restore: return "externaldrive.badge.checkmark"
+        }
+    }
+    private var title: String {
+        switch step {
+        case .unlock: return "Private Library"
+        case .create: return "Create a Passcode"
+        case .confirm: return "Enter It Again"
+        case .restore: return "Restore a Backup"
+        }
+    }
+    private var subtitle: String? {
+        switch step {
+        case .unlock: return nil
+        case .create: return "4 to 6 digits. The passcode opens your private library on this iPad and opens its backups anywhere."
+        case .confirm(let first): return Passcode.isEasyToGuess(first) ? "This passcode is easy to guess. You can still use it, or go back and choose another." : nil
+        case .restore: return "Enter the passcode the backed-up library used."
+        }
+    }
+
+    // MARK: Steps
+
+    @ViewBuilder private var content: some View {
+        switch step {
+        case .unlock:
+            PasscodePad(digits: $digits, shuffled: shuffled, biometric: biometricReady ? biometricKind : .none,
+                        disabled: working || (lockout?.remaining ?? 0) > 0, failures: failures,
+                        onBiometric: unlockWithBiometrics, onSubmit: unlock)
+            if let lockout, lockout.remaining > 0 {
+                LockoutCountdown(seconds: lockout.remaining) { Task { await refreshLockout() } }.id(lockout.failures)
+                if biometricReady {
+                    // The keypad waits out the lockout; Face ID does not have to.
+                    Button(biometricKind == .touchID ? "Use Touch ID" : "Use Face ID", systemImage: biometricKind == .touchID ? "touchid" : "faceid", action: unlockWithBiometrics)
+                        .buttonStyle(.bordered).controlSize(.large).disabled(working).accessibilityIdentifier("vault.biometricDuringLockout")
+                }
+            }
+            Button("Forgot Passcode?") { forgotHelp = true }.font(.callout).disabled(working).accessibilityIdentifier("vault.forgot")
+        case .create:
+            PasscodePad(digits: $digits, submitTitle: "Continue", shuffled: shuffled, disabled: working, failures: failures) {
+                let first = digits; digits = ""; go(.confirm(first))
+            }
+            Button("Restore from a Backup…") { choosingBackup = true }.font(.callout).disabled(working).accessibilityIdentifier("vault.restore")
+        case .confirm(let first):
+            PasscodePad(digits: $digits, submitTitle: "Create Library", shuffled: shuffled, disabled: working, failures: failures) {
+                guard digits == first else {
+                    digits = ""; failures += 1; step = .create
+                    message = "The passcodes did not match. Try again."
+                    return
+                }
+                create(first)
+            }
+        case .restore(let source):
+            PasscodePad(digits: $digits, submitTitle: "Restore", shuffled: shuffled, disabled: working, failures: failures) { restore(source) }
+        }
+    }
+
+    // MARK: Actions
+
+    private func start() {
+        step = model.hasVault ? .unlock : .create
+        biometricKind = model.biometricKind
+        Task {
+            await refreshLockout()
+            biometricReady = model.hasVault ? await model.vault.biometricUnlockAvailable() : false
+            // Face ID starts by itself once, like the system Lock Screen.
+            if biometricReady, !triedBiometrics { unlockWithBiometrics() }
+        }
+    }
+    private func go(_ next: Step) { digits = ""; message = nil; step = next }
+    private func refreshLockout() async {
+        guard model.hasVault else { lockout = nil; return }
+        lockout = await model.lockoutStatus()
+    }
+    private func unlock() {
+        let code = digits
+        working = true; message = nil
+        Task {
+            do { try await model.unlock(code); digits = "" }
+            catch {
+                digits = ""
+                if case .lockedOut? = error as? FMError {} else { failures += 1 }
+                message = error.localizedDescription
+                await refreshLockout()
+            }
+            working = false
+        }
+    }
+    private func unlockWithBiometrics() {
+        triedBiometrics = true
+        working = true; message = nil
+        Task {
+            do { try await model.unlockWithBiometrics() }
+            catch is CancellationError {}
+            catch { message = error.localizedDescription; biometricReady = await model.vault.biometricUnlockAvailable() }
+            working = false
+        }
+    }
+    private func create(_ passcode: String) {
+        working = true; message = nil
+        Task {
+            do { try await model.createVault(passcode: passcode) }
+            catch { digits = ""; message = error.localizedDescription }
+            working = false
+        }
+    }
+    private func restore(_ source: URL) {
+        let code = digits
+        working = true; message = nil
+        Task {
+            do {
+                let report = try await model.restoreVault(from: source, passcode: code)
+                if !report.missing.isEmpty {
+                    model.notice = "The backup was restored. " + AppModel.count(report.missing.count, "file") + " could not be read in the backup and were left out: " + report.missing.prefix(5).joined(separator: ", ") + (report.missing.count > 5 ? ", …" : "") + "."
+                } else if report.incomplete {
+                    model.notice = "The backup was restored. Its file list was damaged, so some files were recovered from their data into “Recovered Files”."
+                }
+            } catch {
+                digits = ""; failures += 1
+                message = error.localizedDescription
+            }
+            working = false
+        }
+    }
+}
+
+/// Counts down a lockout and reports when it ends.
+private struct LockoutCountdown: View {
+    let seconds: TimeInterval
+    let ended: () -> Void
+    @State private var end = Date()
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let left = max(0, Int(end.timeIntervalSince(context.date).rounded(.up)))
+            Label(left > 0 ? "Try again in " + Self.format(left) : "You can try again now", systemImage: "hourglass")
+                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                .onChange(of: left == 0) { _, done in if done { ended() } }
+        }
+        .onAppear { end = Date().addingTimeInterval(seconds) }
+        .accessibilityIdentifier("vault.lockout")
+    }
+    static func format(_ seconds: Int) -> String { String(format: "%d:%02d", seconds / 60, seconds % 60) }
+}

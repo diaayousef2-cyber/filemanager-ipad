@@ -1,0 +1,245 @@
+import XCTest
+@testable import FileManager
+import FileManagerCore
+
+/// A02/A03: arranged listings (kind sections in the chosen order), the places at the top of the
+/// library, search tokens, Back/Forward, drag-and-drop moves, imports that clean up their
+/// temporary copies, and shared thumbnail jobs.
+@MainActor final class ExplorerTests: XCTestCase {
+    private var root: URL!
+    override func setUp() async throws { root = FileManager.default.temporaryDirectory.appendingPathComponent("Explorer-" + UUID().uuidString) }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
+    private func waitForListing(_ model: AppModel, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() {
+            guard Date() < deadline else { XCTFail("The listing did not settle"); return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+    private func settle(_ model: AppModel) async throws {
+        try await Task.sleep(for: .milliseconds(50))
+        let deadline = Date().addingTimeInterval(15)
+        while model.operations.hasActive || model.loading || model.filtering, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try await model.settled(); XCTAssertFalse(model.operations.hasActive); XCTAssertNil(model.notice)
+    }
+    private func entry(_ name: String, kind: FileKind? = nil, size: Int64 = 0, modified: Date = .distantPast) -> ExplorerEntry {
+        let resolved = kind ?? FileKind(extension: ExplorerArrangement.pathExtension(name))
+        return ExplorerEntry(id: name, name: name, kind: resolved, size: size, modified: modified, publicPath: name)
+    }
+
+    func testKindSectionsFollowTheChosenOrderAndFold() async throws {
+        let model = AppModel.testing(root); await model.start()
+        model.groupByKind = true
+        model.kindOrder = KindOrder([.image, .video, .folder])
+        model.entries = [entry("b.mp4"), entry("a.png"), entry("Folder", kind: .folder), entry("c.txt"), entry("Clip 10.mov"), entry("Clip 2.mov")]
+        try await waitForListing(model) { model.listing.items.count == 6 }
+        XCTAssertEqual(model.listing.sections.map(\.id), ["kind.image", "kind.video", "kind.folder", "kind.text"])
+        XCTAssertEqual(model.listing.items.map(\.name), ["a.png", "b.mp4", "Clip 2.mov", "Clip 10.mov", "Folder", "c.txt"], "natural order inside a section")
+        for (position, item) in model.listing.items.enumerated() { XCTAssertEqual(model.listing.index[item.id], position) }
+        // The order is a setting; changing it rearranges without reloading.
+        model.kindOrder.move(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        try await waitForListing(model) { model.listing.sections.first?.id == "kind.folder" }
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "kindOrder")?.hasPrefix("folder,image,video"), true)
+        model.toggleSection("kind.video"); XCTAssertTrue(model.collapsedSections.contains("kind.video"))
+        model.toggleSection("kind.video"); XCTAssertFalse(model.collapsedSections.contains("kind.video"))
+        model.groupByKind = false
+        try await waitForListing(model) { model.listing.sections.count == 1 }
+        XCTAssertEqual(model.listing.items.first?.name, "Folder", "folders first without grouping")
+        model.kindOrder = KindOrder(); model.groupByKind = true
+    }
+
+    /// In the library root, the tile counts what waits in Recently Deleted. Settings is
+    /// pushed, and the browser keeps the open folder for the way back.
+    func testLibraryRootPlacesReplaceTheSidebar() async throws {
+        let model = AppModel.testing(root); await model.start()
+        XCTAssertEqual(Destination.allCases, [.files, .trash, .browser])
+        XCTAssertTrue(model.atLibraryRoot)
+        XCTAssertEqual(model.trashCount, 0)
+        model.openStandardFolder("Documents"); try await settle(model)
+        XCTAssertFalse(model.atLibraryRoot)
+        model.save(Data("x".utf8), named: "Old.txt"); try await settle(model)
+        model.delete([try XCTUnwrap(model.entries.first { $0.name == "Old.txt" })]); try await settle(model)
+        model.goToBreadcrumb(-1); try await settle(model)
+        XCTAssertEqual(model.trashCount, 1, "the tile counts Recently Deleted")
+        model.show(.trash); try await settle(model)
+        XCTAssertEqual(model.title, "Recently Deleted"); XCTAssertTrue(model.showsLocations)
+        XCTAssertEqual(model.entries.map(\.name), ["Old.txt"])
+        model.goToBreadcrumb(-1); try await settle(model)
+        XCTAssertEqual(model.destination, .files); XCTAssertTrue(model.atLibraryRoot)
+        model.openSettings(); XCTAssertTrue(model.settingsShown)
+        model.settingsShown = false
+        model.openStandardFolder("Projects"); try await settle(model)
+        model.show(.browser); XCTAssertEqual(model.destination, .browser)
+        model.show(.files); try await settle(model)
+        XCTAssertEqual(model.publicFolder, "Projects", "coming back from the browser keeps the folder")
+        // Search hides the places; the top of the library shows them again.
+        model.goToBreadcrumb(-1); try await settle(model)
+        model.search = "Old"; XCTAssertFalse(model.atLibraryRoot)
+        model.clearSearch(); XCTAssertTrue(model.atLibraryRoot)
+    }
+
+    func testSearchTokensFilterTheListing() async throws {
+        let model = AppModel.testing(root); await model.start()
+        model.entries = [entry("small.mp4", size: 10), entry("large.mp4", size: 200_000_000), entry("photo.png", size: 300_000_000), entry("Folder", kind: .folder)]
+        try await waitForListing(model) { model.listing.items.count == 4 }
+        model.searchTokens = [.kind(.video)]
+        try await waitForListing(model) { model.listing.items.count == 2 }
+        model.searchTokens = [.kind(.video), .largerThan(100_000_000)]
+        try await waitForListing(model) { model.listing.items.map(\.name) == ["large.mp4"] }
+        model.searchTokens = [.kind(.video), .kind(.image)]
+        try await waitForListing(model) { model.listing.items.count == 3 }
+        model.search = "photo"
+        try await waitForListing(model) { model.listing.items.map(\.name) == ["photo.png"] }
+        XCTAssertEqual(SearchToken.suggestions(for: "vid", excluding: []).first, .kind(.video))
+        XCTAssertTrue(SearchToken.suggestions(for: "", excluding: [.kind(.video)]).allSatisfy { $0 != .kind(.video) })
+        XCTAssertEqual(SearchToken.all.count, KindOrder.standard.count + 2 + SearchToken.Period.allCases.count, "kinds, two sizes and dates: no tag or favorite tokens")
+        let query = SearchToken.query(text: "", tokens: [.largerThan(5), .largerThan(9), .modified(.today)])
+        XCTAssertEqual(query.minimumSize, 9, "the strictest size wins")
+        XCTAssertNotNil(query.modifiedAfter)
+        model.clearSearch()
+        try await waitForListing(model) { model.listing.items.count == 4 }
+    }
+
+    func testBackAndForwardRetraceFolders() async throws {
+        let model = AppModel.testing(root); await model.start()
+        model.openStandardFolder("Documents"); try await settle(model)
+        model.newFolder("Inner"); try await settle(model)
+        let inner = try XCTUnwrap(model.entries.first { $0.name == "Inner" })
+        model.navigate(inner); try await settle(model)
+        XCTAssertEqual(model.publicFolder, "Documents/Inner")
+        model.goBack(); try await settle(model)
+        XCTAssertEqual(model.publicFolder, "Documents")
+        model.goBack(); try await settle(model)
+        XCTAssertEqual(model.publicFolder, "")
+        XCTAssertFalse(model.canGoBack)
+        model.goForward(); try await settle(model)
+        XCTAssertEqual(model.publicFolder, "Documents")
+        XCTAssertTrue(model.canGoForward)
+        // Going somewhere new clears Forward.
+        model.show(.trash); try await settle(model)
+        XCTAssertFalse(model.canGoForward)
+        model.goBack(); try await settle(model)
+        XCTAssertEqual(model.destination, .files); XCTAssertEqual(model.publicFolder, "Documents")
+    }
+
+    func testDroppedItemsMoveAndImportsRemoveTheirCopies() async throws {
+        let model = AppModel.testing(root); await model.start()
+        model.openStandardFolder("Documents"); try await settle(model)
+        model.save(Data("moving".utf8), named: "Move me.txt"); try await settle(model)
+        let file = try XCTUnwrap(model.entries.first { $0.name == "Move me.txt" })
+        model.draggedEntries = [file]
+        XCTAssertFalse(model.dropDragged(["something else"], into: .publicFolder("Projects")), "only items being dragged can drop")
+        XCTAssertTrue(model.dropDragged([file.id], into: .publicFolder("Projects")))
+        try await settle(model)
+        model.draggedEntries = []
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try model.publicStore.fileURL("Projects/Move me.txt").path))
+        XCTAssertFalse(model.entries.contains { $0.name == "Move me.txt" })
+        // A picker or drop copy is imported, then removed.
+        let outside = root.appendingPathComponent("Outside-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let copy = outside.appendingPathComponent("Picked.txt")
+        try Data("picked".utf8).write(to: copy)
+        model.importURLs([copy], into: .publicFolder("Documents"), cleanup: [copy]); try await settle(model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "temporary copy removed")
+        XCTAssertEqual(try Data(contentsOf: try model.publicStore.fileURL("Documents/Picked.txt")), Data("picked".utf8))
+        // A failed import still removes the copy.
+        let bad = outside.appendingPathComponent("bad:name.txt")
+        try Data("x".utf8).write(to: bad)
+        model.importURLs([bad], into: .publicFolder("Documents"), cleanup: [bad])
+        // The import first checks names in the folder, then runs as a job; both are awaited.
+        try await model.settled()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bad.path))
+        let failed = try XCTUnwrap(model.operations.jobs.first { $0.title.hasPrefix("Importing") })
+        XCTAssertEqual(failed.failures.map(\.name), ["bad:name.txt"], "the bad file is reported, not silently dropped")
+        model.notice = nil
+    }
+
+    func testSharedThumbnailJobsRunOnceAndStopWhenUnwanted() async throws {
+        let jobs = SharedJobs<Int>()
+        let counter = Counter()
+        async let first = jobs.value("key") { counter.runs += 1; try? await Task.sleep(for: .milliseconds(200)); return Task.isCancelled ? nil : 7 }
+        async let second = jobs.value("key") { counter.runs += 1; try? await Task.sleep(for: .milliseconds(200)); return Task.isCancelled ? nil : 7 }
+        let values = await [first, second]
+        XCTAssertEqual(values, [7, 7]); XCTAssertEqual(counter.runs, 1, "one job for both requesters")
+        // The last requester leaving cancels the job.
+        let token = jobs.start("slow") { try? await Task.sleep(for: .seconds(5)); counter.cancelled = Task.isCancelled; return 1 }
+        jobs.detach("slow", requester: try XCTUnwrap(token))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(counter.cancelled)
+        // Preview frames: spread across the video by default, inside a chosen segment otherwise.
+        XCTAssertEqual(PreviewPlan.times(duration: 60, start: 30, segment: 4, count: 4), [30, 31, 32, 33])
+        XCTAssertEqual(PreviewPlan.times(duration: 60, start: 0, segment: 4, count: 8).count, 8)
+    }
+}
+
+@MainActor private final class Counter {
+    var runs = 0
+    var cancelled = false
+}
+
+@MainActor final class ExplorerOrderTests: XCTestCase {
+    private func settle(_ model: AppModel) async throws {
+        try await Task.sleep(for: .milliseconds(50))
+        let deadline = Date().addingTimeInterval(15)
+        while model.operations.hasActive || model.loading || model.filtering, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try await model.settled(); XCTAssertFalse(model.operations.hasActive); XCTAssertNil(model.notice)
+    }
+    private func files(_ model: AppModel) -> [String] { model.listing.items.filter { !$0.folder }.map(\.name) }
+
+    /// Manual order survives a new model (relaunch) in both libraries; renames keep the place.
+    func testManualOrderPersistsInBothLibraries() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Order-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root); UserDefaults.standard.set(SortKey.name.rawValue, forKey: "sort"); UserDefaults.standard.set(true, forKey: "groupByKind") }
+        let model = AppModel.testing(root); await model.start()
+        model.groupByKind = false
+        model.openStandardFolder("Documents"); try await settle(model)
+        for name in ["a.txt", "b.txt", "c.txt"] { model.save(Data(name.utf8), named: name); try await settle(model) }
+        model.sort = .manual; try await settle(model)
+        let c = try XCTUnwrap(model.listing.items.first { $0.name == "c.txt" })
+        let a = try XCTUnwrap(model.listing.items.first { $0.name == "a.txt" })
+        model.reorder([c.id], before: a.id); try await settle(model)
+        XCTAssertEqual(files(model), ["c.txt", "a.txt", "b.txt"])
+        model.rename(a, to: "a2.txt"); try await settle(model)
+        XCTAssertEqual(files(model), ["c.txt", "a2.txt", "b.txt"], "a renamed item keeps its place")
+        try await Task.sleep(for: .milliseconds(300)) // the order file is written in the background
+        let relaunched = AppModel.testing(root); await relaunched.start()
+        XCTAssertEqual(relaunched.sort, .manual)
+        relaunched.groupByKind = false
+        relaunched.openStandardFolder("Documents"); try await settle(relaunched)
+        XCTAssertEqual(files(relaunched), ["c.txt", "a2.txt", "b.txt"])
+        // Private library: IDs, sealed; kept across a lock.
+        try await relaunched.openTestVault(); try await settle(relaunched)
+        for name in ["x.txt", "y.txt"] { relaunched.save(Data(name.utf8), named: name); try await settle(relaunched) }
+        let y = try XCTUnwrap(relaunched.listing.items.first { $0.name == "y.txt" })
+        let x = try XCTUnwrap(relaunched.listing.items.first { $0.name == "x.txt" })
+        relaunched.reorder([y.id], before: x.id); try await settle(relaunched)
+        XCTAssertEqual(files(relaunched), ["y.txt", "x.txt"])
+        try await Task.sleep(for: .milliseconds(300))
+        relaunched.lock(); try await settle(relaunched)
+        try await relaunched.openTestVault(); try await settle(relaunched)
+        XCTAssertEqual(files(relaunched), ["y.txt", "x.txt"])
+        relaunched.lock()
+    }
+
+    /// Imports in one batch follow the originals' modification dates; batches follow arrival.
+    func testImportedSortGroupsBatches() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Imported-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root); UserDefaults.standard.set(SortKey.name.rawValue, forKey: "sort"); UserDefaults.standard.set(true, forKey: "ascending"); UserDefaults.standard.set(true, forKey: "groupByKind") }
+        let model = AppModel.testing(root); await model.start(); try await settle(model)
+        model.groupByKind = false; model.sort = .imported; model.ascending = true
+        let base = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        func item(_ name: String, added: Double, modified: Double) -> ExplorerEntry {
+            ExplorerEntry(id: name, name: name, kind: .text, size: 1, modified: base.addingTimeInterval(modified), publicPath: name, added: base.addingTimeInterval(added))
+        }
+        // Batch one at 0–2 s (modified 30, 10, 20), batch two alone at 100 s.
+        model.entries = [item("late.txt", added: 100, modified: 0), item("m30.txt", added: 0, modified: 30),
+                         item("m10.txt", added: 2, modified: 10), item("m20.txt", added: 1, modified: 20)]
+        let deadline = Date().addingTimeInterval(10)
+        while model.listing.items.last?.name != "late.txt", Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.listing.items.map(\.name), ["m10.txt", "m20.txt", "m30.txt", "late.txt"])
+        model.ascending = false
+        while model.listing.items.first?.name != "late.txt", Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.listing.items.map(\.name), ["late.txt", "m30.txt", "m20.txt", "m10.txt"])
+    }
+}

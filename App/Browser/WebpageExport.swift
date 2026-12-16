@@ -1,0 +1,86 @@
+import WebKit
+import FileManagerCore
+
+enum WebpageFormat: String, CaseIterable {
+    case pdf = "PDF", html = "HTML", archive = "Web archive"
+    var ext: String { switch self { case .pdf: return "pdf"; case .html: return "html"; case .archive: return "webarchive" } }
+}
+
+extension BrowserModel {
+    /// A file name from a page title: no control characters or separators, at most 180 bytes.
+    static func pageFilename(_ title: String, ext: String) -> String {
+        let safeTitle = title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !"/\\:".unicodeScalars.contains($0) }.map(String.init).joined()
+        var clipped = ""
+        for character in safeTitle { if clipped.utf8.count + String(character).utf8.count > 180 { break }; clipped.append(character) }
+        let name = clipped.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return (name.isEmpty ? "Webpage" : name) + "." + ext
+    }
+
+    func savePage(_ format: WebpageFormat) {
+        let view = currentView
+        guard let source = view.url, Self.allowed(source), !view.isLoading else { error = "Wait for an HTTP or HTTPS page to finish loading."; return }
+        let filename = Self.pageFilename(view.title ?? source.host ?? "Webpage", ext: format.ext)
+        saveCapture(filename, status: "Saving page as \(format.rawValue)…") {
+            let data: Data
+            switch format {
+            case .pdf:
+                let size = view.scrollView.contentSize
+                guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0, size.width <= 20_000, size.height <= 200_000 else { throw FMError.tooLarge }
+                let configuration = WKPDFConfiguration(); configuration.rect = CGRect(origin: .zero, size: size)
+                data = try await view.pdf(configuration: configuration)
+            case .html:
+                guard let html = try await view.callAsyncJavaScript(Self.htmlSnapshot, arguments: [:], in: nil, contentWorld: .defaultClient) as? String else { throw FMError.invalidData }
+                data = Data(html.utf8)
+            case .archive:
+                data = try await withCheckedThrowingContinuation { continuation in
+                    view.createWebArchiveData { continuation.resume(with: $0) }
+                }
+            }
+            guard view.url == source else { throw FMError.unsupported("The page changed during capture. Save it again.") }
+            return data
+        }
+    }
+
+    /// Saves a Reader article as a clean PDF (from the reader view) or a self-contained HTML page.
+    func saveReader(_ article: ReaderArticle, format: WebpageFormat, view: WKWebView?) {
+        let filename = Self.pageFilename(article.title.isEmpty ? (article.url.host ?? "Article") : article.title, ext: format == .pdf ? "pdf" : "html")
+        let page = article.page(style: preferences.reader)
+        saveCapture(filename, status: "Saving article as \(format == .pdf ? "PDF" : "HTML")…") {
+            if format == .pdf {
+                guard let view else { throw FMError.invalidData }
+                return try await view.pdf(configuration: WKPDFConfiguration())
+            }
+            return Data(page.utf8)
+        }
+    }
+
+    /// Captures the page and saves it like a finished download (in the private library when this
+    /// is its browser).
+    private func saveCapture(_ filename: String, status: String, capture: @escaping @MainActor () async throws -> Data) {
+        guard let downloads else { return }
+        let privately = privateLibrary
+        Task { @MainActor in
+            do {
+                let data = try await capture()
+                guard data.count <= 128 * 1_048_576 else { throw FMError.tooLarge }
+                try await downloads.saveGenerated(data, name: filename, privately: privately)
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private static let htmlSnapshot = #"""
+    if (document.documentElement.outerHTML.length > 16 * 1024 * 1024) throw new Error('Page is too large');
+    const clone = document.documentElement.cloneNode(true);
+    clone.querySelectorAll('script,iframe,object,embed,base').forEach(e => e.remove());
+    clone.querySelectorAll('*').forEach(e => {
+      for (const a of [...e.attributes]) if (/^on/i.test(a.name)) e.removeAttribute(a.name);
+      if (e.matches('input[type="password"]')) e.removeAttribute('value');
+      for (const a of ['src','href','poster']) if (e.hasAttribute(a)) {
+        try { e.setAttribute(a, new URL(e.getAttribute(a), document.baseURI).href); } catch (_) {}
+      }
+    });
+    const base = document.createElement('base'); base.href = document.baseURI;
+    (clone.querySelector('head') || clone).prepend(base);
+    return '<!doctype html>\n' + clone.outerHTML;
+    """#
+}

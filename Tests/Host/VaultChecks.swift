@@ -1,0 +1,890 @@
+// Host checks for the private library, compiled together with the real vault sources by
+// scripts/host-swift-check.py (same module, so internal types are reachable) against
+// swift-crypto. Arguments: seed (hex) and fuzz case count.
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+
+/// Deterministic generator (SplitMix64) so every failure can be replayed from its seed.
+struct Random: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+    mutating func int(_ range: ClosedRange<Int>) -> Int { range.lowerBound + Int(next() % UInt64(range.count)) }
+    mutating func pick<T>(_ values: [T]) -> T { values[int(0...values.count - 1)] }
+    mutating func chance(_ percent: Int) -> Bool { int(0...99) < percent }
+}
+
+nonisolated(unsafe) var failures = 0
+func expect(_ condition: Bool, _ message: @autoclosure () -> String) {
+    if !condition {
+        failures += 1
+        if failures <= 40 { print("FAIL: " + message()) }
+    }
+}
+func expectError(_ message: String, _ matches: (Error) -> Bool = { _ in true }, _ body: () async throws -> Void) async {
+    do { try await body(); expect(false, message + ": no error") }
+    catch { expect(matches(error), message + ": unexpected \(error)") }
+}
+func valid(_ name: String) -> Bool { (try? PathPolicy.filename(name)) != nil }
+func ok<T>(_ message: String, _ body: () async throws -> T) async -> T? {
+    do { return try await body() } catch { expect(false, message + ": \(error)"); return nil }
+}
+
+@main
+struct VaultChecks {
+    static func main() async {
+        let arguments = CommandLine.arguments
+        let seed = arguments.count > 1 ? UInt64(arguments[1].dropFirst(2), radix: 16) ?? 1 : 0x5EED_2026_1205
+        let cases = arguments.count > 2 ? Int(arguments[2]) ?? 50_000 : 50_000
+        print("VAULT_CHECKS seed=0x" + String(seed, radix: 16) + " cases=\(cases)")
+        let started = Date()
+        passcodeChecks()
+        fileSnifferChecks(seed: seed, cases: max(2_000, cases / 2))
+        attemptChecks(seed: seed &+ 1)
+        codecChecks(seed: seed &+ 2, cases: max(1_000, cases / 10))
+        inventoryFuzz(seed: seed &+ 3, steps: max(2_000, cases / 5))
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("VaultChecks-" + UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        await interopChecks(base.appendingPathComponent("interop"))
+        await vaultFlows(base.appendingPathComponent("flows"))
+        await journalCrashChecks(base.appendingPathComponent("journal"))
+        await safetyChecks(base.appendingPathComponent("safety"))
+        await crashFuzz(base.appendingPathComponent("crash"), seed: seed &+ 5, rounds: max(16, cases / 1_500))
+        await compactionChecks(base.appendingPathComponent("compaction"))
+        await storeFuzz(base.appendingPathComponent("fuzz"), seed: seed &+ 4, steps: max(400, cases / 100))
+        scaleChecks()
+        print(String(format: "VAULT_CHECKS time %.1f s", Date().timeIntervalSince(started)))
+        print(failures == 0 ? "VAULT_CHECKS passed" : "VAULT_CHECKS failed: \(failures) problem(s)")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: Passcode, recovery key, attempts
+
+    static func passcodeChecks() {
+        expect(Passcode.normalize("1234") == "1234", "4 digits")
+        expect(Passcode.normalize("123456") == "123456", "6 digits")
+        expect(Passcode.normalize("123") == nil, "3 digits rejected")
+        expect(Passcode.normalize("1234567") == nil, "7 digits rejected")
+        expect(Passcode.normalize("12a4") == nil, "letters rejected")
+        expect(Passcode.normalize("１２３４") == nil, "full-width digits rejected")
+        expect(Passcode.normalize("١٢٣٤") == nil, "Arabic-Indic digits rejected")
+        expect(Passcode.normalize(" 1234") == nil, "spaces rejected")
+        expect(Passcode.normalize("1\u{301}234") == nil, "combining marks rejected")
+        for weak in ["0000", "1234", "4321", "1212", "123123", "2580", "696969", "987654"] { expect(Passcode.isEasyToGuess(weak), weak + " is easy to guess") }
+        for fine in ["2468", "1357", "8204", "530917", "97531", "1213", "121312", "1221"] { expect(!Passcode.isEasyToGuess(fine), fine + " is not flagged") }
+    }
+    static func fileSnifferChecks(seed: UInt64, cases: Int) {
+        let mp4: [UInt8] = [0, 0, 0, 0x18]
+        let samples: [([UInt8], String)] = [
+            ([0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10], "jpg"), ([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0], "png"), (Array("GIF89a..".utf8), "gif"),
+            (Array("%PDF-1.7\n".utf8), "pdf"), (mp4 + Array("ftypheic0000".utf8), "heic"), (mp4 + Array("ftypqt  0000".utf8), "mov"),
+            (mp4 + Array("ftypisom0000".utf8), "mp4"), (mp4 + Array("ftypM4A 0000".utf8), "m4a"), (Array("RIFF".utf8) + [0, 0, 0, 0] + Array("WEBPVP8 ".utf8), "webp"),
+            (Array("RIFF".utf8) + [0, 0, 0, 0] + Array("WAVEfmt ".utf8), "wav"), ([0x50, 0x4B, 3, 4, 20, 0], "zip"), (Array("Rar!\u{1A}\u{07}".utf8), "rar"),
+            (Array("ID3\u{03}".utf8), "mp3"), (Array("fLaC".utf8), "flac"), ([0x1A, 0x45, 0xDF, 0xA3, 0x9F], "mkv"),
+            (Array("hello world\n".utf8), "txt"), (Array("hé".utf8).dropLast(1).map { $0 }, "txt"), ([0, 1, 2, 3, 0xFE], "bin"), ([], "bin"),
+            (Array("BMpretty plain text that starts with BM".utf8), "txt"),
+        ]
+        for (bytes, expected) in samples { expect(FileSniffer.fileExtension(for: Data(bytes)) == expected, "sniff \(expected): got \(FileSniffer.fileExtension(for: Data(bytes)))") }
+        var random = Random(state: seed)
+        for _ in 0..<cases {
+            let bytes = (0..<random.int(0...700)).map { _ in UInt8(truncatingIfNeeded: random.next()) }
+            let ext = FileSniffer.fileExtension(for: Data(bytes))
+            expect(!ext.isEmpty && ext.count <= 5 && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }, "sniff result \(ext)")
+            expect(valid("Recovered File." + ext), "recovered names are valid")
+        }
+        print("FILE_SNIFFER cases=\(cases)")
+    }
+    static func attemptChecks(seed: UInt64) {
+        var previous = 0.0
+        for count in 0...40 {
+            let delay = UnlockAttempts.delay(afterFailures: count)
+            expect(delay >= previous, "delay is monotone at \(count)"); previous = delay
+        }
+        expect(UnlockAttempts.delay(afterFailures: 5) == 0 && UnlockAttempts.delay(afterFailures: 6) == 60 && UnlockAttempts.delay(afterFailures: 9) == 3600, "schedule")
+        var random = Random(state: seed)
+        for _ in 0..<20_000 {
+            var attempts = UnlockAttempts()
+            let now = Double(random.int(1_000_000...2_000_000_000))
+            for _ in 0..<random.int(1...14) { attempts.recordFailure(now: now) }
+            let remainingNow = attempts.remaining(now: now)
+            expect(remainingNow == UnlockAttempts.delay(afterFailures: attempts.failures), "fresh lock equals the delay")
+            // Moving the clock backward never shortens or endlessly extends the lock.
+            let back = now - Double(random.int(1...100_000_000))
+            let remainingBack = attempts.remaining(now: back)
+            expect(remainingBack >= remainingNow && remainingBack <= UnlockAttempts.delay(afterFailures: attempts.failures), "clock rollback: \(remainingBack) vs \(remainingNow)")
+            expect(attempts.remaining(now: .nan) == UnlockAttempts.delay(afterFailures: attempts.failures), "non-finite clock keeps the full delay")
+        }
+        var counted = UnlockAttempts()
+        for _ in 0..<12 { counted.recordFailure(now: 1) }
+        expect(counted.lastFailure == 1, "time of the last failure recorded")
+    }
+
+    // MARK: Codec
+
+    static func randomItem(_ random: inout Random, parent: UUID?, folder: Bool) -> LibraryItem {
+        var item = LibraryItem(parent: parent, name: random.pick(["a", "B", "Café", "e\u{301}", "日本.txt", "x.JPG", "photo (2).heic", String(repeating: "n", count: 255)]), folder: folder,
+                               size: folder ? 0 : Int64(random.int(0...Int(Int32.max))) * Int64(random.int(1...512)))
+        item.modified = Date(timeIntervalSinceReferenceDate: Double(random.int(-1_000_000_000...1_000_000_000)) + 0.25)
+        if !folder && random.chance(30) { item.contentID = UUID() }
+        if random.chance(20) { item.thumbnailTime = Double(random.int(0...100_000)) / 8 }
+        if random.chance(20) { item.trashed = Date(timeIntervalSinceReferenceDate: Double(random.int(0...900_000_000))) }
+        return item
+    }
+    static func codecChecks(seed: UInt64, cases: Int) {
+        var random = Random(state: seed)
+        var accepted = 0
+        for _ in 0..<cases / 10 {
+            let items = (0..<random.int(0...40)).map { _ in randomItem(&random, parent: random.chance(50) ? UUID() : nil, folder: random.chance(30)) }
+            let snapshot = InventoryCodec.encodeSnapshot(items, count: items.count)
+            expect((try? InventoryCodec.decodeSnapshot(snapshot)) == items, "snapshot round trip")
+            let change = InventoryChange(upserts: items, removals: (0..<random.int(0...5)).map { _ in UUID() })
+            expect((try? InventoryCodec.decodeChange(InventoryCodec.encodeChange(change))) == change, "change round trip")
+            // Mutations never crash; accepted results re-encode to themselves.
+            for _ in 0..<10 {
+                var bytes = [UInt8](snapshot)
+                switch random.int(0...3) {
+                case 0: if !bytes.isEmpty { bytes[random.int(0...bytes.count - 1)] ^= UInt8(1 << random.int(0...7)) }
+                case 1: bytes.removeLast(min(bytes.count, random.int(1...20)))
+                case 2: bytes += (0..<random.int(1...20)).map { _ in UInt8(truncatingIfNeeded: random.next()) }
+                default: bytes = (0..<random.int(0...200)).map { _ in UInt8(truncatingIfNeeded: random.next()) }
+                }
+                if let decoded = try? InventoryCodec.decodeSnapshot(Data(bytes)) {
+                    accepted += 1
+                    let again = InventoryCodec.encodeSnapshot(decoded, count: decoded.count)
+                    expect(again.count == bytes.count && (try? InventoryCodec.decodeSnapshot(again)) == decoded, "accepted mutation re-encodes stably")
+                    expect(decoded.allSatisfy { !$0.name.isEmpty && $0.name.utf8.count <= 255 && (0...(Int64(1) << 40)).contains($0.size) }, "decoded fields stay in bounds")
+                }
+                _ = try? InventoryCodec.decodeChange(Data(bytes))
+            }
+        }
+        // A huge declared count must not allocate before failing.
+        var writer = ByteWriter(capacity: 16); writer.bytes(InventoryCodec.snapshotMagic); writer.u32(1); writer.u64(UInt64.max)
+        expect((try? InventoryCodec.decodeSnapshot(writer.data)) == nil, "absurd count rejected")
+        print("CODEC_FUZZ cases=\(cases) acceptedMutations=\(accepted)")
+    }
+
+    // MARK: Inventory differential fuzz
+
+    /// Independent, deliberately naive statement of the invariants.
+    static func referenceValid(_ items: [UUID: LibraryItem]) -> Bool {
+        var storages = Set<UUID>(), names = Set<String>()
+        for item in items.values {
+            guard (try? PathPolicy.filename(item.name)) != nil, item.size >= 0, item.size <= 1 << 40, item.parent != item.id else { return false }
+            if item.folder && item.contentID != nil { return false }
+            if !item.folder, !storages.insert(item.storageID).inserted { return false }
+            if item.trashed == nil, !names.insert((item.parent?.uuidString ?? "-") + "/" + FileNaming.key(item.name)).inserted { return false }
+            var cursor = item.parent, depth = 0, seen: Set<UUID> = [item.id]
+            while let current = cursor {
+                guard let parent = items[current], parent.folder, seen.insert(current).inserted else { return false }
+                depth += 1
+                guard depth <= 128 else { return false }
+                cursor = parent.parent
+            }
+        }
+        return true
+    }
+    static func referenceHidden(_ items: [UUID: LibraryItem], _ id: UUID) -> Bool {
+        var cursor: UUID? = id
+        while let current = cursor, let item = items[current] { if item.trashed != nil { return true }; cursor = item.parent }
+        return false
+    }
+    static func inventoryFuzz(seed: UInt64, steps: Int) {
+        var random = Random(state: seed)
+        let inventory = Inventory()
+        var model: [UUID: LibraryItem] = [:]
+        var accepted = 0, rejected = 0, mismatches = 0
+        let names = ["a", "A", "b", "Café", "cafe\u{301}", "notes.txt", "NOTES.TXT", "x"]
+        func anyID() -> UUID? { model.isEmpty ? nil : model.keys.randomElement(using: &random) }
+        func anyFolder() -> UUID? { let folders = model.values.filter(\.folder); return folders.isEmpty || random.chance(15) ? nil : folders.randomElement(using: &random)?.id }
+        for step in 0..<steps {
+            var change = InventoryChange()
+            switch random.int(0...9) {
+            case 0, 1:
+                for _ in 0..<random.int(1...4) {
+                    var item = LibraryItem(parent: anyFolder(), name: random.pick(names), folder: random.chance(40))
+                    if random.chance(10) { item.trashed = Date() }
+                    if !item.folder, random.chance(5), let other = model.values.first(where: { !$0.folder }) { item.contentID = other.storageID }
+                    change.upserts.append(item)
+                }
+                // Nested new folders, sometimes past the depth limit.
+                if random.chance(3) {
+                    var parent = anyFolder()
+                    for _ in 0..<random.int(100...140) {
+                        let folder = LibraryItem(parent: parent, name: "deep", folder: true)
+                        change.upserts.append(folder); parent = folder.id
+                    }
+                }
+            case 2:
+                for _ in 0..<random.int(1...3) { if let id = anyID(), var item = model[id] { item.name = random.pick(names); change.upserts.append(item) } }
+            case 3, 4:
+                for _ in 0..<random.int(1...3) { if let id = anyID(), var item = model[id] { item.parent = anyFolder(); change.upserts.append(item) } }
+            case 5:
+                if let id = anyID(), var item = model[id] { item.trashed = item.trashed == nil ? Date() : nil; change.upserts.append(item) }
+            case 6:
+                if let id = anyID() {
+                    var doomed = [id]
+                    if random.chance(85) {
+                        var queue = [id]
+                        while let current = queue.popLast() {
+                            for child in model.values where child.parent == current { doomed.append(child.id); queue.append(child.id) }
+                        }
+                    }
+                    change.removals = doomed
+                }
+            case 7:
+                // Two items swap names in one folder.
+                let siblings = Dictionary(grouping: model.values.filter { $0.trashed == nil }, by: \.parent).values.filter { $0.count >= 2 }
+                if let group = siblings.randomElement(using: &random) {
+                    var first = group[0], second = group[1]
+                    swap(&first.name, &second.name)
+                    change.upserts = [first, second]
+                }
+            case 8:
+                if let id = anyID(), var item = model[id], !item.folder { item.contentID = random.chance(50) ? UUID() : model.values.first { !$0.folder && $0.id != id }?.storageID; change.upserts.append(item) }
+            default:
+                // Deliberately malformed changes.
+                if let id = anyID(), let item = model[id] {
+                    if random.chance(50) { change.upserts = [item, item] } else { change.upserts = [item]; change.removals = [id] }
+                } else { change.removals = [UUID()] }
+            }
+            if change.isEmpty { continue }
+            // Expected verdict from the reference.
+            var next = model
+            var structural = Set(change.upserts.map(\.id)).count == change.upserts.count && Set(change.removals).count == change.removals.count
+            for id in change.removals {
+                if next.removeValue(forKey: id) == nil || change.upserts.contains(where: { $0.id == id }) { structural = false }
+            }
+            for item in change.upserts { if let old = model[item.id], old.folder != item.folder { structural = false }; next[item.id] = item }
+            let expected = structural && referenceValid(next)
+            var actual = true
+            do { try inventory.check(change) } catch { actual = false }
+            if actual != expected {
+                mismatches += 1
+                expect(false, "step \(step): check accepted=\(actual), reference=\(expected), change \(change.upserts.count)↑ \(change.removals.count)↓")
+                if mismatches > 5 { break }
+                continue
+            }
+            guard actual else { rejected += 1; continue }
+            accepted += 1
+            inventory.apply(change); model = next
+            if model.count < 400 || step % 25 == 0 {
+                if let problem = inventory.consistencyProblem() { expect(false, "step \(step): \(problem)"); break }
+                expect(inventory.items == model, "step \(step): records differ")
+                for item in model.values.prefix(50) { expect(inventory.isHidden(item.id) == referenceHidden(model, item.id), "step \(step): hidden flag of \(item.name)") }
+            }
+            if model.count > 600 {
+                // Keep the model small: remove a random subtree.
+                if let id = model.values.first(where: { $0.parent == nil })?.id {
+                    var doomed = [id], queue = [id]
+                    while let current = queue.popLast() { for child in model.values where child.parent == current { doomed.append(child.id); queue.append(child.id) } }
+                    let trim = InventoryChange(removals: doomed)
+                    if (try? inventory.check(trim)) != nil { inventory.apply(trim); for id in doomed { model.removeValue(forKey: id) } }
+                }
+            }
+        }
+        print("INVENTORY_FUZZ steps=\(steps) accepted=\(accepted) rejected=\(rejected) final=\(model.count)")
+    }
+
+    // MARK: Cross-language interop
+
+    /// Restores the backup written by Tests/Recovery/recovery_v2_fixture.py (Python,
+    /// from the format document) with the Swift sources.
+    static func interopChecks(_ base: URL) async {
+        guard let path = ProcessInfo.processInfo.environment["FM_V2_FIXTURE"] else { expect(false, "FM_V2_FIXTURE not set"); return }
+        let store = VaultStore(root: base.appendingPathComponent("Index", isDirectory: true), keys: MemoryDeviceKeyStore())
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        guard let report = await ok("restore Python fixture", { try await store.restore(from: URL(fileURLWithPath: path, isDirectory: true), passcode: "2468") }) else { return }
+        expect(report.files == 3 && !report.incomplete && report.missing.isEmpty, "interop report \(report)")
+        let files = (try? await store.allFiles()) ?? []
+        let expected: [String: String] = ["hello-猫.txt": "Independent v2 fixture for Swift interop.\n", "Later.txt": "added through the journal\n", "empty.bin": ""]
+        expect(Set(files.map(\.name)) == Set(expected.keys), "interop names \(files.map(\.name))")
+        for file in files { expect(await contents(store, file.id) == Data((expected[file.name] ?? "?").utf8), "interop content of \(file.name)") }
+        expect(files.first { $0.name == "empty.bin" }?.thumbnailTime == 1.5, "interop poster time")
+        await store.lock()
+        _ = await ok("interop second library opens with its own passcode") { try await store.unlock(passcode: "8024") }
+        let second = (try? await store.allFiles()) ?? []
+        expect(second.map(\.name) == ["groceries.txt"], "interop second library \(second.map(\.name))")
+        if let item = second.first { expect(await contents(store, item.id) == Data("second library\n".utf8), "interop second content") }
+        await store.lock()
+        print("INTEROP done")
+    }
+
+    // MARK: Vault flows
+
+    static func records(_ store: VaultStore) async -> [UUID: LibraryItem] {
+        (try? await store.records()).map { Dictionary(uniqueKeysWithValues: $0.map { ($0.id, $0) }) } ?? [:]
+    }
+    static func contents(_ store: VaultStore, _ id: UUID) async -> Data? {
+        guard let reader = try? await store.reader(for: id) else { return nil }
+        defer { Task { await store.release(reader) } }
+        return try? reader.all()
+    }
+    static func copyDirectory(_ source: URL, _ target: URL) {
+        try? FileManager.default.removeItem(at: target)
+        try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do { try FileManager.default.copyItem(at: source, to: target) } catch { expect(false, "copy \(source.lastPathComponent): \(error)") }
+    }
+    static func vaultFlows(_ base: URL) async {
+        let keys = MemoryDeviceKeyStore()
+        let root = base.appendingPathComponent("Index", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let store = VaultStore(root: root, keys: keys)
+        await expectError("setup rejects letters", { if case .unsupported? = $0 as? FMError { return true }; return false }) { try await store.setup(passcode: "12ab") }
+        guard await ok("setup", { try await store.setup(passcode: "2468") }) != nil else { return }
+        let unlocked = await store.unlocked; expect(unlocked, "setup opens the library")
+        let security = try? await store.security()
+        expect(security?.mainLibrary == true && security?.secondPasscode == false, "security after setup \(String(describing: security))")
+        expect((try? VaultCatalog.read(root))?.passcode?.iterations == VaultCatalog.iterations, "passcode slot written")
+        expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(VaultCatalog.copyName).path), "hidden catalog copy written")
+        guard let trips = await ok("create folder", { try await store.createFolder(name: "Trips", parent: nil) }),
+              let note = await ok("import data", { try await store.importData(Data("hello".utf8), name: "note.txt", parent: trips.id) }) else { return }
+        _ = await ok("poster") { try await store.setThumbnail(note.id, time: 4) }
+        _ = await ok("rename") { try await store.rename(note.id, name: "Note.txt") }
+        await expectError("name clash", { ($0 as? FMError) == .conflict }) { try await store.createFolder(name: "trips", parent: nil) }
+        let before = await records(store)
+        await store.lock()
+
+        // Wrong passcodes and the persistent delay.
+        for attempt in 1...6 {
+            await expectError("wrong passcode \(attempt)", { ($0 as? FMError) == .wrongPasscode }) { try await store.unlock(passcode: "1111") }
+        }
+        await expectError("lockout after six failures", { if case .lockedOut(let seconds)? = $0 as? FMError { return (55...60).contains(seconds) }; return false }) { try await store.unlock(passcode: "2468") }
+        let restarted = VaultStore(root: root, keys: keys)
+        await expectError("lockout survives a restart", { if case .lockedOut? = $0 as? FMError { return true }; return false }) { try await restarted.unlock(passcode: "2468") }
+        let status = await restarted.lockoutStatus()
+        expect(status.failures == 6 && status.remaining > 50, "lockout status \(status)")
+        await expectError("Face ID needs to be turned on first") { try await restarted.unlockWithBiometrics(reason: "test") }
+        // Time passes (the stored deadline moves into the past).
+        try? keys.saveAttempts(UnlockAttempts(failures: 6, lockedUntil: 0), for: VaultCatalog.read(root).vaultID)
+        _ = await ok("unlock after the delay") { try await restarted.unlock(passcode: "2468") }
+        let missed = await restarted.takeFailureNotice()
+        expect(missed?.failures == 6, "failures reported after the unlock: \(String(describing: missed))")
+        expect(await restarted.takeFailureNotice() == nil, "the notice is reported once")
+        expect((try? await restarted.verifySample(files: 50)) == [], "integrity sample of a sound library")
+        expect(await records(restarted) == before, "records survive lock and reload")
+        expect(await contents(restarted, note.id) == Data("hello".utf8), "content readable")
+        expect(await restarted.lockoutStatus().failures == 0, "success resets failures")
+        await restarted.lock()
+
+        // The passcode is all it takes: on another device, and after the Keychain is lost.
+        let copyRoot = base.appendingPathComponent("Copy/Index", isDirectory: true)
+        copyDirectory(root, copyRoot)
+        let copy = VaultStore(root: copyRoot, keys: MemoryDeviceKeyStore())
+        _ = await ok("a copy opens with the passcode on another device") { try await copy.unlock(passcode: "2468") }
+        expect(await records(copy) == before, "the copy has the same records")
+        await copy.lock()
+        // A lost main catalog: the hidden copy opens the library, and the next change rewrites both.
+        try? FileManager.default.removeItem(at: copyRoot.appendingPathComponent(VaultCatalog.fileName))
+        expect(await copy.exists, "the library still exists with only the hidden catalog copy")
+        _ = await ok("the hidden catalog copy opens the library") { try await copy.unlock(passcode: "2468") }
+        _ = await ok("a passcode change rewrites both copies") { try await copy.changePasscode(current: "2468", new: "1357") }
+        expect(FileManager.default.fileExists(atPath: copyRoot.appendingPathComponent(VaultCatalog.fileName).path), "main catalog written again")
+        await copy.lock()
+        // A damaged main catalog is read from the copy too.
+        try? Data("{ not a catalog".utf8).write(to: copyRoot.appendingPathComponent(VaultCatalog.fileName))
+        _ = await ok("a damaged catalog falls back to its copy") { try await copy.unlock(passcode: "1357") }
+        await copy.lock()
+
+        // Second passcode.
+        _ = await ok("unlock main") { try await restarted.unlock(passcode: "2468") }
+        await expectError("second passcode must differ") { try await restarted.setSecondPasscode("2468") }
+        _ = await ok("set second passcode") { try await restarted.setSecondPasscode("8024") }
+        expect((try? await restarted.security())?.secondPasscode == true, "second passcode reported")
+        await expectError("main passcode cannot equal the second") { try await restarted.changePasscode(current: "2468", new: "8024") }
+        await restarted.lock()
+        _ = await ok("second passcode opens the second library") { try await restarted.unlock(passcode: "8024") }
+        expect((try? await restarted.security())?.mainLibrary == false, "second library is not the main one")
+        expect((try? await restarted.list(parent: nil))?.isEmpty == true, "second library starts empty")
+        let decoyNote = await ok("write in second library") { try await restarted.createText(name: "groceries.txt", text: "milk", parent: nil) }
+        await expectError("second library cannot set a second passcode") { try await restarted.setSecondPasscode("5555") }
+        await restarted.lock()
+        _ = await ok("main again") { try await restarted.unlock(passcode: "2468") }
+        expect(await records(restarted) == before, "main library unaffected by the second")
+
+        // Face ID.
+        _ = await ok("enable Face ID") { try await restarted.enableBiometrics(passcode: "2468") }
+        await restarted.lock()
+        _ = await ok("Face ID unlock") { try await restarted.unlockWithBiometrics(reason: "test") }
+        expect((try? await restarted.security())?.mainLibrary == true, "Face ID opens the main library")
+        _ = await ok("change passcode") { try await restarted.changePasscode(current: "2468", new: "9753") }
+        await restarted.lock()
+        await expectError("one wrong passcode before Face ID") { try await restarted.unlock(passcode: "1111") }
+        _ = await ok("Face ID after a passcode change") { try await restarted.unlockWithBiometrics(reason: "test") }
+        expect(await restarted.lockoutStatus().failures == 0, "Face ID clears earlier failures")
+        expect(await restarted.takeFailureNotice()?.failures == 1, "Face ID reports earlier failures")
+        // A lockout someone else caused does not block the owner's Face ID.
+        await restarted.lock()
+        for _ in 0..<6 { await expectError("wrong passcode before Face ID") { try await restarted.unlock(passcode: "0000") } }
+        await expectError("keypad locked out", { if case .lockedOut? = $0 as? FMError { return true }; return false }) { try await restarted.unlock(passcode: "9753") }
+        _ = await ok("Face ID during a lockout") { try await restarted.unlockWithBiometrics(reason: "test") }
+        expect(await restarted.lockoutStatus().failures == 0, "Face ID ends the lockout")
+        keys.cancelBiometrics = true
+        await restarted.lock()
+        await expectError("cancelled Face ID", { $0 is CancellationError }) { try await restarted.unlockWithBiometrics(reason: "test") }
+        _ = await ok("the new passcode works") { try await restarted.unlock(passcode: "9753") }
+
+        // Backup, then restore on a new device with the passcode.
+        let backups = base.appendingPathComponent("Backups", isDirectory: true)
+        try? FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        guard let backup = await ok("backup", { try await restarted.backup(into: backups) }) else { return }
+        expect(backup.damaged.isEmpty, "backup of a sound library")
+        await restarted.lock()
+        let fresh = VaultStore(root: base.appendingPathComponent("Fresh/Index", isDirectory: true), keys: MemoryDeviceKeyStore())
+        await expectError("restore with a wrong passcode creates nothing", { ($0 as? FMError) == .wrongPasscode }) {
+            try await fresh.restore(from: backup.folder, passcode: "1111")
+        }
+        expect(!FileManager.default.fileExists(atPath: base.appendingPathComponent("Fresh/Index").path), "nothing published after a wrong passcode")
+        // The folder that holds the backup is enough to find it.
+        let report = await ok("restore") { try await fresh.restore(from: backups, passcode: "9753") }
+        expect(report?.files == 1 && report?.missing == [] && report?.incomplete == false, "restore report \(String(describing: report))")
+        expect(await records(fresh) == before, "restored records match")
+        expect(await contents(fresh, note.id) == Data("hello".utf8), "restored content")
+        await expectError("restore never replaces a library") { try await fresh.restore(from: backup.folder, passcode: "9753") }
+        await fresh.lock()
+        _ = await ok("the second passcode works after a restore") { try await fresh.unlock(passcode: "8024") }
+        if let decoyNote { expect(await contents(fresh, decoyNote.id) == Data("milk".utf8), "second library content restored") }
+        await fresh.lock()
+        // A damaged file in the backup is reported; everything else is restored.
+        let damagedBlob = backup.folder.appendingPathComponent("Index/" + note.storageID.uuidString.lowercased() + ".dat")
+        if var bytes = try? Data(contentsOf: damagedBlob) { bytes[bytes.count - 1] ^= 1; try? bytes.write(to: damagedBlob) }
+        let partial = VaultStore(root: base.appendingPathComponent("Partial/Index", isDirectory: true), keys: MemoryDeviceKeyStore())
+        let partialReport = await ok("restore with a damaged file") { try await partial.restore(from: backup.folder, passcode: "9753") }
+        expect(partialReport?.missing == ["Note.txt"] && partialReport?.files == 0, "damaged file reported: \(String(describing: partialReport))")
+        expect((try? await partial.folders())?.map(\.name) == ["Trips"], "folders restored around the damaged file")
+        await partial.lock()
+
+        // The unlock-time sample finds a damaged file in the library.
+        let libraryBlob = root.appendingPathComponent(note.storageID.uuidString.lowercased() + ".dat")
+        if var bytes = try? Data(contentsOf: libraryBlob) { bytes[bytes.count - 1] ^= 1; try? bytes.write(to: libraryBlob) }
+        _ = await ok("unlock for the integrity sample") { try await restarted.unlock(passcode: "9753") }
+        expect((try? await restarted.verifySample(files: 50)) == ["Note.txt"], "integrity sample names the damaged file")
+        let damagedBackup = await ok("a backup with a damaged file still completes") { try await restarted.backup(into: backups) }
+        expect(damagedBackup?.damaged == ["Note.txt"], "backup names the damaged file")
+        _ = await ok("remove second library") { try await restarted.removeSecondPasscode(erasingContents: true) }
+        await restarted.lock()
+        await expectError("erased second library no longer opens") { try await restarted.unlock(passcode: "8024") }
+        print("VAULT_FLOWS done")
+    }
+
+    // MARK: File safety
+
+    static func journalOffsets(_ data: Data) -> [Int] {
+        var offsets: [Int] = [VaultLedger.headerLength], cursor = VaultLedger.headerLength
+        while cursor + 4 <= data.count {
+            let length = Int(data[cursor]) | Int(data[cursor + 1]) << 8 | Int(data[cursor + 2]) << 16 | Int(data[cursor + 3]) << 24
+            cursor += 4 + length; offsets.append(cursor)
+        }
+        return offsets
+    }
+    /// What survives crashes and damage: nothing a person kept is ever lost, and nothing
+    /// they deleted comes back.
+    static func safetyChecks(_ base: URL) async {
+        let fm = FileManager.default
+        let keys = MemoryDeviceKeyStore()
+        let root = base.appendingPathComponent("Index", isDirectory: true)
+        try? fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let store = VaultStore(root: root, keys: keys)
+        guard await ok("setup", { try await store.setup(passcode: "2468") }) != nil,
+              let kept = await ok("import kept", { try await store.importData(Data("kept".utf8), name: "kept.txt", parent: nil) }),
+              await ok("import lost", { try await store.importData(Data("lost data".utf8), name: "lost.txt", parent: nil) }) != nil else { return }
+        await store.lock()
+        let journal = root.appendingPathComponent(VaultLedger.journalName)
+        let marker = root.appendingPathComponent(VaultStore.sessionMarker)
+        // The app was killed between writing a file and recording it.
+        if let data = try? Data(contentsOf: journal) {
+            let offsets = journalOffsets(data)
+            try? data.prefix(offsets[offsets.count - 2]).write(to: journal)
+        }
+        try? Data().write(to: marker)
+        let reopened = VaultStore(root: root, keys: keys)
+        _ = await ok("unlock after an unclean end") { try await reopened.unlock(passcode: "2468") }
+        let repair = await reopened.takeRepairNotice()
+        expect(repair?.recoveredFiles == 1, "unrecorded file recovered: \(String(describing: repair))")
+        let files = (try? await reopened.allFiles()) ?? []
+        let recovered = files.first { $0.name == "Recovered File.txt" }
+        expect(recovered != nil, "recovered file named by its content: \(files.map(\.name))")
+        if let recovered {
+            expect(await contents(reopened, recovered.id) == Data("lost data".utf8), "recovered content")
+            expect((try? await reopened.item(recovered.parent ?? UUID()))?.name == "Recovered Files", "placed in Recovered Files")
+        }
+        expect((try? await reopened.recoverLostFiles()) == 0, "nothing more to recover")
+        await reopened.lock()
+        expect(!fm.fileExists(atPath: marker.path), "a clean lock removes the marker")
+        _ = await ok("clean unlock") { try await reopened.unlock(passcode: "2468") }
+        expect(await reopened.takeRepairNotice() == nil, "a clean session repairs nothing")
+
+        // Data set aside for a deletion: the recorded deletion wins; an unrecorded one is undone.
+        guard let gone = await ok("import gone", { try await reopened.importData(Data("delete me".utf8), name: "gone.txt", parent: nil) }) else { return }
+        let goneBlob = root.appendingPathComponent(gone.storageID.uuidString.lowercased() + ".dat")
+        let goneBytes = try? Data(contentsOf: goneBlob)
+        _ = await ok("delete permanently") { try await reopened.deletePermanently([gone.id]) }
+        expect(!fm.fileExists(atPath: goneBlob.path), "deleted data removed")
+        let leftovers = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).filter { $0.hasSuffix(".deleted") }
+        expect(leftovers.isEmpty, "nothing set aside after a completed deletion")
+        await reopened.lock()
+        let keptBlob = root.appendingPathComponent(kept.storageID.uuidString.lowercased() + ".dat")
+        try? goneBytes?.write(to: root.appendingPathComponent(gone.storageID.uuidString.lowercased() + ".deleted"))
+        try? fm.moveItem(at: keptBlob, to: root.appendingPathComponent(kept.storageID.uuidString.lowercased() + ".deleted"))
+        try? Data().write(to: marker)
+        _ = await ok("unlock after an interrupted deletion") { try await reopened.unlock(passcode: "2468") }
+        expect(await contents(reopened, kept.id) == Data("kept".utf8), "a kept file gets its data back")
+        let names = ((try? await reopened.allFiles()) ?? []).map(\.name)
+        expect(!names.contains("gone.txt") && names.filter({ $0.hasPrefix("Recovered File") }).count == 1, "a deleted file does not come back: \(names)")
+        expect(!fm.fileExists(atPath: root.appendingPathComponent(gone.storageID.uuidString.lowercased() + ".deleted").path), "settled leftovers removed")
+        // Data that is not ours is never adopted.
+        let foreign = root.appendingPathComponent(UUID().uuidString.lowercased() + ".dat")
+        try? Data((0..<500).map { UInt8(truncatingIfNeeded: $0 &* 7) }).write(to: foreign)
+        expect((try? await reopened.recoverLostFiles()) == 0 && fm.fileExists(atPath: foreign.path), "foreign data ignored and kept")
+        try? fm.removeItem(at: foreign)
+        await reopened.lock()
+
+        // A damaged file list falls back to the previous one and rescues the rest by name.
+        let second = VaultStore(root: base.appendingPathComponent("Rebuild/Index", isDirectory: true), keys: MemoryDeviceKeyStore())
+        let rebuildRoot = base.appendingPathComponent("Rebuild/Index", isDirectory: true)
+        try? fm.createDirectory(at: rebuildRoot.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard await ok("setup rebuild", { try await second.setup(passcode: "2468") }) != nil,
+              let early = await ok("early file", { try await second.importData(Data("early".utf8), name: "early.txt", parent: nil) }) else { return }
+        VaultLedger.compactionFloor = 1
+        await second.lock()                       // compacts: the previous snapshot has no files
+        VaultLedger.compactionFloor = 4 * 1_048_576
+        _ = await ok("unlock rebuild") { try await second.unlock(passcode: "2468") }
+        guard let album = await ok("album", { try await second.createFolder(name: "Album", parent: nil) }),
+              let top = await ok("top file", { try await second.importData(Data("top".utf8), name: "top.txt", parent: nil) }),
+              let inside = await ok("inside file", { try await second.importData(Data("inside".utf8), name: "inside.txt", parent: album.id) }) else { return }
+        await second.lock()
+        let snapshot = rebuildRoot.appendingPathComponent(VaultLedger.snapshotName)
+        if var bytes = try? Data(contentsOf: snapshot) { bytes[bytes.count - 2] ^= 1; try? bytes.write(to: snapshot) }
+        _ = await ok("a damaged file list still opens") { try await second.unlock(passcode: "2468") }
+        let rebuild = await second.takeRepairNotice()
+        expect(rebuild?.rebuilt == true && rebuild?.recoveredFiles == 3, "rebuilt and recovered: \(String(describing: rebuild))")
+        let rebuilt = (try? await second.allFiles()) ?? []
+        let byName = Dictionary(rebuilt.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        expect(byName["top.txt"]?.parent == nil, "a file named in the journal returns to the top level: \(rebuilt.map(\.name))")
+        expect(byName["inside.txt"] != nil && byName["Recovered File.txt"] != nil, "every file is back: \(rebuilt.map(\.name))")
+        for (name, text) in [("top.txt", "top"), ("inside.txt", "inside"), ("Recovered File.txt", "early")] {
+            if let item = byName[name] { expect(await contents(second, item.id) == Data(text.utf8), "content of \(name)") }
+        }
+        expect(((try? fm.contentsOfDirectory(atPath: rebuildRoot.path)) ?? []).contains { $0.hasPrefix("damaged-") }, "damaged file list kept for recovery")
+        _ = (early, top, inside)
+        await second.lock()
+        // An interrupted compaction: the previous snapshot with its own journal loses nothing.
+        let expected: [UUID: LibraryItem]
+        _ = await ok("unlock") { try await second.unlock(passcode: "2468") }
+        _ = await ok("one more") { try await second.createFolder(name: "One more", parent: nil) }
+        expected = await records(second)
+        await second.lock()
+        try? fm.removeItem(at: rebuildRoot.appendingPathComponent(VaultLedger.previousName))
+        try? fm.moveItem(at: snapshot, to: rebuildRoot.appendingPathComponent(VaultLedger.previousName))
+        _ = await ok("open from the previous snapshot") { try await second.unlock(passcode: "2468") }
+        expect(await records(second) == expected, "the previous snapshot with its journal loses nothing")
+        expect(await second.takeRepairNotice() == nil, "nothing to report")
+        await second.lock()
+        print("FILE_SAFETY done")
+    }
+
+    // MARK: Journal crash simulation
+
+    static func journalCrashChecks(_ base: URL) async {
+        let keys = MemoryDeviceKeyStore()
+        let root = base.appendingPathComponent("Index", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let store = VaultStore(root: root, keys: keys)
+        guard await ok("setup", { try await store.setup(passcode: "2468") }) != nil else { return }
+        var states: [[UUID: LibraryItem]] = [await records(store)]
+        for index in 0..<12 {
+            _ = await ok("folder \(index)") { try await store.createFolder(name: "Folder \(index)", parent: nil) }
+            states.append(await records(store))
+        }
+        await store.lock()
+        let journal = root.appendingPathComponent(VaultLedger.journalName)
+        guard let original = try? Data(contentsOf: journal) else { expect(false, "journal readable"); return }
+        func reopen(_ label: String) async -> (records: [UUID: LibraryItem], damaged: Bool)? {
+            let fresh = VaultStore(root: root, keys: keys)
+            guard await ok(label, { try await fresh.unlock(passcode: "2468") }) != nil else { return nil }
+            let result = (await records(fresh), await fresh.takeRepairNotice()?.droppedChanges == true)
+            await fresh.lock()
+            return result
+        }
+        func restoreJournal() { try? original.write(to: journal) }
+        // Record boundaries.
+        var offsets: [Int] = [VaultLedger.headerLength], cursor = VaultLedger.headerLength
+        while cursor + 4 <= original.count {
+            let length = Int(original[cursor]) | Int(original[cursor + 1]) << 8 | Int(original[cursor + 2]) << 16 | Int(original[cursor + 3]) << 24
+            cursor += 4 + length; offsets.append(cursor)
+        }
+        expect(offsets.count == 13 && offsets.last == original.count, "twelve records, \(offsets.count - 1) found")
+
+        for (label, mutate) in [
+            ("zero tail", { (data: inout Data) in data.append(Data(count: 300)) }),
+            ("partial length", { (data: inout Data) in data.append(contentsOf: [0x40, 0x00]) }),
+            ("record past the end", { (data: inout Data) in data.append(contentsOf: [0xFF, 0x00, 0x00, 0x00, 1, 2, 3]) }),
+        ] as [(String, (inout Data) -> Void)] {
+            var data = original; mutate(&data); try? data.write(to: journal)
+            let result = await reopen(label)
+            expect(result?.records == states.last && result?.damaged == false, label + ": all changes kept")
+            expect((try? Data(contentsOf: journal)) == original, label + ": tail truncated")
+            restoreJournal()
+        }
+        // The final record cut short or corrupted: the last change is lost, nothing else.
+        for (label, cut) in [("final record cut", 5), ("final record corrupted", 0)] {
+            var data = original
+            if cut > 0 { data.removeLast(cut) } else { data[data.count - 3] ^= 0x10 }
+            try? data.write(to: journal)
+            let result = await reopen(label)
+            expect(result?.records == states[11] && result?.damaged == false, label + ": state before the last change")
+            restoreJournal()
+        }
+        // Damage in the middle: the library opens in the last consistent state and says so.
+        var damaged = original
+        damaged[offsets[3] + 20] ^= 0x01
+        try? damaged.write(to: journal)
+        let middle = await reopen("middle damage")
+        expect(middle?.records == states[3] && middle?.damaged == true, "middle damage stops at the last good record")
+        let kept = (try? FileManager.default.contentsOfDirectory(atPath: root.path))?.contains { $0.hasPrefix("damaged-") } == true
+        expect(kept, "damaged journal kept for recovery")
+        // After the repair, new changes are recorded on top of the consistent state.
+        let repaired = VaultStore(root: root, keys: keys)
+        _ = await ok("unlock after repair") { try await repaired.unlock(passcode: "2468") }
+        _ = await ok("change after repair") { try await repaired.createFolder(name: "After", parent: nil) }
+        let afterRepair = await records(repaired)
+        await repaired.lock()
+        expect(await reopen("reload after repair")?.records == afterRepair, "changes after the repair persist")
+
+        // A journal from before a compaction is ignored: the snapshot already holds it.
+        let stale = (try? Data(contentsOf: journal)) ?? Data()
+        let compacting = VaultStore(root: root, keys: keys)
+        _ = await ok("unlock") { try await compacting.unlock(passcode: "2468") }
+        _ = await ok("more changes") { try await compacting.createFolder(name: "Later", parent: nil) }
+        let backups = base.appendingPathComponent("Backups", isDirectory: true)
+        try? FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        _ = await ok("backup compacts") { try await compacting.backup(into: backups) }
+        let compacted = await records(compacting)
+        await compacting.lock()
+        try? stale.write(to: journal)
+        expect(await reopen("stale journal")?.records == compacted, "stale journal ignored")
+        // A damaged snapshot no longer stops the library from opening.
+        let snapshot = root.appendingPathComponent(VaultLedger.snapshotName)
+        if var bytes = try? Data(contentsOf: snapshot) {
+            bytes[bytes.count - 2] ^= 0x01; try? bytes.write(to: snapshot)
+            let broken = VaultStore(root: root, keys: keys)
+            _ = await ok("a damaged snapshot falls back") { try await broken.unlock(passcode: "2468") }
+            expect(await broken.takeRepairNotice()?.rebuilt == true, "the fallback is reported")
+            await broken.lock()
+        }
+        print("JOURNAL_CRASH done")
+    }
+
+    // MARK: Crash fuzz
+
+    /// Random libraries, a crash, then random damage to the metadata. The library must
+    /// open, every kept file must still be readable, and no deleted file may come back.
+    static func crashFuzz(_ base: URL, seed: UInt64, rounds: Int) async {
+        let fm = FileManager.default
+        var random = Random(state: seed)
+        var counts: [String: Int] = [:]
+        for round in 0..<rounds {
+            let root = base.appendingPathComponent("round-\(round)/Index", isDirectory: true)
+            try? fm.createDirectory(at: root.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let keys = MemoryDeviceKeyStore()
+            let store = VaultStore(root: root, keys: keys)
+            guard await ok("setup \(round)", { try await store.setup(passcode: "2468") }) != nil else { continue }
+            var kept: [UUID: Data] = [:], deleted: [Data] = []
+            var folders: [UUID?] = [nil]
+            for step in 0..<random.int(4...30) {
+                switch random.int(0...9) {
+                case 0, 1, 2, 3:
+                    let data = Data("round \(round) step \(step) ".utf8) + Data((0..<random.int(0...3000)).map { _ in UInt8(truncatingIfNeeded: random.next()) })
+                    if let item = try? await store.importData(data, name: random.pick(["a.txt", "photo.jpg", "clip.mov", "b"]), parent: random.pick(folders), uniquing: true) { kept[item.id] = data }
+                case 4:
+                    if let folder = try? await store.createFolder(name: random.pick(["Trips", "Work", "x"]), parent: random.pick(folders), uniquing: true) { folders.append(folder.id) }
+                case 5:
+                    if let id = kept.keys.randomElement(using: &random), (try? await store.deletePermanently([id])) != nil, let data = kept.removeValue(forKey: id) { deleted.append(data) }
+                case 6:
+                    if let id = kept.keys.randomElement(using: &random) { try? await store.moveToTrash([id]) }
+                case 7:
+                    if let id = kept.keys.randomElement(using: &random) { _ = try? await store.transfer([id], to: random.pick(folders), copy: false) }
+                case 8:
+                    if let id = kept.keys.randomElement(using: &random) { try? await store.rename(id, name: "renamed \(step).txt") }
+                default:
+                    // Sometimes the library locks and compacts in between.
+                    VaultLedger.compactionFloor = random.chance(50) ? 1 : 4 * 1_048_576
+                    await store.lock()
+                    VaultLedger.compactionFloor = 4 * 1_048_576
+                    _ = try? await store.unlock(passcode: "2468")
+                }
+            }
+            await store.lock()
+            // The crash: the app ended without locking, then something damaged the metadata.
+            try? Data().write(to: root.appendingPathComponent(VaultStore.sessionMarker))
+            let journal = root.appendingPathComponent(VaultLedger.journalName)
+            let snapshot = root.appendingPathComponent(VaultLedger.snapshotName)
+            let damage = random.pick(["journal cut", "journal flip", "journal zero tail", "snapshot flip", "snapshot gone", "journal gone", "catalog gone", "both lists damaged", "none"])
+            counts[damage, default: 0] += 1
+            func flip(_ url: URL) { if var bytes = try? Data(contentsOf: url), !bytes.isEmpty { let i = random.int(0...bytes.count - 1); bytes[i] ^= UInt8(1 << random.int(0...7)); try? bytes.write(to: url) } }
+            switch damage {
+            case "journal cut": if let bytes = try? Data(contentsOf: journal) { try? bytes.prefix(random.int(24...max(24, bytes.count))).write(to: journal) }
+            case "journal flip": flip(journal)
+            case "journal zero tail": if var bytes = try? Data(contentsOf: journal) { bytes.append(Data(count: random.int(1...400))); try? bytes.write(to: journal) }
+            case "snapshot flip": flip(snapshot)
+            case "snapshot gone": try? fm.removeItem(at: snapshot)
+            case "journal gone": try? fm.removeItem(at: journal)
+            case "catalog gone": try? fm.removeItem(at: root.appendingPathComponent(VaultCatalog.fileName))
+            case "both lists damaged": flip(snapshot); flip(root.appendingPathComponent(VaultLedger.previousName))
+            default: break
+            }
+            let reopened = VaultStore(root: root, keys: keys)
+            guard await ok("round \(round) opens after '\(damage)'", { try await reopened.unlock(passcode: "2468") }) != nil else { continue }
+            var readable = Set<Data>()
+            for item in await records(reopened).values where !item.folder {
+                if let data = await contents(reopened, item.id) { readable.insert(data) }
+            }
+            let lost = kept.values.filter { !readable.contains($0) }.count
+            expect(lost == 0, "round \(round) after '\(damage)': \(lost) of \(kept.count) kept files unreadable")
+            expect(deleted.allSatisfy { !readable.contains($0) }, "round \(round) after '\(damage)': a deleted file came back")
+            await reopened.lock()
+            try? fm.removeItem(at: root.deletingLastPathComponent())
+        }
+        print("CRASH_FUZZ rounds=\(rounds) damage=\(counts.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: " "))")
+    }
+
+    // MARK: Compaction timing
+
+    /// Changes never rewrite the snapshot; locking does, and nothing is lost.
+    static func compactionChecks(_ base: URL) async {
+        let keys = MemoryDeviceKeyStore()
+        let root = base.appendingPathComponent("Index", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let store = VaultStore(root: root, keys: keys)
+        guard await ok("setup", { try await store.setup(passcode: "2468") }) != nil else { return }
+        VaultLedger.compactionFloor = 1
+        defer { VaultLedger.compactionFloor = 4 * 1_048_576 }
+        let snapshot = root.appendingPathComponent(VaultLedger.snapshotName)
+        let before = try? Data(contentsOf: snapshot)
+        for index in 0..<40 { _ = await ok("folder \(index)") { try await store.createFolder(name: "F\(index)", parent: nil) } }
+        expect((try? Data(contentsOf: snapshot)) == before, "changes leave the snapshot alone")
+        let expected = await records(store)
+        await store.lock()
+        expect((try? Data(contentsOf: snapshot)) != before, "locking compacts")
+        let journal = (try? Data(contentsOf: root.appendingPathComponent(VaultLedger.journalName)))?.count
+        expect(journal == VaultLedger.headerLength, "journal empty after compaction: \(journal ?? -1)")
+        _ = await ok("reopen") { try await store.unlock(passcode: "2468") }
+        expect(await records(store) == expected, "records survive compaction at lock")
+        await store.lock()
+        print("COMPACTION done")
+    }
+
+    // MARK: Store fuzz
+
+    static func storeFuzz(_ base: URL, seed: UInt64, steps: Int) async {
+        var random = Random(state: seed)
+        let keys = MemoryDeviceKeyStore()
+        let root = base.appendingPathComponent("Index", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let store = VaultStore(root: root, keys: keys)
+        guard await ok("setup", { try await store.setup(passcode: "2468") }) != nil else { return }
+        let names = ["a.txt", "A.TXT", "b", "Café", "café", "photo.jpg", "x (1).txt"]
+        var errors = 0, reloads = 0
+        var contentsByID: [UUID: Data] = [:]
+        for step in 0..<steps {
+            let all = Array(await records(store).values)
+            let live = all.filter { $0.trashed == nil }
+            let folders = live.filter(\.folder)
+            func folder() -> UUID? { folders.isEmpty || random.chance(30) ? nil : folders.randomElement(using: &random)?.id }
+            func some(_ list: [LibraryItem]) -> [UUID] { list.isEmpty ? [] : (0..<random.int(1...3)).compactMap { _ in list.randomElement(using: &random)?.id } }
+            do {
+                switch random.int(0...11) {
+                case 0: _ = try await store.createFolder(name: random.pick(names), parent: folder(), uniquing: random.chance(50))
+                case 1, 2:
+                    let data = Data((0..<random.int(0...3000)).map { _ in UInt8(truncatingIfNeeded: random.next()) })
+                    let item = try await store.importData(data, name: random.pick(names), parent: folder(), uniquing: true)
+                    contentsByID[item.id] = data
+                case 3: if let id = some(live).first { try await store.rename(id, name: random.pick(names)) }
+                case 4: _ = try await store.transfer(some(live), to: folder(), copy: false)
+                case 5:
+                    let copies = try await store.transfer(some(live), to: folder(), copy: true)
+                    _ = copies
+                case 6: try await store.moveToTrash(some(live))
+                case 7: _ = try await store.restoreFromTrash(some(all.filter { $0.trashed != nil }))
+                case 8: try await store.deletePermanently(some(all))
+                case 9: _ = try await store.duplicate(some(live))
+                case 10: if let id = some(live.filter { !$0.folder }).first { try await store.setThumbnail(id, time: Double(random.int(0...600)) / 4) }
+                default:
+                    let before = await records(store)
+                    await store.lock()
+                    try await store.unlock(passcode: "2468")
+                    reloads += 1
+                    expect(await records(store) == before, "step \(step): reload changed the records")
+                }
+            } catch { errors += 1 }
+            if step % 50 == 0 {
+                // Every recorded file still decrypts to what was written.
+                let current = await records(store)
+                for (id, data) in contentsByID {
+                    guard current[id] != nil else { contentsByID.removeValue(forKey: id); continue }
+                    expect(await contents(store, id) == data, "step \(step): content of \(id)")
+                }
+                let orphans = try? await store.unreferencedData()
+                expect(orphans?.files == 0, "step \(step): \(orphans?.files ?? -1) unreferenced blobs")
+            }
+        }
+        await store.lock()
+        print("STORE_FUZZ steps=\(steps) refused=\(errors) reloads=\(reloads)")
+    }
+
+    // MARK: Scale
+
+    static func scaleChecks() {
+        // Just under the 2,000,000-item limit, so one more item still fits.
+        let folders = 2_000, perFolder = 998
+        var items: [LibraryItem] = []; items.reserveCapacity(folders * (perFolder + 1))
+        for f in 0..<folders {
+            let folder = LibraryItem(name: "Folder \(f)", folder: true)
+            items.append(folder)
+            for i in 0..<perFolder { var file = LibraryItem(parent: folder.id, name: "IMG_\(i).HEIC", size: 3_000_000); file.thumbnailTime = i % 97 == 0 ? 1 : nil; items.append(file) }
+        }
+        var clock = Date()
+        func lap() -> Double { let now = Date(); defer { clock = now }; return now.timeIntervalSince(clock) }
+        let encoded = InventoryCodec.encodeSnapshot(items, count: items.count)
+        let encodeTime = lap()
+        let decoded = try? InventoryCodec.decodeSnapshot(encoded)
+        let decodeTime = lap()
+        expect(decoded?.count == items.count, "2M decode")
+        guard let inventory = try? Inventory(items, strictNames: false) else { expect(false, "2M inventory loads"); return }
+        let loadTime = lap()
+        // One poster change, one rename and one import in a folder with 999 siblings.
+        var item = items[5]; item.thumbnailTime = 2
+        let target = items[1]
+        var renamed = target; renamed.name = "Renamed.HEIC"
+        let added = LibraryItem(parent: items[0].id, name: "img_2.heic")   // clashes with IMG_2.HEIC (case-insensitive)
+        let addedOK = LibraryItem(parent: items[0].id, name: "IMG_NEW.HEIC")
+        _ = lap()
+        do {
+            try inventory.check(InventoryChange(upserts: [item])); inventory.apply(InventoryChange(upserts: [item]))
+            try inventory.check(InventoryChange(upserts: [renamed])); inventory.apply(InventoryChange(upserts: [renamed]))
+            expect((try? inventory.check(InventoryChange(upserts: [added]))) == nil, "clash detected at scale")
+            try inventory.check(InventoryChange(upserts: [addedOK])); inventory.apply(InventoryChange(upserts: [addedOK]))
+        } catch { expect(false, "changes at scale: \(error)") }
+        let changeTime = lap()
+        // Trash and restore a whole folder of 999 files.
+        var folder = items[0]; folder.trashed = Date()
+        try? inventory.check(InventoryChange(upserts: [folder])); inventory.apply(InventoryChange(upserts: [folder]))
+        folder.trashed = nil
+        try? inventory.check(InventoryChange(upserts: [folder])); inventory.apply(InventoryChange(upserts: [folder]))
+        let trashTime = lap()
+        expect(inventory.visibleCounts[items[0].id] == perFolder + 1, "counts after trash and restore")
+        let change = InventoryCodec.encodeChange(InventoryChange(upserts: [item]))
+        print(String(format: "SCALE items=%d snapshot=%.1f MB encode=%.2f s decode=%.2f s load=%.2f s 3 changes=%.1f ms trash+restore 1k=%.1f ms record=%d B",
+                     items.count, Double(encoded.count) / 1_048_576, encodeTime, decodeTime, loadTime, changeTime * 1000, trashTime * 1000, change.count))
+        expect(changeTime < 0.5, "single changes stay fast at 2M items (\(changeTime) s)")
+    }
+}

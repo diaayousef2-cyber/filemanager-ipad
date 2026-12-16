@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+DerivedData/
+build/
+.tools/
+.test-results/
+*.xcodeproj/
+*.xcworkspace/
+*.ipa
+*.xcuserstate

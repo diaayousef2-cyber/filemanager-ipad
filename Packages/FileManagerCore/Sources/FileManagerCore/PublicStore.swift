@@ -1,0 +1,716 @@
+import Foundation
+import Darwin
+
+public struct PublicEntry: Identifiable, Sendable {
+    public var id: String { path }
+    public var path: String
+    public var name: String
+    public var folder: Bool
+    public var size: Int64
+    public var modified: Date
+    public var anchor: Bool
+    public var created: Date?
+    /// Visible children, for folders.
+    public var childCount: Int?
+    /// Chosen video poster time in seconds.
+    public var poster: Double?
+    /// When the item arrived in its folder (APFS "date added"): import, save or move.
+    public var added: Date?
+    public init(path: String, name: String, folder: Bool, size: Int64, modified: Date, anchor: Bool, created: Date? = nil,
+                childCount: Int? = nil, poster: Double? = nil) {
+        self.path = path; self.name = name; self.folder = folder; self.size = size; self.modified = modified; self.anchor = anchor
+        self.created = created; self.childCount = childCount; self.poster = poster
+    }
+    public var kind: FileKind { folder ? .folder : FileKind(extension: (name as NSString).pathExtension) }
+}
+
+/// An item waiting in the public Recently Deleted folder.
+public struct TrashedEntry: Identifiable, Sendable {
+    public let id: UUID
+    public let name: String
+    /// Where the item lived, relative to the library root.
+    public let originalPath: String
+    public let date: Date
+    public let folder: Bool
+    public let size: Int64
+    public var kind: FileKind { folder ? .folder : FileKind(extension: (name as NSString).pathExtension) }
+}
+
+private struct TrashRecord: Codable { var path: String; var date: Date }
+/// A batch rename in progress, written before the first move so an interruption is
+/// finished at the next launch instead of leaving items under hidden temporary names.
+private struct RenameIntent: Codable {
+    struct Step: Codable { var interim: String; var original: String; var target: String }
+    var steps: [Step]
+}
+
+/// File-system metadata kept with the item itself, so it follows moves, renames,
+/// Recently Deleted and copies without a separate index that can drift.
+enum ItemAttributes {
+    static let poster = "local.personal.filemanager.poster"
+    static func get(_ name: String, at path: String) -> Data? {
+        let size = getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
+        guard size > 0, size <= 64 * 1024 else { return nil }
+        var data = Data(count: size)
+        let read = data.withUnsafeMutableBytes { getxattr(path, name, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }
+        guard read >= 0 else { return nil }
+        return data.prefix(read)
+    }
+    static func set(_ name: String, _ value: Data?, at path: String) throws {
+        if let value {
+            let status = value.withUnsafeBytes { setxattr(path, name, $0.baseAddress, value.count, 0, XATTR_NOFOLLOW) }
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } else if removexattr(path, name, XATTR_NOFOLLOW) != 0, errno != ENOATTR {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+    /// The chosen poster time of a video. Other files cost no system call.
+    static func poster(at path: String, video: Bool) -> Double? {
+        guard video, let data = get(poster, at: path), let text = String(data: data, encoding: .utf8), let value = Double(text),
+              value.isFinite, value >= 0 else { return nil }
+        return value
+    }
+}
+
+/// A folder for the destination picker.
+public struct PublicFolder: Sendable, Equatable, Identifiable {
+    public var id: String { path }
+    public let path: String
+    public let name: String
+}
+
+/// The public library: ordinary files under `Documents/Library`, visible in the Files app.
+///
+/// Reads never wait for the actor, so listing, searching and Get Info stay instant while a long
+/// copy runs. The actor only serializes the short steps that pick a name and publish an item,
+/// so two operations can never choose the same name; copying, zipping and deleting large trees
+/// happen outside it.
+public actor PublicStore {
+    public nonisolated let root: URL
+    /// Recently Deleted lives beside the library so it never appears inside it.
+    public let trashRoot: URL
+    private var checkedRenames = false
+    private nonisolated var renamesRoot: URL { trashRoot.deletingLastPathComponent().appendingPathComponent("Renames", isDirectory: true) }
+    public init(root: URL, trash: URL? = nil) {
+        self.root = root
+        trashRoot = trash ?? root.deletingLastPathComponent().appendingPathComponent("System Resources/Trash", isDirectory: true)
+    }
+    /// Creates the library and its standard folders, and finishes renames an interruption left
+    /// half done (once per launch).
+    public func prepare() throws {
+        try ensureLibrary()
+        if !checkedRenames { checkedRenames = true; finishInterruptedRenames() }
+    }
+    /// The library folder and the standard folders exist (recreated when removed elsewhere).
+    private nonisolated func ensureLibrary() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let rootFlags = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard rootFlags.isDirectory == true, rootFlags.isSymbolicLink != true else { throw FMError.invalidPath }
+        for name in FolderSequence.anchors {
+            let url = root.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path) {
+                let v = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard v.isDirectory == true, v.isSymbolicLink != true else { throw FMError.invalidPath }
+            } else { try? fm.createDirectory(at: url, withIntermediateDirectories: false) }
+        }
+    }
+    /// Completes batch renames that an interruption left half done: every item reaches its
+    /// new name, or its old one when that is taken, or a free name beside it. Nothing stays
+    /// under a hidden temporary name.
+    private func finishInterruptedRenames() {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: renamesRoot.path) else { return }
+        for name in names where name.hasSuffix(".json") {
+            let file = renamesRoot.appendingPathComponent(name)
+            guard let data = try? BoundedIO.read(file, limit: 16 * 1_048_576), let intent = try? JSONDecoder().decode(RenameIntent.self, from: data) else { continue }
+            for step in intent.steps {
+                guard let interim = try? PathPolicy.child(step.interim, of: root), fm.fileExists(atPath: interim.path) else { continue }
+                let folder = interim.deletingLastPathComponent()
+                let candidates = [step.target, step.original].compactMap { try? PathPolicy.child($0, of: root) }
+                if let free = candidates.first(where: { !fm.fileExists(atPath: $0.path) }) { try? fm.moveItem(at: interim, to: free); continue }
+                let original = (step.original as NSString).lastPathComponent
+                if let name = try? FileNaming.unique(original, folder: Self.isDirectory(interim), taken: { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
+                    try? fm.moveItem(at: interim, to: folder.appendingPathComponent(name))
+                }
+            }
+            try? fm.removeItem(at: file)
+        }
+    }
+
+    // MARK: Reading (never waits for the actor)
+
+    public nonisolated func list(_ path: String = "") async throws -> [PublicEntry] {
+        if path.isEmpty { try ensureLibrary() }
+        let directory = path.isEmpty ? root : try PathPolicy.child(path, of: root)
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey]
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        var result: [PublicEntry] = []
+        result.reserveCapacity(urls.count)
+        for (index, url) in urls.enumerated() {
+            if index & 255 == 255 { try Task.checkCancellation() }
+            let v = try url.resourceValues(forKeys: Set(keys))
+            guard v.isSymbolicLink != true else { continue }
+            let name = url.lastPathComponent, folder = v.isDirectory == true
+            let poster = ItemAttributes.poster(at: url.path, video: !folder && FileKind(extension: url.pathExtension) == .video)
+            var entry = PublicEntry(path: Self.join(path, name), name: name, folder: folder, size: folder ? 0 : Int64(v.fileSize ?? 0),
+                                    modified: v.contentModificationDate ?? .distantPast, anchor: path.isEmpty && Self.isAnchor(name), created: v.creationDate,
+                                    childCount: folder ? Self.visibleChildren(url) : nil, poster: poster)
+            entry.added = v.addedToDirectoryDate
+            result.append(entry)
+        }
+        return result
+    }
+    /// The visible subfolders of a folder, for the destination picker. Reads names only.
+    public nonisolated func folders(in path: String) async throws -> [PublicFolder] {
+        let directory = path.isEmpty ? root : try PathPolicy.child(path, of: root)
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        var result: [PublicFolder] = []
+        for url in urls {
+            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isDirectory == true, v.isSymbolicLink != true else { continue }
+            let path = Self.join(path, url.lastPathComponent)
+            if (try? PathPolicy.validate(path)) != nil { result.append(PublicFolder(path: path, name: url.lastPathComponent)) }
+        }
+        return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    /// The visible names in a folder, nothing else read.
+    public nonisolated func names(in folder: String) async throws -> [String] {
+        let directory = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
+        return try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { !$0.hasPrefix(".") }
+    }
+    /// The names among `names` already used in `folder`, compared like the file system does,
+    /// each with the name the existing item really has (its letter case may differ).
+    public nonisolated func existingNames(_ names: [String], in folder: String) async throws -> [String: String] {
+        let directory = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
+        var taken: [String: String] = [:]
+        var present: [String: String]?
+        for name in names where (try? PathPolicy.filename(name)) != nil {
+            guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) else { continue }
+            if present == nil {
+                let listed = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+                present = Dictionary(listed.map { (Self.fileSystemKey($0), $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            taken[name] = present?[Self.fileSystemKey(name)] ?? name
+        }
+        return taken
+    }
+    /// How APFS on iPad compares names: without case, with Unicode normalization.
+    static func fileSystemKey(_ name: String) -> String { name.precomposedStringWithCanonicalMapping.lowercased() }
+    /// Resolves a library path to a file URL. It reads no actor state, so opening a
+    /// file never waits for a long copy or import to finish.
+    public nonisolated func fileURL(_ path: String) throws -> URL { try PathPolicy.child(path, of: root) }
+    /// Every regular file in the library. Saved adaptive streams count as one entry.
+    public nonisolated func allFiles() async throws -> [PublicEntry] {
+        try ensureLibrary()
+        return try walk(root: "", files: true, folders: false)
+    }
+    /// Names containing the query below `folder`, including folders.
+    public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000) async throws -> [PublicEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty, limit > 0 else { return [] }
+        return try walk(root: folder, files: true, folders: true, limit: limit) { $0.localizedStandardContains(needle) }
+    }
+    /// Folders whose names contain the query, for the destination picker.
+    public nonisolated func searchFolders(_ query: String, limit: Int = 300) async throws -> [PublicFolder] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty, limit > 0 else { return [] }
+        return try walk(root: "", files: false, folders: true, limit: limit) { $0.localizedStandardContains(needle) }
+            .map { PublicFolder(path: $0.path, name: $0.name) }
+    }
+    /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
+    private nonisolated func walk(root folder: String, files: Bool, folders: Bool, limit: Int = .max,
+                                  nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
+        let base = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
+        guard let enumerator = FileManager.default.enumerator(atPath: base.path) else { throw FMError.invalidData }
+        var result: [PublicEntry] = [], visited = 0
+        for case let relative as String in enumerator {
+            visited += 1
+            if visited & 255 == 0 { try Task.checkCancellation() }
+            guard visited <= 500_000 else { throw FMError.tooLarge }
+            let attributes = enumerator.fileAttributes ?? [:]
+            let type = attributes[.type] as? FileAttributeType
+            let name = (relative as NSString).lastPathComponent
+            if name.hasPrefix(".") || type == .typeSymbolicLink { enumerator.skipDescendants(); continue }
+            let path = Self.join(folder, relative)
+            guard (try? PathPolicy.validate(path)) != nil else { enumerator.skipDescendants(); continue }
+            let url = base.appendingPathComponent(relative)
+            if type == .typeDirectory {
+                if folders, nameFilter(name) {
+                    result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: attributes[.modificationDate] as? Date ?? .distantPast,
+                                              anchor: !path.contains("/") && Self.isAnchor(name), created: attributes[.creationDate] as? Date,
+                                              childCount: Self.visibleChildren(url)))
+                    if result.count >= limit { break }
+                }
+                // App-saved adaptive streams behave as one playable item rather
+                // than filling search results with thousands of segments.
+                if name.range(of: #"-offline(?: \(\d+\))?$"#, options: .regularExpression) != nil,
+                   let manifest = ["Play.m3u8", "Play.mpd"].first(where: { Self.isRegularFile(url.appendingPathComponent($0)) }) {
+                    enumerator.skipDescendants()
+                    let file = url.appendingPathComponent(manifest)
+                    guard files, nameFilter(name) || nameFilter(manifest),
+                          let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
+                    result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
+                                              modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
+                                              poster: ItemAttributes.poster(at: file.path, video: true)))
+                    if result.count >= limit { break }
+                }
+                continue
+            }
+            guard files, type == .typeRegular, nameFilter(name) else { continue }
+            result.append(PublicEntry(path: path, name: name, folder: false, size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
+                                      modified: attributes[.modificationDate] as? Date ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
+                                      poster: ItemAttributes.poster(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video)))
+            if result.count >= limit { break }
+        }
+        return result
+    }
+    /// Totals for a folder or a single file. Hidden content and links are excluded.
+    public nonisolated func statistics(_ path: String) async throws -> FolderStatistics {
+        try Self.statistics(at: path.isEmpty ? root : try PathPolicy.child(path, of: root))
+    }
+    /// Totals for an item waiting in Recently Deleted.
+    public nonisolated func statistics(trashed id: UUID) async throws -> FolderStatistics {
+        try Self.statistics(at: trashEntry(id).payload)
+    }
+    private static func statistics(at url: URL) throws -> FolderStatistics {
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+        guard values.isDirectory == true else { return FolderStatistics(files: 1, bytes: Int64(values.fileSize ?? 0)) }
+        guard let enumerator = FileManager.default.enumerator(atPath: url.path) else { throw FMError.invalidData }
+        var stats = FolderStatistics(), visited = 0
+        for case let relative as String in enumerator {
+            visited += 1
+            if visited & 255 == 0 { try Task.checkCancellation() }
+            guard visited <= 1_000_000 else { throw FMError.tooLarge }
+            let attributes = enumerator.fileAttributes ?? [:]
+            let type = attributes[.type] as? FileAttributeType
+            if (relative as NSString).lastPathComponent.hasPrefix(".") || type == .typeSymbolicLink { enumerator.skipDescendants(); continue }
+            if type == .typeDirectory { stats.folders += 1 }
+            else if type == .typeRegular { stats.files += 1; stats.bytes += (attributes[.size] as? NSNumber)?.int64Value ?? 0 }
+        }
+        return stats
+    }
+
+    // MARK: Creating
+
+    @discardableResult
+    public func createFolder(_ name: String, in path: String, uniquing: Bool = false) throws -> String {
+        try PathPolicy.filename(name)
+        let directory = path.isEmpty ? root : try PathPolicy.child(path, of: root)
+        let final = uniquing ? try FileNaming.unique(name, folder: true) { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) } : name
+        let destination = try PathPolicy.child(Self.join(path, final), of: root)
+        guard !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        return Self.join(path, final)
+    }
+    /// Copies a file or folder into the library, keeping both when the name is taken. The copy
+    /// runs outside the actor; only publishing it under a free name runs inside.
+    @discardableResult
+    public nonisolated func importFile(_ source: URL, in path: String) async throws -> String {
+        try PathPolicy.filename(source.lastPathComponent)
+        let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isSymbolicLink != true, values.isRegularFile == true || values.isDirectory == true else {
+            throw FMError.unsupported("Only files and folders can be imported.")
+        }
+        _ = path.isEmpty ? root : try PathPolicy.child(path, of: root)
+        let pending = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: pending) }
+        try FileManager.default.copyItem(at: source, to: pending)
+        try Task.checkCancellation()
+        return try await publish(pending, named: source.lastPathComponent, in: path, style: .number)
+    }
+    /// Publishes bytes as a new file. One write to a protected staging file, then a rename.
+    @discardableResult
+    public nonisolated func save(_ data: Data, named name: String, in folder: String) async throws -> String {
+        try PathPolicy.filename(name)
+        let pending = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: pending) }
+        try data.write(to: pending, options: [.withoutOverwriting, .completeFileProtection])
+        try Task.checkCancellation()
+        return try await publish(pending, named: name, in: folder, style: .number)
+    }
+    /// Moves a finished temporary file into the library without copying its bytes.
+    @discardableResult
+    public func adopt(_ file: URL, named name: String, in folder: String) throws -> String {
+        try publish(file, named: name, in: folder, style: .number)
+    }
+    /// Moves `item` into `folder` under `name`, or the first free variation of it.
+    private func publish(_ item: URL, named name: String, in folder: String, style: FileNaming.Style) throws -> String {
+        try PathPolicy.filename(name)
+        let directory = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
+        guard Self.isDirectory(directory) else { throw FMError.invalidPath }
+        let unique = try FileNaming.unique(name, folder: Self.isDirectory(item), style: style) { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        try FileManager.default.moveItem(at: item, to: directory.appendingPathComponent(unique))
+        return Self.join(folder, unique)
+    }
+    public func writeText(_ text: String, path: String) throws {
+        try mutable(path)
+        guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
+        try Data(text.utf8).write(to: PathPolicy.child(path, of: root), options: .atomic)
+    }
+    public func createText(_ text: String, path: String) throws {
+        try mutable(path)
+        guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
+        try Data(text.utf8).write(to: PathPolicy.child(path, of: root), options: [.withoutOverwriting, .completeFileProtection])
+    }
+
+    // MARK: Changing
+
+    /// Renames in place. A case-only change ("notes" → "Notes") is supported on
+    /// case-insensitive volumes. Returns the new path.
+    @discardableResult
+    public func rename(_ path: String, to name: String) throws -> String {
+        try mutable(path); try PathPolicy.filename(name)
+        let fm = FileManager.default
+        let source = try PathPolicy.child(path, of: root)
+        let newPath = Self.join((path as NSString).deletingLastPathComponent, name)
+        guard source.lastPathComponent != name else { return path }
+        let destination = source.deletingLastPathComponent().appendingPathComponent(name)
+        if fm.fileExists(atPath: destination.path) {
+            guard Self.sameItem(source, destination) else { throw FMError.conflict }
+            // A case-only change on a case-insensitive volume: one atomic rename, with no
+            // temporary name that a crash could leave behind.
+            let status = source.withUnsafeFileSystemRepresentation { from in
+                destination.withUnsafeFileSystemRepresentation { to in Darwin.rename(from!, to!) }
+            }
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return newPath
+        }
+        try fm.moveItem(at: source, to: destination)
+        return newPath
+    }
+    /// Applies many renames, checking every target before changing anything.
+    @discardableResult
+    public func rename(_ changes: [(path: String, name: String)]) throws -> [String] {
+        let fm = FileManager.default
+        var targets = Set<String>()
+        for change in changes {
+            try mutable(change.path); try PathPolicy.filename(change.name)
+            let parent = (change.path as NSString).deletingLastPathComponent
+            guard targets.insert(FileNaming.key(Self.join(parent, change.name))).inserted else { throw FMError.conflict }
+        }
+        let renamed = Set(changes.map { FileNaming.key($0.path) })
+        for change in changes where change.name != (change.path as NSString).lastPathComponent {
+            let parent = (change.path as NSString).deletingLastPathComponent
+            let target = Self.join(parent, change.name)
+            // A target may only exist if it is the item itself or is being renamed away.
+            if fm.fileExists(atPath: try PathPolicy.child(target, of: root).path), FileNaming.key(target) != FileNaming.key(change.path), !renamed.contains(FileNaming.key(target)) {
+                throw FMError.conflict
+            }
+        }
+        // Two phases avoid collisions when names are swapped or shifted. The plan is recorded
+        // first, so an interruption is finished at the next launch.
+        var interim: [(from: URL, to: URL, original: URL)] = []
+        var intent = RenameIntent(steps: [])
+        for change in changes where change.name != (change.path as NSString).lastPathComponent {
+            let parent = (change.path as NSString).deletingLastPathComponent
+            intent.steps.append(.init(interim: Self.join(parent, ".fm-rename-" + UUID().uuidString), original: change.path, target: Self.join(parent, change.name)))
+        }
+        guard !intent.steps.isEmpty else { return changes.map(\.path) }
+        try fm.createDirectory(at: renamesRoot, withIntermediateDirectories: true)
+        let intentFile = renamesRoot.appendingPathComponent(UUID().uuidString + ".json")
+        try JSONEncoder().encode(intent).write(to: intentFile, options: [.atomic, .completeFileProtection])
+        defer { try? fm.removeItem(at: intentFile) }
+        var stepIndex = 0
+        do {
+            for change in changes where change.name != (change.path as NSString).lastPathComponent {
+                let source = try PathPolicy.child(change.path, of: root)
+                let temporary = try PathPolicy.child(intent.steps[stepIndex].interim, of: root); stepIndex += 1
+                try fm.moveItem(at: source, to: temporary)
+                interim.append((from: temporary, to: source.deletingLastPathComponent().appendingPathComponent(change.name), original: source))
+            }
+            for (index, step) in interim.enumerated() {
+                do { try fm.moveItem(at: step.from, to: step.to) }
+                catch {
+                    // Undo completed steps, then return the rest to their names.
+                    for done in interim[..<index].reversed() { try? fm.moveItem(at: done.to, to: done.original) }
+                    for pending in interim[index...] { try? fm.moveItem(at: pending.from, to: pending.original) }
+                    interim.removeAll(); throw error
+                }
+            }
+        } catch {
+            for step in interim where fm.fileExists(atPath: step.from.path) { try? fm.moveItem(at: step.from, to: step.original) }
+            throw error
+        }
+        return changes.map { Self.join(($0.path as NSString).deletingLastPathComponent, $0.name) }
+    }
+    /// Moves or copies one item into `folder`, keeping both when a name is taken. Copying into
+    /// its own folder produces "Name copy". Copies are made outside the actor (APFS clones
+    /// inside the library); a move is a single rename.
+    @discardableResult
+    public nonisolated func transfer(_ path: String, to folder: String, copy: Bool) async throws -> String {
+        let target = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
+        guard Self.isDirectory(target) else { throw FMError.invalidPath }
+        if copy { try PathPolicy.validate(path) } else { try Self.checkMutable(path) }
+        let source = try PathPolicy.child(path, of: root)
+        guard FileManager.default.fileExists(atPath: source.path) else { throw FMError.invalidPath }
+        // Compared without case: APFS volumes on iPad are case-insensitive.
+        let lowerFolder = folder.lowercased(), lowerPath = path.lowercased()
+        guard lowerFolder != lowerPath, !lowerFolder.hasPrefix(lowerPath + "/") else { throw FMError.unsupported("A folder cannot be placed inside itself.") }
+        let parent = Self.parent(of: path)
+        if !copy {
+            if parent == folder { return path }
+            return try await publish(source, named: source.lastPathComponent, in: folder, style: .number)
+        }
+        let pending = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: pending) }
+        try FileManager.default.copyItem(at: source, to: pending)
+        try Task.checkCancellation()
+        return try await publish(pending, named: source.lastPathComponent, in: folder, style: parent == folder ? .copy : .number)
+    }
+    /// Moves or copies items; items inside another listed folder travel with it.
+    @discardableResult
+    public nonisolated func transfer(_ paths: [String], to folder: String, copy: Bool) async throws -> [String] {
+        var results: [String] = []
+        for path in Self.topLevel(paths) {
+            try Task.checkCancellation()
+            results.append(try await transfer(path, to: folder, copy: copy))
+        }
+        return results
+    }
+    @discardableResult
+    public nonisolated func duplicate(_ paths: [String]) async throws -> [String] {
+        var results: [String] = []
+        for path in Self.topLevel(paths) { results.append(try await transfer(path, to: Self.parent(of: path), copy: true)) }
+        return results
+    }
+    /// Permanently removes items. The app normally uses Recently Deleted instead.
+    public nonisolated func delete(_ paths: [String]) async throws {
+        for path in Self.topLevel(paths) {
+            try Task.checkCancellation()
+            try Self.checkMutable(path)
+            try await discard(PathPolicy.child(path, of: root))
+        }
+    }
+    /// Zips the items into a new archive in `folder`. A single folder is zipped as itself;
+    /// several items share a folder named after the archive. Zipping runs outside the actor.
+    @discardableResult
+    public nonisolated func compress(_ paths: [String], in folder: String, name: String) async throws -> String {
+        let fm = FileManager.default
+        let sources = try Self.topLevel(paths).map { try PathPolicy.child($0, of: root) }
+        guard !sources.isEmpty else { throw FMError.invalidPath }
+        try PathPolicy.filename(name)
+        let staging = try StagingArea.freshURL()
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+        defer { try? fm.removeItem(at: staging) }
+        let container: URL
+        if sources.count == 1, Self.isDirectory(sources[0]) { container = sources[0] }
+        else {
+            let stem = (name as NSString).deletingPathExtension
+            container = staging.appendingPathComponent(stem.isEmpty ? "Archive" : stem, isDirectory: true)
+            try fm.createDirectory(at: container, withIntermediateDirectories: false)
+            // APFS clones these copies, so staging costs no extra space.
+            for source in sources { try Task.checkCancellation(); try fm.copyItem(at: source, to: container.appendingPathComponent(source.lastPathComponent)) }
+        }
+        let output = try Self.zip(container, into: staging)
+        try Task.checkCancellation()
+        return try await publish(output, named: name, in: folder, style: .number)
+    }
+    /// Zips a folder (and its contents) into a new file inside `staging`.
+    public static func zip(_ directory: URL, into staging: URL) throws -> URL {
+        let output = staging.appendingPathComponent(UUID().uuidString + ".zip")
+        var coordination: NSError?, failure: Error?
+        NSFileCoordinator().coordinate(readingItemAt: directory, options: [.forUploading], error: &coordination) { zip in
+            do { try FileManager.default.moveItem(at: zip, to: output) }
+            catch { do { try FileManager.default.copyItem(at: zip, to: output) } catch { failure = error } }
+        }
+        if let coordination { throw coordination }
+        if let failure { throw failure }
+        return output
+    }
+
+    // MARK: Metadata
+
+    public nonisolated func setPoster(_ path: String, seconds: Double?) throws {
+        let url = try PathPolicy.child(path, of: root)
+        if let seconds { guard seconds.isFinite, seconds >= 0 else { throw FMError.invalidData } }
+        try ItemAttributes.set(ItemAttributes.poster, seconds.map { Data(String($0).utf8) }, at: url.path)
+    }
+
+    // MARK: Recently Deleted
+
+    /// Moves items into Recently Deleted. Each one keeps its name, metadata and origin.
+    /// Returns the Recently Deleted identifiers, for Undo.
+    @discardableResult
+    public func moveToTrash(_ paths: [String]) throws -> [UUID] {
+        let fm = FileManager.default
+        try prepareTrash()
+        var ids: [UUID] = []
+        for path in Self.topLevel(paths) {
+            try Task.checkCancellation()
+            try mutable(path)
+            let source = try PathPolicy.child(path, of: root)
+            guard fm.fileExists(atPath: source.path) else { throw FMError.invalidPath }
+            let id = UUID()
+            let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+            try fm.createDirectory(at: container, withIntermediateDirectories: false)
+            do {
+                try JSONEncoder().encode(TrashRecord(path: path, date: Date())).write(to: container.appendingPathComponent(".record"), options: [.withoutOverwriting, .completeFileProtection])
+                try fm.moveItem(at: source, to: container.appendingPathComponent(source.lastPathComponent))
+            } catch { try? fm.removeItem(at: container); throw error }
+            ids.append(id)
+        }
+        return ids
+    }
+    public nonisolated func trashedItems() async throws -> [TrashedEntry] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: trashRoot.path) else { return [] }
+        try checkTrashRoot()
+        var result: [TrashedEntry] = []
+        for name in try fm.contentsOfDirectory(atPath: trashRoot.path) {
+            guard let id = UUID(uuidString: name), let entry = try? trashEntry(id) else { continue }
+            result.append(entry.entry)
+        }
+        return result.sorted { $0.date > $1.date }
+    }
+    /// How many items wait in Recently Deleted: one directory listing, no records read.
+    public nonisolated func trashedCount() async -> Int {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: trashRoot.path)) ?? []
+        return names.reduce(0) { UUID(uuidString: $1) == nil ? $0 : $0 + 1 }
+    }
+    /// The URL of a deleted item, for previewing it before restoring.
+    public nonisolated func trashedURL(_ id: UUID) throws -> URL { try trashEntry(id).payload }
+    /// Restores items to their folder, or the top level when that folder is gone.
+    @discardableResult
+    public func restoreFromTrash(_ ids: [UUID]) throws -> [String] {
+        let fm = FileManager.default
+        var restored: [String] = []
+        for id in ids {
+            try Task.checkCancellation()
+            let (entry, payload) = try trashEntry(id)
+            var folder = Self.parent(of: entry.originalPath)
+            if !folder.isEmpty {
+                let original = try? PathPolicy.child(folder, of: root)
+                if original.map(Self.isDirectory) != true { folder = "" }
+            }
+            let target = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
+            let name = try FileNaming.unique(entry.name, folder: entry.folder) { FileManager.default.fileExists(atPath: target.appendingPathComponent($0).path) }
+            try fm.moveItem(at: payload, to: target.appendingPathComponent(name))
+            try? fm.removeItem(at: payload.deletingLastPathComponent())
+            restored.append(Self.join(folder, name))
+        }
+        return restored
+    }
+    /// Deletes items for good. Each one leaves Recently Deleted at once (a rename); the data
+    /// is removed afterwards outside the actor.
+    public nonisolated func deletePermanently(trashed ids: [UUID]) async throws {
+        for id in ids {
+            try Task.checkCancellation()
+            let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+            guard Self.isDirectory(container) else { continue }
+            try await discard(container)
+        }
+    }
+    public nonisolated func emptyTrash() async throws {
+        guard FileManager.default.fileExists(atPath: trashRoot.path) else { return }
+        try checkTrashRoot()
+        try await deletePermanently(trashed: try FileManager.default.contentsOfDirectory(atPath: trashRoot.path).compactMap(UUID.init(uuidString:)))
+    }
+    /// Removes items deleted before `date`, and incomplete entries left by an interruption.
+    @discardableResult
+    public nonisolated func purgeTrash(olderThan date: Date) async throws -> Int {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: trashRoot.path) else { return 0 }
+        try checkTrashRoot()
+        var expired: [UUID] = []
+        for name in try fm.contentsOfDirectory(atPath: trashRoot.path) {
+            guard let id = UUID(uuidString: name) else { continue }
+            if let entry = try? trashEntry(id) { if entry.entry.date < date { expired.append(id) } }
+            else {
+                // Only an entry left empty by an interruption is removed early; one whose item
+                // cannot be told apart is kept rather than risk deleting a file.
+                let container = trashRoot.appendingPathComponent(name)
+                let contents = (try? fm.contentsOfDirectory(atPath: container.path)) ?? []
+                let created = (try? container.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+                if contents.allSatisfy({ $0.hasPrefix(".") }), created < Date().addingTimeInterval(-86_400) { expired.append(id) }
+            }
+        }
+        try await deletePermanently(trashed: expired)
+        return expired.count
+    }
+    /// Takes an item out of view with one rename into the staging area (wiped at launch, so an
+    /// interruption still finishes the job), then deletes it there off the actor.
+    private nonisolated func discard(_ url: URL) async throws {
+        let doomed = try StagingArea.freshURL()
+        try await moveAside(url, to: doomed)
+        try? FileManager.default.removeItem(at: doomed)
+    }
+    private func moveAside(_ url: URL, to doomed: URL) throws {
+        try FileManager.default.moveItem(at: url, to: doomed)
+    }
+    private nonisolated func trashEntry(_ id: UUID) throws -> (entry: TrashedEntry, payload: URL) {
+        let fm = FileManager.default
+        let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+        let flags = try container.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard flags.isDirectory == true, flags.isSymbolicLink != true else { throw FMError.invalidData }
+        let names = try fm.contentsOfDirectory(atPath: container.path).filter { $0 != ".record" }
+        // The item is the one entry that is not ours; hidden files another app adds are ignored.
+        let visible = names.filter { !$0.hasPrefix(".") }
+        guard let name = visible.count == 1 ? visible.first : (names.count == 1 ? names.first : nil) else { throw FMError.invalidData }
+        try PathPolicy.filename(name)
+        // A damaged or missing record still leaves a restorable item: it goes back to the
+        // top level and is dated by its folder.
+        let stored = try? JSONDecoder().decode(TrashRecord.self, from: BoundedIO.read(container.appendingPathComponent(".record"), limit: 64 * 1024))
+        let record = stored.flatMap { (try? PathPolicy.validate($0.path)) != nil ? $0 : nil }
+            ?? TrashRecord(path: name, date: (try? container.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date())
+        let payload = container.appendingPathComponent(name)
+        let values = try payload.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isSymbolicLink != true else { throw FMError.invalidData }
+        let folder = values.isDirectory == true
+        return (TrashedEntry(id: id, name: name, originalPath: record.path, date: record.date, folder: folder, size: folder ? 0 : Int64(values.fileSize ?? 0)), payload)
+    }
+    private func prepareTrash() throws {
+        try FileManager.default.createDirectory(at: trashRoot, withIntermediateDirectories: true)
+        try checkTrashRoot()
+    }
+    private nonisolated func checkTrashRoot() throws {
+        let flags = try trashRoot.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard flags.isDirectory == true, flags.isSymbolicLink != true else { throw FMError.invalidPath }
+    }
+
+    // MARK: Helpers
+
+    private func mutable(_ path: String) throws { try Self.checkMutable(path) }
+    private static func checkMutable(_ path: String) throws {
+        try PathPolicy.validate(path)
+        guard !isAnchor(path) else { throw FMError.unsupported("This standard folder stays in place.") }
+    }
+    public static func join(_ folder: String, _ name: String) -> String { folder.isEmpty ? name : folder + "/" + name }
+    /// The folder part of a library-relative path ("" at the top level).
+    public static func parent(of path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return "" }
+        return String(path[..<slash])
+    }
+    static func isAnchor(_ name: String) -> Bool { FolderSequence.anchors.contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
+    /// Distinct paths that are not inside another listed path, in their original order.
+    /// A path is dropped when any prefix ending just before one of its "/" is listed, which is
+    /// the same rule as `hasPrefix(other + "/")` but linear in the total path length.
+    public static func topLevel(_ paths: [String]) -> [String] {
+        var seen = Set<String>()
+        let unique = paths.filter { seen.insert($0).inserted }
+        return unique.filter { path in
+            var cursor = path.endIndex
+            while let slash = path[..<cursor].lastIndex(of: "/") {
+                if seen.contains(String(path[..<slash])) { return false }
+                cursor = slash
+            }
+            return true
+        }
+    }
+    static func isDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+    static func isRegularFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true
+    }
+    static func visibleChildren(_ url: URL) -> Int? {
+        (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.lazy.filter { !$0.hasPrefix(".") }.count
+    }
+    private static func sameItem(_ first: URL, _ second: URL) -> Bool {
+        var a = stat(), b = stat()
+        guard first.path.withCString({ lstat($0, &a) }) == 0, second.path.withCString({ lstat($0, &b) }) == 0 else { return false }
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino
+    }
+}

@@ -1,0 +1,150 @@
+import SwiftUI
+import FileManagerCore
+
+/// Media found on the page: streams (with every quality), files, and page media held in memory.
+struct BrowserMediaPanel: View {
+    @ObservedObject var model: BrowserModel
+    var showDownloads: () -> Void
+
+    private var groups: [(title: String, links: [MediaLink])] {
+        let media = model.media
+        let streams = media.filter { $0.kind.isManifest }
+        let videos = media.filter { $0.kind == .video || $0.kind == .media || $0.kind == .blob }
+        let audio = media.filter { $0.kind == .audio }
+        return [("Streams", streams), ("Videos", videos), ("Audio", audio)].filter { !$0.1.isEmpty }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BrowserPanelHeader(title: "Detected Media") {
+                Button(action: model.scanMedia) { BrowserIcon(symbol: "arrow.clockwise") }
+                    .accessibilityLabel("Rescan").accessibilityIdentifier("browser.media.rescan")
+                Button(action: showDownloads) { BrowserIcon(symbol: "arrow.down.circle") }
+                    .accessibilityLabel("Downloads")
+            }
+            Divider()
+            List {
+                if let drm = model.protectedTabs[model.selectedTab] {
+                    Section {
+                        Label("This player uses \(drm) protection. Protected video can’t be saved; unprotected sources below still can.", systemImage: "lock.fill")
+                            .font(.subheadline).foregroundStyle(.orange)
+                    }
+                }
+                if let error = model.error {
+                    Section { Label(error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(.secondary) }
+                }
+                if model.media.isEmpty {
+                    ContentUnavailableView("No media found yet", systemImage: "play.rectangle", description: Text(
+                        model.hasPlayerStream
+                        ? "This player builds the video in memory. Play it for a few seconds, then tap Rescan; most players reveal their stream once playback starts."
+                        : "Start playback on the page, then tap Rescan. Videos inside embedded players are found too."
+                    ))
+                } else {
+                    ForEach(groups, id: \.title) { group in
+                        Section {
+                            ForEach(group.links) { link in row(link) }
+                        } header: {
+                            HStack {
+                                Text(group.title)
+                                Spacer()
+                                if group.title != "Streams", group.links.count > 1 {
+                                    Button("Download All") {
+                                        for link in group.links where link.kind != .blob { model.downloadMedia(link) }
+                                        showDownloads()
+                                    }.font(.subheadline).textCase(nil)
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    DownloadLinkEntry(model: model, afterSubmit: showDownloads)
+                } footer: { Text("Paste the address of a file, an HLS (.m3u8) or a DASH (.mpd) stream.") }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    private func row(_ link: MediaLink) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: link.kind.icon)
+                .font(.title3).foregroundStyle(Design.accent)
+                .frame(width: 44, height: 44)
+                .background(Design.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.control))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(link.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                let size = link.kind.isManifest ? nil : link.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                Text([link.kind.label, link.host, size].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            Button { model.downloadMedia(link); if !link.kind.isManifest || model.streamRequest == nil { showDownloads() } } label: {
+                BrowserIcon(symbol: link.kind.isManifest ? "arrow.down.to.line.circle" : "arrow.down", accented: true)
+                    .background(Design.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.control))
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(link.kind.isManifest ? "Choose quality and download \(link.title)" : "Download \(link.title)")
+            .accessibilityIdentifier("browser.media.download")
+            if link.kind != .blob {
+                Menu {
+                    if link.kind.isManifest {
+                        Button("Download Best Quality", systemImage: "sparkles") { model.downloadMedia(link, ask: false); showDownloads() }
+                        Button("Choose Quality…", systemImage: "slider.horizontal.3") { model.downloadMedia(link, ask: true) }
+                        if link.kind == .hls { Button("Record Live", systemImage: "record.circle") { model.downloadMedia(link, recordLive: true, ask: true) } }
+                        Divider()
+                    }
+                    Button("Open in New Tab", systemImage: "plus.square.on.square") { model.newTab(url: link.url, background: true) }
+                    if !model.privateLibrary { Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = link.url } }
+                } label: { BrowserIcon(symbol: "ellipsis.circle") }
+                    .buttonStyle(.borderless).accessibilityLabel("Options for \(link.title)")
+            }
+        }.padding(.vertical, 4)
+    }
+}
+
+/// A field for pasting a download address.
+struct DownloadLinkEntry: View {
+    @ObservedObject var model: BrowserModel
+    var afterSubmit: () -> Void = {}
+    @State private var text = ""
+    var body: some View {
+        HStack {
+            TextField("Paste a file or stream address", text: $text)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.go).onSubmit(submit)
+                .frame(minHeight: 48)
+                .accessibilityIdentifier("browser.media.url")
+            Button(action: submit) { BrowserIcon(symbol: "arrow.down", accented: true) }
+                .accessibilityLabel("Download Link").buttonStyle(.borderless)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+    private func submit() {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        model.downloadLink(text, mediaOnly: true)
+        text = ""
+        if model.streamRequest == nil { afterSubmit() }
+    }
+}
+
+extension BrowserMediaKind {
+    var label: String {
+        switch self {
+        case .hls: "HLS stream"
+        case .dash: "DASH stream"
+        case .video: "Video"
+        case .audio: "Audio"
+        case .blob: "Page media"
+        case .media, .other: "Media file"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .hls, .dash: "dot.radiowaves.left.and.right"
+        case .audio: "waveform"
+        case .video, .blob, .media, .other: "play.rectangle"
+        }
+    }
+}

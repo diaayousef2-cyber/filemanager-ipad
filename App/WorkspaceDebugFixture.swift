@@ -1,0 +1,64 @@
+#if DEBUG
+import AVFoundation
+import CoreVideo
+import UIKit
+import FileManagerCore
+
+/// Compiled out of the delivered Release app; supplies real media for simulator tests.
+enum WorkspaceDebugFixture {
+    @MainActor static func prepare(_ model: AppModel) async throws {
+        try await model.publicStore.createFolder("Workspace fixtures", in: "Projects")
+        let folder = "Projects/Workspace fixtures/"
+        for index in 1...3 {
+            let path = folder + "Clip \(index).mp4"
+            // Encode the full duration directly; this also avoids an extra
+            // demux/export dependency in fixture setup.
+            try await makeVideo(try model.publicStore.fileURL(path), tint: index, frames: 1440)
+        }
+        for index in 1...2 {
+            let url = try model.publicStore.fileURL(folder + "Photo \(index).png")
+            let data = UIGraphicsImageRenderer(size: CGSize(width: index == 1 ? 240 : 140, height: index == 1 ? 140 : 240)).pngData { context in
+                (index == 1 ? UIColor.systemTeal : UIColor.systemOrange).setFill(); context.fill(CGRect(x: 0, y: 0, width: 240, height: 240))
+                let title = "Reference \(index)" as NSString
+                title.draw(at: CGPoint(x: 16, y: 50), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 20), .foregroundColor: UIColor.white])
+            }
+            try data.write(to: url)
+        }
+        let path = folder + "Clip 1.mp4"
+        let entry = ExplorerEntry(id: path, name: "Clip 1.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
+        model.browser.navigate("http://127.0.0.1:8765/webpage.html")
+        model.presentPreview(try await model.open(entry))
+    }
+    static func makeVideo(_ url: URL, tint: Int = 1, frames: Int = 48) async throws {
+        guard (1...3600).contains(frames), (0...10).contains(tint) else { throw FMError.invalidData }
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        defer { if writer.status != .completed { writer.cancelWriting() } }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 96, AVVideoHeightKey: 64])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 96, kCVPixelBufferHeightKey as String: 64, kCVPixelBufferIOSurfacePropertiesKey as String: [:]])
+        guard writer.canAdd(input) else { throw FMError.unsupported("The simulator cannot create the fixture video input.") }
+        writer.add(input); guard writer.startWriting() else { throw writer.error ?? FMError.invalidData }; writer.startSession(atSourceTime: .zero)
+        for frame in 0..<frames {
+            // A newly booted simulator can initialize its first encoder slowly.
+            // Later frames should not require another full cold-start allowance.
+            let deadline = Date().addingTimeInterval(frame == 0 ? 30 : 10)
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                guard Date() < deadline, writer.status == .writing else { throw writer.error ?? FMError.unsupported("Fixture encoder stalled before frame \(frame); writer status \(writer.status.rawValue).") }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferCreate(kCFAllocatorDefault, 96, 64, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer) == kCVReturnSuccess, let buffer else { throw FMError.invalidData }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let address = CVPixelBufferGetBaseAddress(buffer) {
+                let stride = CVPixelBufferGetBytesPerRow(buffer)
+                let pixel = UInt32(30 + (tint * 40) % 180) | (UInt32(90) << 8) | (UInt32(80 + (frame * 3) % 170) << 16) | 0xFF000000
+                address.assumingMemoryBound(to: UInt32.self).update(repeating: pixel, count: stride * 64 / 4)
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 12)) else { throw writer.error ?? FMError.invalidData }
+        }
+        input.markAsFinished(); await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? FMError.invalidData }
+    }
+}
+#endif

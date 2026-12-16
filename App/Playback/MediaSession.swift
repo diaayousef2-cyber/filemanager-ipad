@@ -1,0 +1,159 @@
+import AVFoundation
+import MediaPlayer
+import UIKit
+import FileManagerCore
+
+/// App-wide playback state shared by every open player: whether the app's audio mixes with
+/// other apps, which player the Lock Screen and remote controls drive, and the global mute.
+///
+/// Private media appears on the Lock Screen only as "File Manager", without name or artwork,
+/// unless the person turns on Settings → Media → Show private media on the Lock Screen.
+@MainActor final class MediaSession {
+    static let shared = MediaSession()
+    static let privateDetailsKey = "privateNowPlayingDetails"
+
+    var globalMute = false {
+        didSet { guard oldValue != globalMute else { return }; for controller in live { controller.setGlobalMute(globalMute) } }
+    }
+    private var controllers: [Weak] = []
+    private(set) weak var primary: PlaybackController?
+    private var commandsInstalled = false
+    private var mixingNow: Bool?
+    private var artwork: (id: String, art: MPMediaItemArtwork?)?
+    private var artworkTask: Task<Void, Never>?
+    private var deactivation: Task<Void, Never>?
+    private struct Weak { weak var value: PlaybackController? }
+
+    private var live: [PlaybackController] { controllers.compactMap(\.value).filter { !$0.stopped } }
+
+    func register(_ controller: PlaybackController) {
+        controllers.removeAll { $0.value == nil || $0.value === controller }
+        controllers.append(Weak(value: controller))
+        deactivation?.cancel(); deactivation = nil
+        installCommands()
+    }
+
+    func unregister(_ controller: PlaybackController) {
+        controllers.removeAll { $0.value == nil || $0.value === controller }
+        if primary === controller { primary = nil }
+        changed(nil)
+        if live.isEmpty {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+            mixingNow = nil
+            // A replacement item registers within moments; only a real end releases the session.
+            deactivation?.cancel()
+            deactivation = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let self, !Task.isCancelled, self.live.isEmpty else { return }
+                await PlaybackAudioSession.shared.deactivate()
+            }
+        }
+    }
+
+    /// Whether the session may mix with other apps once `controller` (about to play) runs.
+    func mixing(starting controller: PlaybackController? = nil) -> Bool {
+        let audible = live.contains { ($0.playing || $0 === controller) && $0.audible && $0.file.entry.kind != .image }
+        return !audible
+    }
+
+    /// Re-evaluates the Lock Screen player and audio mixing after any state change.
+    func changed(_ controller: PlaybackController?) {
+        let players = live
+        if let controller, controller.playing, controller.audible { primary = controller }
+        if primary == nil || primary?.stopped == true || !(players.contains { $0 === primary }) {
+            primary = players.first { $0.playing && $0.audible } ?? players.first { $0.playing } ?? players.first
+        }
+        let mix = mixing()
+        if mix != mixingNow, !players.isEmpty {
+            mixingNow = mix
+            Task { try? await PlaybackAudioSession.shared.activate(mixing: mix) }
+        }
+        for player in players { player.updatePictureInPictureAutomatic(primary: player === primary) }
+        publish()
+    }
+
+    private func publish() {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let player = primary, !player.stopped, player.duration > 0 || player.playing else {
+            center.nowPlayingInfo = nil; return
+        }
+        let reveal = !player.privateMedia || UserDefaults.standard.bool(forKey: Self.privateDetailsKey)
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: reveal ? (player.file.entry.name as NSString).deletingPathExtension : "File Manager",
+            MPMediaItemPropertyPlaybackDuration: player.duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: player.seconds,
+            MPNowPlayingInfoPropertyPlaybackRate: player.playing ? Double(player.rate) : 0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: player.file.entry.kind == .audio ? MPNowPlayingInfoMediaType.audio.rawValue : MPNowPlayingInfoMediaType.video.rawValue,
+        ]
+        if !reveal { info[MPMediaItemPropertyArtist] = "Private media" }
+        if reveal { loadArtwork(for: player) }
+        if reveal, let artwork, artwork.id == player.file.entry.id, let art = artwork.art { info[MPMediaItemPropertyArtwork] = art }
+        center.nowPlayingInfo = info
+        center.playbackState = player.playing ? .playing : .paused
+        let commands = MPRemoteCommandCenter.shared()
+        commands.nextTrackCommand.isEnabled = player.navigate != nil
+        commands.previousTrackCommand.isEnabled = player.navigate != nil
+        commands.changePlaybackPositionCommand.isEnabled = player.duration > 0 && player.seekable
+    }
+
+    /// Cover art for audio from the file's metadata, or a frame for video. Memory only.
+    private func loadArtwork(for player: PlaybackController) {
+        let id = player.file.entry.id
+        guard artwork?.id != id, artworkTask == nil || artwork?.id != id, let asset = player.asset, !player.streamed else { return }
+        artwork = (id, nil)
+        let kind = player.file.entry.kind
+        artworkTask?.cancel()
+        artworkTask = Task { [weak self] in
+            var image: UIImage?
+            if kind == .audio {
+                if let items = try? await asset.load(.commonMetadata),
+                   let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: .commonIdentifierArtwork).first,
+                   let data = try? await item.load(.dataValue) { image = await ThumbnailWorker.shared.image(data: data, dimension: 600) }
+            } else {
+                let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 600, height: 600)
+                let duration = (try? await asset.load(.duration).seconds) ?? 0
+                if let frame = try? await generator.image(at: CMTime(seconds: duration.isFinite ? duration * 0.1 : 0, preferredTimescale: 600)).image { image = UIImage(cgImage: frame) }
+            }
+            guard let self, !Task.isCancelled, self.artwork?.id == id else { return }
+            self.artworkTask = nil
+            if let image {
+                let art = MPMediaItemArtwork(boundsSize: image.size, requestHandler: { _ in image })
+                self.artwork = (id, art); self.publish()
+            }
+        }
+    }
+
+    private func installCommands() {
+        guard !commandsInstalled else { return }
+        commandsInstalled = true
+        let commands = MPRemoteCommandCenter.shared()
+        func handle(_ command: MPRemoteCommand, _ action: @escaping @MainActor (PlaybackController, MPRemoteCommandEvent) -> Bool) {
+            command.addTarget { [weak self] event in
+                guard Thread.isMainThread else { return .commandFailed }
+                return MainActor.assumeIsolated {
+                    guard let self, let player = self.primary, !player.stopped else { return .noActionableNowPlayingItem }
+                    return action(player, event) ? .success : .commandFailed
+                }
+            }
+        }
+        handle(commands.playCommand) { player, _ in player.play(); return true }
+        handle(commands.pauseCommand) { player, _ in player.pause(); return true }
+        handle(commands.togglePlayPauseCommand) { player, _ in player.toggle(); return true }
+        handle(commands.nextTrackCommand) { player, _ in guard let navigate = player.navigate else { return false }; navigate(1); return true }
+        handle(commands.previousTrackCommand) { player, _ in guard let navigate = player.navigate else { return false }; navigate(-1); return true }
+        commands.skipForwardCommand.preferredIntervals = [10]; commands.skipBackwardCommand.preferredIntervals = [10]
+        handle(commands.skipForwardCommand) { player, _ in player.jump(10); return true }
+        handle(commands.skipBackwardCommand) { player, _ in player.jump(-10); return true }
+        handle(commands.changePlaybackPositionCommand) { player, event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return false }
+            player.go(to: event.positionTime); return true
+        }
+        handle(commands.changePlaybackRateCommand) { player, event in
+            guard let event = event as? MPChangePlaybackRateCommandEvent else { return false }
+            player.setRate(event.playbackRate); return true
+        }
+        commands.changePlaybackRateCommand.supportedPlaybackRates = PlaybackController.rates.map { NSNumber(value: $0) }
+    }
+}

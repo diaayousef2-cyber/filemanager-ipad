@@ -1,0 +1,311 @@
+import SwiftUI
+import FileManagerCore
+
+/// A folder offered by the destination picker.
+struct PickerFolder: Identifiable, Hashable, Sendable {
+    /// Public path ("" for the top level) or private folder ID ("" for the top level).
+    let id: String
+    let name: String
+    let target: FolderTarget
+    /// Where it lives, for search results.
+    var location = ""
+}
+
+/// The folder tree behind the picker: children are loaded when a folder is opened (the public
+/// library one folder at a time, the private library from one call), memory only.
+@MainActor final class FolderTree: ObservableObject {
+    @Published private(set) var children: [String: [PickerFolder]] = [:]
+    @Published var expanded: Set<String> = [""]
+    @Published private(set) var loading: Set<String> = []
+    /// Private folders by parent, and each folder's parent, read once.
+    private var vaultChildren: [String: [PickerFolder]]?
+    private(set) var vaultParents: [String: String] = [:]
+    let model: AppModel
+    let privateLibrary: Bool
+    init(model: AppModel) { self.model = model; privateLibrary = model.inVault }
+
+    func load(_ id: String) async {
+        guard children[id] == nil, !loading.contains(id) else { return }
+        loading.insert(id); defer { loading.remove(id) }
+        if privateLibrary {
+            if vaultChildren == nil { await loadVault() }
+            children[id] = vaultChildren?[id] ?? []
+        } else {
+            let folders = (try? await model.publicStore.folders(in: id)) ?? []
+            children[id] = folders.map { PickerFolder(id: $0.path, name: $0.name, target: .publicFolder($0.path)) }
+        }
+    }
+    private func loadVault() async {
+        guard let folders = try? await model.vault.folders() else { vaultChildren = [:]; return }
+        var grouped: [String: [PickerFolder]] = [:], parents: [String: String] = [:]
+        for folder in folders {
+            let parent = folder.parent?.uuidString ?? ""
+            parents[folder.id.uuidString] = parent
+            grouped[parent, default: []].append(PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id)))
+        }
+        for key in grouped.keys { grouped[key]?.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+        vaultChildren = grouped; vaultParents = parents
+    }
+    /// Folders whose names contain `text`.
+    func search(_ text: String) async -> [PickerFolder] {
+        if privateLibrary {
+            if vaultChildren == nil { await loadVault() }
+            let all = (vaultChildren ?? [:]).values.joined()
+            let names = Dictionary(all.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            return all.filter { $0.name.localizedStandardContains(text) }.prefix(300).map { folder in
+                var found = folder
+                var chain: [String] = [], cursor = vaultParents[folder.id] ?? "", depth = 0
+                while !cursor.isEmpty, depth < 128 { chain.append(names[cursor] ?? ""); cursor = vaultParents[cursor] ?? ""; depth += 1 }
+                found.location = chain.reversed().joined(separator: "/")
+                return found
+            }
+        }
+        let folders = (try? await model.publicStore.searchFolders(text)) ?? []
+        return folders.map { PickerFolder(id: $0.path, name: $0.name, target: .publicFolder($0.path), location: PublicStore.parent(of: $0.path)) }
+    }
+    /// True for a folder that is, or is inside, one of `blocked`.
+    func isInside(_ id: String, _ blocked: Set<String>) -> Bool {
+        guard !blocked.isEmpty else { return false }
+        if privateLibrary {
+            var cursor = id, depth = 0
+            while !cursor.isEmpty, depth <= 128 { if blocked.contains(cursor) { return true }; cursor = vaultParents[cursor] ?? ""; depth += 1 }
+            return false
+        }
+        return blocked.contains { id == $0 || id.hasPrefix($0 + "/") }
+    }
+    func reload(_ id: String) {
+        children[id] = nil
+        if privateLibrary { vaultChildren = nil }
+        Task { await load(id) }
+    }
+}
+
+/// Move To…, Copy To… and Extract To…: a folder tree of the open library with search, recent
+/// destinations and New Folder. A folder cannot go into itself or its own subfolders.
+struct DestinationPicker: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let request: DestinationRequest
+    @StateObject private var tree: FolderTree
+    @State private var mode: DestinationRequest.Mode
+    @State private var selected: PickerFolder?
+    @State private var query = ""
+    @State private var results: [PickerFolder] = []
+    @State private var naming = false
+    @State private var newName = ""
+    init(request: DestinationRequest, model: AppModel) {
+        self.request = request
+        _mode = State(initialValue: request.mode)
+        _tree = StateObject(wrappedValue: FolderTree(model: model))
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    let recent = model.recentDestinations.filter { $0.privateLibrary == model.inVault }
+                    if !recent.isEmpty {
+                        Section("Recent") {
+                            ForEach(recent) { place in row(place.folder, depth: 0, expandable: false, blocked: tree.isInside(place.folder.id, blockedIDs)) }
+                        }
+                    }
+                    Section("Folders") {
+                        ForEach(visibleRows, id: \.folder.id) { item in row(item.folder, depth: item.depth, expandable: true, blocked: item.blocked) }
+                    }
+                } else {
+                    Section("Results") {
+                        if results.isEmpty { Text("No folders match").foregroundStyle(.secondary) }
+                        ForEach(results) { folder in row(folder, depth: 0, expandable: false, blocked: tree.isInside(folder.id, blockedIDs)) }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search folders")
+            .task(id: query) {
+                let text = query.trimmingCharacters(in: .whitespaces)
+                guard !text.isEmpty else { results = []; return }
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                let found = await tree.search(text)
+                if !Task.isCancelled { results = found }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                if request.mode != .extract, request.mode != .choose {
+                    ToolbarItem(placement: .principal) {
+                        Picker("Action", selection: $mode) {
+                            if movable { Text("Move").tag(DestinationRequest.Mode.move) }
+                            Text("Copy").tag(DestinationRequest.Mode.copy)
+                        }
+                        .pickerStyle(.segmented).frame(width: 180)
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(confirmTitle) { confirm() }.disabled(!canConfirm).fontWeight(.semibold).accessibilityIdentifier("destination.confirm")
+                }
+            }
+            .safeAreaInset(edge: .bottom) { footer }
+            .alert("New Folder", isPresented: $naming) {
+                TextField("Folder name", text: $newName).autocorrectionDisabled()
+                Button("Cancel", role: .cancel) {}
+                Button("Create") { createFolder() }
+            } message: { Text("The folder is made inside “" + (selected?.name ?? model.rootName) + "”.") }
+        }
+        .task { await tree.load("") }
+    }
+
+    private var title: String {
+        let subject = request.items.count == 1 ? "“" + request.items[0].name + "”" : AppModel.count(request.items.count, "item")
+        switch mode {
+        case .move: return "Move " + subject
+        case .copy: return "Copy " + subject
+        case .extract: return "Extract " + subject
+        case .choose: return "Choose a Folder"
+        }
+    }
+    private var movable: Bool { !request.items.contains(where: \.anchor) }
+    private var confirmTitle: String {
+        switch mode {
+        case .move: return "Move Here"
+        case .copy: return "Copy Here"
+        case .extract: return "Extract Here"
+        case .choose: return "Choose"
+        }
+    }
+    /// Folders being moved or copied cannot receive themselves.
+    private var blockedIDs: Set<String> {
+        guard mode != .extract else { return [] }
+        return Set(request.items.filter(\.folder).compactMap { $0.vaultID?.uuidString ?? $0.publicPath })
+    }
+    private var canConfirm: Bool {
+        guard let selected, !tree.isInside(selected.id, blockedIDs) else { return false }
+        // Moving items into the folder they are already in changes nothing.
+        if mode == .move { return !request.items.allSatisfy { AppModel.isDirectChild($0, of: selected.target) } }
+        return true
+    }
+    private var footer: some View {
+        HStack(spacing: Design.Space.m) {
+            Image(systemName: "folder.fill").foregroundStyle(Design.accent)
+            Text(selected.map { $0.id.isEmpty ? model.rootName : $0.name } ?? "Choose a folder").font(.subheadline.weight(.medium)).lineLimit(1)
+            Spacer()
+            Button("New Folder", systemImage: "folder.badge.plus") { newName = ""; naming = true }
+                .buttonStyle(.bordered).accessibilityIdentifier("destination.newFolder")
+        }
+        .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.m)
+        .background(.bar)
+    }
+
+    /// The expanded part of the tree, depth first.
+    private var visibleRows: [(folder: PickerFolder, depth: Int, blocked: Bool)] {
+        let root = PickerFolder(id: "", name: model.rootName, target: model.inVault ? .vaultFolder(nil) : .publicFolder(""))
+        var rows: [(folder: PickerFolder, depth: Int, blocked: Bool)] = []
+        func visit(_ folder: PickerFolder, depth: Int, blocked: Bool) {
+            let inside = blocked || blockedIDs.contains(folder.id)
+            rows.append((folder, depth, inside))
+            guard tree.expanded.contains(folder.id), rows.count < 5_000 else { return }
+            for child in tree.children[folder.id] ?? [] { visit(child, depth: depth + 1, blocked: inside) }
+        }
+        visit(root, depth: 0, blocked: false)
+        return rows
+    }
+    private func row(_ folder: PickerFolder, depth: Int, expandable: Bool, blocked: Bool) -> some View {
+        let isSelected = selected?.id == folder.id && selected?.target == folder.target
+        let open = tree.expanded.contains(folder.id)
+        return HStack(spacing: Design.Space.s) {
+            if expandable {
+                let leaf = tree.children[folder.id]?.isEmpty == true
+                Button {
+                    if open { tree.expanded.remove(folder.id) } else { tree.expanded.insert(folder.id); Task { await tree.load(folder.id) } }
+                } label: {
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).rotationEffect(.degrees(open ? 90 : 0))
+                        .foregroundStyle(leaf ? Color.clear : Color.secondary)
+                        .frame(width: 28, height: Design.Size.touch).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(leaf)
+                .accessibilityLabel(open ? "Collapse " + folder.name : "Expand " + folder.name)
+            }
+            Image(systemName: folder.id.isEmpty ? (model.inVault ? "lock.shield" : "house") : "folder.fill")
+                .foregroundStyle(blocked ? Color.secondary : Design.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(folder.id.isEmpty ? model.rootName : folder.name).lineLimit(1)
+                if !expandable, !folder.location.isEmpty || !folder.id.isEmpty {
+                    Text(folder.location.isEmpty ? model.rootName : folder.location).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            if tree.loading.contains(folder.id) { ProgressView().controlSize(.small) }
+            if isSelected { Image(systemName: "checkmark").foregroundStyle(Design.accent).fontWeight(.semibold) }
+        }
+        .padding(.leading, CGFloat(min(depth, 12)) * 18)
+        .frame(minHeight: Design.Size.touch)
+        .contentShape(Rectangle())
+        .onTapGesture { if !blocked { selected = folder } }
+        .opacity(blocked ? 0.45 : 1)
+        .listRowBackground(isSelected ? Design.accent.opacity(0.12) : nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint(blocked ? "A folder cannot go into itself." : "Chooses this folder.")
+        .accessibilityIdentifier("destination." + (folder.id.isEmpty ? "root" : folder.name))
+    }
+
+    private func confirm() {
+        guard let selected, canConfirm else { return }
+        model.rememberDestination(selected)
+        dismiss()
+        if mode == .choose { request.chosen?(selected.target); return }
+        let model = model, items = request.items, mode = mode, target = selected.target
+        // Start once the sheet has closed, so a name-conflict question can appear.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            switch mode {
+            case .move: model.transfer(items, to: target, copy: false)
+            case .copy: model.transfer(items, to: target, copy: true)
+            case .extract: if let archive = items.first { model.extract(archive, into: target) }
+            case .choose: break
+            }
+        }
+    }
+    private func createFolder() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parent = selected ?? PickerFolder(id: "", name: model.rootName, target: model.inVault ? .vaultFolder(nil) : .publicFolder(""))
+        let model = model, tree = tree
+        Task {
+            do {
+                let made: PickerFolder
+                switch parent.target {
+                case .publicFolder(let folder):
+                    let path = try await model.publicStore.createFolder(name.isEmpty ? "New Folder" : name, in: folder, uniquing: name.isEmpty)
+                    made = PickerFolder(id: path, name: (path as NSString).lastPathComponent, target: .publicFolder(path))
+                    model.recordUndo("New Folder", privateLibrary: false, [.publicAdded([path])])
+                case .vaultFolder(let id):
+                    let folder = try await model.vault.createFolder(name: name.isEmpty ? "New Folder" : name, parent: id, uniquing: name.isEmpty)
+                    made = PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id))
+                    model.recordUndo("New Folder", privateLibrary: true, [.vaultAdded([folder.id])])
+                }
+                tree.expanded.insert(parent.id)
+                tree.reload(parent.id)
+                selected = made
+                model.refreshSoon()
+            } catch { model.showToast(FileJob.message(error), symbol: "exclamationmark.triangle.fill") }
+        }
+    }
+}
+
+/// A destination used recently, memory only.
+struct RecentDestination: Identifiable {
+    let folder: PickerFolder
+    let privateLibrary: Bool
+    var id: String { (privateLibrary ? "private:" : "public:") + folder.id }
+}
+
+extension AppModel {
+    func rememberDestination(_ folder: PickerFolder) {
+        var list = recentDestinations.filter { !($0.privateLibrary == inVault && $0.folder.id == folder.id) }
+        var named = folder
+        if named.id.isEmpty { named = PickerFolder(id: "", name: rootName, target: folder.target) }
+        list.insert(RecentDestination(folder: named, privateLibrary: inVault), at: 0)
+        recentDestinations = Array(list.prefix(12))
+    }
+}

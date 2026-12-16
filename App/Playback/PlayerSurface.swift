@@ -1,0 +1,131 @@
+import SwiftUI
+import AVFoundation
+import AVKit
+import VLCKit
+
+/// A bare `AVPlayerLayer` view: lighter than `AVPlayerViewController`, and the layer Picture in
+/// Picture needs. It never takes touches; gestures live on `MediaInteractionSurface`.
+final class PlayerLayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    override init(frame: CGRect) { super.init(frame: frame); backgroundColor = .black; isUserInteractionEnabled = false }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+struct PlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+    /// The controller that owns `player`, to offer Picture in Picture from this layer.
+    var controller: PlaybackController?
+    var fill = false
+    func makeUIView(context: Context) -> PlayerLayerView {
+        let view = PlayerLayerView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        controller?.attach(layer: view.playerLayer)
+        return view
+    }
+    func updateUIView(_ view: PlayerLayerView, context: Context) {
+        if view.playerLayer.player !== player { view.playerLayer.player = player; controller?.attach(layer: view.playerLayer) }
+        let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
+        if view.playerLayer.videoGravity != gravity { view.playerLayer.videoGravity = gravity }
+    }
+    static func dismantleUIView(_ view: PlayerLayerView, coordinator: ()) {
+        // A layer in Picture in Picture keeps its player until PiP ends.
+        if !PictureInPictureRegistry.active(view.playerLayer) { view.playerLayer.player = nil }
+    }
+}
+
+struct VLCCanvas: UIViewRepresentable {
+    let player: VLCMediaPlayer
+    var fill = false
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(); view.backgroundColor = .black; view.isUserInteractionEnabled = false
+        player.drawable = view; player.videoFitMode = fill ? .larger : .smaller
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        if player.drawable as? UIView !== view { player.drawable = view }
+        let mode: VLCMediaPlayer.VideoFitMode = fill ? .larger : .smaller
+        if player.videoFitMode != mode { player.videoFitMode = mode }
+    }
+}
+
+/// Layers currently shown in Picture in Picture.
+@MainActor enum PictureInPictureRegistry {
+    private static var layers: [ObjectIdentifier] = []
+    static func set(_ layer: AVPlayerLayer, active: Bool) {
+        let id = ObjectIdentifier(layer)
+        layers.removeAll { $0 == id }
+        if active { layers.append(id) }
+    }
+    static func active(_ layer: AVPlayerLayer) -> Bool { layers.contains(ObjectIdentifier(layer)) }
+}
+
+/// Picture in Picture for public videos played by Apple's decoder. Private media never
+/// leaves the app's window unless the person allows it in Settings → Media.
+extension PlaybackController {
+    static let privatePictureInPictureKey = "privatePictureInPicture"
+
+    var pictureInPictureAllowed: Bool {
+        file.entry.kind == .video && !usingVLC && AVPictureInPictureController.isPictureInPictureSupported() &&
+            (!privateMedia || UserDefaults.standard.bool(forKey: Self.privatePictureInPictureKey))
+    }
+
+    func attach(layer: AVPlayerLayer) {
+        guard pictureInPictureAllowed, !stopped, layer.player === player else { return }
+        guard pictureInPictureLayer !== layer || pictureInPicture == nil else { return }
+        if pictureInPictureActive { return }
+        pictureInPicture?.delegate = nil
+        let controller = AVPictureInPictureController(playerLayer: layer)
+        let relay = PictureInPictureRelay(owner: self)
+        controller?.delegate = relay
+        pictureInPicture = controller; pictureInPictureRelay = relay; pictureInPictureLayer = layer
+        relay.observe(controller)
+        updatePictureInPictureAutomatic(primary: MediaSession.shared.primary === self)
+    }
+
+    func togglePictureInPicture() {
+        guard let pictureInPicture else { return }
+        if pictureInPicture.isPictureInPictureActive { pictureInPicture.stopPictureInPicture() } else { pictureInPicture.startPictureInPicture() }
+    }
+
+    func stopPictureInPicture() {
+        if pictureInPicture?.isPictureInPictureActive == true { pictureInPicture?.stopPictureInPicture() }
+        pictureInPicture?.delegate = nil; pictureInPictureRelay?.stop()
+        pictureInPicture = nil; pictureInPictureRelay = nil; pictureInPictureLayer = nil
+        pictureInPicturePossible = false; pictureInPictureActive = false
+    }
+
+    /// Only the player on the Lock Screen goes into Picture in Picture when the app leaves.
+    func updatePictureInPictureAutomatic(primary: Bool) {
+        pictureInPicture?.canStartPictureInPictureAutomaticallyFromInline = primary && playing && pictureInPictureAllowed
+    }
+
+    fileprivate func pictureInPicture(active: Bool) {
+        pictureInPictureActive = active
+        if let layer = pictureInPictureLayer { PictureInPictureRegistry.set(layer, active: active) }
+        // In PiP the system draws embedded subtitles; in the app our overlay does.
+        legible?.suppressesPlayerRendering = !active
+    }
+}
+
+final class PictureInPictureRelay: NSObject, AVPictureInPictureControllerDelegate, @unchecked Sendable {
+    weak var owner: PlaybackController?
+    private var observation: NSKeyValueObservation?
+    init(owner: PlaybackController) { self.owner = owner }
+    func observe(_ controller: AVPictureInPictureController?) {
+        observation = controller?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
+            let possible = controller.isPictureInPicturePossible
+            let relay = self; onMain { relay?.owner?.pictureInPicturePossible = possible }
+        }
+    }
+    func stop() { observation?.invalidate(); observation = nil }
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) { onMain { [weak self] in self?.owner?.pictureInPicture(active: true) } }
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) { onMain { [weak self] in self?.owner?.pictureInPicture(active: false) } }
+    func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        onMain { [weak self] in self?.owner?.pictureInPicture(active: false) }
+    }
+    func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+}

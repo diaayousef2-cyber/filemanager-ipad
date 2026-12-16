@@ -1,0 +1,138 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import FileManagerCore
+
+struct SettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var instructions = false
+    @State private var libraryMessage: String?
+    @State private var exporting = false
+    @State private var confirmExport = false
+    @State private var backingUp = false
+    var body: some View {
+        Form {
+            Section("Browsing") {
+                Toggle("Mute all media", isOn: $model.muteAllMedia)
+                Text("Folders open with a single tap. Open the four standard folders in your sequence to reach the private library. The standard folders stay in place.").font(.caption).foregroundStyle(.secondary)
+                Toggle("Show file extensions", isOn: $model.showExtensions)
+                Toggle("Ask before moving items to Recently Deleted", isOn: $model.confirmDeletion)
+                Slider(value: $model.tileSize, in: 100...320, step: 20) { Text("Thumbnail size") }
+                LabeledContent("Thumbnail size", value: "\(Int(model.tileSize)) pt")
+                Toggle("Names on photos and videos", isOn: Binding(get: { !model.hideNames }, set: { model.hideNames = !$0 }))
+                Toggle("Group by kind", isOn: $model.groupByKind)
+                NavigationLink { KindOrderEditor() } label: { LabeledContent("Kind order", value: model.kindOrder.kinds.prefix(3).map(\.groupTitle).joined(separator: ", ") + "…") }
+                Toggle("Large video tiles", isOn: $model.largeVideoTiles)
+                Toggle("Animated thumbnails", isOn: $model.liveThumbnails)
+                if model.liveThumbnails {
+                    Picker("Frames per thumbnail", selection: $model.previewFrames) { ForEach(PreviewPlan.frameChoices, id: \.self) { Text("\($0)").tag($0) } }
+                    Picker("Chosen preview length", selection: $model.previewSeconds) { ForEach(PreviewPlan.secondChoices, id: \.self) { Text("\(Int($0)) seconds").tag($0) } }
+                }
+                Text("Videos and GIFs animate with a few small frames, decoded once and kept in memory, never a playing video. Frames come from across the whole video, or from the part you choose with Choose Preview on a video. Low Power Mode and high device temperature stop the animation.").font(.caption).foregroundStyle(.secondary)
+                LabeledContent("Thumbnail RAM budget", value: "\(DeviceBudget.thumbnailBytes / 1_048_576) MB")
+            }
+            MediaSettingsSection()
+            if model.inVault {
+                Section {
+                    NavigationLink { SecuritySettingsView() } label: { Label("Passcode & Security", systemImage: "lock.shield") }
+                        .accessibilityIdentifier("settings.security")
+                    Button("Back Up Private Library…", systemImage: "externaldrive.badge.plus") { backingUp = true }
+                        .accessibilityIdentifier("settings.backup")
+                    Button("Backup & Recovery Guide", systemImage: "questionmark.circle") { instructions = true }
+                    Button("Export Entire Library Without Encryption…", systemImage: "lock.open") { confirmExport = true }
+                } header: { Text("Private Library") } footer: {
+                    Text("A backup stays encrypted. It opens with your passcode on any iPad and in the Windows recovery tool.")
+                }
+            }
+            Section("Storage & privacy") {
+                LabeledContent("Transient data", value: "Memory first")
+                LabeledContent("Browser website data", value: "Memory only")
+                Text("Imported files, downloads, notes, browser sessions/history/bookmarks, and preferences persist. Thumbnails stay in memory; browser website data is cleared on restart.").font(.caption).foregroundStyle(.secondary)
+                Button("Clear thumbnail memory") { ThumbnailLoader.shared.purge() }
+            }
+            Section("Diagnostics") {
+                NavigationLink { DiagnosticsView() } label: { Label("Device Capabilities", systemImage: "stethoscope") }
+                    .accessibilityIdentifier("settings.diagnostics")
+            }
+            Section("About") {
+                LabeledContent("File Manager", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0")
+                Text("Built for iPad. No analytics, account, or server. Websites and downloads connect directly to the addresses you open.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.navigationTitle("Settings")
+        .fileImporter(isPresented: $backingUp, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let parent):
+                model.run("Backing up library", onError: { libraryMessage = $0.localizedDescription }) {
+                    let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
+                    let app = model
+                    let report = try await app.vault.backup(into: parent) { done, total in app.report(Int(done / 1_048_576), Int(total / 1_048_576)) }
+                    var text = "Saved “\(report.folder.lastPathComponent)”. Every chunk was checked while copying. It opens with your passcode."
+                    if !report.damaged.isEmpty {
+                        text += " " + AppModel.count(report.damaged.count, "file") + " in the library " + (report.damaged.count == 1 ? "is" : "are") + " damaged and could not be copied: " + report.damaged.prefix(5).joined(separator: ", ") + "."
+                    }
+                    libraryMessage = text
+                }
+            case .failure(let error): libraryMessage = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Create an unencrypted copy of the entire library?", isPresented: $confirmExport, titleVisibility: .visible) {
+            Button("Choose export location") { exporting = true }
+        } message: { Text("Every file and folder will be copied to a new folder you choose. The exported files will be readable without a passcode. The encrypted originals stay in your library.") }
+        .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let parent):
+                model.run("Exporting library", onError: { libraryMessage = $0.localizedDescription }) {
+                    let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
+                    let destination = parent.appendingPathComponent("File Manager Export " + UUID().uuidString.prefix(8), isDirectory: true)
+                    let app = model
+                    try await app.vault.exportDecrypted(to: destination) { done, total in app.report(done, total) }
+                    libraryMessage = "The complete decrypted library was exported to " + destination.lastPathComponent + "."
+                }
+            case .failure(let error): libraryMessage = error.localizedDescription
+            }
+        }
+        .alert("Private Library", isPresented: Binding(get: { libraryMessage != nil }, set: { if !$0 { libraryMessage = nil } })) { Button("OK") { libraryMessage = nil } } message: { Text(libraryMessage ?? "") }
+        .sheet(isPresented: $instructions) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        Image(systemName: "externaldrive.badge.checkmark").font(.system(size: 44)).foregroundStyle(Design.accent)
+                        Text("A backup you can carry.").font(.largeTitle.bold())
+                        Text("Choose Back Up Private Library and pick a folder outside the app, such as a USB drive. File Manager copies the library still encrypted and checks every chunk while copying. A backup made while the main library is open also contains the second library.")
+                        Text("Your passcode is all a backup needs. On a new iPad, open the standard folders in your sequence, choose Restore from a Backup and select the backup folder. Every chunk is authenticated before anything is published, and an existing library is never replaced. A damaged file in a backup does not stop the restore: everything else comes back and the damaged file is named.")
+                        Text("On Windows, open File Manager Recovery, choose the backup's Index folder and enter the passcode. It writes ordinary, unencrypted copies and never changes the backup. If you forget the passcode, its Find Passcode button tries every one: a 4-digit passcode is found in minutes.")
+                        Text("The library repairs itself: a crash or damage never hides your files. Files that lose their record come back in “Recovered Files”, and Passcode & Security → Find Lost Files looks again at any time.").font(.callout).foregroundStyle(.secondary)
+                    }.padding(28)
+                }.navigationTitle("Backup & Recovery").toolbar { Button("Done") { instructions = false } }
+            }
+        }
+    }
+}
+
+/// Player options. Private media stays inside the app's window by default: on the Lock Screen
+/// it shows only as "File Manager" and Picture in Picture is off.
+private struct MediaSettingsSection: View {
+    @EnvironmentObject private var model: AppModel
+    @AppStorage(MediaSession.privateDetailsKey) private var privateDetails = false
+    @AppStorage(PlaybackController.privatePictureInPictureKey) private var privatePictureInPicture = false
+    @AppStorage("subtitleSize") private var subtitleSize = 1.0
+    @AppStorage("subtitleBackground") private var subtitleBackground = true
+    @AppStorage("subtitleYellow") private var subtitleYellow = false
+    @AppStorage("showRemainingTime") private var remaining = false
+    @ObservedObject private var resume = ResumeCenter.shared
+    var body: some View {
+        Section {
+            Toggle("Show private media on the Lock Screen", isOn: $privateDetails)
+            Toggle("Picture in Picture for private media", isOn: $privatePictureInPicture)
+            Toggle("Show time remaining", isOn: $remaining)
+            LabeledContent("Subtitle size", value: subtitleSize.formatted(.percent.precision(.fractionLength(0))))
+            Slider(value: $subtitleSize, in: 0.6...2.2, step: 0.1) { Text("Subtitle size") }
+            Toggle("Subtitle background box", isOn: $subtitleBackground)
+            Toggle("Yellow subtitles", isOn: $subtitleYellow)
+            let count = resume.recent(privateLibrary: model.inVault, limit: ResumeBook.capacity).count
+            Button("Forget \(count) Playback Positions", systemImage: "clock.badge.xmark", role: .destructive) { resume.forgetAll(privateLibrary: model.inVault) }
+                .disabled(count == 0)
+        } header: { Text("Media") } footer: {
+            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. Hold a video for 2×, double-tap its sides to skip, swipe across it to seek, and swipe up or down for brightness and volume.")
+        }
+    }
+}

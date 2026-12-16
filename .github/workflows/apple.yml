@@ -1,0 +1,69 @@
+name: Apple build and tests
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Test filter for the unit and UI jobs (-only-testing value), empty for all
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg
+          curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs
+          python3 -m pip install --break-system-packages tree-sitter tree-sitter-swift -r WindowsRecovery/requirements.txt
+      - name: All host checks
+        run: python3 scripts/check.py --quick
+  # Core package tests and the sideloadable IPA.
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - name: Core tests
+        run: swift test --package-path Packages/FileManagerCore
+      - name: Build sideloadable IPA
+        run: bash scripts/build-ipa.sh --no-fuzz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileManager-unsigned
+          path: build/FileManager-unsigned.ipa
+          if-no-files-found: error
+  simulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [FileManagerTests, FileManagerUITests]
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - name: iPad simulator tests
+        run: bash scripts/test-apple.sh "${{ matrix.suite }}${{ inputs.only }}"
+      - name: Failures and screenshots
+        if: always()
+        run: |
+          xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json || true
+          xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/screenshots || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.suite }}
+          path: |
+            build/summary.json
+            build/web-fixture.log
+            build/screenshots
+            build/xcodebuild.log

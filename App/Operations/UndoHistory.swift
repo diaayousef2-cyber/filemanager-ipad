@@ -1,0 +1,190 @@
+import SwiftUI
+import FileManagerCore
+
+/// A change to the library that can be reversed. Reversing one performs the opposite change
+/// and returns it, so Redo is the undo of an Undo. Nothing is ever destroyed: undoing a copy,
+/// import or new folder moves the new items to Recently Deleted.
+enum ReversibleChange: Sendable {
+    /// Public items moved: original path and new path.
+    case publicMoved([PathPair])
+    /// Private items moved, with the folder each came from.
+    case vaultMoved([VaultPlace])
+    case publicRenamed([PathPair])
+    case vaultRenamed([VaultName])
+    /// Recently Deleted identifiers of public items.
+    case publicTrashed([UUID])
+    case vaultTrashed([UUID])
+    /// Items that now exist (created, copied, imported or restored).
+    case publicAdded([String])
+    case vaultAdded([UUID])
+
+    struct PathPair: Sendable, Equatable { var from: String; var to: String }
+    struct VaultPlace: Sendable, Equatable { var id: UUID; var from: UUID? }
+    struct VaultName: Sendable, Equatable { var id: UUID; var from: String; var to: String }
+
+    var privateLibrary: Bool {
+        switch self {
+        case .vaultMoved, .vaultRenamed, .vaultTrashed, .vaultAdded: return true
+        case .publicMoved, .publicRenamed, .publicTrashed, .publicAdded: return false
+        }
+    }
+    var isEmpty: Bool {
+        switch self {
+        case .publicMoved(let value), .publicRenamed(let value): return value.isEmpty
+        case .vaultMoved(let value): return value.isEmpty
+        case .vaultRenamed(let value): return value.isEmpty
+        case .publicTrashed(let value), .vaultTrashed(let value): return value.isEmpty
+        case .publicAdded(let value): return value.isEmpty
+        case .vaultAdded(let value): return value.isEmpty
+        }
+    }
+}
+
+/// One undoable operation: its changes in the order they happened.
+struct UndoStep: Identifiable {
+    let id = UUID()
+    /// What it did, as in "Undo Move".
+    let action: String
+    let privateLibrary: Bool
+    var changes: [ReversibleChange]
+}
+
+/// The last 50 operations per library, memory only. Private steps leave at lock.
+@MainActor final class UndoHistory: ObservableObject {
+    static let depth = 50
+    @Published private(set) var undoSteps: [UndoStep] = []
+    @Published private(set) var redoSteps: [UndoStep] = []
+
+    func record(_ step: UndoStep) {
+        guard !step.changes.isEmpty else { return }
+        undoSteps.append(step)
+        trim(&undoSteps, privateLibrary: step.privateLibrary)
+        // A new operation makes the redo history of its library meaningless.
+        redoSteps.removeAll { $0.privateLibrary == step.privateLibrary }
+    }
+    func lastUndo(privateLibrary: Bool) -> UndoStep? { undoSteps.last { $0.privateLibrary == privateLibrary } }
+    func lastRedo(privateLibrary: Bool) -> UndoStep? { redoSteps.last { $0.privateLibrary == privateLibrary } }
+    func takeUndo(_ id: UUID) -> UndoStep? {
+        guard let index = undoSteps.firstIndex(where: { $0.id == id }) else { return nil }
+        return undoSteps.remove(at: index)
+    }
+    func takeRedo(_ id: UUID) -> UndoStep? {
+        guard let index = redoSteps.firstIndex(where: { $0.id == id }) else { return nil }
+        return redoSteps.remove(at: index)
+    }
+    func pushRedo(_ step: UndoStep) {
+        guard !step.changes.isEmpty else { return }
+        redoSteps.append(step); trim(&redoSteps, privateLibrary: step.privateLibrary)
+    }
+    /// After a redo the step goes back on the undo stack without clearing redo history.
+    func pushUndo(_ step: UndoStep) {
+        guard !step.changes.isEmpty else { return }
+        undoSteps.append(step); trim(&undoSteps, privateLibrary: step.privateLibrary)
+    }
+    func forget(privateLibrary: Bool) {
+        undoSteps.removeAll { $0.privateLibrary == privateLibrary }
+        redoSteps.removeAll { $0.privateLibrary == privateLibrary }
+    }
+    private func trim(_ steps: inout [UndoStep], privateLibrary: Bool) {
+        let count = steps.lazy.filter { $0.privateLibrary == privateLibrary }.count
+        guard count > Self.depth, let first = steps.firstIndex(where: { $0.privateLibrary == privateLibrary }) else { return }
+        steps.remove(at: first)
+    }
+}
+
+extension AppModel {
+    var undoTitle: String? { history.lastUndo(privateLibrary: inVault).map { "Undo " + $0.action } }
+    var redoTitle: String? { history.lastRedo(privateLibrary: inVault).map { "Redo " + $0.action } }
+    /// Notes a finished operation. `changes` are in the order they happened.
+    @discardableResult
+    func recordUndo(_ action: String, privateLibrary: Bool, _ changes: [ReversibleChange]) -> UUID? {
+        let kept = changes.filter { !$0.isEmpty && $0.privateLibrary == privateLibrary }
+        guard !kept.isEmpty else { return nil }
+        let step = UndoStep(action: action, privateLibrary: privateLibrary, changes: kept)
+        history.record(step)
+        return step.id
+    }
+    /// ⌘Z: reverses the newest operation in the open library.
+    func undo() {
+        guard let step = history.lastUndo(privateLibrary: inVault) else { showToast("Nothing to undo", symbol: "arrow.uturn.backward"); return }
+        undo(step: step.id)
+    }
+    /// ⇧⌘Z: performs the newest undone operation again.
+    func redo() {
+        guard let step = history.lastRedo(privateLibrary: inVault), let taken = history.takeRedo(step.id) else { showToast("Nothing to redo", symbol: "arrow.uturn.forward"); return }
+        replay(taken, undoing: false)
+    }
+    /// Reverses one recorded operation (also from a toast's Undo button).
+    func undo(step id: UUID) {
+        guard let step = history.takeUndo(id) else { return }
+        guard step.privateLibrary == inVault else { history.pushUndo(step); return }
+        replay(step, undoing: true)
+    }
+    private func replay(_ step: UndoStep, undoing: Bool) {
+        let privateMode = step.privateLibrary
+        startJob((undoing ? "Undo " : "Redo ") + step.action, symbol: undoing ? "arrow.uturn.backward" : "arrow.uturn.forward", weight: .light, onError: { [weak self] error in
+            self?.notice = "“" + (undoing ? "Undo " : "Redo ") + step.action + "” could not be completed. " + FileJob.message(error)
+        }) { job in
+            var opposite: [ReversibleChange] = []
+            // Later changes are reversed first.
+            for change in step.changes.reversed() {
+                try Task.checkCancellation()
+                opposite.append(try await self.reverse(change, job: job))
+            }
+            let next = UndoStep(action: step.action, privateLibrary: privateMode, changes: opposite)
+            if undoing { self.history.pushRedo(next) } else { self.history.pushUndo(next) }
+            job.outcome = undoing ? "Undone" : "Done again"
+            self.showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
+        }
+    }
+    /// Performs the opposite of `change` and returns the change that reverses that.
+    private func reverse(_ change: ReversibleChange, job: FileJob) async throws -> ReversibleChange {
+        switch change {
+        case .publicMoved(let pairs):
+            var back: [ReversibleChange.PathPair] = []
+            for pair in pairs {
+                try Task.checkCancellation()
+                let returned = try await publicStore.transfer(pair.to, to: PublicStore.parent(of: pair.from), copy: false)
+                try await relocatePublicReferences(from: pair.to, to: returned)
+                back.append(.init(from: pair.to, to: returned))
+            }
+            return .publicMoved(back)
+        case .vaultMoved(let places):
+            var back: [ReversibleChange.VaultPlace] = []
+            // Group by the folder each item returns to: one record change per folder.
+            var groups: [UUID?: [UUID]] = [:], order: [UUID?] = []
+            for place in places {
+                let current = try await vault.item(place.id).parent
+                back.append(.init(id: place.id, from: current))
+                if groups[place.from] == nil { order.append(place.from) }
+                groups[place.from, default: []].append(place.id)
+            }
+            for folder in order { try await vault.transfer(groups[folder] ?? [], to: folder, copy: false) }
+            return .vaultMoved(back)
+        case .publicRenamed(let pairs):
+            let changes = pairs.map { (path: $0.to, name: ($0.from as NSString).lastPathComponent) }
+            let renamed = try await publicStore.rename(changes)
+            for (pair, path) in Swift.zip(pairs, renamed) { try await relocatePublicReferences(from: pair.to, to: path) }
+            return .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.to, to: $0.1) })
+        case .vaultRenamed(let names):
+            var map: [UUID: String] = [:]
+            for name in names { map[name.id] = name.from }
+            try await vault.rename(map)
+            return .vaultRenamed(names.map { .init(id: $0.id, from: $0.to, to: $0.from) })
+        case .publicTrashed(let ids):
+            let restored = try await publicStore.restoreFromTrash(ids)
+            return .publicAdded(restored)
+        case .vaultTrashed(let ids):
+            let restored = try await vault.restoreFromTrash(ids)
+            return .vaultAdded(restored.map(\.id))
+        case .publicAdded(let paths):
+            let ids = try await publicStore.moveToTrash(paths)
+            if let opened, paths.contains(where: { opened.entry.publicPath == $0 }) { closePreview() }
+            return .publicTrashed(ids)
+        case .vaultAdded(let ids):
+            try await vault.moveToTrash(ids)
+            if let opened, let id = opened.entry.vaultID, ids.contains(id) { closePreview() }
+            return .vaultTrashed(ids)
+        }
+    }
+}

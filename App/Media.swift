@@ -1,0 +1,436 @@
+import SwiftUI
+import AVKit
+import PDFKit
+import QuickLook
+import WebKit
+import ImageIO
+import UniformTypeIdentifiers
+import FileManagerCore
+
+actor ThumbnailWorker {
+    static let shared = ThumbnailWorker()
+    func image(data: Data, dimension: Int = 640, frame: Int = 0) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary), CGImageSourceGetCount(source) > 0 else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: dimension, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, frame % CGImageSourceGetCount(source), options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+    func image(url: URL, dimension: Int = 640) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: dimension, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }; return UIImage(cgImage: cg)
+    }
+}
+
+/// Appearance shared by every tile, computed once per update instead of each tile observing
+/// the whole app model (B-22).
+struct TileStyle: Equatable {
+    var tileSize = 180.0
+    /// Names on gallery tiles (photos, GIFs, videos) are hidden.
+    var hideNames = false
+    /// Gallery look: picture fills the cell, name over it.
+    var gallery = false
+    var showExtensions = true
+    var showsLocations = false
+    var rootName = "My Files"
+    var live = false
+    /// Frames per animated tile and the length of a chosen segment.
+    var frames = 8
+    var segment = 4.0
+    /// Height to width of the picture: wide for large video tiles.
+    var aspect = 0.78
+    var obscured = false
+    var session = UUID()
+    var selecting = false
+    /// Height of the image area of a grid tile.
+    var imageHeight: CGFloat { (tileSize * aspect).rounded() }
+    func displayName(_ entry: ExplorerEntry) -> String {
+        guard !showExtensions, !entry.folder else { return entry.name }
+        let ext = ExplorerArrangement.pathExtension(entry.name)
+        guard !ext.isEmpty, entry.name.count > ext.count + 1 else { return entry.name }
+        return String(entry.name.dropLast(ext.count + 1))
+    }
+}
+
+/// The picture part of a tile: the poster from `ThumbnailLoader`, and for videos and GIFs (when
+/// live thumbnails are allowed) a flipbook of a few small frames. No player, no per-frame work:
+/// a `TimelineView` swaps one cached image a couple of times a second, and stops off screen.
+struct TileImage: View {
+    let entry: ExplorerEntry
+    let style: TileStyle
+    let model: AppModel
+    var symbolSize: CGFloat = 38
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var image: UIImage?
+    @State private var flipbook: FrameSet?
+    var body: some View {
+        // The rectangle takes exactly the space offered; pictures fill it as an overlay, so a
+        // picture of another shape never grows the tile past its cell.
+        Rectangle().fill(Design.color(entry.kind).opacity(0.08).gradient)
+            .overlay { picture }
+        .clipped()
+        .task(id: TaskKey(key: ThumbnailLoader.key(entry, session: style.session), live: style.live && ThumbnailLoader.animates(entry),
+                          frames: style.frames, seconds: style.segment, obscured: style.obscured)) { await load() }
+    }
+    @ViewBuilder private var picture: some View {
+        if let flipbook, !reduceMotion {
+            TimelineView(.periodic(from: .now, by: flipbook.interval)) { context in
+                let index = Int(context.date.timeIntervalSinceReferenceDate / flipbook.interval) % flipbook.frames.count
+                Image(uiImage: flipbook.frames[max(0, index)]).resizable().scaledToFill()
+            }
+        } else if let image {
+            Image(uiImage: image).resizable().scaledToFill()
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: entry.kind.symbol).font(.system(size: entry.folder ? symbolSize * 1.15 : symbolSize, weight: .light))
+                    .symbolRenderingMode(.hierarchical).foregroundStyle(Design.color(entry.kind).gradient)
+                if !entry.folder, !entry.ext.isEmpty, symbolSize > 24 {
+                    Text(entry.ext.uppercased()).font(.system(size: 9, weight: .bold, design: .rounded)).tracking(1.5)
+                        .foregroundStyle(Design.color(entry.kind).opacity(0.7)).lineLimit(1)
+                }
+            }
+            .padding(6)
+        }
+    }
+    private struct TaskKey: Equatable { let key: String; let live: Bool; let frames: Int; let seconds: Double; let obscured: Bool }
+    private func load() async {
+        guard !style.obscured else { image = nil; flipbook = nil; return }
+        let key = ThumbnailLoader.key(entry, session: style.session)
+        let live = style.live && ThumbnailLoader.animates(entry)
+        // Cached results show in the same frame the cell appears.
+        image = ThumbnailLoader.shared.cached(key)
+        flipbook = live ? ThumbnailLoader.shared.cachedFrames(ThumbnailLoader.framesKey(entry, session: style.session, count: style.frames, seconds: style.segment)) : nil
+        if image == nil, ThumbnailLoader.supports(entry) {
+            let made = await ThumbnailLoader.shared.image(for: entry, model: model)
+            guard !Task.isCancelled else { return }
+            image = made
+        }
+        guard live, flipbook == nil, !Task.isCancelled else { return }
+        let set = await ThumbnailLoader.shared.frames(for: entry, count: style.frames, seconds: style.segment, model: model)
+        guard !Task.isCancelled else { return }
+        flipbook = set
+    }
+}
+
+/// A video's length on its tile, read once from the file header (shared with sorting by length).
+struct LengthLabel: View {
+    let entry: ExplorerEntry
+    let session: UUID
+    let model: AppModel
+    @State private var seconds: Double?
+    var body: some View {
+        Group { if let seconds { Text(PlayerTime.text(seconds)).monospacedDigit() } }
+            .task(id: ThumbnailLoader.key(entry, session: session)) {
+                seconds = entry.duration ?? DurationStore.shared.cached(entry, session: session)
+                if seconds == nil { seconds = await DurationStore.shared.duration(for: entry, model: model) }
+            }
+    }
+}
+
+/// A grid tile. Two looks:
+/// - Gallery (photos, GIFs and videos in their own sections): the picture fills the whole cell,
+///   cells almost touch, and the name is small text on the picture (or hidden entirely).
+/// - Standard (folders and documents): picture, then the name and details under it.
+struct FileTile: View {
+    let entry: ExplorerEntry
+    let style: TileStyle
+    let model: AppModel
+    var body: some View {
+        Group {
+            if style.gallery { gallery } else { standard }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(entry.name)
+        .accessibilityValue(entry.accessibilityDetail)
+    }
+    private var gallery: some View {
+        TileImage(entry: entry, style: style, model: model)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                if !style.hideNames {
+                    // Small, one line, ending in "…" when long; no band over the picture, only a
+                    // soft shadow for contrast. Right-to-left names sit in the lower right.
+                    let name = style.displayName(entry)
+                    let rightToLeft = Self.readsRightToLeft(name)
+                    Text(name).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                        .lineLimit(1).truncationMode(.tail)
+                        .shadow(color: .black.opacity(0.85), radius: 1.5, y: 0.5)
+                        .shadow(color: .black.opacity(0.4), radius: 4)
+                        .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
+                        .frame(maxWidth: .infinity, alignment: rightToLeft ? .trailing : .leading)
+                        .padding(.horizontal, 5).padding(.bottom, 3)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 4) {
+                    if entry.kind == .video { Image(systemName: "play.fill"); LengthLabel(entry: entry, session: style.session, model: model) }
+                }
+                .font(.system(size: 10, weight: .bold)).foregroundStyle(.white).shadow(color: .black.opacity(0.6), radius: 2)
+                .padding(6)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Design.Radius.small - 2, style: .continuous))
+    }
+    private var standard: some View {
+        VStack(alignment: .leading, spacing: Design.Space.xs) {
+            TileImage(entry: entry, style: style, model: model)
+                .frame(height: style.imageHeight)
+                .overlay(alignment: .bottomTrailing) { badge }
+                .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous))
+                .padding(.bottom, Design.Space.xs)
+            Text(style.displayName(entry)).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(.primary)
+            Text(entry.secondaryLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if style.showsLocations {
+                Label(entry.location.map { $0.isEmpty ? style.rootName : $0 } ?? " ", systemImage: "folder").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+            }
+        }
+    }
+    /// True when the first letter with a direction is Hebrew, Arabic, Syriac, Thaana or N'Ko.
+    static func readsRightToLeft(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: return true
+            default:
+                if CharacterSet.letters.contains(scalar) { return false }
+            }
+        }
+        return false
+    }
+    @ViewBuilder private var badge: some View {
+        if entry.kind == .video { Image(systemName: "play.fill").font(.caption).padding(9).background(.ultraThinMaterial, in: Circle()).padding(6) }
+        else if entry.kind == .audio { Image(systemName: "waveform").font(.caption).padding(9).background(.ultraThinMaterial, in: Circle()).padding(6) }
+    }
+}
+
+final class EncryptedAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
+    let reader: CryptoReader
+    let asset: AVURLAsset
+    private let type: String
+    private let queue = DispatchQueue(label: "FileManager.encrypted-media", qos: .userInitiated)
+    init(reader: CryptoReader, name: String) {
+        self.reader = reader
+        let ext = (name as NSString).pathExtension.lowercased()
+        type = UTType(filenameExtension: ext)?.identifier ?? UTType.data.identifier
+        asset = AVURLAsset(url: URL(string: "fm-encrypted://local/asset.\(ext)")!)
+        super.init(); asset.resourceLoader.setDelegate(self, queue: queue)
+    }
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        do {
+            if let info = request.contentInformationRequest { info.contentType = type; info.contentLength = Int64(reader.size); info.isByteRangeAccessSupported = true }
+            if let data = request.dataRequest {
+                guard data.requestedOffset >= 0, data.requestedLength >= 0 else { throw FMError.invalidData }
+                var offset = UInt64(max(data.currentOffset, data.requestedOffset))
+                guard offset <= reader.size else { throw FMError.invalidData }
+                let requestedEnd = UInt64(data.requestedOffset) + UInt64(data.requestedLength)
+                let end = data.requestsAllDataToEndOfResource ? reader.size : min(reader.size, requestedEnd)
+                // A pathological decoder request must not enqueue a whole large
+                // movie into AVFoundation's buffers. VLC's pull stream is bounded.
+                guard end >= offset, end - offset <= 64 * 1_048_576 else { throw FMError.tooLarge }
+                while offset < end && !request.isCancelled {
+                    let bytes = try reader.read(offset: offset, count: Int(min(UInt64(CryptoReader.chunkSize), end - offset)))
+                    guard !bytes.isEmpty else { throw FMError.invalidData }; data.respond(with: bytes); offset += UInt64(bytes.count)
+                }
+            }
+            if !request.isCancelled { request.finishLoading() }
+        } catch { if !request.isCancelled { request.finishLoading(with: error) } }
+        return true
+    }
+}
+
+struct FilePreview: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let file: OpenFile
+    @State private var bytes: Data?
+    @State private var image: UIImage?
+    @State private var text = ""
+    @State private var original = ""
+    @State private var error: String?
+    @State private var loaded = false
+    @State private var tempURL: URL?
+    @State private var allowTemp = false
+    @State private var leaving = false
+    @State private var zoom = 1.0
+    @State private var materializeTask: Task<Void, Never>?
+    @State private var materializing = false
+    var body: some View {
+        NavigationStack {
+            Group {
+                if MediaWorkspaceController.supported(file.entry), let workspace = model.mediaWorkspace { MediaWorkspaceView(workspace: workspace) }
+                else if let image { ScrollView([.horizontal, .vertical]) { Image(uiImage: image).resizable().scaledToFit().scaleEffect(zoom).frame(minWidth: 300, minHeight: 300).gesture(MagnifyGesture().onChanged { zoom = min(8, max(0.5, $0.magnification)) }) }.background(.black) }
+                else if file.entry.kind == .image, let bytes { AnimatedImage(data: bytes) }
+                else if file.entry.kind == .pdf, let bytes { PDFViewRepresentable(data: bytes) }
+                else if file.entry.kind == .text, loaded { TextEditor(text: $text).font(.system(.body, design: .monospaced)).padding(8).accessibilityIdentifier("editor.text") }
+                else if file.entry.kind == .html, let bytes { OfflineHTML(data: bytes) }
+                else if file.entry.kind == .archive { ArchiveView(file: file) }
+                else if file.entry.kind == .document, let url = tempURL ?? file.url { QuickLookView(url: url) }
+                else if let error { ContentUnavailableView("Preview unavailable", systemImage: file.entry.kind.symbol, description: Text(error)) }
+                else { ProgressView("Opening…") }
+            }
+            .navigationTitle(MediaWorkspaceController.supported(file.entry) ? "Media workspace" : file.entry.name).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { dismiss() } } }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if file.entry.kind == .text { Button("Save", action: save).disabled(text == original) }
+                    if file.reader != nil && file.entry.kind == .document && tempURL == nil { Button("System preview") { allowTemp = true }.disabled(materializing) }
+                }
+            }
+        }
+        .task { await load() }
+        .onChange(of: text) { _, value in
+            if loaded, model.opened?.id == file.id { model.previewWorkspace.note = value == original ? nil : value }
+        }
+        .interactiveDismissDisabled(text != original)
+        .sheet(isPresented: $model.playlistLibrary) { PlaylistLibraryView() }
+        .sheet(item: $model.playlistCandidate) { entry in PlaylistDestinationPicker(entry: entry) }
+        .confirmationDialog("Discard unsaved changes?", isPresented: $leaving) { Button("Discard", role: .destructive) { dismiss() }; Button("Keep editing", role: .cancel) {} }
+        .alert("Document", isPresented: Binding(get: { loaded && error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
+        .alert("Create a temporary decrypted copy?", isPresented: $allowTemp) {
+            Button("Create protected copy") { materializeTask = Task { await materialize() } }; Button("Cancel", role: .cancel) {}
+        } message: { Text("This viewer requires a file URL. A protected temporary copy will be removed when the viewer closes or the app locks.") }
+        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); bytes = nil; image = nil; text = ""; original = ""; removeTemp() }
+    }
+    @MainActor private func load() async {
+        if MediaWorkspaceController.supported(file.entry), model.mediaWorkspace != nil { return }
+        do {
+            switch file.entry.kind {
+            case .video, .audio:
+                break // PlaybackController owns the complete playback lifecycle.
+            case .image:
+                let data = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.imageBytes) }
+                if (file.entry.name as NSString).pathExtension.lowercased() == "gif" { bytes = data }
+                else { image = await ThumbnailWorker.shared.image(data: data, dimension: 4096); if image == nil { throw FMError.invalidData } }
+            case .pdf, .html:
+                bytes = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.documentBytes) }
+            case .text:
+                let data = try await BackgroundWork.run { [file] in try file.data(limit: 8 * 1_048_576) }
+                guard let decoded = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw FMError.unsupported("The text encoding is not UTF-8 or UTF-16. Export to open in another editor.") }
+                try Task.checkCancellation()
+                original = decoded; text = model.previewWorkspace.note ?? decoded; loaded = true
+            case .document:
+                if file.url == nil { error = "Office and other system document previews require a protected temporary copy. Tap System preview to create one." }
+            default: break
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+    @MainActor private func save() {
+        let content = text
+        model.run("Saving “" + file.entry.name + "”", symbol: "square.and.arrow.down", weight: .light, onError: { error = $0.localizedDescription }) {
+            if let id = file.entry.vaultID { try await model.vault.saveText(id, text: content) }
+            else if let path = file.entry.publicPath { try await model.publicStore.writeText(content, path: path) }
+            original = content
+            if model.opened?.id == file.id { model.previewWorkspace.note = text == content ? nil : text }
+        }
+    }
+    @MainActor private func materialize() async {
+        guard !materializing, tempURL == nil else { return }
+        materializing = true
+        defer { materializing = false }
+        var unfinished: URL?
+        defer { if let unfinished { try? FileManager.default.removeItem(at: unfinished) } }
+        do {
+            guard let reader = file.reader else { return }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Preview/" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+            unfinished = directory
+            let destination = directory.appendingPathComponent(file.entry.name)
+            try await BackgroundWork.run {
+                guard FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else { throw FMError.invalidData }
+                let output = try FileHandle(forWritingTo: destination); defer { try? output.close() }
+                do {
+                    var cursor: UInt64 = 0
+                    while cursor < reader.size { try Task.checkCancellation(); let data = try reader.read(offset: cursor, count: CryptoReader.chunkSize); try output.write(contentsOf: data); cursor += UInt64(data.count) }
+                } catch { try? FileManager.default.removeItem(at: directory); throw error }
+            }
+            guard model.inVault else { try? FileManager.default.removeItem(at: directory); return }
+            tempURL = destination
+            unfinished = nil
+        } catch { self.error = error.localizedDescription }
+    }
+    private func removeTemp() { if let tempURL { try? FileManager.default.removeItem(at: tempURL.deletingLastPathComponent()) }; tempURL = nil }
+}
+
+struct PDFViewRepresentable: UIViewRepresentable {
+    var data: Data
+    func makeUIView(context: Context) -> PDFView { let view = PDFView(); view.autoScales = true; view.displayMode = .singlePageContinuous; view.document = PDFDocument(data: data); return view }
+    func updateUIView(_ uiView: PDFView, context: Context) {}
+}
+struct QuickLookView: UIViewControllerRepresentable {
+    let url: URL
+    func makeCoordinator() -> Coordinator { Coordinator(url) }
+    func makeUIViewController(context: Context) -> QLPreviewController { let view = QLPreviewController(); view.dataSource = context.coordinator; return view }
+    func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {}
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL; init(_ url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
+    }
+}
+struct OfflineHTML: UIViewRepresentable {
+    let data: Data
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent(); config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
+        // CSP blocks network/subresources even when HTML contains remote tracking images.
+        let html = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:;\">" + (String(data: data, encoding: .utf8) ?? "")
+        view.loadHTMLString(html, baseURL: nil); return view
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(navigationAction.request.url?.scheme == "about" ? .allow : .cancel)
+        }
+    }
+}
+struct AnimatedImage: UIViewRepresentable {
+    let data: Data
+    var paused = false
+    func makeUIView(context: Context) -> GIFSurface { let view = GIFSurface(); view.set(data); view.setPaused(paused); return view }
+    func updateUIView(_ uiView: GIFSurface, context: Context) { uiView.setPaused(paused) }
+    static func dismantleUIView(_ uiView: GIFSurface, coordinator: ()) { uiView.stop() }
+}
+@MainActor private final class GIFDisplayProxy: NSObject {
+    weak var owner: GIFSurface?
+    init(owner: GIFSurface) { self.owner = owner }
+    @objc func tick(_ link: CADisplayLink) { if let owner { owner.tick(link) } else { link.invalidate() } }
+}
+final class GIFSurface: UIView {
+    private let imageView = UIImageView()
+    private var source: CGImageSource?
+    private var link: CADisplayLink?
+    private var index = 0
+    private var nextFrame: CFTimeInterval = 0
+    private var paused = false
+    override init(frame: CGRect) { super.init(frame: frame); imageView.contentMode = .scaleAspectFit; addSubview(imageView); backgroundColor = .black }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layoutSubviews() { super.layoutSubviews(); imageView.frame = bounds }
+    func set(_ data: Data) {
+        stop(); index = 0; nextFrame = 0
+        source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        if let source, CGImageSourceGetCount(source) > 0,
+           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary) { imageView.image = UIImage(cgImage: image) }
+        if window != nil { startLink() }
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { link?.invalidate(); link = nil } else { startLink() }
+    }
+    private func startLink() {
+        guard link == nil, let source, CGImageSourceGetCount(source) > 0 else { return }
+        link = CADisplayLink(target: GIFDisplayProxy(owner: self), selector: #selector(GIFDisplayProxy.tick(_:)))
+        link?.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20); link?.add(to: .main, forMode: .common); link?.isPaused = paused
+    }
+    fileprivate func tick(_ display: CADisplayLink) {
+        guard display.timestamp >= nextFrame, let source, CGImageSourceGetCount(source) > 0 else { return }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2048]
+        if let cg = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) { imageView.image = UIImage(cgImage: cg) }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
+        nextFrame = display.timestamp + max(0.02, delay); index = (index + 1) % CGImageSourceGetCount(source)
+    }
+    func setPaused(_ value: Bool) { paused = value; link?.isPaused = value }
+    func stop() { link?.invalidate(); link = nil; source = nil; imageView.image = nil }
+}
+

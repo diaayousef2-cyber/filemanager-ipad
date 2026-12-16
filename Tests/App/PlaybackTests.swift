@@ -1,0 +1,336 @@
+import XCTest
+import AVFoundation
+import CoreVideo
+import UIKit
+@testable import FileManager
+import FileManagerCore
+
+/// Saved streams through the loopback server, seeking with a visible frame, subtitles,
+/// resume positions, A–B loops, the editor's time mapping and linked panes.
+@MainActor final class PlaybackTests: XCTestCase {
+    private let fixtures = "http://127.0.0.1:8765/Streams/"
+
+    // MARK: Seeking (B-80, B-81)
+
+    func testSavedStreamsAndReferenceSeekTenTimesWithAVisibleFrame() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let streams = ["clear": ["index.m3u8", "seg000.ts", "seg001.ts"], "aes": ["index.m3u8", "key.bin", "seg000.ts", "seg001.ts"],
+                       "fmp4": ["index.m3u8", "init.mp4", "seg000.m4s", "seg001.m4s"]]
+        var random = SeededRandom(seed: 0xA07_5EE4)
+        for (name, files) in streams.sorted(by: { $0.key < $1.key }) {
+            let folder = root.appendingPathComponent(name + "-offline")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for file in files { try await download(name + "/" + file, to: folder.appendingPathComponent(file)) }
+            try await assertSeeks(OpenFile(entry: entry("index.m3u8"), url: folder.appendingPathComponent("index.m3u8")), label: name, streamed: true, random: &random)
+        }
+        let reference = root.appendingPathComponent("reference.mp4")
+        try await download("reference.mp4", to: reference)
+        try await assertSeeks(OpenFile(entry: entry("reference.mp4"), url: reference), label: "reference", streamed: false, random: &random)
+    }
+
+    func testPrivateSavedStreamPlaysFromTheLibraryWithoutPlaintext() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        defer { model.closePreview() }
+        let folder = try await model.vault.createFolder(name: "clip-offline", parent: nil)
+        var playlist: FileManagerCore.LibraryItem?
+        for file in ["index.m3u8", "key.bin", "seg000.ts", "seg001.ts"] {
+            let data = try await URLSession.shared.data(from: URL(string: fixtures + "aes/" + file)!).0
+            let item = try await model.vault.importData(data, name: file, parent: folder.id)
+            if file == "index.m3u8" { playlist = item }
+        }
+        let item = try XCTUnwrap(playlist)
+        let before = try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path).count
+        let playback = PlaybackController(file: try await model.open(AppModel.entry(item)), state: PreviewWorkspace(), vault: model.vault)
+        defer { playback.stop() }
+        playback.setGlobalMute(true)
+        await playback.start()
+        try await waitUntil(20, "private stream plays") { playback.seconds > 0.3 && playback.videoSize.width > 0 }
+        XCTAssertTrue(playback.streamed); XCTAssertFalse(playback.usingVLC)
+        playback.pause(); playback.go(to: 3)
+        try await waitUntil(5, "private stream seeks") { abs((playback.player?.currentTime().seconds ?? 0) - 3) < 0.3 }
+        // Segments are decrypted in memory per request: no new temporary files.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path).count, before)
+        await model.vault.lock()
+    }
+
+    func testLoopbackServerServesRangesAndRefusesEverythingElse() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Stream"), outside = root.appendingPathComponent("secret.txt")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        let body = Data((0..<10_000).map { UInt8($0 % 251) })
+        try body.write(to: folder.appendingPathComponent("sub/seg 1.ts")); try Data("secret".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.ts"), withDestinationURL: outside)
+        let server = LocalStreamServer(files: FolderStreamFiles(root: folder))
+        defer { server.stop() }
+        let url = try await server.start(path: ["sub", "seg 1.ts"])
+        XCTAssertEqual(url.host, "127.0.0.1")
+        let session = URLSession(configuration: .ephemeral)
+        let (whole, response) = try await session.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200); XCTAssertEqual(whole, body)
+        XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type"), "video/mp2t")
+        var ranged = URLRequest(url: url); ranged.setValue("bytes=100-199", forHTTPHeaderField: "Range")
+        let (part, partial) = try await session.data(for: ranged)
+        XCTAssertEqual((partial as? HTTPURLResponse)?.statusCode, 206); XCTAssertEqual(part, body.subdata(in: 100..<200))
+        var suffix = URLRequest(url: url); suffix.setValue("bytes=-10", forHTTPHeaderField: "Range")
+        let suffixed = try await session.data(for: suffix).0
+        XCTAssertEqual(suffixed, body.suffix(10))
+        var beyond = URLRequest(url: url); beyond.setValue("bytes=20000-", forHTTPHeaderField: "Range")
+        let refused = try await session.data(for: beyond).1 as? HTTPURLResponse
+        XCTAssertEqual(refused?.statusCode, 416)
+        var head = URLRequest(url: url); head.httpMethod = "HEAD"
+        let headResponse = try await session.data(for: head)
+        XCTAssertEqual((headResponse.1 as? HTTPURLResponse)?.expectedContentLength, 10_000); XCTAssertTrue(headResponse.0.isEmpty)
+        let base = url.absoluteString.replacingOccurrences(of: "/sub/seg%201.ts", with: "")
+        for path in ["/link.ts", "/..%2Fsecret.txt", "/sub/..%2F..%2Fsecret.txt", "/%2e%2e/secret.txt", "/sub%2Fseg%201.ts", "/missing.ts"] {
+            let response = try await session.data(from: URL(string: base + path)!).1 as? HTTPURLResponse
+            XCTAssertEqual(response?.statusCode, 404, path)
+        }
+        let wrongToken = url.absoluteString.replacingOccurrences(of: server.token, with: String(repeating: "A", count: server.token.count))
+        let wrong = try await session.data(from: URL(string: wrongToken)!).1 as? HTTPURLResponse
+        XCTAssertEqual(wrong?.statusCode, 404)
+        server.stop()
+        do { _ = try await session.data(from: url); XCTFail("A stopped server must not answer") } catch {}
+    }
+
+    // MARK: Subtitles, resume, loop
+
+    func testExternalSubtitlesBesideTheVideoFollowTimeAndDelay() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Film.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 120)
+        try Data("1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hello</i> there\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nSecond\r\n".utf8).write(to: root.appendingPathComponent("Film.en.srt"))
+        // Arabic in Windows-1256, as many subtitle sites still publish.
+        let arabic = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.windowsArabic.rawValue)))
+        try XCTUnwrap("00:00:01.000 --> 00:00:03.000\nمرحبا بالعالم\n".data(using: arabic)).write(to: root.appendingPathComponent("Film.ar.srt"))
+        let playback = PlaybackController(file: OpenFile(entry: entry("Film.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { playback.stop() }
+        await playback.start()
+        try await waitUntil(10, "subtitle files found") { playback.subtitleChoices.count == 3 }
+        playback.selectSubtitle("external:Film.en.srt")
+        playback.go(to: 1.5)
+        try await waitUntil(5, "cue shown") { playback.subtitleText == "Hello there" }
+        playback.setSubtitleDelay(-1)
+        XCTAssertNil(playback.subtitleText, "a cue one second earlier has ended at 2.5 s")
+        playback.setSubtitleDelay(0)
+        playback.selectSubtitle("external:Film.ar.srt"); playback.go(to: 2)
+        try await waitUntil(5, "Windows-1256 decoded") { playback.subtitleText == "مرحبا بالعالم" }
+        playback.selectSubtitle("off"); XCTAssertNil(playback.subtitleText)
+    }
+
+    func testResumePositionsRememberLongMediaAndForgetFinishedOnes() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Positions.json")
+        let center = ResumeCenter.shared
+        center.configure(publicURL: file)
+        let film = ExplorerEntry(id: "Movies/Film.mp4", name: "Film.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Movies/Film.mp4")
+        center.note(film, position: 30, duration: 3600)
+        XCTAssertNil(center.position(for: film), "too early to remember")
+        center.note(film, position: 1234, duration: 3600); center.flush()
+        try await waitUntil(5, "positions written") { FileManager.default.fileExists(atPath: file.path) }
+        center.configure(publicURL: root.appendingPathComponent("Other.json")); center.configure(publicURL: file)
+        XCTAssertEqual(center.position(for: film), 1234)
+        center.relocate(from: "Movies", to: "Films")
+        let moved = ExplorerEntry(id: "Films/Film.mp4", name: "Film.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Films/Film.mp4")
+        XCTAssertNil(center.position(for: film)); XCTAssertEqual(center.position(for: moved), 1234)
+        XCTAssertEqual(center.recent(privateLibrary: false).first?.key, "Films/Film.mp4")
+        center.note(moved, position: 3590, duration: 3600)
+        XCTAssertNil(center.position(for: moved), "near the end counts as watched")
+        // Private positions live only while the library is open.
+        let model = AppModel.testing(root.appendingPathComponent("Library")); await model.start(); try await model.openTestVault()
+        let secret = ExplorerEntry(id: "x", name: "Secret.mp4", kind: .video, size: 0, modified: .distantPast, vaultID: UUID())
+        center.note(secret, position: 500, duration: 4000)
+        XCTAssertEqual(center.position(for: secret), 500)
+        model.lock()
+        XCTAssertNil(center.position(for: secret))
+        try await model.openTestVault()
+        try await waitUntil(5, "private positions sealed and reopened") { center.position(for: secret) == 500 }
+        model.lock()
+    }
+
+    func testABLoopReturnsToItsStartWhilePlaying() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Loop.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 96)
+        let playback = PlaybackController(file: OpenFile(entry: entry("Loop.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { playback.stop() }
+        playback.setGlobalMute(true)
+        await playback.start()
+        try await waitUntil(10, "ready") { playback.duration > 0 }
+        playback.go(to: 1); playback.toggleLoop(); XCTAssertEqual(playback.loop?.start ?? -1, 1, accuracy: 0.01)
+        playback.go(to: 2); playback.toggleLoop(); XCTAssertEqual(playback.loop?.end ?? -1, 2, accuracy: 0.01)
+        playback.go(to: 1.2); playback.play()
+        var wrapped = false, highest = 0.0
+        let deadline = Date().addingTimeInterval(3)
+        var last = playback.seconds
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            let now = playback.player?.currentTime().seconds ?? 0
+            highest = max(highest, now); if now < last - 0.5 { wrapped = true }; last = now
+        }
+        XCTAssertTrue(wrapped, "playback jumped back to A"); XCTAssertLessThan(highest, 2.4)
+        playback.clearLoop(); XCTAssertNil(playback.loop)
+    }
+
+    // MARK: Editor (B-85, F-102)
+
+    func testEditorPreviewShowsTheEditedTimelineAndSize() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Edit.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 72)
+        let playback = PlaybackController(file: OpenFile(entry: entry("Edit.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { playback.stop() }
+        await playback.start()
+        try await waitUntil(10, "ready") { playback.duration > 0 }
+        let preview = EditorPreview(playback: playback)
+        defer { preview.stop() }
+        var edits = VideoEdits(); edits.trimStart = 1; edits.trimEnd = 5; edits.speed = 2; edits.quarterTurns = 1; edits.cropWidth = 0.5
+        preview.update(edits, at: 3)
+        try await waitUntil(10, "composition built") { preview.edited?.currentItem != nil && !preview.building }
+        XCTAssertEqual(preview.duration, 2, accuracy: 0.01)
+        XCTAssertEqual(preview.clock.seconds, 1, accuracy: 0.05, "source 3 s is edited 1 s")
+        preview.seek(1.5); XCTAssertEqual(preview.sourceTime, 4, accuracy: 0.01)
+        let size = try XCTUnwrap(preview.edited?.currentItem?.videoComposition?.renderSize)
+        // 96×64 turned a quarter: 64×96, then half the width: 32×96.
+        XCTAssertEqual(size.width, 32); XCTAssertEqual(size.height, 96)
+        XCTAssertNotNil(preview.original, "before/after has the original")
+        XCTAssertFalse(edits.visualIdentity)
+        XCTAssertEqual(playback.edits, VideoEdits(), "the pane's own edits are untouched until the editor changes them")
+    }
+
+    func testOutputSizeForEveryRotationAndCrop() {
+        let upright = CGSize(width: 1920, height: 1080)
+        for turns in 0..<4 {
+            for crop in [1.0, 0.5, 0.1] {
+                var edits = VideoEdits(); edits.quarterTurns = turns; edits.cropWidth = crop; edits.cropHeight = crop
+                let size = VideoRendering.outputSize(upright: upright, edits: edits, maxSide: 3840)
+                let base = turns % 2 == 0 ? upright : CGSize(width: 1080, height: 1920)
+                XCTAssertEqual(size.width, floor(base.width * crop / 2) * 2); XCTAssertEqual(size.height, floor(base.height * crop / 2) * 2)
+                XCTAssertEqual(Int(size.width) % 2, 0); XCTAssertEqual(Int(size.height) % 2, 0)
+            }
+        }
+        var edits = VideoEdits(); edits.quarterTurns = 1
+        let fitted = VideoRendering.outputSize(upright: CGSize(width: 7680, height: 4320), edits: edits, maxSide: 1280)
+        XCTAssertEqual(max(fitted.width, fitted.height), 1280)
+    }
+
+    // MARK: Workspace
+
+    func testLinkedPanesSeekPauseAndChangeSpeedTogether() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview() }
+        let path = "Projects/Linked.mp4"
+        try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 240)
+        let video = ExplorerEntry(id: path, name: "Linked.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
+        model.presentPreview(try await model.open(video))
+        let session = try XCTUnwrap(model.mediaWorkspace); await session.start(); await session.add(video)
+        try await waitUntil(12, "panes ready") { session.panes.allSatisfy { ($0.playback?.duration ?? 0) > 0 } }
+        let first = try XCTUnwrap(session.panes[0].playback), second = try XCTUnwrap(session.panes[1].playback)
+        session.pauseAll(); first.go(to: 2); second.go(to: 7)
+        try await waitUntil(5, "offset set") { abs(second.seconds - 7) < 0.2 && abs(first.seconds - 2) < 0.2 }
+        session.selectedID = session.panes[0].id; session.setLinked(true); XCTAssertTrue(session.linked)
+        first.go(to: 5)
+        try await waitUntil(5, "linked seek keeps the 5 s offset") { abs((second.player?.currentTime().seconds ?? 0) - 10) < 0.25 }
+        first.setRate(1.5); XCTAssertEqual(second.rate, 1.5)
+        first.play(); XCTAssertTrue(second.playing)
+        first.pause(); XCTAssertFalse(second.playing)
+        session.setLinked(false); first.go(to: 1)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertGreaterThan(second.seconds, 9, "unlinked panes move alone")
+    }
+
+    func testSleepTimerAtEndOfItemPausesInsteadOfAdvancing() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview() }
+        var entries: [ExplorerEntry] = []
+        for name in ["One.mp4", "Two.mp4"] {
+            let path = "Projects/" + name
+            try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 12)
+            entries.append(ExplorerEntry(id: path, name: name, kind: .video, size: 0, modified: .distantPast, publicPath: path))
+        }
+        model.playbackQueue = entries
+        model.presentPreview(try await model.open(entries[0]))
+        let session = try XCTUnwrap(model.mediaWorkspace); await session.start()
+        session.setSleep(.endOfItem)
+        let playback = try XCTUnwrap(session.panes[0].playback); playback.setGlobalMute(true)
+        try await waitUntil(10, "ready") { playback.duration > 0 }
+        playback.play()
+        try await waitUntil(8, "first item ended") { session.sleep == nil }
+        XCTAssertEqual(session.panes[0].file.entry.name, "One.mp4", "the queue did not advance")
+        XCTAssertFalse(session.panes[0].playback?.playing ?? true)
+    }
+
+    // MARK: Helpers
+
+    private func assertSeeks(_ file: OpenFile, label: String, streamed: Bool, random: inout SeededRandom) async throws {
+        let playback = PlaybackController(file: file, state: paused(), vault: unusedVault(scratch()))
+        defer { playback.stop() }
+        playback.setGlobalMute(true)
+        await playback.start()
+        try await waitUntil(15, label + " ready") { playback.player?.currentItem?.status == .readyToPlay && playback.duration > 0 }
+        XCTAssertEqual(playback.streamed, streamed, label); XCTAssertFalse(playback.usingVLC, label)
+        let player = try XCTUnwrap(playback.player), item = try XCTUnwrap(player.currentItem)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(output)
+        for index in 0..<10 {
+            let target = Double(random.next() % 1000) / 1000 * max(0.1, playback.duration - 0.3)
+            playback.go(to: target)
+            try await waitUntil(5, "\(label) seek \(index) to \(target)") { abs(player.currentTime().seconds - target) < 0.3 && item.status == .readyToPlay }
+            XCTAssertFalse(playback.playing)
+            var buffer: CVPixelBuffer?
+            let deadline = Date().addingTimeInterval(3)
+            while buffer == nil, Date() < deadline {
+                buffer = output.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil)
+                if buffer == nil { try await Task.sleep(for: .milliseconds(40)) }
+            }
+            let frame = try XCTUnwrap(buffer, "\(label): no frame after seek \(index)")
+            XCTAssertGreaterThan(brightness(frame), 8, "\(label): black frame after seek \(index) to \(target)")
+        }
+    }
+
+    private func brightness(_ buffer: CVPixelBuffer) -> Double {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly); defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer)
+        var total = 0.0, count = 0.0
+        for y in Swift.stride(from: 0, to: height, by: max(1, height / 16)) {
+            for x in Swift.stride(from: 0, to: width, by: max(1, width / 16)) {
+                let pixel = base.advanced(by: y * stride + x * 4).assumingMemoryBound(to: UInt8.self)
+                total += (Double(pixel[0]) + Double(pixel[1]) + Double(pixel[2])) / 3; count += 1
+            }
+        }
+        return count > 0 ? total / count : 0
+    }
+
+    private func download(_ path: String, to url: URL) async throws {
+        let (data, response) = try await URLSession.shared.data(from: URL(string: fixtures + path)!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, path)
+        try data.write(to: url)
+    }
+    private func scratch() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-" + UUID().uuidString)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+    private func unusedVault(_ root: URL) -> VaultStore { VaultStore(root: root.appendingPathComponent("unused-vault"), keys: MemoryDeviceKeyStore()) }
+    private func entry(_ name: String) -> ExplorerEntry { ExplorerEntry(id: name, name: name, kind: FileKind(extension: (name as NSString).pathExtension) == .audio ? .audio : .video, size: 0, modified: .distantPast) }
+    private func paused() -> PreviewWorkspace { var state = PreviewWorkspace(); state.wasPlaying = false; return state }
+    private func waitUntil(_ seconds: Double, _ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            guard Date() < deadline else { XCTFail("Timed out: " + what); throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+}
+
+struct SeededRandom {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}

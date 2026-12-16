@@ -1,0 +1,420 @@
+import SwiftUI
+import WebKit
+import FileManagerCore
+
+extension BrowserModel {
+    static let cookieListID = "easylist-cookie"
+    var cookieBannersHidden: Bool {
+        shield.lists(preferences.shield).first { $0.id == Self.cookieListID }.map { preferences.shield.isEnabled($0) } ?? false
+    }
+    func setCookieBannersHidden(_ value: Bool) { setFilterList(Self.cookieListID, enabled: value) }
+}
+
+// MARK: Bookmarks
+
+/// Bookmarks by folder (Favorites first), with search across all of them, reordering and editing.
+struct BrowserBookmarksPanel: View {
+    @ObservedObject var model: BrowserModel
+    var close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            BookmarkFolderView(model: model, folder: nil, close: close)
+        }
+    }
+}
+
+private struct BookmarkFolderView: View {
+    @ObservedObject var model: BrowserModel
+    let folder: UUID?
+    var close: () -> Void
+    @State private var query = ""
+    @State private var editing: BrowserBookmark?
+    @State private var newFolder = false
+    @State private var folderName = ""
+    @State private var removing: BrowserBookmark?
+
+    private var title: String { folder.flatMap { model.bookmarks.item($0)?.title } ?? "Bookmarks" }
+
+    var body: some View {
+        List {
+            BrowserPanelError(model: model)
+            if !query.isEmpty {
+                let found = model.bookmarks.search(query)
+                ForEach(found) { item in bookmarkRow(item) }
+                if found.isEmpty { ContentUnavailableView.search(text: query) }
+            } else {
+                if folder == nil, model.currentPageURL != nil, !model.incognito {
+                    Button(model.isBookmarked ? "Remove This Page from Bookmarks" : "Add This Page to Favorites",
+                           systemImage: model.isBookmarked ? "star.slash" : "star", action: model.toggleBookmark)
+                        .frame(minHeight: 44).accessibilityIdentifier("bookmarks.toggle")
+                }
+                if folder == nil, let favorites = model.bookmarks.item(BookmarkTree.favoritesID) {
+                    Section { folderRow(favorites) }
+                }
+                Section {
+                    let items = model.bookmarks.listed(in: folder)
+                    ForEach(items) { item in
+                        if item.isFolder { folderRow(item) } else { bookmarkRow(item) }
+                    }
+                    .onMove { model.moveBookmarks(in: folder, from: $0, to: $1) }
+                    .onDelete { offsets in for index in offsets { model.deleteBookmark(items[index].id) } }
+                    if items.isEmpty, folder != nil || model.bookmarks.favorites.isEmpty {
+                        ContentUnavailableView(folder == nil ? "No bookmarks yet" : "This folder is empty", systemImage: "book",
+                                               description: Text("Use Add to Favorites or Add Bookmark… in a page’s menu, or ⌘D."))
+                    }
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "Search all bookmarks")
+        .navigationTitle(title)
+        .toolbar {
+            if folder == nil { ToolbarItem(placement: .topBarLeading) { Button("Done", action: close) } }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("New Folder", systemImage: "folder.badge.plus") { folderName = ""; newFolder = true }
+                    .accessibilityIdentifier("bookmarks.newFolder")
+                EditButton()
+            }
+        }
+        .alert("New Folder", isPresented: $newFolder) {
+            TextField("Name", text: $folderName)
+            Button("Create") { model.newBookmarkFolder(folderName, in: folder) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: $editing) { item in BookmarkEditor(model: model, existing: item) { editing = nil } }
+        .confirmationDialog("Delete “\(removing?.title ?? "")” and everything in it?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { item in
+            Button("Delete Folder", role: .destructive) { model.deleteBookmark(item.id) }
+        }
+    }
+
+    private func folderRow(_ item: BrowserBookmark) -> some View {
+        NavigationLink { BookmarkFolderView(model: model, folder: item.id, close: close) } label: {
+            Label {
+                LabeledContent(item.title, value: model.bookmarks.children(of: item.id).count.formatted())
+            } icon: {
+                Image(systemName: item.id == BookmarkTree.favoritesID ? "star.fill" : "folder").foregroundStyle(Design.accent)
+            }
+            .frame(minHeight: 44)
+        }
+        .contextMenu {
+            if item.id != BookmarkTree.favoritesID {
+                Button("Rename or Move…", systemImage: "pencil") { editing = item }
+                Button("Delete Folder", systemImage: "trash", role: .destructive) { removing = item }
+            }
+            Button("Open All in New Tabs", systemImage: "plus.square.on.square") {
+                for child in model.bookmarks.children(of: item.id).prefix(20) {
+                    if let url = child.address.flatMap(URL.init(string:)) { model.openInNewTab(url, background: true) }
+                }
+            }
+        }
+    }
+
+    private func bookmarkRow(_ item: BrowserBookmark) -> some View {
+        let url = item.address.flatMap(URL.init(string:))
+        return Button { if let url { model.loadPage(url); close() } } label: {
+            HStack(spacing: 12) {
+                SiteIcon(icons: model.icons, address: item.address ?? "", title: item.title, size: 24)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title).font(.body.weight(.medium)).lineLimit(1)
+                    Text(url?.host ?? item.address ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("bookmarks.item")
+        .contextMenu {
+            if let url {
+                Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false); close() }
+                Button("Open in Background", systemImage: "square.on.square.dashed") { model.openInNewTab(url, background: true) }
+                Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
+            }
+            Button("Edit…", systemImage: "pencil") { editing = item }
+            Button("Delete", systemImage: "trash", role: .destructive) { model.deleteBookmark(item.id) }
+        }
+        .swipeActions { Button("Delete", systemImage: "trash", role: .destructive) { model.deleteBookmark(item.id) } }
+    }
+}
+
+/// Adds the current page, or edits an existing bookmark or folder (title, address, folder).
+struct BookmarkEditor: View {
+    @ObservedObject var model: BrowserModel
+    var existing: BrowserBookmark?
+    var close: () -> Void
+    @State private var title = ""
+    @State private var address = ""
+    @State private var folder: UUID? = BookmarkTree.favoritesID
+
+    init(model: BrowserModel, existing: BrowserBookmark? = nil, close: @escaping () -> Void) {
+        self.model = model
+        self.existing = existing
+        self.close = close
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                BrowserPanelError(model: model)
+                Section {
+                    TextField("Title", text: $title).frame(minHeight: 44).accessibilityIdentifier("bookmark.title")
+                    if existing?.isFolder != true {
+                        TextField("Address", text: $address).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .frame(minHeight: 44).accessibilityIdentifier("bookmark.address")
+                    }
+                }
+                Section("Folder") {
+                    Picker("Folder", selection: $folder) {
+                        Text("Bookmarks").tag(UUID?.none)
+                        ForEach(model.bookmarks.folders.filter { $0.folder.id != existing?.id }, id: \.folder.id) { entry in
+                            Text(String(repeating: "    ", count: entry.depth) + entry.folder.title).tag(Optional(entry.folder.id))
+                        }
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                }
+            }
+            .navigationTitle(existing == nil ? "Add Bookmark" : existing?.isFolder == true ? "Edit Folder" : "Edit Bookmark")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) }
+                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).accessibilityIdentifier("bookmark.save") }
+            }
+            .onAppear {
+                if let existing {
+                    title = existing.title; address = existing.address ?? ""; folder = existing.parent
+                } else {
+                    title = model.activeTab.title; address = model.currentPageURL?.absoluteString ?? ""
+                }
+            }
+        }
+    }
+
+    private func save() {
+        model.error = nil
+        if let existing {
+            model.updateBookmark(existing.id, title: title, address: existing.isFolder ? nil : address)
+            if model.error == nil, existing.parent != folder { model.moveBookmark(existing.id, to: folder) }
+        } else {
+            model.addBookmark(title: title, address: BrowserInput.address(address)?.absoluteString ?? address, in: folder)
+        }
+        if model.error == nil { close() }
+    }
+}
+
+// MARK: History
+
+/// The session's history by day, with search, deleting entries and clearing a time range.
+struct BrowserHistoryPanel: View {
+    @ObservedObject var model: BrowserModel
+    var close: () -> Void
+    @State private var query = ""
+    @State private var clearing = false
+
+    var body: some View {
+        NavigationStack {
+            let entries = model.history.search(query, session: model.selectedSession, limit: 1_500)
+            List {
+                ForEach(BrowsingHistory.days(entries, calendar: .current), id: \.day) { day in
+                    Section(Self.title(day.day)) {
+                        ForEach(day.entries) { entry in row(entry) }
+                            .onDelete { offsets in model.deleteHistory(Set(offsets.map { day.entries[$0].id })) }
+                    }
+                }
+            }
+            .overlay {
+                if model.sessionEntries.isEmpty { ContentUnavailableView("No history", systemImage: "clock", description: Text(model.incognito ? "Incognito keeps no history." : "Pages you visit in this session appear here.")) }
+                else if entries.isEmpty { ContentUnavailableView.search(text: query) }
+            }
+            .searchable(text: $query, prompt: "Search history")
+            .navigationTitle("History")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Done", action: close) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Clear…", role: .destructive) { clearing = true }.disabled(model.sessionEntries.isEmpty)
+                        .accessibilityIdentifier("history.clear")
+                }
+            }
+            .confirmationDialog("Clear this session’s history", isPresented: $clearing, titleVisibility: .visible) {
+                ForEach(ClearRange.allCases) { range in
+                    Button(range.rawValue, role: .destructive) { model.clearHistory(since: range.start) }
+                }
+            } message: { Text("Bookmarks and site data are kept. Use Clear Browsing Data in Browser Settings for cookies and caches.") }
+        }
+    }
+
+    private func row(_ entry: HistoryEntry) -> some View {
+        let url = URL(string: entry.address)
+        return Button { if let url { model.loadPage(url); close() } } label: {
+            HStack(spacing: 12) {
+                SiteIcon(icons: model.icons, address: entry.address, title: entry.title, size: 22)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.title).font(.body.weight(.medium)).lineLimit(1)
+                    Text((url?.host ?? entry.address) + " · " + entry.date.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if let url {
+                Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false); close() }
+                Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
+                if !model.incognito { Button("Add to Favorites", systemImage: "star") { model.addBookmark(title: entry.title, address: entry.address, in: BookmarkTree.favoritesID) } }
+            }
+            Button("Delete", systemImage: "trash", role: .destructive) { model.deleteHistory([entry.id]) }
+        }
+    }
+
+    static func title(_ day: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+    }
+}
+
+enum ClearRange: String, CaseIterable, Identifiable {
+    case hour = "The Last Hour", today = "Today", twoDays = "Today and Yesterday", week = "The Last 7 Days", month = "The Last 4 Weeks", all = "All Time"
+    var id: Self { self }
+    var start: Date? {
+        let calendar = Calendar.current, now = Date()
+        switch self {
+        case .hour: return now.addingTimeInterval(-3_600)
+        case .today: return calendar.startOfDay(for: now)
+        case .twoDays: return calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now))
+        case .week: return now.addingTimeInterval(-7 * 86_400)
+        case .month: return now.addingTimeInterval(-28 * 86_400)
+        case .all: return nil
+        }
+    }
+}
+
+// MARK: Clearing data
+
+/// Clear Browsing Data: a time range, what to clear and which sessions; website data by site. Bookmarks are never cleared.
+struct BrowsingDataView: View {
+    @ObservedObject var model: BrowserModel
+    var close: () -> Void
+    @State private var range = ClearRange.hour
+    @State private var history = true
+    @State private var siteData = true
+    @State private var cache = true
+    @State private var everySession = false
+    @State private var confirming = false
+    @State private var working = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Time range", selection: $range) { ForEach(ClearRange.allCases) { Text($0.rawValue).tag($0) } }
+                        .accessibilityIdentifier("clear.range")
+                    Toggle(isOn: $history) { Label("Browsing history", systemImage: "clock") }
+                    Toggle(isOn: $siteData) {
+                        Label(model.privateLibrary ? "All cookies and site data" : "Cookies and site data", systemImage: "externaldrive.badge.person.crop")
+                    }
+                    Toggle(isOn: $cache) { Label("Cached images and files", systemImage: "photo.stack") }
+                    if model.sessions.filter({ $0.incognito != true }).count > 1 {
+                        Toggle(isOn: $everySession) { Label("Every session", systemImage: "person.2") }
+                    }
+                } footer: {
+                    if siteData, model.privateLibrary {
+                        Text("Cookies and site storage are removed for the entire selected session, regardless of the time range.")
+                    } else if siteData {
+                        Text("Clearing site data signs you out of websites in \(everySession ? "every session" : "“\(model.sessions[model.sessionIndex].name)”").")
+                    }
+                }
+                Section {
+                    Button(role: .destructive) { confirming = true } label: {
+                        HStack { Text("Clear Data"); Spacer(); if working { ProgressView() } }.frame(minHeight: 44)
+                    }
+                    .disabled(working || !(history || siteData || cache))
+                    .accessibilityIdentifier("clear.confirm")
+                }
+                Section {
+                    NavigationLink { WebsiteDataView(model: model, profile: model.selectedSession) } label: {
+                        Label("Website Data in This Session", systemImage: "list.bullet.rectangle").frame(minHeight: 44)
+                    }.accessibilityIdentifier("clear.websiteData")
+                }
+            }
+            .navigationTitle("Clear Browsing Data")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) } }
+            .confirmationDialog(model.privateLibrary && siteData ? "Clear all site data?" : "Clear \(range.rawValue.lowercased())?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Clear Data", role: .destructive) {
+                    working = true
+                    let profiles = everySession ? model.sessions.map(\.id) : [model.selectedSession]
+                    Task {
+                        await model.clearBrowsingData(profiles: profiles, since: range.start, history: history, siteData: siteData, cache: cache)
+                        working = false
+                        close()
+                    }
+                }
+            } message: { Text("This can’t be undone.") }
+        }
+    }
+}
+
+/// What websites store in one session, by site, with the kinds of data; remove one, some or all.
+struct WebsiteDataView: View {
+    @ObservedObject var model: BrowserModel
+    let profile: UUID
+    @State private var records: [BrowserModel.WebsiteRecord] = []
+    @State private var loaded = false
+    @State private var query = ""
+    @State private var confirmAll = false
+
+    var body: some View {
+        let shown = records.filter { query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query) }
+        List {
+            ForEach(shown, id: \.displayName) { record in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.displayName).font(.body.weight(.medium))
+                    Text(Self.kinds(record.dataTypes)).font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+                .swipeActions { Button("Remove", systemImage: "trash", role: .destructive) { remove([record]) } }
+            }
+            .onDelete { offsets in remove(offsets.map { shown[$0] }) }
+        }
+        .overlay {
+            if !loaded { ProgressView() }
+            else if records.isEmpty { ContentUnavailableView("No website data", systemImage: "externaldrive") }
+            else if shown.isEmpty { ContentUnavailableView.search(text: query) }
+        }
+        .searchable(text: $query, prompt: "Find a website")
+        .navigationTitle("Website Data")
+        .toolbar {
+            Button("Remove All", role: .destructive) { confirmAll = true }.disabled(records.isEmpty)
+        }
+        .confirmationDialog("Remove data from every website in this session?", isPresented: $confirmAll, titleVisibility: .visible) {
+            Button("Remove All", role: .destructive) { remove(records) }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        records = await model.websiteRecords(profile).sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        loaded = true
+    }
+
+    private func remove(_ list: [BrowserModel.WebsiteRecord]) {
+        Task {
+            await model.removeWebsiteRecords(list, profile: profile)
+            await load()
+        }
+    }
+
+    static func kinds(_ types: Set<String>) -> String {
+        var names: [String] = []
+        if types.contains(WKWebsiteDataTypeCookies) { names.append("Cookies") }
+        if !types.isDisjoint(with: BrowserModel.cacheTypes) { names.append("Cache") }
+        if types.contains(WKWebsiteDataTypeLocalStorage) || types.contains(WKWebsiteDataTypeSessionStorage) { names.append("Local storage") }
+        if types.contains(WKWebsiteDataTypeIndexedDBDatabases) || types.contains(WKWebsiteDataTypeWebSQLDatabases) { names.append("Databases") }
+        if types.contains(WKWebsiteDataTypeServiceWorkerRegistrations) { names.append("Service workers") }
+        if types.contains(WKWebsiteDataTypeFileSystem) { names.append("Files") }
+        let known = names.count
+        if types.count > known && names.isEmpty { names.append("Other data") }
+        return names.joined(separator: " · ")
+    }
+}

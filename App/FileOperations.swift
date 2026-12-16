@@ -1,0 +1,571 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import FileManagerCore
+
+/// File operations as jobs: importing, creating, renaming, Recently Deleted, moving and copying.
+extension AppModel {
+    /// Where new items go when search results rather than a folder are shown.
+    var creationTarget: FolderTarget {
+        if inVault { return .vaultFolder(browsingFolder ? vaultFolder : nil) }
+        return .publicFolder(browsingFolder ? publicFolder : "Downloads")
+    }
+    var openFolderTarget: FolderTarget { inVault ? .vaultFolder(vaultFolder) : .publicFolder(publicFolder) }
+
+    // MARK: Prompts
+
+    /// Applies the prompt's text field. Invalid input leaves a toast instead of an error alert.
+    func submitPrompt(_ prompt: ExplorerPrompt) {
+        let text = promptText
+        self.prompt = nil
+        switch prompt {
+        case .newFolder: newFolder(text)
+        case .newText: newTextFile(text)
+        case .rename(let item): rename(item, to: text)
+        case .compress(let items): compress(items, name: text)
+        case .folderWithSelection(let items): newFolder(text, containing: items)
+        case .poster(let item):
+            guard let seconds = TimeText.parse(text) else { showToast("Enter a time such as 12, 12.5 or 1:05.", symbol: "exclamationmark.triangle.fill"); return }
+            setPoster(item, seconds: seconds)
+        }
+    }
+
+    // MARK: Finishing jobs
+
+    /// Says how a job went: a toast with Undo, or with Review when items failed. Effects on the
+    /// screen apply only while the job's library is still the one shown.
+    func announce(_ job: FileJob, _ text: String, symbol: String, undo: UUID?) {
+        job.outcome = text
+        guard job.privateLibrary == inVault else { return }
+        if !job.failures.isEmpty {
+            let problems = AppModel.count(job.failures.count, "item") + (job.failures.count == 1 ? " could not be completed." : " could not be completed.")
+            showToast(text + ". " + problems, symbol: "exclamationmark.triangle.fill", actionTitle: "Review") { [weak self] in self?.operations.shown = true }
+        } else if let undo {
+            showToast(text, symbol: symbol, actionTitle: "Undo") { [weak self] in self?.undo(step: undo) }
+        } else {
+            showToast(text, symbol: symbol)
+        }
+    }
+    /// Highlights an item the job made, if its library is still shown.
+    func reveal(_ id: String?, of job: FileJob) {
+        guard let id, job.privateLibrary == inVault else { return }
+        highlighted = id
+    }
+    /// Only a lock stops a whole job; other errors belong to one item.
+    static func stopsJob(_ error: Error) -> Bool {
+        error is CancellationError || (error as? FMError) == .locked
+    }
+
+    // MARK: Creating and importing
+
+    /// Imports files and folders, asking once about names already in the folder. `cleanup`
+    /// lists temporary copies (from the picker or a drop) that are removed afterwards, whatever
+    /// the outcome.
+    func importURLs(_ urls: [URL], into target: FolderTarget? = nil, cleanup: [URL] = []) {
+        let discard: @MainActor () -> Void = { for url in cleanup { try? FileManager.default.removeItem(at: url) } }
+        guard !urls.isEmpty else { discard(); return }
+        let target = target ?? creationTarget, privateMode = inVault, token = epoch
+        Task {
+            var sources = urls, replaced: [String] = []
+            do {
+                let conflicts = try await conflictingNames(urls.map(\.lastPathComponent), in: target)
+                if !conflicts.isEmpty {
+                    let policy = await askConflict(names: conflicts, folder: await folderName(target), verb: "import")
+                    guard let policy, token == epoch, privateMode == inVault else { discard(); return }
+                    switch policy {
+                    case .keepBoth: break
+                    case .replace: replaced = conflicts
+                    case .skip: let skipped = Set(conflicts); sources = urls.filter { !skipped.contains($0.lastPathComponent) }
+                    }
+                }
+            } catch { discard(); if token == epoch { notice = FileJob.message(error) }; return }
+            guard !sources.isEmpty else { discard(); return }
+            startJob("Importing " + Self.count(sources.count, "item"), symbol: "square.and.arrow.down", cleanup: discard) { job in
+                var changes: [ReversibleChange] = []
+                if !replaced.isEmpty { changes.append(try await self.trashExisting(replaced, in: target)) }
+                let imported = try await self.importLocalFiles(sources, into: target) { done, total in job.report(done, total) }
+                changes.append(privateMode ? .vaultAdded(imported.compactMap(UUID.init(uuidString:))) : .publicAdded(imported))
+                let undo = self.recordUndo("Import", privateLibrary: privateMode, changes)
+                self.reveal(imported.last, of: job)
+                self.announce(job, "Imported " + Self.count(imported.count, "item"), symbol: "square.and.arrow.down.fill", undo: undo)
+                job.retry = self.retryImport(job, sources: sources, target: target)
+            }
+        }
+    }
+    /// Retry Failed for an import: the sources that failed, by name, if they still exist.
+    private func retryImport(_ job: FileJob, sources: [URL], target: FolderTarget) -> (@MainActor () -> Void)? {
+        let failed = Set(job.failures.map(\.name))
+        let again = sources.filter { failed.contains($0.lastPathComponent) && FileManager.default.fileExists(atPath: $0.path) }
+        guard !again.isEmpty else { return nil }
+        return { [weak self] in self?.importURLs(again, into: target) }
+    }
+    /// Copies files and folder trees into a library folder. Returns the new items' identifiers.
+    /// A file that cannot be read is reported on the running job and the rest go on.
+    func importLocalFiles(_ urls: [URL], into target: FolderTarget, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> [String] {
+        let job = JobContext.job
+        var imported: [String] = []
+        switch target {
+        case .vaultFolder(let parent):
+            var files: [URL] = []
+            for url in urls {
+                try Task.checkCancellation()
+                guard Self.isDirectory(url) else { files.append(url); continue }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do { imported.append(try await importVaultFolder(url, parent: parent)) }
+                catch { if Self.stopsJob(error) { throw error }; job?.fail(url.lastPathComponent, error) }
+            }
+            // Security scope is needed while reading; files keep theirs for the whole batch.
+            let scopes = files.map { $0.startAccessingSecurityScopedResource() }
+            defer { for (url, scoped) in Swift.zip(files, scopes) where scoped { url.stopAccessingSecurityScopedResource() } }
+            let result = try await vault.importFiles(files, parent: parent, progress: progress)
+            for failure in result.failures { job?.fail(failure) }
+            imported += result.items.map(\.id.uuidString)
+        case .publicFolder(let folder):
+            for (index, url) in urls.enumerated() {
+                try Task.checkCancellation()
+                job?.step(url.lastPathComponent, done: index, of: urls.count)
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do { imported.append(try await publicStore.importFile(url, in: folder)) }
+                catch { if Self.stopsJob(error) { throw error }; job?.fail(url.lastPathComponent, error) }
+                progress(index + 1, urls.count)
+            }
+        }
+        return imported
+    }
+    /// Recreates a folder tree inside the private library. Returns the new folder ID.
+    func importVaultFolder(_ url: URL, parent: UUID?) async throws -> String {
+        let folder = try await vault.createFolder(name: url.lastPathComponent, parent: parent, uniquing: true)
+        let children: [(url: URL, folder: Bool)] = try await BackgroundWork.run {
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
+            return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]).compactMap { (child: URL) -> (url: URL, folder: Bool)? in
+                let values = try child.resourceValues(forKeys: keys)
+                guard values.isSymbolicLink != true else { return nil }
+                if values.isDirectory == true { return (url: child, folder: true) }
+                return values.isRegularFile == true ? (url: child, folder: false) : nil
+            }
+        }
+        for child in children where child.folder {
+            try Task.checkCancellation()
+            do { _ = try await importVaultFolder(child.url, parent: folder.id) }
+            catch { if Self.stopsJob(error) { throw error }; JobContext.job?.fail(child.url.lastPathComponent, error) }
+        }
+        let result = try await vault.importFiles(children.filter { !$0.folder }.map(\.url), parent: folder.id)
+        for failure in result.failures { JobContext.job?.fail(failure) }
+        return folder.id.uuidString
+    }
+    func newFolder(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = trimmed.isEmpty ? "New Folder" : trimmed, target = creationTarget, privateMode = inVault
+        startJob("New folder", symbol: "folder.badge.plus", weight: .light) { job in
+            let change: ReversibleChange
+            switch target {
+            case .vaultFolder(let parent):
+                let folder = try await self.vault.createFolder(name: value, parent: parent, uniquing: trimmed.isEmpty)
+                change = .vaultAdded([folder.id]); self.reveal(folder.id.uuidString, of: job)
+            case .publicFolder(let folder):
+                let path = try await self.publicStore.createFolder(value, in: folder, uniquing: trimmed.isEmpty)
+                change = .publicAdded([path]); self.reveal(path, of: job)
+            }
+            self.recordUndo("New Folder", privateLibrary: privateMode, [change])
+            job.outcome = "Created “" + value + "”"
+        }
+    }
+    /// Creates a folder beside the items and moves them into it.
+    func newFolder(_ name: String, containing items: [ExplorerEntry]) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = trimmed.isEmpty ? "New Folder" : trimmed
+        let movable = items.filter { !$0.anchor && !$0.inTrash }
+        guard let first = movable.first else { return }
+        let privateMode = inVault
+        // The new folder appears beside the first item, also from search results.
+        let target: FolderTarget = first.vaultID != nil ? .vaultFolder(first.parentID) : .publicFolder(PublicStore.parent(of: first.publicPath ?? ""))
+        startJob("Grouping " + Self.count(movable.count, "item"), symbol: "folder.badge.plus", weight: .light) { job in
+            var changes: [ReversibleChange] = []
+            switch target {
+            case .vaultFolder(let parent):
+                let folder = try await self.vault.createFolder(name: value, parent: parent, uniquing: true)
+                changes.append(.vaultAdded([folder.id]))
+                let moved = try await self.vault.transfer(movable.compactMap(\.vaultID), to: folder.id, copy: false)
+                let from = Dictionary(movable.compactMap { entry in entry.vaultID.map { ($0, entry.parentID) } }, uniquingKeysWith: { first, _ in first })
+                changes.append(.vaultMoved(moved.map { .init(id: $0.id, from: from[$0.id] ?? nil) }))
+                self.reveal(folder.id.uuidString, of: job)
+            case .publicFolder(let folder):
+                let created = try await self.publicStore.createFolder(value, in: folder, uniquing: true)
+                changes.append(.publicAdded([created]))
+                var pairs: [ReversibleChange.PathPair] = []
+                for path in PublicStore.topLevel(movable.compactMap(\.publicPath)) {
+                    do {
+                        let moved = try await self.publicStore.transfer(path, to: created, copy: false)
+                        try await self.relocatePublicReferences(from: path, to: moved)
+                        pairs.append(.init(from: path, to: moved))
+                    } catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, error) }
+                }
+                changes.append(.publicMoved(pairs))
+                self.reveal(created, of: job)
+            }
+            if job.privateLibrary == self.inVault { self.selecting = false }
+            let undo = self.recordUndo("New Folder with Items", privateLibrary: privateMode, changes)
+            self.announce(job, "Grouped " + Self.count(movable.count - job.failures.count, "item") + " in “" + value + "”", symbol: "folder.fill", undo: undo)
+        }
+    }
+    /// Creates a text file and opens it in the editor.
+    func newTextFile(_ name: String) {
+        var value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty { value = "Untitled.txt" }
+        if ExplorerArrangement.pathExtension(value).isEmpty { value += ".txt" }
+        let target = creationTarget, privateMode = inVault, token = epoch
+        startJob("New text file", symbol: "square.and.pencil", weight: .light) { job in
+            let entry: ExplorerEntry
+            switch target {
+            case .vaultFolder(let parent): entry = Self.entry(try await self.vault.createText(name: value, text: "", parent: parent, uniquing: true))
+            case .publicFolder(let folder):
+                let path = try await self.publicStore.save(Data(), named: value, in: folder)
+                entry = ExplorerEntry(id: path, name: (path as NSString).lastPathComponent, kind: FileKind(extension: ExplorerArrangement.pathExtension(path)),
+                                      size: 0, modified: Date(), publicPath: path)
+            }
+            self.recordUndo("New Text File", privateLibrary: privateMode, [privateMode ? .vaultAdded(entry.vaultID.map { [$0] } ?? []) : .publicAdded([entry.id])])
+            guard token == self.epoch, privateMode == self.inVault else { return }
+            self.highlighted = entry.id
+            self.presentPreview(try await self.open(entry))
+        }
+    }
+    /// Saves the clipboard's image, link or text as a new file.
+    func pasteFromClipboard() {
+        let board = UIPasteboard.general, stamp = Self.stamp()
+        let payload: (data: Data, name: String)?
+        if let image = board.image, let data = image.pngData() { payload = (data: data, name: "Pasted Image \(stamp).png") }
+        else if let url = board.url, !url.isFileURL { payload = (data: Data((url.absoluteString + "\n").utf8), name: "Pasted Link \(stamp).txt") }
+        else if let text = board.string, !text.isEmpty { payload = (data: Data(text.utf8), name: "Pasted Text \(stamp).txt") }
+        else { payload = nil }
+        guard let payload else { showToast("The clipboard has no image or text.", symbol: "doc.on.clipboard"); return }
+        save(payload.data, named: payload.name, verb: "Saved")
+    }
+    /// Publishes generated bytes into the current folder.
+    func save(_ data: Data, named name: String, verb: String = "Created") {
+        let target = creationTarget, privateMode = inVault
+        startJob(verb == "Saved" ? "Saving clipboard" : "Creating “" + name + "”", symbol: "doc.badge.plus", weight: .light) { job in
+            let change: ReversibleChange
+            switch target {
+            case .vaultFolder(let parent):
+                let id = try await self.vault.importData(data, name: name, parent: parent, uniquing: true).id
+                change = .vaultAdded([id]); self.reveal(id.uuidString, of: job)
+            case .publicFolder(let folder):
+                let path = try await self.publicStore.save(data, named: name, in: folder)
+                change = .publicAdded([path]); self.reveal(path, of: job)
+            }
+            let undo = self.recordUndo(verb == "Saved" ? "Paste" : "New File", privateLibrary: privateMode, [change])
+            self.announce(job, verb + " “" + name + "”", symbol: "doc.badge.plus", undo: undo)
+        }
+    }
+    static func stamp(_ date: Date = Date()) -> String {
+        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return formatter.string(from: date)
+    }
+
+    // MARK: Renaming
+
+    func rename(_ entry: ExplorerEntry, to name: String) {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value != entry.name, !entry.inTrash, !entry.anchor else { return }
+        let privateMode = inVault
+        startJob("Renaming “" + entry.name + "”", symbol: "character.cursor.ibeam", weight: .light) { job in
+            let change: ReversibleChange
+            if let id = entry.vaultID {
+                try await self.vault.rename(id, name: value)
+                change = .vaultRenamed([.init(id: id, from: entry.name, to: value)])
+                self.reveal(entry.id, of: job)
+            } else if let path = entry.publicPath {
+                let renamed = try await self.publicStore.rename(path, to: value)
+                try await self.relocatePublicReferences(from: path, to: renamed)
+                change = .publicRenamed([.init(from: path, to: renamed)])
+                self.reveal(renamed, of: job)
+            } else { return }
+            let undo = self.recordUndo("Rename", privateLibrary: privateMode, [change])
+            self.announce(job, "Renamed to “" + value + "”", symbol: "character.cursor.ibeam", undo: undo)
+        }
+    }
+    /// Renames many items in one step: all of them or none.
+    func batchRename(_ changes: [(entry: ExplorerEntry, name: String)]) {
+        let real = changes.filter { $0.entry.name != $0.name && !$0.entry.inTrash && !$0.entry.anchor }
+        guard !real.isEmpty else { return }
+        let privateMode = inVault
+        startJob("Renaming " + Self.count(real.count, "item"), symbol: "character.cursor.ibeam", weight: .light) { job in
+            let change: ReversibleChange
+            if privateMode {
+                var map: [UUID: String] = [:], names: [ReversibleChange.VaultName] = []
+                for change in real {
+                    guard let id = change.entry.vaultID else { continue }
+                    map[id] = change.name; names.append(.init(id: id, from: change.entry.name, to: change.name))
+                }
+                try await self.vault.rename(map)
+                change = .vaultRenamed(names)
+            } else {
+                let pairs = real.compactMap { change in change.entry.publicPath.map { (path: $0, name: change.name) } }
+                let renamed = try await self.publicStore.rename(pairs)
+                for (pair, new) in Swift.zip(pairs, renamed) { try await self.relocatePublicReferences(from: pair.path, to: new) }
+                change = .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.path, to: $0.1) })
+            }
+            if job.privateLibrary == self.inVault { self.selecting = false }
+            let undo = self.recordUndo("Rename", privateLibrary: privateMode, [change])
+            self.announce(job, "Renamed " + Self.count(real.count, "item"), symbol: "character.cursor.ibeam", undo: undo)
+        }
+    }
+    /// Keeps playback positions, folder order and playlist references attached to public files
+    /// after a move or rename.
+    func relocatePublicReferences(from source: String, to destination: String?) async throws {
+        guard source != destination else { return }
+        ResumeCenter.shared.relocate(from: source, to: destination)
+        await folderOrder.relocate(from: source, to: destination)
+        let token = inVault ? nil : UUID()
+        if let token { playlistGeneration = token }
+        let next = try await publicPlaylists.relocate(from: source, to: destination)
+        if let next, let token, !inVault, token == playlistGeneration { playlists = next; loadingPlaylists = false }
+    }
+
+    // MARK: Recently Deleted
+
+    /// Moves items to Recently Deleted, with Undo. Standard folders are skipped.
+    func delete(_ entries: [ExplorerEntry]) {
+        let items = entries.filter { !$0.anchor && !$0.inTrash }
+        if entries.contains(where: \.anchor) && items.isEmpty { showToast("Standard folders stay in place.", symbol: "lock.fill"); return }
+        guard !items.isEmpty else { return }
+        if confirmDeletion { confirmation = .trash(items); return }
+        moveToTrash(items)
+    }
+    func moveToTrash(_ items: [ExplorerEntry]) {
+        let privateMode = inVault
+        startJob("Moving " + Self.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light) { job in
+            let change: ReversibleChange
+            if privateMode {
+                let ids = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.moveToTrash($0); return $0 }
+                change = .vaultTrashed(ids)
+            } else {
+                var ids: [UUID] = []
+                for path in PublicStore.topLevel(items.compactMap(\.publicPath)) {
+                    do { ids += try await self.publicStore.moveToTrash([path]) }
+                    catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, error) }
+                }
+                change = .publicTrashed(ids)
+            }
+            if let opened = self.opened, items.contains(where: { $0.id == opened.entry.id }) { self.closePreview() }
+            if job.privateLibrary == self.inVault { self.selecting = false }
+            let undo = self.recordUndo("Delete", privateLibrary: privateMode, [change])
+            let moved = items.count - job.failures.count
+            let subject = items.count == 1 ? "“" + items[0].name + "”" : Self.count(moved, "item")
+            self.announce(job, subject + " moved to Recently Deleted", symbol: "trash.fill", undo: undo)
+        }
+    }
+    func restore(_ entries: [ExplorerEntry]) {
+        let items = entries.filter(\.inTrash)
+        guard !items.isEmpty else { return }
+        let privateMode = inVault
+        startJob("Restoring " + Self.count(items.count, "item"), symbol: "arrow.uturn.backward", weight: .light) { job in
+            let change: ReversibleChange
+            if privateMode {
+                let ids = try await self.eachChunk(items.compactMap(\.trashedID), job: job, names: Self.names(items, trashed: true)) { try await self.vault.restoreFromTrash($0).map(\.id) }
+                change = .vaultAdded(ids)
+            } else {
+                var paths: [String] = []
+                for item in items {
+                    guard let id = item.trashedID else { continue }
+                    do { paths += try await self.publicStore.restoreFromTrash([id]) }
+                    catch { if Self.stopsJob(error) { throw error }; job.fail(item.name, error) }
+                }
+                change = .publicAdded(paths)
+            }
+            if job.privateLibrary == self.inVault { self.selecting = false }
+            let undo = self.recordUndo("Restore", privateLibrary: privateMode, [change])
+            self.announce(job, "Restored " + Self.count(items.count - job.failures.count, "item"), symbol: "arrow.uturn.backward.circle.fill", undo: undo)
+        }
+    }
+    func deletePermanently(_ entries: [ExplorerEntry]) {
+        let items = entries.filter(\.inTrash)
+        guard !items.isEmpty else { return }
+        let privateMode = inVault
+        startJob("Deleting " + Self.count(items.count, "item"), symbol: "trash.slash", weight: .light) { job in
+            if privateMode { try await self.vault.deletePermanently(items.compactMap(\.trashedID)) }
+            else {
+                try await self.publicStore.deletePermanently(trashed: items.compactMap(\.trashedID))
+                for item in items { try await self.relocatePublicReferences(from: PublicStore.join(item.location ?? "", item.name), to: nil) }
+            }
+            if job.privateLibrary == self.inVault { self.selecting = false }
+            self.announce(job, "Deleted " + Self.count(items.count, "item") + " permanently", symbol: "trash.slash.fill", undo: nil)
+        }
+    }
+    func emptyTrash() {
+        let privateMode = inVault
+        startJob("Emptying Recently Deleted", symbol: "trash.slash", weight: .light) { job in
+            if privateMode { try await self.vault.emptyTrash() }
+            else {
+                let removed = try await self.publicStore.trashedItems()
+                try await self.publicStore.emptyTrash()
+                for item in removed { try await self.relocatePublicReferences(from: item.originalPath, to: nil) }
+            }
+            if job.privateLibrary == self.inVault { self.selecting = false; self.trashCount = 0 }
+            self.announce(job, "Recently Deleted is empty", symbol: "trash.slash.fill", undo: nil)
+        }
+    }
+    /// Runs a private-library change on chunks of 64 items; a chunk that fails is retried item by
+    /// item so one bad item never stops the rest. Returns the results of the parts that worked.
+    private func eachChunk<Value>(_ ids: [UUID], job: FileJob, names: [UUID: String], _ body: ([UUID]) async throws -> [Value]) async throws -> [Value] {
+        var results: [Value] = []
+        var start = 0
+        while start < ids.count {
+            try Task.checkCancellation()
+            let chunk = Array(ids[start..<min(ids.count, start + 64)])
+            job.step(nil, done: start, of: ids.count)
+            do { results += try await body(chunk) }
+            catch where chunk.count > 1 && !Self.stopsJob(error) {
+                for id in chunk {
+                    do { results += try await body([id]) }
+                    catch { if Self.stopsJob(error) { throw error }; job.fail(names[id] ?? "Item", error) }
+                }
+            } catch { if Self.stopsJob(error) { throw error }; job.fail(names[chunk[0]] ?? "Item", error) }
+            start += chunk.count
+        }
+        return results
+    }
+    private static func names(_ items: [ExplorerEntry], trashed: Bool = false) -> [UUID: String] {
+        Dictionary(items.compactMap { item in (trashed ? item.trashedID : item.vaultID).map { ($0, item.name) } }, uniquingKeysWith: { first, _ in first })
+    }
+
+    // MARK: Moving and copying
+
+    /// Moves or copies items into a folder of the open library, asking once about names already
+    /// used there. Each item succeeds or fails on its own.
+    func transfer(_ entries: [ExplorerEntry], to target: FolderTarget, copy: Bool) {
+        let privateTarget: Bool
+        if case .vaultFolder = target { privateTarget = true } else { privateTarget = false }
+        let items = entries.filter { !$0.inTrash && (copy || !$0.anchor) && ($0.vaultID != nil) == privateTarget }
+        guard !items.isEmpty, privateTarget == inVault else { return }
+        let privateMode = inVault, token = epoch
+        Task {
+            var plan = items, replaced: [String] = []
+            // Items already in the destination are not moved and are copied as "Name copy".
+            let arriving = items.filter { !Self.isDirectChild($0, of: target) }
+            do {
+                let conflicts = arriving.isEmpty ? [] : try await conflictingNames(arriving.map(\.name), in: target, moving: Set(items.map(\.id)))
+                if !conflicts.isEmpty {
+                    let policy = await askConflict(names: conflicts, folder: await folderName(target), verb: copy ? "copy" : "move")
+                    guard let policy, token == epoch, privateMode == inVault else { return }
+                    switch policy {
+                    case .keepBoth: break
+                    case .replace: replaced = conflicts
+                    case .skip:
+                        let skipped = Set(conflicts)
+                        plan = items.filter { Self.isDirectChild($0, of: target) || !skipped.contains($0.name) }
+                    }
+                }
+            } catch { if token == epoch { notice = FileJob.message(error) }; return }
+            guard !plan.isEmpty, token == epoch else { return }
+            startTransfer(plan, to: target, copy: copy, replacing: replaced, destination: await folderName(target))
+        }
+    }
+    private func startTransfer(_ items: [ExplorerEntry], to target: FolderTarget, copy: Bool, replacing replaced: [String], destination: String) {
+        let privateMode = inVault
+        let title = (copy ? "Copying " : "Moving ") + Self.count(items.count, "item") + " to “" + destination + "”"
+        startJob(title, symbol: copy ? "doc.on.doc" : "folder", weight: copy ? .heavy : .light) { job in
+            var changes: [ReversibleChange] = []
+            if !replaced.isEmpty { changes.append(try await self.trashExisting(replaced, in: target)) }
+            var failed: [ExplorerEntry] = [], newest: String?
+            switch target {
+            case .publicFolder(let folder):
+                let byPath = Dictionary(items.compactMap { entry in entry.publicPath.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
+                let paths = PublicStore.topLevel(items.compactMap(\.publicPath))
+                var pairs: [ReversibleChange.PathPair] = [], added: [String] = []
+                for (index, path) in paths.enumerated() {
+                    try Task.checkCancellation()
+                    job.step((path as NSString).lastPathComponent, done: index, of: paths.count)
+                    do {
+                        let result = try await self.publicStore.transfer(path, to: folder, copy: copy)
+                        if copy { added.append(result) }
+                        else if result != path { pairs.append(.init(from: path, to: result)); try await self.relocatePublicReferences(from: path, to: result) }
+                        newest = result
+                    } catch {
+                        if Self.stopsJob(error) { throw error }
+                        job.fail((path as NSString).lastPathComponent, error)
+                        if let entry = byPath[path] { failed.append(entry) }
+                    }
+                }
+                changes.append(copy ? .publicAdded(added) : .publicMoved(pairs))
+            case .vaultFolder(let parent):
+                let ids = try await self.vault.topLevel(items.compactMap(\.vaultID))
+                let byID = Dictionary(items.compactMap { entry in entry.vaultID.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
+                let made: [FileManagerCore.LibraryItem] = try await self.eachChunk(ids, job: job, names: Self.names(items)) { chunk in
+                    try await self.vault.transfer(chunk, to: parent, copy: copy)
+                }
+                let done = Set(made.map(\.id))
+                failed = ids.filter { !done.contains($0) && !copy }.compactMap { byID[$0] }
+                if copy { changes.append(.vaultAdded(made.map(\.id))) }
+                else { changes.append(.vaultMoved(made.filter { $0.parent != byID[$0.id]?.parentID }.map { .init(id: $0.id, from: byID[$0.id]?.parentID) })) }
+                newest = made.last?.id.uuidString
+            }
+            if !copy, let clipboard = self.clipboard, Set(clipboard.entries.map(\.id)) == Set(items.map(\.id)) { self.clipboard = nil }
+            if job.privateLibrary == self.inVault { self.selecting = false }
+            self.reveal(newest, of: job)
+            let undo = self.recordUndo(copy ? "Copy" : "Move", privateLibrary: privateMode, changes)
+            let moved = items.count - job.failures.count
+            self.announce(job, (copy ? "Copied " : "Moved ") + Self.count(moved, "item") + " to “" + destination + "”", symbol: copy ? "doc.on.doc.fill" : "folder.fill", undo: undo)
+            if !failed.isEmpty { job.retry = { [weak self] in self?.transfer(failed, to: target, copy: copy) } }
+        }
+    }
+    /// True when the entry already lives directly in the target folder.
+    static func isDirectChild(_ entry: ExplorerEntry, of target: FolderTarget) -> Bool {
+        switch target {
+        case .publicFolder(let folder): return entry.publicPath.map { PublicStore.parent(of: $0) == folder } ?? false
+        case .vaultFolder(let parent): return entry.vaultID != nil && entry.parentID == parent
+        }
+    }
+    func duplicate(_ entries: [ExplorerEntry]) {
+        let items = entries.filter { !$0.inTrash }
+        guard !items.isEmpty else { return }
+        let privateMode = inVault
+        startJob("Duplicating " + Self.count(items.count, "item"), symbol: "plus.square.on.square") { job in
+            let change: ReversibleChange
+            if privateMode {
+                let made = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.duplicate($0) }
+                change = .vaultAdded(made.map(\.id)); self.reveal(made.last?.id.uuidString, of: job)
+            } else {
+                var added: [String] = []
+                for path in PublicStore.topLevel(items.compactMap(\.publicPath)) {
+                    do { added += try await self.publicStore.duplicate([path]) }
+                    catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, error) }
+                }
+                change = .publicAdded(added); self.reveal(added.last, of: job)
+            }
+            if job.privateLibrary == self.inVault { self.selecting = false }
+            let undo = self.recordUndo("Duplicate", privateLibrary: privateMode, [change])
+            self.announce(job, "Duplicated " + Self.count(items.count - job.failures.count, "item"), symbol: "plus.square.on.square", undo: undo)
+        }
+    }
+    func copyToClipboard(_ entries: [ExplorerEntry], cut: Bool) {
+        let items = entries.filter { !$0.inTrash && (!cut || !$0.anchor) }
+        guard !items.isEmpty else { return }
+        clipboard = FileClipboard(entries: items, copy: !cut, vault: inVault)
+        selecting = false
+        showToast((cut ? "Ready to move " : "Copied ") + Self.count(items.count, "item") + ". Open a folder and choose Paste.", symbol: cut ? "scissors" : "doc.on.doc")
+    }
+    var canPaste: Bool { clipboard.map { $0.vault == inVault } == true && browsingFolder }
+    func paste() {
+        guard let clipboard, clipboard.vault == inVault, browsingFolder else { return }
+        transfer(clipboard.entries, to: openFolderTarget, copy: clipboard.copy)
+    }
+    /// ⌘V without items on the in-app clipboard: an image, link or text from other apps becomes
+    /// a file in the open folder.
+    var canPasteFromSystem: Bool {
+        guard canImport else { return false }
+        let board = UIPasteboard.general
+        return board.hasImages || board.hasStrings || board.hasURLs
+    }
+
+    // MARK: Metadata
+
+    func setPoster(_ entry: ExplorerEntry, seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        startJob("Setting thumbnail", symbol: "photo", weight: .light) { _ in
+            if let id = entry.vaultID { try await self.vault.setThumbnail(id, time: seconds) }
+            else if let path = entry.publicPath { try self.publicStore.setPoster(path, seconds: seconds) }
+        }
+    }
+}

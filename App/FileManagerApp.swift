@@ -1,0 +1,786 @@
+import SwiftUI
+import PhotosUI
+import FileManagerCore
+
+@main
+struct FileManagerApp: App {
+    @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var phase
+    var body: some Scene {
+        WindowGroup {
+            RootView().id(model.presentationID).environmentObject(model)
+                .modifier(StatusBarClearance())
+                .focusedSceneObject(model)
+                .tint(Design.accent)
+                .task { await model.start() }
+                .onOpenURL { url in if url.isFileURL { model.importURLs([url]) } }
+                .onChange(of: phase) { _, phase in
+                    switch phase {
+                    case .active: Task { await model.becomeActive() }
+                    case .inactive: model.sceneInactive()
+                    case .background: model.sceneBackground()
+                    @unknown default: model.sceneBackground()
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in model.sceneInactive() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.sceneBackground() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in model.privacyLock() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
+                    if model.inVault { model.notice = "iPadOS saved a screenshot. Remove it from Photos if it contains private content." }
+                }
+                .background { CaptureObserver { model.captureChanged() } }
+                .background { PanicGesture(enabled: model.inVault || model.unlockPrompt) { model.panicLock() } }
+                .onChange(of: model.inVault) { _, _ in model.updateFaceDownLock() }
+        }
+        .commands { FileCommands() }
+    }
+}
+
+/// Some guest windows under-report the top safe area. Measure the bar in the actual window's
+/// coordinate space, then reserve only the part UIKit has left uncovered.
+struct StatusBarClearance: ViewModifier {
+    @State private var missingTop: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaPadding(.top, missingTop)
+            .background { StatusBarProbe { missingTop = $0 } }
+    }
+
+    static func missingTop(requiredTop: CGFloat, viewTop: CGFloat, nativeInset: CGFloat) -> CGFloat {
+        max(0, requiredTop - viewTop - max(0, nativeInset))
+    }
+}
+
+private struct StatusBarProbe: UIViewRepresentable {
+    var report: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.report = report
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        view.report = report
+        view.measure()
+    }
+
+    final class Probe: UIView {
+        var report: ((CGFloat) -> Void)?
+        private var last: CGFloat = -1
+
+        override func didMoveToWindow() { super.didMoveToWindow(); measure() }
+        override func layoutSubviews() { super.layoutSubviews(); measure() }
+        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); measure() }
+
+        func measure() {
+            guard let window, let scene = window.windowScene, scene.traitCollection.userInterfaceIdiom == .pad, bounds.width > 0 else { return }
+            // Use UIView conversion for resized or scaled guest windows.
+            var covered = window.bounds
+            covered.size.height = window.safeAreaInsets.top
+            var requiredTop = convert(covered, from: window).maxY
+            if let manager = scene.statusBarManager, !manager.isStatusBarHidden {
+                let windowBar = window.convert(manager.statusBarFrame, from: scene.effectiveGeometry.coordinateSpace).intersection(window.bounds)
+                if !windowBar.isNull, windowBar.height > 0 {
+                    let localBar = convert(windowBar, from: window)
+                    if localBar.maxX > bounds.minX, localBar.minX < bounds.maxX {
+                        requiredTop = max(requiredTop, localBar.maxY)
+                    }
+                }
+            }
+            let inset = StatusBarClearance.missingTop(requiredTop: requiredTop, viewTop: bounds.minY, nativeInset: safeAreaInsets.top)
+            let rounded = (inset * 2).rounded() / 2
+            guard rounded != last else { return }
+            last = rounded
+            Task { @MainActor [weak self] in
+                guard let self, self.last == rounded else { return }
+                self.report?(rounded)
+            }
+        }
+    }
+}
+
+struct ExplorerEntry: Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var kind: FileKind
+    var size: Int64
+    var modified: Date
+    var anchor = false
+    var publicPath: String?
+    var vaultID: UUID?
+    var thumbnailTime: Double = 0
+    /// Visible children, for folders.
+    var childCount: Int?
+    var created: Date?
+    /// The containing folder, shown in collections and search results.
+    var location: String?
+    /// Set while the item is listed in Recently Deleted.
+    var trashedID: UUID?
+    var deleted: Date?
+    /// The containing private folder, for private items.
+    var parentID: UUID?
+    /// When the item arrived (import, save, copy or move into its folder).
+    var added: Date?
+    /// Seconds, for videos and audio, filled in when sorting by length.
+    var duration: Double?
+    var folder: Bool { kind == .folder }
+    var inTrash: Bool { trashedID != nil }
+    var ext: String { folder ? "" : ExplorerArrangement.pathExtension(name) }
+}
+extension ExplorerEntry: ArrangeableItem {}
+struct OpenFile: Identifiable, Sendable {
+    let id = UUID()
+    var entry: ExplorerEntry
+    var url: URL?
+    var reader: CryptoReader?
+    func data(limit: Int) throws -> Data {
+        if let reader { return try reader.all(limit: limit) }
+        guard let url else { throw FMError.invalidData }
+        return try BoundedIO.read(url, limit: limit)
+    }
+}
+/// What fills the window. Folders and Recently Deleted are explorer listings; Settings is a
+/// screen pushed over the explorer (`AppModel.settingsShown`). Media is browsed through
+/// folders only, and there are no cross-folder collections besides Recently Deleted.
+enum Destination: String, CaseIterable, Codable, Sendable {
+    case files = "Files", trash = "Recently Deleted", browser = "Browser"
+    /// Destinations that list files rather than another tool.
+    var explorer: Bool { self != .browser }
+}
+enum ExplorerLayout: String, CaseIterable, Sendable {
+    case grid, list
+    var title: String { self == .grid ? "Icons" : "List" }
+    var symbol: String { self == .grid ? "square.grid.2x2" : "list.bullet" }
+}
+/// The arranged listing, published as one value so views see items, sections and the
+/// identifier index change together. Built off the main actor.
+struct ExplorerListing: Sendable {
+    var items: [ExplorerEntry] = []
+    var sections: [ExplorerSection] = []
+    /// Position of each item in `items`.
+    var index: [String: Int] = [:]
+    /// Changes with every published arrangement, so views can skip unchanged ones cheaply.
+    var revision = 0
+    func entry(_ id: String) -> ExplorerEntry? { index[id].map { items[$0] } }
+}
+/// A place in the explorer, for Back and Forward.
+struct ExplorerLocation: Equatable {
+    var destination: Destination
+    var breadcrumbs: [ExplorerEntry]
+}
+struct Toast: Identifiable {
+    let id = UUID()
+    var text: String
+    var symbol = "checkmark.circle.fill"
+    var actionTitle: String?
+    var action: (@MainActor () -> Void)?
+}
+/// Items placed on the in-app clipboard with Copy or Cut.
+struct FileClipboard {
+    var entries: [ExplorerEntry]
+    var copy: Bool
+    var vault: Bool
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    private static var preparedTemporaryArea = false
+    /// Items in Recently Deleted are removed automatically after this interval.
+    nonisolated static let trashRetention: TimeInterval = 30 * 86_400
+    let documents: URL
+    let publicStore: PublicStore
+    let publicPlaylists: PublicPlaylistStore
+    let vault: VaultStore
+    let browser: BrowserModel
+    /// Every download (A10): public ones, and the private library's while it is open.
+    let downloads: DownloadCenter
+    /// The private library's own browser (in memory), while the library is open.
+    @Published var privateBrowser: BrowserModel?
+    /// The browser for the library on screen.
+    var activeBrowser: BrowserModel { inVault ? (privateBrowser ?? browser) : browser }
+    @Published var destination = Destination.files { didSet { if oldValue != destination { selection = []; updateVisible() } } }
+    /// Settings, pushed over the explorer.
+    @Published var settingsShown = false
+    /// Items in the open library's Recently Deleted, for its tile below the root listing.
+    @Published var trashCount: Int?
+    @Published var entries: [ExplorerEntry] = [] { didSet { updateVisible() } }
+    /// Filtered, sorted and grouped `entries` (or search results).
+    @Published private(set) var listing = ExplorerListing()
+    var visible: [ExplorerEntry] { listing.items }
+    @Published var inVault = false
+    @Published var breadcrumbs: [ExplorerEntry] = []
+    @Published var notice: String?
+    /// File operations of this session (memory only).
+    let operations = OperationCenter()
+    /// Undo and Redo for file operations (memory only).
+    let history = UndoHistory()
+    /// The name-conflict question on screen, and the ones waiting behind it.
+    @Published var conflict: ConflictQuestion?
+    var conflictQueue: [ConflictQuestion] = []
+    @Published var loading = false
+    @Published private(set) var filtering = false
+    @Published var unlockPrompt = false
+    @Published var hasVault = false
+    @Published var presentationID = UUID()
+    @Published var opened: OpenFile?
+    @Published var mediaWorkspace: MediaWorkspaceController?
+    @Published var playbackQueue: [ExplorerEntry] = []
+    @Published var playlists: [MediaPlaylist] = []
+    @Published var playlistLoadFailed = false
+    @Published var loadingPlaylists = true
+    @Published var playlistLibrary = false
+    @Published var playlistCandidate: ExplorerEntry?
+    @Published var activePlaylistID: UUID?
+    @Published var muteAllMedia = false {
+        didSet { UserDefaults.standard.set(muteAllMedia, forKey: "muteAllMedia"); MediaSession.shared.globalMute = muteAllMedia; browser.setGlobalMute(muteAllMedia); privateBrowser?.setGlobalMute(muteAllMedia) }
+    }
+    var playlistGeneration = UUID()
+    /// Playlist saves run one after another, so an older list never overwrites a newer one.
+    var playlistSave: Task<Void, Never>?
+    @Published var obscured = false
+    @Published var privacyTimeout = PrivacyTimeout.seconds30 { didSet { UserDefaults.standard.set(privacyTimeout.rawValue, forKey: "privacyTimeout") } }
+    var previewWorkspace = PreviewWorkspace()
+    // Lifecycle state shared with AppModel+Privacy.swift.
+    var encryptedWorkspace: Data?
+    var restoringWorkspace = false
+    var inactiveSince: TimeInterval?
+    var lifecycleID = UUID()
+    var privacyTimer: Task<Void, Never>?
+    var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    var faceDownMonitor: FaceDownMonitor?
+    @Published var lockFaceDown = false { didSet { if oldValue != lockFaceDown { UserDefaults.standard.set(lockFaceDown, forKey: "lockFaceDown"); updateFaceDownLock() } } }
+    @Published var search = "" { didSet { if search.utf8.count > 4096 { search = String(search.prefix(1024)) }; if oldValue != search { searchChanged() } } }
+    /// Kind, size and date filters beside the search text.
+    @Published var searchTokens: [SearchToken] = [] { didSet { if oldValue != searchTokens { searchChanged() } } }
+    /// Searches the whole library rather than the current folder.
+    @Published var searchEverywhere = false { didSet { if oldValue != searchEverywhere { searchChanged() } } }
+    @Published var searching = false
+    var searchResults: [ExplorerEntry]?
+    var searchTask: Task<Void, Never>?
+    @Published var ascending = true { didSet { UserDefaults.standard.set(ascending, forKey: "ascending"); updateVisible() } }
+    @Published var sort = SortKey.name {
+        didSet {
+            guard oldValue != sort else { return }
+            UserDefaults.standard.set(sort.rawValue, forKey: "sort")
+            if sort == .manual {
+                let listed = entries, token = epoch
+                Task { let ranks = await loadManualOrder(for: listed); guard token == epoch else { return }; manualOrder = ranks; updateVisible() }
+            } else { updateVisible() }
+        }
+    }
+    /// Places of the open folder's items in the Manual order.
+    var manualOrder: [String: Int] = [:]
+    let folderOrder: FolderOrderStore
+    private var durationTask: Task<Void, Never>?
+    @Published var layout = ExplorerLayout.grid { didSet { if oldValue != layout { UserDefaults.standard.set(layout.rawValue, forKey: "layout") } } }
+    @Published var tileSize = 180.0 { didSet { if oldValue != tileSize { UserDefaults.standard.set(tileSize, forKey: "tileSize") } } }
+    @Published var hideNames = false { didSet { if oldValue != hideNames { UserDefaults.standard.set(hideNames, forKey: "hideNames") } } }
+    /// Videos and GIFs animate in their tiles: a few small frames, decoded once (see `ThumbnailLoader.frames`).
+    @Published var liveThumbnails = true { didSet { if oldValue != liveThumbnails { UserDefaults.standard.set(liveThumbnails, forKey: "liveThumbnails"); updateLivePreviews() } } }
+    /// Frames per animated tile.
+    @Published var previewFrames = 8 { didSet { if oldValue != previewFrames { UserDefaults.standard.set(previewFrames, forKey: "previewFrames") } } }
+    /// Length of a chosen preview segment, in seconds.
+    @Published var previewSeconds = 4.0 { didSet { if oldValue != previewSeconds { UserDefaults.standard.set(previewSeconds, forKey: "previewSeconds") } } }
+    /// Videos get wide, larger tiles in their own section.
+    @Published var largeVideoTiles = true { didSet { if oldValue != largeVideoTiles { UserDefaults.standard.set(largeVideoTiles, forKey: "largeVideoTiles") } } }
+    /// The video whose preview segment is being chosen.
+    @Published var segmentCandidate: ExplorerEntry?
+    /// Sections per kind (folders, videos, photos, …) in `kindOrder`.
+    @Published var groupByKind = true { didSet { if oldValue != groupByKind { UserDefaults.standard.set(groupByKind, forKey: "groupByKind"); updateVisible() } } }
+    @Published var kindOrder = KindOrder() { didSet { if oldValue != kindOrder { UserDefaults.standard.set(kindOrder.serialized, forKey: "kindOrder"); if groupByKind { updateVisible() } } } }
+    /// Folded sections, by section identifier. Memory only.
+    @Published var collapsedSections: Set<String> = []
+    /// Animated thumbnails are allowed now: the setting is on, Low Power Mode is off and the
+    /// device is not hot. One observer here instead of three per tile (B-22).
+    @Published private(set) var livePreviewsAllowed = false
+    @Published var showExtensions = true { didSet { if oldValue != showExtensions { UserDefaults.standard.set(showExtensions, forKey: "showExtensions") } } }
+    @Published var confirmDeletion = false { didSet { if oldValue != confirmDeletion { UserDefaults.standard.set(confirmDeletion, forKey: "confirmDeletion") } } }
+
+    // Selection, clipboard and feedback
+    @Published var selecting = false { didSet { if !selecting { selection = [] } } }
+    @Published var selection: Set<String> = []
+    @Published var clipboard: FileClipboard?
+    @Published var toast: Toast?
+    /// Closing a share sheet removes the temporary copies it was given.
+    @Published var sheet: ExplorerSheet? { didSet { if let oldValue, oldValue.id != sheet?.id { Self.discardTemporaryCopies(oldValue) } } }
+    @Published var prompt: ExplorerPrompt? { didSet { if let prompt, prompt.id != oldValue?.id { promptText = prompt.initialText } } }
+    /// The text field of the current prompt. Set when a prompt appears and never cleared on
+    /// dismissal, because an alert may clear its binding before running the chosen action.
+    @Published var promptText = ""
+    @Published var confirmation: ExplorerConfirmation?
+    @Published var importingPhotos = false
+    /// The Photos picker's selection; picked items are imported at once.
+    @Published var pickedPhotos: [PhotosPickerItem] = [] {
+        didSet { if !pickedPhotos.isEmpty { let items = pickedPhotos; pickedPhotos = []; importPicked(items) } }
+    }
+    @Published var paletteShown = false
+    /// Bumped by ⌘F to focus the search field.
+    @Published var searchFocusRequest = 0
+    /// Folders recently chosen in Move To… and Copy To…, memory only.
+    @Published var recentDestinations: [RecentDestination] = []
+    /// Items being dragged from the explorer, for drop targets outside the collection.
+    var draggedEntries: [ExplorerEntry] = []
+    var dragging: Set<String> { Set(draggedEntries.map(\.id)) }
+    /// Item to scroll to and highlight after "Show in Folder".
+    @Published var highlighted: String?
+    private var toastTask: Task<Void, Never>?
+
+    var sequence = FolderSequence()
+    var epoch = UUID()
+    private var refreshAfterJobs: Task<Void, Never>?
+    var pendingLock: Task<Void, Never>?
+    private var started = false
+    private var refreshID = UUID()
+    var loadTask: Task<[ExplorerEntry], Error>?
+    private var visibilityID = UUID()
+    private var visibilityTask: Task<Void, Never>?
+    private var listingRevision = 0
+    /// Back and Forward, memory only.
+    @Published var backStack: [ExplorerLocation] = []
+    @Published var forwardStack: [ExplorerLocation] = []
+    private var systemObservers: [NSObjectProtocol] = []
+
+    init(documents testDocuments: URL? = nil, keys: DeviceKeyStore? = nil) {
+        if !Self.preparedTemporaryArea {
+            Self.preparedTemporaryArea = true
+            try? StagingArea.cleanInterruptedTransactions()
+            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
+        }
+        var defaultDocuments = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") { defaultDocuments = FileManager.default.temporaryDirectory.appendingPathComponent("Workspace-UI-" + UUID().uuidString) }
+        if ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") {
+            defaultDocuments = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-UI-" + UUID().uuidString)
+            // UI tests start from the default download choices, whatever earlier runs saved.
+            DownloadSettings().save()
+        }
+        #endif
+        documents = testDocuments ?? defaultDocuments
+        #if DEBUG
+        if testDocuments != nil || ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") || ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") {
+            browser = BrowserModel(snapshotURL: documents.appendingPathComponent("System Resources/Browser.json"))
+        } else { browser = BrowserModel() }
+        #else
+        browser = BrowserModel()
+        #endif
+        publicStore = PublicStore(root: documents.appendingPathComponent("Library", isDirectory: true),
+                                  trash: documents.appendingPathComponent("System Resources/Trash", isDirectory: true))
+        publicPlaylists = PublicPlaylistStore(url: documents.appendingPathComponent("System Resources/Public Playlists.json"))
+        folderOrder = FolderOrderStore(publicURL: documents.appendingPathComponent("System Resources/Folder Order.json"))
+        vault = VaultStore(root: documents.appendingPathComponent("System Resources/Index", isDirectory: true), keys: keys ?? KeychainDeviceKeyStore())
+        downloads = DownloadCenter(documents: documents, publicStore: publicStore, vault: vault)
+        browser.downloads = downloads
+        let defaults = UserDefaults.standard
+        let saved = defaults.double(forKey: "tileSize")
+        tileSize = saved.isFinite && (100...320).contains(saved) ? saved : 180
+        hideNames = defaults.bool(forKey: "hideNames")
+        liveThumbnails = defaults.object(forKey: "liveThumbnails") as? Bool ?? true
+        previewFrames = PreviewPlan.frameChoices.contains(defaults.integer(forKey: "previewFrames")) ? defaults.integer(forKey: "previewFrames") : 8
+        let seconds = defaults.double(forKey: "previewSeconds")
+        previewSeconds = PreviewPlan.secondChoices.contains(seconds) ? seconds : 4
+        largeVideoTiles = defaults.object(forKey: "largeVideoTiles") as? Bool ?? true
+        groupByKind = defaults.object(forKey: "groupByKind") as? Bool ?? true
+        kindOrder = KindOrder(serialized: defaults.string(forKey: "kindOrder"))
+        showExtensions = defaults.object(forKey: "showExtensions") as? Bool ?? true
+        confirmDeletion = defaults.bool(forKey: "confirmDeletion")
+        ascending = defaults.object(forKey: "ascending") as? Bool ?? true
+        sort = defaults.string(forKey: "sort").flatMap(SortKey.init(rawValue:)) ?? .name
+        layout = defaults.string(forKey: "layout").flatMap(ExplorerLayout.init(rawValue:)) ?? .grid
+        muteAllMedia = defaults.bool(forKey: "muteAllMedia"); browser.setGlobalMute(muteAllMedia); MediaSession.shared.globalMute = muteAllMedia
+        ResumeCenter.shared.configure(publicURL: documents.appendingPathComponent("System Resources/Playback Positions.json"))
+        lockFaceDown = defaults.bool(forKey: "lockFaceDown")
+        if defaults.object(forKey: "privacyTimeout") != nil { privacyTimeout = PrivacyTimeout(rawValue: defaults.integer(forKey: "privacyTimeout")) ?? .seconds30 }
+        observeSystemConditions()
+        configureDownloads()
+    }
+    /// Power, temperature and memory pressure, observed once for every tile.
+    private func observeSystemConditions() {
+        let center = NotificationCenter.default
+        let update: @Sendable (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.updateLivePreviews() } }
+        systemObservers = [
+            center.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main, using: update),
+            center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: update),
+            center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+                Task { @MainActor in ThumbnailLoader.shared.purge() }
+            }
+        ]
+        updateLivePreviews()
+    }
+    func updateLivePreviews() {
+        let info = ProcessInfo.processInfo
+        let allowed = liveThumbnails && !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        if allowed != livePreviewsAllowed { livePreviewsAllowed = allowed }
+    }
+    var publicFolder: String { breadcrumbs.last?.publicPath ?? "" }
+    var vaultFolder: UUID? { breadcrumbs.last?.vaultID }
+    /// True while a folder is shown, as opposed to a collection or search results.
+    var browsingFolder: Bool { destination == .files && !searchingEverywhere }
+    var searchingEverywhere: Bool { searchEverywhere && (!search.trimmingCharacters(in: .whitespaces).isEmpty || !searchTokens.isEmpty) }
+    /// The search text and tokens as one filter.
+    var itemQuery: ItemQuery { SearchToken.query(text: search.trimmingCharacters(in: .whitespacesAndNewlines), tokens: searchTokens) }
+    var canCreate: Bool { browsingFolder }
+    /// Imports go to the open folder, or to Downloads (the top level when private) from search results.
+    var canImport: Bool { destination.explorer && destination != .trash }
+    var canGoUp: Bool { destination == .files && !breadcrumbs.isEmpty }
+    /// The folder that receives imports, for labels.
+    var importTargetName: String {
+        if browsingFolder { return breadcrumbs.last?.name ?? (inVault ? "Private Library" : "My Files") }
+        return inVault ? "Private Library" : "Downloads"
+    }
+    var title: String {
+        if searchingEverywhere { return "Search" }
+        switch destination {
+        case .trash: return "Recently Deleted"
+        case .browser: return "Browser"
+        case .files: return breadcrumbs.last?.name ?? rootName
+        }
+    }
+    /// The unfiltered root listing of the open library.
+    var atLibraryRoot: Bool { destination == .files && breadcrumbs.isEmpty && !searchingEverywhere && itemQuery.isEmpty }
+    /// Selected items in listing order.
+    var selectedEntries: [ExplorerEntry] {
+        guard !selection.isEmpty else { return [] }
+        if selection.count * 8 < listing.items.count {
+            return selection.compactMap { listing.index[$0] }.sorted().map { listing.items[$0] }
+        }
+        return listing.items.filter { selection.contains($0.id) }
+    }
+    var rootName: String { inVault ? "Private Library" : "My Files" }
+    /// Recently Deleted and search results mix folders, so items show where they live.
+    var showsLocations: Bool { destination == .trash || searchingEverywhere }
+    /// The name as shown, without the extension when extensions are hidden.
+    func displayName(_ entry: ExplorerEntry) -> String {
+        guard !showExtensions, !entry.folder else { return entry.name }
+        let stem = (entry.name as NSString).deletingPathExtension
+        return stem.isEmpty ? entry.name : stem
+    }
+
+    // MARK: Listing
+
+    /// Arranges the listing again (after a manual reorder, or when lengths arrive).
+    func rearrange() { updateVisible() }
+    /// Re-arranges the listing off the main actor. Only the newest request publishes.
+    private func updateVisible(debounce: Bool = false) {
+        visibilityTask?.cancel()
+        let request = UUID(); visibilityID = request
+        let sortKey = effectiveSort
+        var source = searchResults ?? entries
+        if sortKey == .length { source = withLengths(source) } else { stopReadingLengths() }
+        guard !source.isEmpty else {
+            listingRevision += 1
+            listing = ExplorerListing(revision: listingRevision); filtering = false; selection = []; return
+        }
+        filtering = true
+        var filter = itemQuery
+        // Everywhere results already match the text; their tokens still apply.
+        if searchResults != nil { filter.text = "" }
+        let query = filter
+        let options = ExplorerArrangement.Options(sort: sortKey, ascending: ascending, grouping: groupByKind ? .kind : .none, order: kindOrder)
+        let manual = sortKey == .manual ? manualOrder : [:]
+        let input = source
+        let token = epoch
+        visibilityTask = Task {
+            defer { if visibilityID == request { filtering = false } }
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(150)) }
+                let arranged = try await BackgroundWork.run {
+                    let result = try ExplorerArrangement.arrange(input, query: query, options: options, manual: manual) { try Task.checkCancellation() }
+                    var index: [String: Int] = [:]
+                    index.reserveCapacity(result.items.count)
+                    for (position, item) in result.items.enumerated() {
+                        if position & 4095 == 4095 { try Task.checkCancellation() }
+                        index[item.id] = position
+                    }
+                    return ExplorerListing(items: result.items, sections: result.sections, index: index)
+                }
+                try Task.checkCancellation(); guard epoch == token, visibilityID == request else { return }
+                listingRevision += 1
+                var published = arranged; published.revision = listingRevision
+                listing = published
+                if !selection.isEmpty { selection = selection.filter { published.index[$0] != nil } }
+            } catch is CancellationError {} catch { if token == epoch { notice = error.localizedDescription } }
+        }
+    }
+    /// Fills in known lengths and starts reading the missing ones (four at a time); the listing
+    /// is arranged again every two seconds while they arrive, and once at the end.
+    private func withLengths(_ source: [ExplorerEntry]) -> [ExplorerEntry] {
+        let session = presentationID
+        var missing: [ExplorerEntry] = []
+        let filled = source.map { entry -> ExplorerEntry in
+            guard DurationStore.measurable(entry) else { return entry }
+            var copy = entry
+            copy.duration = DurationStore.shared.cached(entry, session: session)
+            if copy.duration == nil, !DurationStore.shared.attempted(entry, session: session) { missing.append(entry) }
+            return copy
+        }
+        if !missing.isEmpty, durationTask == nil {
+            let token = epoch
+            durationTask = Task { [weak self] in
+                var cursor = 0, lastPublish = ProcessInfo.processInfo.systemUptime
+                while cursor < missing.count, !Task.isCancelled {
+                    guard let owner = self else { return }
+                    let slice = Array(missing[cursor..<min(missing.count, cursor + 4)])
+                    cursor += slice.count
+                    // Four at a time (the thumbnail gate bounds them further); cancelled with this task.
+                    let readers = slice.map { entry in Task { @MainActor in _ = await DurationStore.shared.duration(for: entry, model: owner) } }
+                    await withTaskCancellationHandler {
+                        for reader in readers { await reader.value }
+                    } onCancel: { readers.forEach { $0.cancel() } }
+                    // Publish progress; the running task stays registered, so no second one starts.
+                    if ProcessInfo.processInfo.systemUptime - lastPublish > 2, !Task.isCancelled, let model = self, token == model.epoch {
+                        lastPublish = ProcessInfo.processInfo.systemUptime
+                        model.updateVisible()
+                    }
+                }
+                guard let model = self, !Task.isCancelled, token == model.epoch else { return }
+                model.durationTask = nil
+                model.updateVisible()
+            }
+        }
+        return filled
+    }
+    /// Another folder, another sort or a lock: lengths for the old listing are no longer wanted.
+    private func stopReadingLengths() { durationTask?.cancel(); durationTask = nil }
+    private func searchChanged() {
+        searchTask?.cancel()
+        let query = itemQuery
+        guard searchEverywhere, !query.isEmpty, destination.explorer else {
+            searching = false
+            if searchResults != nil { searchResults = nil }
+            updateVisible(debounce: true); return
+        }
+        searching = true
+        let token = epoch, privateMode = inVault
+        searchTask = Task {
+            defer { if token == epoch { searching = false } }
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                let results: [ExplorerEntry]
+                // Tokens alone (no text) look through every file.
+                if privateMode {
+                    let items = query.text.isEmpty ? try await vault.allFiles() : try await vault.search(query.text)
+                    let locations = try await vault.locations(for: items.map(\.id))
+                    let counts = try await vault.childCounts()
+                    results = items.map { item in var entry = Self.entry(item); entry.location = locations[item.id]; entry.childCount = item.folder ? counts[item.id] ?? 0 : nil; return entry }
+                } else {
+                    let items = query.text.isEmpty ? try await publicStore.allFiles() : try await publicStore.search(query.text)
+                    results = items.map { item in var entry = Self.entry(item); entry.location = PublicStore.parent(of: item.path); return entry }
+                }
+                try Task.checkCancellation(); guard token == epoch, privateMode == inVault else { return }
+                searchResults = results; updateVisible()
+            } catch is CancellationError {} catch { if token == epoch { notice = error.localizedDescription } }
+        }
+    }
+    func start() async {
+        guard !started else { return }; started = true
+        do {
+            try await publicStore.prepare(); hasVault = await vault.exists; await refresh()
+            await loadPlaylists()
+            _ = try? await publicStore.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") {
+                browser.navigate("http://127.0.0.1:8765/browser-controls/first")
+                try await WorkspaceDebugFixture.prepare(self)
+            }
+            if ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") {
+                destination = .browser
+                browser.navigate(ProcessInfo.processInfo.environment["FM_BROWSER_URL"] ?? "http://127.0.0.1:8765/browser-media/page")
+            }
+            #endif
+        }
+        catch { notice = error.localizedDescription }
+    }
+    func refresh() async {
+        loadTask?.cancel()
+        stopReadingLengths()
+        let requestID = UUID(); refreshID = requestID
+        loading = true
+        defer { if refreshID == requestID { loading = false } }
+        let token = epoch, privateMode = inVault, folder = vaultFolder, path = publicFolder, collection = destination
+        guard collection.explorer else { return }
+        let work = Task<[ExplorerEntry], Error> {
+            if privateMode { return try await self.loadVault(collection: collection, folder: folder) }
+            return try await self.loadPublic(collection: collection, path: path)
+        }
+        loadTask = work
+        do {
+            let loaded = try await work.value
+            guard token == epoch, requestID == refreshID else { return }
+            // Manual places arrive with the listing, so the folder never shows another order first.
+            if sort == .manual, browsingFolder {
+                let ranks = await loadManualOrder(for: loaded)
+                guard token == epoch, requestID == refreshID else { return }
+                manualOrder = ranks
+            }
+            entries = loaded
+            if searchingEverywhere { searchChanged() }
+            if collection == .trash { trashCount = loaded.count }
+            else if breadcrumbs.isEmpty { await refreshTrashCount() }
+        } catch is CancellationError {} catch { if token == epoch, requestID == refreshID { notice = error.localizedDescription } }
+    }
+    /// Runs off the main actor: listing and mapping large libraries never blocks the UI.
+    private nonisolated func loadPublic(collection: Destination, path: String) async throws -> [ExplorerEntry] {
+        switch collection {
+        case .files: return try await publicStore.list(path).map { Self.entry($0) }
+        case .trash:
+            return try await publicStore.trashedItems().map { item in
+                ExplorerEntry(id: "trash:" + item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.date,
+                              location: PublicStore.parent(of: item.originalPath), trashedID: item.id, deleted: item.date)
+            }
+        case .browser: return []
+        }
+    }
+    private nonisolated func loadVault(collection: Destination, folder: UUID?) async throws -> [ExplorerEntry] {
+        switch collection {
+        case .files:
+            let counts = try await vault.childCounts()
+            return try await vault.list(parent: folder).map { item in
+                var entry = Self.entry(item)
+                if item.folder { entry.childCount = counts[item.id] ?? 0 }
+                return entry
+            }
+        case .trash:
+            let items = try await vault.trashedItems()
+            let locations = try await vault.locations(for: items.map(\.id))
+            // One call for every deleted folder instead of one inventory walk each.
+            let totals = try await vault.statistics(of: items.filter(\.folder).map(\.id), includingDeleted: true)
+            return items.map { item in
+                var entry = Self.entry(item)
+                entry.trashedID = item.id; entry.deleted = item.trashed; entry.location = locations[item.id] ?? ""
+                if item.folder, let total = totals[item.id] { entry.childCount = total.files + total.folders; entry.size = total.bytes }
+                return entry
+            }
+        case .browser: return []
+        }
+    }
+    /// Counts Recently Deleted for its tile, without listing it.
+    func refreshTrashCount() async {
+        let token = epoch, privateMode = inVault
+        let count: Int?
+        if privateMode { count = try? await vault.trashedCount() } else { count = await publicStore.trashedCount() }
+        guard token == epoch, privateMode == inVault else { return }
+        trashCount = count
+    }
+
+    // MARK: Selection
+
+    /// Folds or unfolds a section of the listing.
+    func toggleSection(_ id: String) {
+        if collapsedSections.contains(id) { collapsedSections.remove(id) } else { collapsedSections.insert(id) }
+    }
+    func toggleSelection(_ entry: ExplorerEntry) {
+        if selection.contains(entry.id) { selection.remove(entry.id) } else { selection.insert(entry.id) }
+    }
+    func selectAll() { selecting = true; selection = Set(visible.map(\.id)) }
+    /// The selection when selecting, otherwise the given item.
+    func targets(_ entry: ExplorerEntry?) -> [ExplorerEntry] {
+        if let entry, !selection.contains(entry.id) { return [entry] }
+        let selected = selectedEntries
+        return selected.isEmpty ? entry.map { [$0] } ?? [] : selected
+    }
+
+    // MARK: Feedback
+
+    func showToast(_ text: String, symbol: String = "checkmark.circle.fill", actionTitle: String? = nil, action: (@MainActor () -> Void)? = nil) {
+        toastTask?.cancel()
+        let value = Toast(text: text, symbol: symbol, actionTitle: actionTitle, action: action)
+        toast = value
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(action == nil ? 2.6 : 5))
+            guard !Task.isCancelled, toast?.id == value.id else { return }
+            toast = nil
+        }
+    }
+    nonisolated static func count(_ value: Int, _ noun: String) -> String { value == 1 ? "1 " + noun : "\(value) " + noun + "s" }
+
+    // MARK: Privacy and lifecycle
+
+    nonisolated static func entry(_ item: FileManagerCore.LibraryItem) -> ExplorerEntry {
+        ExplorerEntry(id: item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.modified, vaultID: item.id,
+                      thumbnailTime: item.thumbnailTime ?? 0, created: item.created, parentID: item.parent, added: item.added)
+    }
+    nonisolated static func entry(_ item: PublicEntry) -> ExplorerEntry {
+        ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path,
+                      thumbnailTime: item.poster ?? 0, childCount: item.childCount, created: item.created, added: item.added)
+    }
+
+    // MARK: Operations
+
+    /// Starts a file operation as a job. Jobs run side by side (heavy ones queue per library),
+    /// report progress and failed items to the operation center, and end with one coalesced
+    /// refresh of the listing. A job of the private library is cancelled when it locks; UI
+    /// effects of any job only apply while its library is still the one shown.
+    @discardableResult
+    func startJob(_ title: String, symbol: String = "gearshape.2", weight: FileJob.Weight = .heavy, onError: (@MainActor (Error) -> Void)? = nil,
+                  cleanup: (@MainActor () -> Void)? = nil, _ action: @escaping @MainActor (FileJob) async throws -> Void) -> FileJob {
+        let privateMode = inVault, token = epoch
+        let job = FileJob(title: title, symbol: symbol, privateLibrary: privateMode, weight: weight)
+        operations.start(job, body: { job in
+            guard token == self.epoch || !privateMode else { throw CancellationError() }
+            try await action(job)
+        }, ended: { [weak self] job, error in
+            // Temporary copies go whatever happened, also when the job never got its turn.
+            cleanup?()
+            guard let self else { return }
+            // A private job that ends after its library locked leaves no trace (its title names files).
+            if privateMode, !self.inVault || token != self.epoch { self.operations.remove(job); return }
+            let current = token == self.epoch && privateMode == self.inVault
+            if let error, !(error is CancellationError), current {
+                if let onError { onError(error) } else { self.notice = FileJob.message(error) }
+            }
+            if error is CancellationError, current, job.weight == .heavy { self.showToast("Cancelled", symbol: "xmark.circle") }
+            if current { self.refreshSoon() }
+        })
+        return job
+    }
+    /// Quick work that is not a file operation (opening a file, starting a playlist): it is not
+    /// listed with the jobs, and an error becomes a notice.
+    func attempt(_ action: @escaping @MainActor () async throws -> Void) {
+        let token = epoch
+        Task {
+            do { try await action() }
+            catch is CancellationError {}
+            catch { if token == epoch { notice = FileJob.message(error) } }
+        }
+    }
+    /// A job without its own reporting (editor exports, saves).
+    @discardableResult
+    func run(_ title: String, symbol: String = "gearshape.2", weight: FileJob.Weight = .heavy, onError: (@MainActor (Error) -> Void)? = nil,
+             _ action: @escaping @MainActor () async throws -> Void) -> FileJob {
+        startJob(title, symbol: symbol, weight: weight, onError: onError) { _ in try await action() }
+    }
+    /// One refresh for many jobs that end close together.
+    func refreshSoon() {
+        refreshAfterJobs?.cancel()
+        refreshAfterJobs = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            await self.refresh()
+        }
+    }
+    /// Progress for the running job, from any thread.
+    nonisolated func report(_ completed: Int, _ total: Int) { JobContext.job?.report(completed, total) }
+    func saveGeneratedData(_ data: Data, name: String, source: ExplorerEntry) async throws {
+        try Task.checkCancellation()
+        if let id = source.vaultID {
+            let item = try await vault.item(id)
+            try await vault.importData(data, name: name, parent: item.parent, uniquing: true)
+        } else {
+            let folder = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
+            try await publicStore.save(data, named: name, in: folder)
+        }
+    }
+    func saveGeneratedFile(_ url: URL, name: String, source: ExplorerEntry) async throws {
+        try Task.checkCancellation()
+        if let id = source.vaultID {
+            let item = try await vault.item(id)
+            try await vault.importFile(url, name: name, parent: item.parent)
+        } else {
+            let folder = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
+            try await publicStore.adopt(url, named: name, in: folder)
+        }
+    }
+}

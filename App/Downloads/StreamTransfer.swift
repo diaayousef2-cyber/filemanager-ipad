@@ -1,0 +1,417 @@
+import Foundation
+import FileManagerCore
+
+/// How far a stream download has come; saved with its plan so it resumes exactly.
+struct StreamProgress: Codable, Sendable {
+    struct Track: Codable, Sendable {
+        /// Pieces appended to the spool, in plan order.
+        var appended = 0
+        /// Spool bytes covered by `appended` (a checkpoint truncates to this).
+        var length: Int64 = 0
+        var container: StreamPayload?
+        /// Spool offsets where a discontinuity region starts.
+        var regions: [Int64] = []
+        var lastRegion: Int?
+        /// Seconds of media appended.
+        var seconds = 0.0
+    }
+    var tracks: [Track]
+    /// AES keys already fetched, by key index.
+    var keys: [Int: Data] = [:]
+    init(tracks: Int) { self.tracks = Array(repeating: Track(), count: tracks) }
+}
+
+/// Stops a live recording.
+final class RecordingControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    func finish() { lock.withLock { stopped = true } }
+    var finished: Bool { lock.withLock { stopped } }
+}
+
+/// Fresh pieces of one track (and the plan's keys with any new ones), from reading its playlist again.
+struct StreamRefreshResult: Sendable {
+    var pieces: [StreamPlanPiece]
+    var keys: [HLSKey]
+    var live: Bool
+}
+
+struct StreamExpired: LocalizedError {
+    var errorDescription: String? { "The video link expired. Open the page again and tap Refresh Link to continue where the download stopped." }
+}
+
+/// Downloads a `StreamPlan` into one spool per track, pieces in order. Pieces are fetched over
+/// several connections; finished ones wait in memory (bounded) until their turn. Each piece is
+/// decrypted, cleaned of disguising prefixes and checked before it is appended. Expired
+/// addresses are renewed by reading the playlist again; a live stream is followed until stopped.
+final class StreamTransfer: @unchecked Sendable {
+    typealias Refresh = @Sendable (_ track: Int, _ plan: StreamPlan) async throws -> StreamRefreshResult?
+
+    private let http: TransferHTTP
+    private let lock = NSLock()
+    private var plan: StreamPlan
+    private var progress: StreamProgress
+    private let spools: [TransferSpool]
+    private var concurrency: Int
+    private let recording: RecordingControl?
+    private let refresh: Refresh
+    private let persist: @Sendable (StreamPlan, StreamProgress) -> Void
+    private let report: @Sendable (_ done: Int, _ total: Int, _ bytes: Int64, _ connections: Int) -> Void
+    private let coordinator = Coordinator()
+    private var lastCheckpoint = ContinuousClock.now
+    private var received: Int64 = 0
+    private static let bufferLimit = 192 * 1_048_576
+
+    init(plan: StreamPlan, progress: StreamProgress, http: TransferHTTP, spools: [TransferSpool], connections: Int, recording: RecordingControl?,
+         refresh: @escaping Refresh, persist: @escaping @Sendable (StreamPlan, StreamProgress) -> Void,
+         report: @escaping @Sendable (Int, Int, Int64, Int) -> Void) {
+        self.plan = plan; self.progress = progress; self.http = http; self.spools = spools
+        concurrency = max(1, min(16, connections)); self.recording = recording; self.refresh = refresh; self.persist = persist; self.report = report
+        received = progress.tracks.reduce(0) { $0 + $1.length }
+    }
+
+    var snapshot: (StreamPlan, StreamProgress) { lock.withLock { (plan, progress) } }
+
+    func run() async throws -> (StreamPlan, StreamProgress) {
+        guard spools.count == plan.tracks.count, progress.tracks.count == plan.tracks.count else { throw FMError.invalidData }
+        for (index, spool) in spools.enumerated() { try spool.truncate(to: progress.tracks[index].length) }
+        defer { checkpoint(force: true) }
+        while true {
+            try await downloadAvailable()
+            guard plan.live, let recording, !recording.finished else { break }
+            let more = try await followLive(recording)
+            if !more { break }
+        }
+        checkpoint(force: true)
+        return lock.withLock { (plan, progress) }
+    }
+
+    // MARK: Scheduling
+
+    private func downloadAvailable() async throws {
+        try await withThrowingTaskGroup(of: (Int, Int, Data).self) { group in
+            var running = 0, buffered = 0
+            var next = lock.withLock { progress.tracks.map(\.appended) }
+            var waiting: [[Int: Data]] = Array(repeating: [:], count: next.count)
+            func schedule() {
+                while running < lock.withLock({ concurrency }) {
+                    let choice: Int? = lock.withLock {
+                        var best: (track: Int, seconds: Double)?
+                        for track in plan.tracks.indices where next[track] < plan.tracks[track].pieces.count {
+                            let ahead = next[track] - progress.tracks[track].appended
+                            guard ahead < max(4, concurrency * 2), buffered < Self.bufferLimit || ahead == 0 else { continue }
+                            let seconds = progress.tracks[track].seconds
+                            if best == nil || seconds < best!.seconds { best = (track, seconds) }
+                        }
+                        return best?.track
+                    }
+                    guard let track = choice else { return }
+                    let index = next[track]
+                    next[track] += 1
+                    running += 1
+                    group.addTask { (track, index, try await self.piece(track, index)) }
+                }
+            }
+            schedule()
+            while let (track, index, data) = try await group.next() {
+                running -= 1
+                waiting[track][index] = data
+                buffered += data.count
+                while let ready = waiting[track][lock.withLock({ progress.tracks[track].appended })] {
+                    waiting[track].removeValue(forKey: lock.withLock { progress.tracks[track].appended })
+                    buffered -= ready.count
+                    try append(ready, track: track)
+                }
+                checkpoint(force: false)
+                schedule()
+            }
+        }
+    }
+
+    /// Appends the next piece of `track` (in order).
+    private func append(_ data: Data, track: Int) throws {
+        try lock.withLock {
+            let index = progress.tracks[track].appended
+            let piece = plan.tracks[track].pieces[index]
+            let spool = spools[track]
+            if plan.tracks[track].role == .subtitle {
+                // Subtitle pieces keep their bounds and region: [length][region][bytes].
+                var record = Data()
+                for value in [UInt32(data.count), UInt32(clamping: piece.region)] {
+                    record.append(contentsOf: [UInt8(value >> 24), UInt8(value >> 16 & 0xFF), UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF)])
+                }
+                record.append(data)
+                try spool.append(record)
+            } else {
+                if let last = progress.tracks[track].lastRegion, piece.region != last { progress.tracks[track].regions.append(spool.length) }
+                try spool.append(data)
+            }
+            progress.tracks[track].lastRegion = piece.region
+            progress.tracks[track].appended += 1
+            progress.tracks[track].seconds += piece.duration
+        }
+    }
+
+    /// Commits the spools and saves the progress at most every 5 seconds.
+    private func checkpoint(force: Bool) {
+        let snapshot: (StreamPlan, StreamProgress)? = lock.withLock {
+            let done = progress.tracks.reduce(0) { $0 + $1.appended }, total = plan.tracks.reduce(0) { $0 + $1.pieces.count }
+            report(done, total, received, concurrency)
+            guard force || ContinuousClock.now - lastCheckpoint >= .seconds(5) else { return nil }
+            for (index, spool) in spools.enumerated() {
+                guard let length = try? spool.commit() else { return nil }
+                progress.tracks[index].length = length
+            }
+            lastCheckpoint = .now
+            return (plan, progress)
+        }
+        if let snapshot { persist(snapshot.0, snapshot.1) }
+    }
+
+    // MARK: One piece
+
+    /// The bytes of piece `index` of `track`, ready to append.
+    private func piece(_ track: Int, _ index: Int) async throws -> Data {
+        var clock = RetryClock(limit: 10)
+        var renewals = 0
+        while true {
+            try Task.checkCancellation()
+            let (piece, role, keyAddress, version) = lock.withLock {
+                let piece = plan.tracks[track].pieces[index]
+                return (piece, plan.tracks[track].role, piece.key.map { plan.keys[$0] }, coordinatorVersion(track))
+            }
+            do {
+                var data = try await fetch(piece)
+                if let keyIndex = piece.key, let keyAddress {
+                    let key = try await key(keyIndex, keyAddress)
+                    data = try HLSDecryption.decrypt(data, key: key, iv: keyAddress.vector(sequence: piece.sequence))
+                }
+                return try clean(data, track: track, role: role, piece: piece)
+            } catch {
+                var problem = TransferProblem.classify(error)
+                if error is StreamPageError { problem = .expired }
+                if case .throttled = problem { lock.withLock { concurrency = max(1, concurrency - 1) } }
+                if problem == .expired, renewals < 3, plan.format == .hls || plan.format == .dash {
+                    renewals += 1
+                    if try await coordinator.renew(track: track, seen: version, work: { try await self.renew(track) }) { continue }
+                    throw StreamExpired()
+                }
+                if problem == .expired { throw StreamExpired() }
+                guard try await clock.wait(for: problem) else { throw error }
+            }
+        }
+    }
+
+    private struct StreamPageError: Error {}
+
+    private func fetch(_ piece: StreamPlanPiece) async throws -> Data {
+        var request = URLRequest(url: piece.url)
+        if let range = piece.range { request.setValue("bytes=\(range.offset)-\(range.end - 1)", forHTTPHeaderField: "Range") }
+        let limit = Int(min(piece.range?.length ?? 512 * 1_048_576, 512 * 1_048_576))
+        final class Body: @unchecked Sendable { var data = Data(); var response: HTTPURLResponse?; var error: Error? }
+        let body = Body()
+        try await http.stream(request) { [self] event in
+            switch event {
+            case .response(let response):
+                body.response = response
+                guard (200..<300).contains(response.statusCode) else {
+                    body.error = HTTPStatusError(status: response.statusCode, retryAfter: TransferHTTP.retryAfter(response)); return false
+                }
+                // No verdict from the type alone (some CDNs label segments text/html): `clean`
+                // looks at the bytes.
+                if response.expectedContentLength > 0 { body.data.reserveCapacity(Int(min(response.expectedContentLength, Int64(limit)))) }
+                return true
+            case .data(let data):
+                lock.withLock { received += Int64(data.count) }
+                // A server that ignores the range sends the whole file: keep reading up to the range's end.
+                let cap = piece.range.map { body.response?.statusCode == 200 ? Int(min($0.end, 1 << 30)) : Int($0.length) } ?? limit
+                guard body.data.count + data.count <= max(cap, 1) else {
+                    if piece.range != nil, body.response?.statusCode == 200 { body.data.append(data.prefix(cap - body.data.count)); return false }
+                    body.error = FMError.tooLarge; return false
+                }
+                body.data.append(data)
+                return true
+            }
+        }
+        if let error = body.error { throw error }
+        guard let response = body.response else { throw URLError(.badServerResponse) }
+        if let range = piece.range {
+            if response.statusCode == 206 {
+                let span = response.value(forHTTPHeaderField: "Content-Range") ?? ""
+                let total = span.split(separator: "/").last.flatMap { Int64($0) } ?? (range.end)
+                guard Int64(body.data.count) == range.length,
+                      span.isEmpty || DownloadPolicy.contentRange(span, expected: range.offset..<range.end, total: max(total, range.end)) else { throw TransferInterruption.shortBody }
+                return body.data
+            }
+            guard Int64(body.data.count) >= range.end else { throw TransferInterruption.shortBody }
+            return body.data.subdata(in: Int(range.offset)..<Int(range.end))
+        }
+        if response.expectedContentLength > 0, Int64(body.data.count) < response.expectedContentLength { throw TransferInterruption.shortBody }
+        guard !body.data.isEmpty else { throw TransferInterruption.shortBody }
+        return body.data
+    }
+
+    /// Strips a disguising prefix and checks the payload kind against the track.
+    private func clean(_ data: Data, track: Int, role: StreamTrackPlan.Role, piece: StreamPlanPiece) throws -> Data {
+        if role == .subtitle { return data }
+        if StreamPayload.looksLikePage(data) { throw StreamPageError() }
+        if piece.isInit { return data }
+        let (kind, skip) = StreamPayload.sniff(data)
+        let expected = lock.withLock { progress.tracks[track].container }
+        switch kind {
+        case .other:
+            // Continuation bytes of a byte-range playlist, or a segment of an already known kind.
+            if expected != nil || piece.range != nil { return data }
+            throw FMError.unsupported("A stream segment is not audio or video the app can save.")
+        case .webVTT, .ttml:
+            throw FMError.unsupported("A subtitle file arrived where video was expected.")
+        default:
+            if expected == nil { lock.withLock { progress.tracks[track].container = kind } }
+            return skip > 0 ? data.subdata(in: (data.startIndex + skip)..<data.endIndex) : data
+        }
+    }
+
+    // MARK: Keys and renewal
+
+    private var keyTasks: [Int: Task<Data, Error>] = [:]
+
+    private func key(_ index: Int, _ key: HLSKey) async throws -> Data {
+        if let inline = key.inline { return inline }
+        let task: Task<Data, Error> = lock.withLock {
+            if let known = progress.keys[index] { return Task { known } }
+            if let running = keyTasks[index] { return running }
+            let made = Task { [http] () throws -> Data in
+                guard let url = key.url else { throw FMError.invalidData }
+                var clock = RetryClock(limit: 8)
+                while true {
+                    do {
+                        let (data, _) = try await http.fetch(URLRequest(url: url), limit: 64)
+                        // Some servers send the key as hex text.
+                        if data.count == 16 { return data }
+                        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if text.count == 32, let bytes = Self.hex(text) { return bytes }
+                        if let decoded = Data(base64Encoded: text), decoded.count == 16 { return decoded }
+                        throw FMError.unsupported("The stream's key could not be read. It may be protected by DRM.")
+                    } catch {
+                        let problem = TransferProblem.classify(error)
+                        guard try await clock.wait(for: problem) else { throw error }
+                    }
+                }
+            }
+            keyTasks[index] = made
+            return made
+        }
+        let value = try await task.value
+        lock.withLock { progress.keys[index] = value; keyTasks[index] = nil }
+        return value
+    }
+
+    private static func hex(_ text: String) -> Data? {
+        var bytes: [UInt8] = []
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            bytes.append(byte); index = next
+        }
+        return Data(bytes)
+    }
+
+    private func coordinatorVersion(_ track: Int) -> Int { coordinator.version(track) }
+
+    /// Reads the playlist again and takes fresh addresses for the same pieces.
+    private func renew(_ track: Int) async throws -> Bool {
+        let current = lock.withLock { plan }
+        guard let result = try await refresh(track, current) else { return false }
+        let fresh = result.pieces
+        return lock.withLock {
+            if result.keys.count >= plan.keys.count { plan.keys = result.keys }
+            var pieces = plan.tracks[track].pieces
+            if plan.format == .hls {
+                // Match by media sequence number and kind; a live window may have moved on.
+                var lookup: [String: StreamPlanPiece] = [:]
+                for piece in fresh { lookup["\(piece.sequence)|\(piece.isInit)"] = piece }
+                var changed = false
+                for index in pieces.indices {
+                    if let renewed = lookup["\(pieces[index].sequence)|\(pieces[index].isInit)"], renewed.url != pieces[index].url || renewed.range != pieces[index].range {
+                        pieces[index].url = renewed.url; pieces[index].range = renewed.range; changed = true
+                    }
+                }
+                plan.tracks[track].pieces = pieces
+                return changed
+            }
+            guard fresh.count == pieces.count else { return false }
+            let changed = zip(fresh, pieces).contains { $0.url != $1.url }
+            for index in pieces.indices { pieces[index].url = fresh[index].url; pieces[index].range = fresh[index].range }
+            plan.tracks[track].pieces = pieces
+            return changed
+        }
+    }
+
+    /// One renewal at a time per track; pieces that failed together share it.
+    private final class Coordinator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var versions: [Int: Int] = [:]
+        private var running: [Int: Task<Bool, Error>] = [:]
+        private var last: [Int: ContinuousClock.Instant] = [:]
+        func version(_ track: Int) -> Int { lock.withLock { versions[track] ?? 0 } }
+        func renew(track: Int, seen: Int, work: @escaping @Sendable () async throws -> Bool) async throws -> Bool {
+            let task: Task<Bool, Error> = lock.withLock {
+                if (versions[track] ?? 0) != seen { return Task { true } }
+                if let running = running[track] { return running }
+                if let previous = last[track], ContinuousClock.now - previous < .seconds(15) { return Task { false } }
+                let made = Task { try await work() }
+                running[track] = made
+                return made
+            }
+            let result = try await task.value
+            lock.withLock {
+                if running[track] != nil { running[track] = nil; last[track] = .now; if result { versions[track, default: 0] += 1 } }
+            }
+            return result
+        }
+    }
+
+    // MARK: Live
+
+    /// Waits for new segments of a live stream; returns false when it ended.
+    private func followLive(_ recording: RecordingControl) async throws -> Bool {
+        let target = lock.withLock { plan.tracks.compactMap { $0.pieces.last?.duration }.max() ?? 4 }
+        let ticks = Int(max(1, min(8, target / 2)) * 4)
+        for _ in 0..<ticks {
+            if recording.finished { return false }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        var added = false, live = false
+        for track in lock.withLock({ plan.tracks.indices }) {
+            let current = lock.withLock { plan }
+            var clock = RetryClock(limit: 6)
+            var result: StreamRefreshResult?
+            while result == nil {
+                do {
+                    guard let fresh = try await refresh(track, current) else { break }
+                    result = fresh
+                } catch { guard try await clock.wait(for: TransferProblem.classify(error)) else { throw error } }
+            }
+            guard let result else { continue }
+            lock.withLock {
+                if result.keys.count >= plan.keys.count { plan.keys = result.keys }
+                let known = plan.tracks[track].pieces
+                let last = known.last(where: { !$0.isInit })?.sequence
+                let newer = result.pieces.filter { piece in last.map { piece.sequence > $0 } ?? true }
+                // Segments that left the live window before they were seen: a gap in the recording.
+                if let first = newer.first(where: { !$0.isInit }), let last, first.sequence > last + 1 { plan.tracks[track].regionShift = (plan.tracks[track].regionShift ?? 0) + 1 }
+                let shift = plan.tracks[track].regionShift ?? 0
+                for var piece in newer {
+                    piece.region += shift
+                    plan.tracks[track].pieces.append(piece)
+                    added = true
+                }
+                if result.live { live = true }
+            }
+        }
+        lock.withLock { plan.live = live }
+        if !live { return added }
+        return true
+    }
+}

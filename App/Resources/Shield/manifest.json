@@ -1,0 +1,142 @@
+{
+  "generated": "2026-12-10T18:16:07Z",
+  "lists": [
+    {
+      "id": "easylist",
+      "title": "EasyList",
+      "summary": "Ads on international sites",
+      "category": "ads",
+      "default": true,
+      "url": "https://easylist.to/easylist/easylist.txt",
+      "file": "easylist.txt",
+      "version": "202612101803",
+      "bytes": 2165804,
+      "sha256": "f3f0f32945d0b79fe5813116004a99604748d8a4b0c842d542788cf205aa76a1"
+    },
+    {
+      "id": "easyprivacy",
+      "title": "EasyPrivacy",
+      "summary": "Trackers and analytics",
+      "category": "privacy",
+      "default": true,
+      "url": "https://easylist.to/easylist/easyprivacy.txt",
+      "file": "easyprivacy.txt",
+      "version": "202612101807",
+      "bytes": 1528711,
+      "sha256": "4c0cf20fc39ffe9e646e37fa2fb4b12c3ea18e230d280f11fe7303ed89d5cd56"
+    },
+    {
+      "id": "peterlowe",
+      "title": "Peter Lowe’s Ad and Tracking Servers",
+      "summary": "Known ad and tracking hosts",
+      "category": "ads",
+      "default": true,
+      "url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",
+      "file": "peterlowe.txt",
+      "version": "Thu, 10 Dec 2026 10:32:37 GMT",
+      "bytes": 70927,
+      "sha256": "22dc668cd558c1ab577b58cbd88a1832c099d94aaf170d93d854284a5c6c44d9"
+    },
+    {
+      "id": "ublock-filters",
+      "title": "uBlock Filters",
+      "summary": "Pop-unders, anti-adblock walls and hard-to-block ads",
+      "category": "ads",
+      "default": true,
+      "url": "https://ublockorigin.github.io/uAssets/filters/filters.txt",
+      "file": "ublock-filters.txt",
+      "version": "Sun, 06 Dec 2026 05:29:18 +0000",
+      "bytes": 2494961,
+      "sha256": "f64a0eb9fa7f50b6407f2736b8a04db0580045ec1c345a21c3d188b0e50296e2"
+    },
+    {
+      "id": "ublock-badware",
+      "title": "uBlock Badware Risks",
+      "summary": "Scam, malware and fake-download sites",
+      "category": "security",
+      "default": true,
+      "url": "https://ublockorigin.github.io/uAssets/filters/badware.txt",
+      "file": "ublock-badware.txt",
+      "version": "Thu, 10 Dec 2026 14:43:36 +0000",
+      "bytes": 267350,
+      "sha256": "2ae484f9a208cbcaa01de4c31ccf0831ca3526e4b00adfd9d1e84ec1859b687b"
+    },
+    {
+      "id": "ublock-privacy",
+      "title": "uBlock Privacy",
+      "summary": "Extra tracker and fingerprinting protection",
+      "category": "privacy",
+      "default": true,
+      "url": "https://ublockorigin.github.io/uAssets/filters/privacy.txt",
+      "file": "ublock-privacy.txt",
+      "version": "Thu, 10 Dec 2026 12:20:49 +0000",
+      "bytes": 195521,
+      "sha256": "73ad3372691684cfea6813da0bc0359f096ff8135aeba947a2bc59ab1e8d7197"
+    },
+    {
+      "id": "ublock-unbreak",
+      "title": "uBlock Unbreak",
+      "summary": "Fixes for sites the other lists break",
+      "category": "unbreak",
+      "default": true,
+      "url": "https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
+      "file": "ublock-unbreak.txt",
+      "version": "Thu, 10 Dec 2026 05:36:52 +0000",
+      "bytes": 282052,
+      "sha256": "f700424a5c994288a4e72cf98d6b102e426c1e77c7f36b01588ccc27eb65a66c"
+    },
+    {
+      "id": "ublock-quick-fixes",
+      "title": "uBlock Quick Fixes",
+      "summary": "Fast fixes for new anti-adblock walls and ad tricks",
+      "category": "unbreak",
+      "default": true,
+      "url": "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
+      "file": "ublock-quick-fixes.txt",
+      "version": "Sat, 05 Dec 2026 23:49:34 +0000",
+      "bytes": 78031,
+      "sha256": "4d0341a314d0eacb07bbb4c145a858ecda8b34726d6c03bf1d9679441d098f15"
+    },
+    {
+      "id": "liste-ar",
+      "title": "Liste AR",
+      "summary": "Ads on Arabic-language sites",
+      "category": "regional",
+      "default": true,
+      "url": "https://easylist-downloads.adblockplus.org/Liste_AR.txt",
+      "file": "liste-ar.txt",
+      "version": "202612101812",
+      "bytes": 61944,
+      "sha256": "f36ba6c3c0d57dadc8ff8c27ee5bb0be2a0ff2bccdc809214c5a13a5a788a654"
+    },
+    {
+      "id": "ublock-annoyances",
+      "title": "uBlock Annoyances",
+      "summary": "Newsletter prompts, overlays and other nuisances",
+      "category": "annoyances",
+      "default": false,
+      "url": "https://ublockorigin.github.io/uAssets/filters/annoyances-others.txt",
+      "file": "ublock-annoyances.txt",
+      "version": "Wed, 09 Dec 2026 01:43:03 +0000",
+      "bytes": 408014,
+      "sha256": "b49daac1455985cd580ab4fc48ce30bb746f9426bb95d4751d7f66493b8bbd5f"
+    },
+    {
+      "id": "easylist-cookie",
+      "title": "EasyList Cookie",
+      "summary": "Cookie and consent banners",
+      "category": "annoyances",
+      "default": false,
+      "url": "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+      "file": "easylist-cookie.txt",
+      "version": "2026-12-10 12:00 UTC",
+      "bytes": 1225142,
+      "sha256": "b89f59c83527fed7014645b3788153ac16de109d3b816945402cfbf2c3a34879"
+    }
+  ],
+  "suffixes": {
+    "file": "public_suffix_list.txt",
+    "bytes": 152390,
+    "sha256": "950fe7c0bcef0ae6c3558384a5bc3396aecda8e4e4819172e875d725ef13b2d8"
+  }
+}

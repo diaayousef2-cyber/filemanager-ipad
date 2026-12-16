@@ -1,0 +1,1408 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+
+/// Failed-entry state for the passcode screen.
+public struct LockoutStatus: Sendable, Equatable {
+    public var failures: Int
+    /// Seconds until another passcode may be entered.
+    public var remaining: TimeInterval
+}
+
+/// Security state of the open library, for Settings.
+public struct VaultSecurity: Sendable, Equatable {
+    /// Face ID (or Touch ID) opens this library after the folder sequence.
+    public var biometrics: Bool
+    public var biometricKind: BiometricKind
+    /// The main library manages the second passcode.
+    public var mainLibrary: Bool
+    public var secondPasscode: Bool
+}
+
+public struct BackupReport: Sendable, Equatable {
+    public var folder: URL
+    /// Files that were damaged in the library and could not be copied.
+    public var damaged: [String]
+}
+
+public struct RestoreReport: Sendable, Equatable {
+    public var files: Int
+    public var bytes: Int64
+    /// Files whose data was missing or damaged in the backup. Everything else was restored.
+    public var missing: [String]
+    /// The backup's file list was damaged; files were recovered from their data.
+    public var incomplete: Bool
+}
+
+/// A file that could not be brought into the library, and why. The rest of its batch goes on.
+public struct ItemFailure: Sendable, Equatable {
+    public var name: String
+    public var message: String
+    public init(name: String, message: String) { self.name = name; self.message = message }
+}
+
+/// Files imported in one call, and the ones that failed.
+public struct VaultImport: Sendable {
+    public var items: [LibraryItem] = []
+    public var failures: [ItemFailure] = []
+}
+
+/// What opening the library had to repair. Nothing is ever deleted by a repair.
+public struct VaultRepair: Sendable, Equatable {
+    /// Recent changes after a damaged change record were left out.
+    public var droppedChanges: Bool
+    /// The file list was rebuilt from the previous one and from the files themselves.
+    public var rebuilt: Bool
+    /// Files found without a record and placed in "Recovered Files".
+    public var recoveredFiles: Int
+}
+
+/// The private library: an encrypted catalog, inventory and file blobs in one folder
+/// (`System Resources/Index`). See `docs/VAULT-FORMAT.md`.
+///
+/// The passcode is the only secret and works on any device. The folder always contains a
+/// second, separately keyed library in a subfolder; a second passcode opens it instead of
+/// the main library, and every unlock derives both passcode keys so timing does not
+/// reveal whether a second passcode exists.
+///
+/// Files are never lost to damaged metadata: an unreadable file list falls back to the
+/// previous one, and file data without a record is rescued into "Recovered Files".
+public enum VaultBrowserPart: String, CaseIterable, Sendable {
+    case sessions, history, library, websiteData
+
+    fileprivate var filename: String { "browser-" + rawValue + ".dat" }
+    fileprivate var domain: Data { Data(("FileManager/browser/v1/" + rawValue).utf8) }
+}
+
+public actor VaultStore {
+    public nonisolated let root: URL
+    public nonisolated let keys: DeviceKeyStore
+    final class Session {
+        let directory: URL
+        let master: SymmetricKey
+        var catalog: VaultCatalog
+        let main: Bool
+        /// The main library's ID: attempts and Face ID are recorded under it.
+        let mainID: UUID
+        let ledger: VaultLedger
+        let inventory: Inventory
+        var spare: SpareLibrary?
+        init(directory: URL, master: SymmetricKey, catalog: VaultCatalog, main: Bool, mainID: UUID, ledger: VaultLedger, inventory: Inventory) {
+            self.directory = directory; self.master = master; self.catalog = catalog; self.main = main; self.mainID = mainID
+            self.ledger = ledger; self.inventory = inventory
+        }
+    }
+    private(set) var session: Session?
+    /// Writers and spools of unfinished private downloads; they lose their keys at lock.
+    var transferCredentials: [TransferCredential] = []
+    private var readers: [(storage: UUID, reader: CryptoReader)] = []
+    /// Monotonic lock for the running process, so changing the clock does not help.
+    private var uptimeLock: (until: TimeInterval, failures: Int)?
+    /// What the last unlock repaired, reported once.
+    private var repair: VaultRepair?
+    /// Failed passcode entries made before the last successful unlock.
+    private var failuresBeforeUnlock: UnlockAttempts?
+    private let fm = FileManager.default
+    /// Present while a library is open; found at unlock, it means the app ended without
+    /// locking (a crash or a kill), so files of unfinished imports are looked for.
+    static let sessionMarker = ".open-session"
+
+    public init(root: URL, keys: DeviceKeyStore) { self.root = root; self.keys = keys }
+    public var exists: Bool { VaultCatalog.exists(in: root) }
+    public var unlocked: Bool { session != nil }
+
+    // MARK: Setup and unlocking
+
+    /// Creates the library. The passcode is the only thing needed to open it, anywhere.
+    public func setup(passcode: String) throws {
+        guard !exists else { throw FMError.unsupported("A private library already exists.") }
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Use a passcode of 4 to 6 digits.") }
+        lock()
+        let staged = try stageForNewLibrary()
+        defer { try? fm.removeItem(at: staged) }
+        let master = SymmetricKey(size: .bits256)
+        var catalog = VaultCatalog()
+        let spare = try createSpare(in: staged)
+        try catalog.setSpare(master: spare.master, folder: spare.folder, vault: spare.vault, using: master)
+        try catalog.setPasscode(digits, master: master)
+        try VaultLedger.create(in: staged, master: master, items: [])
+        try catalog.write(to: staged, replacing: false)
+        FileSystemSupport.excludeFromBackup(staged)
+        try Task.checkCancellation()
+        try publish(staged)
+        try? keys.saveAttempts(UnlockAttempts(), for: catalog.vaultID)
+        uptimeLock = nil
+        // Through openMain, so the second library is known from the first session on.
+        try openMain(master: master, catalog: catalog)
+    }
+
+    public func lockoutStatus() -> LockoutStatus {
+        guard let catalog = try? VaultCatalog.read(root) else { return LockoutStatus(failures: 0, remaining: 0) }
+        let attempts = keys.attempts(for: catalog.vaultID)
+        return LockoutStatus(failures: attempts.failures, remaining: remainingLock(attempts))
+    }
+
+    /// Opens the main library, or the second library when the passcode is its passcode.
+    public func unlock(passcode: String) throws {
+        lock()
+        let catalog = try VaultCatalog.read(root)
+        let spareURL = spareDirectory()
+        let spareCatalog = spareURL.flatMap { try? VaultCatalog.read($0) }
+        let attempts = keys.attempts(for: catalog.vaultID)
+        let wait = remainingLock(attempts)
+        guard wait <= 0 else { throw FMError.lockedOut(seconds: Int(wait.rounded(.up))) }
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Enter your 4 to 6 digit passcode.") }
+        // Both keys are always derived, so the time taken never depends on which exists.
+        let main = attempt(catalog, digits)
+        let second = attempt(spareCatalog, digits)
+        if let main {
+            try openMain(master: main, catalog: catalog)
+        } else if let second, let spareURL, let spareCatalog {
+            try openSession(directory: spareURL, master: second, catalog: spareCatalog, main: false, mainID: catalog.vaultID)
+        } else {
+            try recordFailure(catalog)
+        }
+        failuresBeforeUnlock = attempts.failures > 0 ? attempts : nil
+        if attempts.failures > 0 { try? keys.saveAttempts(UnlockAttempts(), for: catalog.vaultID) }
+        uptimeLock = nil
+    }
+
+    /// True when Face ID was turned on for one of the libraries.
+    public func biometricUnlockAvailable() -> Bool {
+        guard keys.biometricKind() != .none, let catalog = try? VaultCatalog.read(root) else { return false }
+        if keys.hasBiometricKey(for: catalog.vaultID) { return true }
+        guard let spare = spareDirectory().flatMap({ try? VaultCatalog.read($0) }) else { return false }
+        return keys.hasBiometricKey(for: spare.vaultID)
+    }
+    /// Opens whichever library Face ID was turned on for. A lockout someone else caused
+    /// does not block it.
+    public func unlockWithBiometrics(reason: String) async throws {
+        lock()
+        let catalog = try VaultCatalog.read(root)
+        let spareURL = spareDirectory()
+        let spareCatalog = spareURL.flatMap { try? VaultCatalog.read($0) }
+        let target: VaultCatalog
+        if keys.hasBiometricKey(for: catalog.vaultID) { target = catalog }
+        else if let spareCatalog, keys.hasBiometricKey(for: spareCatalog.vaultID) { target = spareCatalog }
+        else { throw FMError.unsupported("Face ID is not turned on for the private library.") }
+        let raw = try await keys.biometricKey(for: target.vaultID, reason: reason)
+        // Another call may have run while the prompt was showing.
+        lock()
+        guard let master = target.openPasscode(with: SymmetricKey(data: raw)) else {
+            // The passcode changed since Face ID was turned on.
+            keys.deleteBiometricKey(for: target.vaultID)
+            throw FMError.unsupported("Face ID needs to be turned on again. Enter your passcode.")
+        }
+        if target.vaultID == catalog.vaultID { try openMain(master: master, catalog: catalog) }
+        else if let spareURL { try openSession(directory: spareURL, master: master, catalog: target, main: false, mainID: catalog.vaultID) }
+        let previous = keys.attempts(for: catalog.vaultID)
+        failuresBeforeUnlock = previous.failures > 0 ? previous : nil
+        if previous.failures > 0 { try? keys.saveAttempts(UnlockAttempts(), for: catalog.vaultID) }
+        uptimeLock = nil
+    }
+
+    public func lock() {
+        readers.forEach { $0.reader.revoke() }; readers.removeAll()
+        transferCredentials.forEach { $0.revoke() }; transferCredentials.removeAll()
+        if let open = session {
+            // Housekeeping happens here, after the person has left the library.
+            if open.ledger.needsCompaction { try? open.ledger.compact(open.inventory.items.values, count: open.inventory.count) }
+            open.ledger.close()
+            try? fm.removeItem(at: open.directory.appendingPathComponent(Self.sessionMarker))
+        }
+        session = nil
+        failuresBeforeUnlock = nil
+    }
+    /// Failed passcode entries made before this unlock, reported once.
+    public func takeFailureNotice() -> UnlockAttempts? {
+        defer { failuresBeforeUnlock = nil }
+        return failuresBeforeUnlock
+    }
+    /// What the last unlock repaired, reported once.
+    public func takeRepairNotice() -> VaultRepair? {
+        defer { repair = nil }
+        return repair
+    }
+
+    private func attempt(_ catalog: VaultCatalog?, _ digits: String) -> SymmetricKey? {
+        guard let catalog, catalog.passcode != nil else {
+            // Same work as a real attempt.
+            _ = try? KeyDerivation.pbkdf2(Array(digits.utf8), salt: KeyDerivation.randomData(16), rounds: VaultCatalog.iterations)
+            return nil
+        }
+        return catalog.open(digits)
+    }
+    private func remainingLock(_ attempts: UnlockAttempts) -> TimeInterval {
+        var wait = attempts.remaining(now: Date().timeIntervalSince1970)
+        if let lock = uptimeLock { wait = max(wait, lock.until - ProcessInfo.processInfo.systemUptime) }
+        return max(0, wait)
+    }
+    private func recordFailure(_ catalog: VaultCatalog) throws -> Never {
+        var attempts = keys.attempts(for: catalog.vaultID)
+        attempts.recordFailure(now: Date().timeIntervalSince1970)
+        try? keys.saveAttempts(attempts, for: catalog.vaultID)
+        uptimeLock = (ProcessInfo.processInfo.systemUptime + UnlockAttempts.delay(afterFailures: attempts.failures), attempts.failures)
+        throw FMError.wrongPasscode
+    }
+    private func openMain(master: SymmetricKey, catalog: VaultCatalog) throws {
+        var catalog = catalog
+        try openSession(directory: root, master: master, catalog: catalog, main: true, mainID: catalog.vaultID)
+        let spare = try catalog.openSpare(using: master)
+        session?.spare = spare
+        // Only folders this library itself retired are ever deleted, and only when they
+        // are not the current second library.
+        if let retired = catalog.retired, !retired.isEmpty {
+            for folder in retired where folder != spare?.folder {
+                try? fm.removeItem(at: root.appendingPathComponent(folder.uuidString.lowercased(), isDirectory: true))
+            }
+            catalog.retired = nil
+            if (try? catalog.write(to: root, replacing: true)) != nil { session?.catalog = catalog }
+        }
+    }
+    private func openSession(directory: URL, master: SymmetricKey, catalog: VaultCatalog, main: Bool, mainID: UUID) throws {
+        let marker = directory.appendingPathComponent(Self.sessionMarker)
+        let unclean = fm.fileExists(atPath: marker.path)
+        var loaded = try VaultLedger.load(from: directory, master: master)
+        var inventory: Inventory
+        var rebuilt = loaded.rebuilt
+        do { inventory = try Inventory(loaded.items, strictNames: false) }
+        catch {
+            // Records that no longer form a valid tree: start from nothing and rescue
+            // every file from its data. The old files were kept by the load.
+            inventory = Inventory(); rebuilt = true
+            loaded = VaultLedger.Loaded(ledger: try VaultLedger.create(in: directory, master: master, items: [], replacing: true),
+                                        items: [], repaired: true, damaged: loaded.damaged, rebuilt: true, hints: loaded.hints)
+        }
+        let opened = Session(directory: directory, master: master, catalog: catalog, main: main, mainID: mainID, ledger: loaded.ledger, inventory: inventory)
+        session = opened
+        try? Data().write(to: marker, options: [.completeFileProtection])
+        var result = VaultRepair(droppedChanges: loaded.damaged, rebuilt: rebuilt, recoveredFiles: 0)
+        // After damage or an unclean end, files written without their record are put back.
+        if unclean { settleSetAside() }
+        if rebuilt || loaded.damaged || unclean { result.recoveredFiles = (try? rescueFiles(hints: loaded.hints)) ?? 0 }
+        repair = result.droppedChanges || result.rebuilt || result.recoveredFiles > 0 ? result : nil
+        if loaded.ledger.mustCompact { try? loaded.ledger.compact(inventory.items.values, count: inventory.count) }
+    }
+    /// The second library's folder: the subfolder named by a UUID that holds a catalog,
+    /// preferring one with a passcode.
+    private func spareDirectory() -> URL? {
+        let candidates = spareCandidates()
+        return candidates.first { (try? VaultCatalog.read($0))?.passcode != nil } ?? candidates.first
+    }
+    private func spareCandidates() -> [URL] {
+        guard let names = try? fm.contentsOfDirectory(atPath: root.path) else { return [] }
+        return names.sorted().compactMap { name in
+            guard UUID(uuidString: name) != nil, name == name.lowercased() else { return nil }
+            let url = root.appendingPathComponent(name, isDirectory: true)
+            guard let flags = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]), flags.isDirectory == true, flags.isSymbolicLink != true,
+                  VaultCatalog.exists(in: url) else { return nil }
+            return url
+        }
+    }
+    private func createSpare(in parent: URL) throws -> SpareLibrary {
+        let folder = UUID(), master = SymmetricKey(size: .bits256)
+        let directory = parent.appendingPathComponent(folder.uuidString.lowercased(), isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+        let catalog = VaultCatalog()
+        try VaultLedger.create(in: directory, master: master, items: [])
+        try catalog.write(to: directory, replacing: false)
+        return SpareLibrary(master: master, folder: folder, vault: catalog.vaultID)
+    }
+
+    // MARK: Security settings
+
+    public func security() throws -> VaultSecurity {
+        let s = try current()
+        var second = false
+        if s.main, let spare = s.spare { second = (try? VaultCatalog.read(spare.directory(in: root)))?.passcode != nil }
+        return VaultSecurity(biometrics: keys.hasBiometricKey(for: s.catalog.vaultID), biometricKind: keys.biometricKind(),
+                             mainLibrary: s.main, secondPasscode: second)
+    }
+    /// Checks a passcode against the open library without counting a failure.
+    private func verify(_ passcode: String, _ s: Session) throws -> SymmetricKey {
+        guard let digits = Passcode.normalize(passcode), let slot = s.catalog.passcode,
+              let key = try? s.catalog.passcodeKey(digits, slot: slot), s.catalog.openPasscode(with: key) != nil else { throw FMError.wrongPasscode }
+        return key
+    }
+    /// True when `digits` opens the other library, which would make one of them unreachable.
+    private func opensOtherLibrary(_ digits: String, _ s: Session) -> Bool {
+        if s.main {
+            guard let spare = s.spare, let catalog = try? VaultCatalog.read(spare.directory(in: root)) else { return false }
+            return catalog.open(digits) != nil
+        }
+        return (try? VaultCatalog.read(root))?.open(digits) != nil
+    }
+    public func changePasscode(current: String, new: String) throws {
+        let s = try self.current()
+        guard let digits = Passcode.normalize(new) else { throw FMError.unsupported("Use a passcode of 4 to 6 digits.") }
+        _ = try verify(current, s)
+        guard !opensOtherLibrary(digits, s) else { throw FMError.unsupported(s.main ? "Choose a passcode that is different from your second passcode." : "Choose a different passcode.") }
+        var catalog = s.catalog
+        let key = try catalog.setPasscode(digits, master: s.master)
+        try catalog.write(to: s.directory, replacing: true)
+        s.catalog = catalog
+        if keys.hasBiometricKey(for: catalog.vaultID) { try? keys.saveBiometricKey(KeyDerivation.bytes(key), for: catalog.vaultID) }
+    }
+    /// Face ID releases this library's passcode key. Only one library uses Face ID.
+    public func enableBiometrics(passcode: String) throws {
+        let s = try current()
+        let key = try verify(passcode, s)
+        try keys.saveBiometricKey(KeyDerivation.bytes(key), for: s.catalog.vaultID)
+        // Face ID opens one library: the one it was turned on in last.
+        if s.main, let spare = s.spare { keys.deleteBiometricKey(for: spare.vault) }
+        if !s.main { keys.deleteBiometricKey(for: s.mainID) }
+    }
+    public func disableBiometrics() throws {
+        let s = try current()
+        keys.deleteBiometricKey(for: s.catalog.vaultID)
+    }
+
+    // MARK: Second passcode (main library only)
+
+    /// Sets or changes the passcode that opens the second library.
+    public func setSecondPasscode(_ passcode: String) throws {
+        let s = try current()
+        guard s.main, let spare = s.spare else { throw FMError.unsupported("Open the main library to change this setting.") }
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Use a passcode of 4 to 6 digits.") }
+        guard s.catalog.open(digits) == nil else { throw FMError.unsupported("The second passcode must be different from your passcode.") }
+        let directory = spare.directory(in: root)
+        var catalog = try VaultCatalog.read(directory)
+        let key = try catalog.setPasscode(digits, master: spare.master)
+        try catalog.write(to: directory, replacing: true)
+        if keys.hasBiometricKey(for: catalog.vaultID) { try? keys.saveBiometricKey(KeyDerivation.bytes(key), for: catalog.vaultID) }
+    }
+    /// Turns the second passcode off; the second library's files stay and come back with
+    /// a new second passcode. With `erasingContents`, they are deleted and a new empty
+    /// second library takes their place.
+    public func removeSecondPasscode(erasingContents: Bool) throws {
+        let s = try current()
+        guard s.main, let spare = s.spare else { throw FMError.unsupported("Open the main library to change this setting.") }
+        let directory = spare.directory(in: root)
+        var catalog = try VaultCatalog.read(directory)
+        // The old passcode stops working first, whatever happens next.
+        catalog.passcode = nil
+        try catalog.write(to: directory, replacing: true)
+        keys.deleteBiometricKey(for: catalog.vaultID)
+        guard erasingContents else { return }
+        // Publish the new empty library and retire the old one in one catalog write, so
+        // an interruption never leaves the main library pointing at nothing.
+        let staged = try StagingArea.freshURL()
+        try fm.createDirectory(at: staged, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+        defer { try? fm.removeItem(at: staged) }
+        let fresh = try createSpare(in: staged)
+        try fm.moveItem(at: fresh.directory(in: staged), to: fresh.directory(in: root))
+        var mainCatalog = s.catalog
+        try mainCatalog.setSpare(master: fresh.master, folder: fresh.folder, vault: fresh.vault, using: s.master)
+        mainCatalog.retired = (mainCatalog.retired ?? []) + [spare.folder]
+        try mainCatalog.write(to: root, replacing: true)
+        s.catalog = mainCatalog; s.spare = fresh
+        if (try? fm.removeItem(at: directory)) != nil {
+            mainCatalog.retired = nil
+            if (try? mainCatalog.write(to: root, replacing: true)) != nil { s.catalog = mainCatalog }
+        }
+    }
+
+    // MARK: Browsing
+
+    func current() throws -> Session {
+        guard let session else { throw FMError.locked }
+        return session
+    }
+    private var inventory: Inventory { get throws { try current().inventory } }
+
+    /// Visible children of a folder. Deleted items and their contents are excluded.
+    public func list(parent: UUID?) throws -> [LibraryItem] { try inventory.visibleChildren(of: parent) }
+    /// Comparison keys (`FileNaming.key`) of the visible names in a folder.
+    public func nameKeys(in parent: UUID?) throws -> Set<String> { try inventory.liveNameKeys(in: parent) }
+    /// The visible items in `parent` that already use one of `names`, by name.
+    public func owners(ofNames names: [String], in parent: UUID?) throws -> [String: UUID] {
+        let inventory = try inventory
+        var result: [String: UUID] = [:]
+        for name in names { if let id = inventory.owner(ofName: FileNaming.key(name), in: parent) { result[name] = id } }
+        return result
+    }
+    public func allFiles() throws -> [LibraryItem] { try visible { !$0.folder } }
+    /// Every visible folder, for destination pickers.
+    public func folders() throws -> [LibraryItem] { try visible { $0.folder } }
+    private func visible(_ include: (LibraryItem) -> Bool) throws -> [LibraryItem] {
+        let inventory = try inventory
+        var result: [LibraryItem] = [], examined = 0
+        for item in inventory.items.values {
+            examined += 1; if examined & 4095 == 0 { try Task.checkCancellation() }
+            if include(item), !inventory.isHidden(item.id) { result.append(item) }
+        }
+        return result
+    }
+    /// Visible child counts for every folder that has visible children.
+    public func childCounts() throws -> [UUID: Int] { try inventory.visibleCounts }
+    public func isVisible(_ id: UUID) -> Bool { session?.inventory.isVisible(id) ?? false }
+    /// Names matching the query anywhere in the visible library.
+    public func search(_ query: String, limit: Int = 2_000) throws -> [LibraryItem] {
+        let inventory = try inventory
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty, limit > 0 else { return [] }
+        var result: [LibraryItem] = [], examined = 0
+        for item in inventory.items.values {
+            examined += 1; if examined & 1023 == 0 { try Task.checkCancellation() }
+            guard !inventory.isHidden(item.id), item.name.localizedStandardContains(needle) else { continue }
+            result.append(item); if result.count >= limit { break }
+        }
+        return result
+    }
+    /// The folder path that contains each item, such as "Trips/2024". Root items map to "".
+    public func locations(for ids: [UUID]) throws -> [UUID: String] {
+        let inventory = try inventory
+        var memo: [UUID: String] = [:], result: [UUID: String] = [:]
+        func path(_ folder: UUID?, depth: Int) -> String {
+            guard let folder, depth <= Inventory.maximumDepth, let item = inventory[folder] else { return "" }
+            if let known = memo[folder] { return known }
+            let parent = path(item.parent, depth: depth + 1)
+            let value = parent.isEmpty ? item.name : parent + "/" + item.name
+            memo[folder] = value; return value
+        }
+        for id in ids { if let item = inventory[id] { result[id] = path(item.parent, depth: 0) } }
+        return result
+    }
+    /// Containing folders from the outermost to the direct parent.
+    public func ancestors(of id: UUID) throws -> [LibraryItem] {
+        let inventory = try inventory
+        guard inventory[id] != nil else { throw FMError.invalidPath }
+        return inventory.ancestors(of: id)
+    }
+    /// Totals for a folder subtree, a single file, or the whole visible library when `id` is nil.
+    public func statistics(of id: UUID?, includingDeleted: Bool = false) throws -> FolderStatistics {
+        let inventory = try inventory
+        var stats = FolderStatistics()
+        func add(_ item: LibraryItem) { if item.folder { stats.folders += 1 } else { stats.files += 1; stats.bytes += item.size } }
+        guard let id else {
+            for item in inventory.items.values where !inventory.isHidden(item.id) { add(item) }
+            return stats
+        }
+        guard let item = inventory[id] else { throw FMError.invalidPath }
+        if !item.folder { return FolderStatistics(files: 1, bytes: item.size) }
+        for (offset, child) in inventory.descendants(of: id, liveOnly: !includingDeleted).enumerated() {
+            if offset & 4095 == 0 { try Task.checkCancellation() }
+            if let value = inventory[child] { add(value) }
+        }
+        return stats
+    }
+    /// Totals for many items in one call, such as every folder listed in Recently Deleted.
+    public func statistics(of ids: [UUID], includingDeleted: Bool = false) throws -> [UUID: FolderStatistics] {
+        let inventory = try inventory
+        var result: [UUID: FolderStatistics] = [:]
+        for (offset, id) in ids.enumerated() {
+            if offset & 255 == 0 { try Task.checkCancellation() }
+            guard result[id] == nil, inventory[id] != nil else { continue }
+            result[id] = try statistics(of: id, includingDeleted: includingDeleted)
+        }
+        return result
+    }
+    /// Every record, deleted ones included (tests and diagnostics).
+    func records() throws -> [LibraryItem] { Array(try inventory.items.values) }
+    public func item(_ id: UUID) throws -> LibraryItem {
+        guard let item = try inventory[id] else { throw FMError.invalidPath }
+        return item
+    }
+
+    // MARK: Recently Deleted
+
+    /// Items explicitly moved to Recently Deleted, newest first.
+    public func trashedItems() throws -> [LibraryItem] {
+        try inventory.items.values.filter { $0.trashed != nil }.sorted { ($0.trashed ?? .distantPast) > ($1.trashed ?? .distantPast) }
+    }
+    /// How many items wait in Recently Deleted, without sorting or copying them.
+    public func trashedCount() throws -> Int {
+        var count = 0
+        for item in try inventory.items.values where item.trashed != nil { count += 1 }
+        return count
+    }
+    public func moveToTrash(_ ids: [UUID]) throws {
+        let inventory = try inventory
+        let now = Date()
+        var upserts: [LibraryItem] = []
+        // A selected item inside another selected folder stays with that folder.
+        for id in topLevel(ids, in: inventory) {
+            guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+            item.trashed = now; upserts.append(item)
+        }
+        try commit(InventoryChange(upserts: upserts))
+    }
+    /// Puts items back in their original folder, or the top level when that folder is gone.
+    /// A name taken in the meantime receives a numbered suffix.
+    @discardableResult
+    public func restoreFromTrash(_ ids: [UUID]) throws -> [LibraryItem] {
+        let inventory = try inventory
+        // Folders restored in the same request receive their own children.
+        let ordered = Set(ids).sorted { inventory.ancestors(of: $0).count < inventory.ancestors(of: $1).count }
+        var restored: [UUID: LibraryItem] = [:], order: [UUID] = [], taken: [UUID?: Set<String>] = [:]
+        /// A folder is live in the result when it and every ancestor are not deleted
+        /// or are being restored now.
+        func live(_ folder: UUID?) -> Bool {
+            var cursor = folder, depth = 0
+            while let current = cursor {
+                guard depth <= Inventory.maximumDepth, let item = restored[current] ?? inventory[current], item.folder, item.trashed == nil else { return false }
+                depth += 1; cursor = item.parent
+            }
+            return true
+        }
+        for id in ordered {
+            guard var item = inventory[id], item.trashed != nil else { continue }
+            let parent = live(item.parent) ? item.parent : nil
+            var names = taken[parent] ?? inventory.liveNameKeys(in: parent)
+            item.name = try FileNaming.unique(item.name, folder: item.folder) { names.contains(FileNaming.key($0)) }
+            names.insert(FileNaming.key(item.name)); taken[parent] = names
+            item.parent = parent; item.trashed = nil
+            restored[id] = item; order.append(id)
+        }
+        let result = order.compactMap { restored[$0] }
+        try commit(InventoryChange(upserts: result))
+        return result
+    }
+    /// Removes items and all of their contents, including their encrypted data.
+    public func deletePermanently(_ ids: [UUID]) throws {
+        let s = try current(), inventory = s.inventory
+        var doomed = Set<UUID>(), order: [UUID] = []
+        for id in ids where inventory[id] != nil {
+            for member in [id] + inventory.descendants(of: id, liveOnly: false) where doomed.insert(member).inserted { order.append(member) }
+        }
+        guard !order.isEmpty else { return }
+        let storages = Set(order.compactMap { inventory[$0] }.filter { !$0.folder }.map(\.storageID))
+        try commit(InventoryChange(removals: order), discarding: storages, in: s.directory)
+        revokeReaders(storages)
+    }
+    public func emptyTrash() throws { try deletePermanently(inventory.items.values.filter { $0.trashed != nil }.map(\.id)) }
+    /// Automatic cleanup, as in Files: items deleted before `date` are removed.
+    @discardableResult
+    public func purgeTrash(olderThan date: Date) throws -> Int {
+        let expired = try inventory.items.values.filter { ($0.trashed ?? .distantFuture) < date }.map(\.id)
+        if !expired.isEmpty { try deletePermanently(expired) }
+        return expired.count
+    }
+
+    // MARK: Maintenance
+
+    /// Encrypted file data that no record references: files of an import interrupted by a
+    /// crash, or of changes lost to damage.
+    public func unreferencedData() throws -> FolderStatistics {
+        try orphanBlobs().reduce(into: FolderStatistics()) { $0.files += 1; $0.bytes += $1.size }
+    }
+    private func orphanBlobs() throws -> [(url: URL, id: UUID, size: Int64)] {
+        let s = try current()
+        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID))
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        var result: [(url: URL, id: UUID, size: Int64)] = []
+        for url in try fm.contentsOfDirectory(at: s.directory, includingPropertiesForKeys: Array(keys), options: []) {
+            let name = url.lastPathComponent
+            guard name.hasSuffix(".dat"), name == name.lowercased(), let id = UUID(uuidString: String(name.dropLast(4))), !referenced.contains(id) else { continue }
+            let values = try url.resourceValues(forKeys: keys)
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            result.append((url: url, id: id, size: Int64(values.fileSize ?? 0)))
+        }
+        return result
+    }
+    /// Gives every authentic file without a record a record again, in "Recovered Files"
+    /// (or back in its folder, under its name, when a surviving change record says where
+    /// it was). Nothing is deleted. Returns how many files were recovered.
+    @discardableResult
+    public func recoverLostFiles() throws -> Int { try rescueFiles(hints: [:]) }
+    private func rescueFiles(hints: [UUID: LibraryItem]) throws -> Int {
+        let s = try current(), inventory = s.inventory
+        var upserts: [LibraryItem] = [], rescued = 0
+        var folder: UUID?
+        var taken: [UUID?: Set<String>] = [:]
+        /// "Recovered Files" at the top level: the existing folder, or a new one.
+        func recoveredFolder() throws -> UUID {
+            if let folder { return folder }
+            if let existing = inventory.owner(ofName: FileNaming.key("Recovered Files"), in: nil), inventory[existing]?.folder == true {
+                folder = existing; return existing
+            }
+            let created = LibraryItem(parent: nil, name: "Recovered Files", folder: true)
+            let reserved = inventory.liveNameKeys(in: nil)
+            var named = created
+            named.name = try FileNaming.unique(created.name, folder: true) { reserved.contains(FileNaming.key($0)) }
+            upserts.append(named); folder = named.id; taken[named.id] = []
+            return named.id
+        }
+        for orphan in try orphanBlobs() {
+            try Task.checkCancellation()
+            // Only data that authenticates under this library's key is a file of ours.
+            guard let reader = try? CryptoReader(url: orphan.url, master: s.master, expectedID: orphan.id) else { continue }
+            let head = (try? reader.read(offset: 0, count: FileSniffer.prefix)) ?? Data()
+            let size = Int64(reader.size)
+            reader.revoke()
+            var item: LibraryItem
+            var parent: UUID?, placed = false
+            if var hint = hints[orphan.id], hint.size == size, !hint.folder {
+                // Back where it was, under its name, when that place still exists.
+                if inventory[hint.id] != nil || upserts.contains(where: { $0.id == hint.id }) { hint.id = UUID() }
+                hint.contentID = hint.id == orphan.id ? nil : orphan.id
+                hint.trashed = nil
+                if hint.parent == nil { placed = true }
+                else if let original = hint.parent, inventory.isLiveFolder(original) { parent = original; placed = true }
+                item = hint
+            } else {
+                let id = inventory[orphan.id] == nil ? orphan.id : UUID()
+                item = LibraryItem(id: id, name: "Recovered File." + FileSniffer.fileExtension(for: head), size: size)
+                if id != orphan.id { item.contentID = orphan.id }
+                item.modified = (try? orphan.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+            }
+            if !placed { parent = try recoveredFolder() }
+            item.parent = parent
+            var names = taken[parent] ?? inventory.liveNameKeys(in: parent)
+            item.name = try FileNaming.unique(item.name, folder: false) { names.contains(FileNaming.key($0)) }
+            names.insert(FileNaming.key(item.name)); taken[parent] = names
+            upserts.append(item); rescued += 1
+            // Large rescues are recorded in steps, so progress survives an interruption.
+            if upserts.count >= 5_000 {
+                try commit(InventoryChange(upserts: upserts)); upserts.removeAll()
+            }
+        }
+        if !upserts.isEmpty { try commit(InventoryChange(upserts: upserts)) }
+        return rescued
+    }
+    /// Reads random chunks of random files to find damage early. Returns the names of
+    /// files that failed authentication.
+    public func verifySample(files limit: Int = 24) throws -> [String] {
+        let s = try current()
+        var damaged: [String] = []
+        // Reservoir sampling: one pass, no copy of a 2,000,000-item inventory.
+        var files: [LibraryItem] = [], seen = 0
+        for item in s.inventory.items.values where !item.folder && item.size > 0 {
+            seen += 1
+            if files.count < limit { files.append(item) }
+            else { let slot = Int.random(in: 0..<seen); if slot < limit { files[slot] = item } }
+        }
+        for item in files {
+            try Task.checkCancellation()
+            do {
+                let reader = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
+                defer { reader.revoke() }
+                guard reader.size == UInt64(item.size) else { throw FMError.invalidData }
+                _ = try reader.read(offset: UInt64.random(in: 0..<reader.size), count: 1)
+            } catch is CancellationError { throw CancellationError() } catch { damaged.append(item.name) }
+        }
+        return damaged
+    }
+    /// Releases rebuildable indexes after a memory warning.
+    public func dropCaches() { session?.inventory.dropCaches() }
+
+    // MARK: Removing data safely
+
+    /// Removes file data around a change: set aside first, put back if the change fails,
+    /// deleted once it is recorded. A crash in between is settled at the next unlock
+    /// (`settleSetAside`), so a deleted file never comes back as "recovered" and a kept
+    /// file never loses its data.
+    private func commit(_ change: InventoryChange, discarding storages: Set<UUID>, in directory: URL) throws {
+        var setAside: [UUID] = [], inPlace: [UUID] = []
+        for id in storages {
+            try? fm.removeItem(at: aside(id, in: directory))
+            if (try? fm.moveItem(at: blob(id, in: directory), to: aside(id, in: directory))) != nil { setAside.append(id) } else { inPlace.append(id) }
+        }
+        do { try commit(change) }
+        catch {
+            for id in setAside { try? fm.moveItem(at: aside(id, in: directory), to: blob(id, in: directory)) }
+            throw error
+        }
+        for id in setAside { try? fm.removeItem(at: aside(id, in: directory)) }
+        for id in inPlace { try? fm.removeItem(at: blob(id, in: directory)) }
+    }
+    private func aside(_ id: UUID, in directory: URL) -> URL { directory.appendingPathComponent(id.uuidString.lowercased() + ".deleted") }
+    /// After an unclean end: data set aside for a change that was recorded is deleted;
+    /// data of a change that never was recorded goes back.
+    private func settleSetAside() {
+        guard let s = session, let names = try? fm.contentsOfDirectory(atPath: s.directory.path) else { return }
+        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID))
+        for name in names where name.hasSuffix(".deleted") {
+            guard let id = UUID(uuidString: String(name.dropLast(8))) else { continue }
+            let file = s.directory.appendingPathComponent(name)
+            if referenced.contains(id), !fm.fileExists(atPath: blob(id, in: s.directory).path) { try? fm.moveItem(at: file, to: blob(id, in: s.directory)) }
+            else { try? fm.removeItem(at: file) }
+        }
+    }
+
+    // MARK: Playlists
+
+    public func playlists() throws -> [MediaPlaylist] {
+        let s = try current()
+        let url = s.directory.appendingPathComponent("playlists.dat")
+        guard fm.fileExists(atPath: url.path) else { return [] }
+        return try Self.decodePlaylists(at: url, key: s.master)
+    }
+    public func savePlaylists(_ lists: [MediaPlaylist]) throws {
+        let s = try current()
+        try MediaPlaylist.validate(lists, privateMode: true)
+        let data = try JSONEncoder().encode(lists)
+        guard data.count < 32 * 1_048_576 - 28 else { throw FMError.tooLarge }
+        try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/playlists/v1".utf8))
+            .write(to: s.directory.appendingPathComponent("playlists.dat"), options: [.atomic, .completeFileProtection])
+    }
+    private static func decodePlaylists(at url: URL, key: SymmetricKey) throws -> [MediaPlaylist] {
+        let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard flags.isRegularFile == true, flags.isSymbolicLink != true else { throw FMError.invalidData }
+        let sealed = try BoundedIO.read(url, limit: 32 * 1_048_576)
+        let data = try KeyDerivation.open(sealed, key: key, aad: Data("FileManager/playlists/v1".utf8))
+        let lists = try JSONDecoder().decode([MediaPlaylist].self, from: data)
+        try MediaPlaylist.validate(lists, privateMode: true); return lists
+    }
+
+    // MARK: Resume positions
+
+    /// Where long videos and audio were left, sealed with the library key. Missing or
+    /// damaged data is an empty book: positions are a convenience, never worth an error.
+    public func resumeBook() -> ResumeBook {
+        guard let s = session else { return ResumeBook() }
+        let url = s.directory.appendingPathComponent("resume.dat")
+        guard let flags = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
+              let sealed = try? BoundedIO.read(url, limit: 4 * 1_048_576 + 28),
+              let data = try? KeyDerivation.open(sealed, key: s.master, aad: Data("FileManager/resume/v2".utf8)),
+              let book = try? ResumeBook.decode(data) else { return ResumeBook() }
+        return book
+    }
+    public func saveResumeBook(_ book: ResumeBook) throws {
+        let s = try current()
+        let data = try JSONEncoder().encode(book)
+        guard data.count <= 4 * 1_048_576 else { throw FMError.tooLarge }
+        try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/resume/v2".utf8))
+            .write(to: s.directory.appendingPathComponent("resume.dat"), options: [.atomic, .completeFileProtection])
+    }
+
+    // MARK: Manual folder order
+
+    static let orderLimit = 16 * 1_048_576
+    /// Manual item order per folder ("" is the top level; values are item IDs), sealed with the
+    /// library key. Missing or damaged data is no order: items fall back to import order.
+    public func folderOrders() -> [String: [String]] {
+        guard let s = session else { return [:] }
+        return Self.decodeOrders(at: s.directory.appendingPathComponent("order.dat"), key: s.master) ?? [:]
+    }
+    public func saveFolderOrders(_ orders: [String: [String]]) throws {
+        let s = try current()
+        let data = try JSONEncoder().encode(orders)
+        guard data.count <= Self.orderLimit else { throw FMError.tooLarge }
+        try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/order/v1".utf8))
+            .write(to: s.directory.appendingPathComponent("order.dat"), options: [.atomic, .completeFileProtection])
+    }
+    static func decodeOrders(at url: URL, key: SymmetricKey) -> [String: [String]]? {
+        guard let flags = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
+              let sealed = try? BoundedIO.read(url, limit: orderLimit + 28),
+              let data = try? KeyDerivation.open(sealed, key: key, aad: Data("FileManager/order/v1".utf8)) else { return nil }
+        return try? JSONDecoder().decode([String: [String]].self, from: data)
+    }
+
+    // MARK: Browser
+
+    private static let browserLimit = 16 * 1_048_576
+
+    public func browserState() throws -> [VaultBrowserPart: Data] {
+        let s = try current()
+        var result: [VaultBrowserPart: Data] = [:]
+        for part in VaultBrowserPart.allCases {
+            let url = s.directory.appendingPathComponent(part.filename)
+            if let data = try? Self.readBrowserPart(part, at: url, key: s.master) { result[part] = data }
+        }
+        return result
+    }
+
+    public func saveBrowserState(_ data: Data, part: VaultBrowserPart) throws {
+        let s = try current()
+        guard data.count <= Self.browserLimit else { throw FMError.tooLarge }
+        try KeyDerivation.seal(data, key: s.master, aad: part.domain)
+            .write(to: s.directory.appendingPathComponent(part.filename), options: [.atomic, .completeFileProtection])
+    }
+
+    private static func readBrowserPart(_ part: VaultBrowserPart, at url: URL, key: SymmetricKey) throws -> Data {
+        let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard flags.isRegularFile == true, flags.isSymbolicLink != true else { throw FMError.invalidData }
+        let sealed = try BoundedIO.read(url, limit: browserLimit + 28)
+        return try KeyDerivation.open(sealed, key: key, aad: part.domain)
+    }
+
+    // MARK: Workspace
+
+    /// Session recovery is authenticated ciphertext in RAM, never a disk draft or saved key.
+    public func sealWorkspace(_ data: Data) throws -> Data {
+        let s = try current()
+        guard data.count <= 64 * 1_048_576 else { throw FMError.tooLarge }
+        return try KeyDerivation.seal(data, key: workspaceKey(s.master), aad: Data("workspace/v1".utf8))
+    }
+    public func openWorkspace(_ sealed: Data) throws -> Data {
+        let s = try current()
+        guard sealed.count <= 64 * 1_048_576 + 28 else { throw FMError.tooLarge }
+        return try KeyDerivation.open(sealed, key: workspaceKey(s.master), aad: Data("workspace/v1".utf8))
+    }
+    private func workspaceKey(_ master: SymmetricKey) -> SymmetricKey {
+        KeyDerivation.hkdf(master, salt: Data(), info: "FileManager/workspace/v1")
+    }
+
+    // MARK: Metadata
+
+    public func setThumbnail(_ id: UUID, time: Double) throws {
+        guard time.isFinite, time >= 0, var item = try inventory[id] else { throw FMError.invalidData }
+        item.thumbnailTime = time
+        try commit(InventoryChange(upserts: [item]))
+    }
+
+    // MARK: Reading
+
+    public func reader(for id: UUID) throws -> CryptoReader {
+        let s = try current()
+        guard let item = s.inventory[id], !item.folder else { throw FMError.invalidPath }
+        let result = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
+        guard result.size == UInt64(item.size) else { result.revoke(); throw FMError.invalidData }
+        readers.append((storage: item.storageID, reader: result)); return result
+    }
+    public func release(_ reader: CryptoReader) { reader.revoke(); readers.removeAll { $0.reader === reader } }
+    /// Only readers of removed content lose access; other open files keep playing.
+    private func revokeReaders(_ storages: Set<UUID>) {
+        guard !storages.isEmpty else { return }
+        readers.removeAll { entry in
+            guard storages.contains(entry.storage) else { return false }
+            entry.reader.revoke(); return true
+        }
+    }
+
+    // MARK: Creating
+
+    @discardableResult
+    public func createFolder(name: String, parent: UUID?, uniquing: Bool = false) throws -> LibraryItem {
+        let name = uniquing ? try uniqueName(name, folder: true, parent: parent) : name
+        try check(name: name, parent: parent)
+        let folder = LibraryItem(parent: parent, name: name, folder: true)
+        try commit(InventoryChange(upserts: [folder]))
+        return folder
+    }
+    /// Encrypts a file into the library. A name already in use receives a numbered suffix.
+    @discardableResult
+    public func importFile(_ source: URL, name: String? = nil, parent: UUID?) async throws -> LibraryItem {
+        let result = try await importBatch([(url: source, name: name)], parent: parent, progress: { _, _ in })
+        if let failure = result.failures.first { throw FMError.unsupported(failure.message) }
+        guard let item = result.items.first else { throw FMError.invalidData }
+        return item
+    }
+    /// Imports many files with a bounded number of journal records. A file that cannot be read
+    /// is reported in the result and the rest go on; files that finished before a cancellation
+    /// or a lock stay in the library.
+    @discardableResult
+    public func importFiles(_ sources: [URL], parent: UUID?, progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> VaultImport {
+        try await importBatch(sources.map { (url: $0, name: String?.none) }, parent: parent, progress: progress)
+    }
+    /// Encryption runs off the actor, one file at a time, so the library stays responsive;
+    /// records are committed on the actor in groups of up to 32 files or once a second, each
+    /// time choosing names against the folder as it is then.
+    private func importBatch(_ sources: [(url: URL, name: String?)], parent: UUID?, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> VaultImport {
+        let s = try current()
+        guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
+        let directory = s.directory, master = s.master
+        var pending: [(item: LibraryItem, wanted: String)] = [], result = VaultImport()
+        var lastCommit = ProcessInfo.processInfo.systemUptime
+        func flush() throws {
+            guard !pending.isEmpty else { return }
+            guard session === s else { throw FMError.locked }
+            guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The folder was deleted while files were being imported.") }
+            var taken = s.inventory.liveNameKeys(in: parent), items: [LibraryItem] = []
+            for entry in pending {
+                var item = entry.item
+                item.name = try FileNaming.unique(entry.wanted, folder: false) { taken.contains(FileNaming.key($0)) }
+                taken.insert(FileNaming.key(item.name)); items.append(item)
+            }
+            try commit(InventoryChange(upserts: items))
+            result.items += items; pending.removeAll()
+            lastCommit = ProcessInfo.processInfo.systemUptime
+        }
+        do {
+            for (offset, source) in sources.enumerated() {
+                try Task.checkCancellation()
+                let wanted = source.name ?? source.url.lastPathComponent
+                var item = LibraryItem(parent: parent, name: wanted)
+                let target = Self.blob(item.storageID, in: directory)
+                do {
+                    try PathPolicy.filename(wanted)
+                    let id = item.storageID, url = source.url
+                    let facts = try await BackgroundWork.run { try Self.encrypt(url, to: target, master: master, id: id) }
+                    item.size = facts.size
+                    // The original's dates travel with it; `added` is the moment of import.
+                    if let modified = facts.modified { item.modified = modified }
+                    item.created = facts.created ?? item.modified
+                } catch is CancellationError {
+                    try? fm.removeItem(at: target); throw CancellationError()
+                } catch {
+                    try? fm.removeItem(at: target)
+                    guard session === s else { throw FMError.locked }
+                    result.failures.append(ItemFailure(name: wanted, message: error.localizedDescription))
+                    progress(offset + 1, sources.count)
+                    continue
+                }
+                guard session === s else { try? fm.removeItem(at: target); throw FMError.locked }
+                pending.append((item: item, wanted: wanted))
+                progress(offset + 1, sources.count)
+                if pending.count >= 32 || ProcessInfo.processInfo.systemUptime - lastCommit >= 1 { try flush() }
+            }
+            try flush()
+        } catch {
+            // Keep what finished; remove ciphertext that no record will reference.
+            do { try flush() } catch { for entry in pending { try? fm.removeItem(at: Self.blob(entry.item.storageID, in: directory)) } }
+            throw error
+        }
+        return result
+    }
+    /// Encrypts one file and checks the result. Runs off the actor.
+    private static func encrypt(_ source: URL, to destination: URL, master: SymmetricKey, id: UUID) throws -> (size: Int64, modified: Date?, created: Date?) {
+        let scoped = FileSystemSupport.beginAccess(source)
+        defer { if scoped { FileSystemSupport.endAccess(source) } }
+        let values = try? source.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        try CryptoReader.write(from: source, to: destination, master: master, id: id)
+        do {
+            let reader = try CryptoReader(url: destination, master: master, expectedID: id)
+            defer { reader.revoke() }
+            let finite: (Date?) -> Date? = { date in date.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil } }
+            return (Int64(reader.size), finite(values?.contentModificationDate), finite(values?.creationDate))
+        } catch { try? FileManager.default.removeItem(at: destination); throw error }
+    }
+    @discardableResult
+    public func createText(name: String, text: String, parent: UUID?, uniquing: Bool = false) throws -> LibraryItem {
+        guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
+        return try importData(Data(text.utf8), name: name, parent: parent, uniquing: uniquing)
+    }
+    @discardableResult
+    public func importData(_ data: Data, name: String, parent: UUID?, uniquing: Bool = false) throws -> LibraryItem {
+        let s = try current()
+        let name = uniquing ? try uniqueName(name, folder: false, parent: parent) : name
+        try check(name: name, parent: parent)
+        var item = LibraryItem(parent: parent, name: name, size: Int64(data.count))
+        item.contentID = UUID()
+        let target = blob(item.storageID, in: s.directory)
+        try CryptoReader.write(data: data, to: target, master: s.master, id: item.storageID)
+        do { try commit(InventoryChange(upserts: [item])) }
+        catch { try? fm.removeItem(at: target); throw error }
+        return item
+    }
+
+    // MARK: Changing
+
+    public func rename(_ id: UUID, name: String) throws {
+        let inventory = try inventory
+        guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+        guard item.name != name else { return }
+        try check(name: name, parent: item.parent, excluding: id)
+        item.name = name; item.modified = Date()
+        try commit(InventoryChange(upserts: [item]))
+    }
+    /// Renames many items in one change. Swapping two names in one folder works.
+    public func rename(_ changes: [UUID: String]) throws {
+        let inventory = try inventory
+        var upserts: [LibraryItem] = []
+        for (id, name) in changes {
+            guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+            try PathPolicy.filename(name)
+            item.name = name; item.modified = Date(); upserts.append(item)
+        }
+        try commit(InventoryChange(upserts: upserts))
+    }
+    public func saveText(_ id: UUID, text: String) throws {
+        let s = try current()
+        guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
+        guard var item = s.inventory[id], !item.folder, item.kind == .text else { throw FMError.invalidPath }
+        let data = Data(text.utf8), contentID = UUID(), old = item.storageID
+        let target = blob(contentID, in: s.directory)
+        try CryptoReader.write(data: data, to: target, master: s.master, id: contentID)
+        item.contentID = contentID; item.size = Int64(data.count); item.modified = Date()
+        // Existing preview leases may finish reading their immutable old inode.
+        do { try commit(InventoryChange(upserts: [item]), discarding: [old], in: s.directory) }
+        catch { try? fm.removeItem(at: target); throw error }
+    }
+    /// Moves or copies items, keeping both when a name is taken. Copying into the same
+    /// folder produces "Name copy". Selected items inside another selected folder travel with it.
+    @discardableResult
+    public func transfer(_ ids: [UUID], to parent: UUID?, copy: Bool) async throws -> [LibraryItem] {
+        copy ? try await copyItems(ids, to: parent) : try move(ids, to: parent)
+    }
+    /// Moves are record changes only: one journal entry for the whole selection.
+    private func move(_ ids: [UUID], to parent: UUID?) throws -> [LibraryItem] {
+        let inventory = try inventory
+        guard inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
+        let destinationChain = parent.map { Set(inventory.ancestors(of: $0).map(\.id) + [$0]) } ?? []
+        var taken = inventory.liveNameKeys(in: parent)
+        var upserts: [LibraryItem] = [], results: [LibraryItem] = []
+        for id in topLevel(ids, in: inventory) {
+            guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+            if item.folder, destinationChain.contains(id) { throw FMError.unsupported("A folder cannot be placed inside itself.") }
+            if item.parent == parent { results.append(item); continue }
+            item.name = try FileNaming.unique(item.name, folder: item.folder) { taken.contains(FileNaming.key($0)) }
+            taken.insert(FileNaming.key(item.name))
+            item.parent = parent
+            upserts.append(item); results.append(item)
+        }
+        try commit(InventoryChange(upserts: upserts))
+        return results
+    }
+    /// Copies are planned on the actor, re-encrypted off it (each copy is bound to its own
+    /// record), and committed at the end against the folder as it is then.
+    private func copyItems(_ ids: [UUID], to parent: UUID?) async throws -> [LibraryItem] {
+        let s = try current(), inventory = s.inventory
+        guard inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
+        let directory = s.directory, master = s.master
+        var upserts: [LibraryItem] = [], roots: [(index: Int, wanted: String, style: FileNaming.Style)] = []
+        var blobs: [(from: UUID, to: UUID)] = []
+        for id in topLevel(ids, in: inventory) {
+            try Task.checkCancellation()
+            guard let selected = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+            let style: FileNaming.Style = selected.parent == parent ? .copy : .number
+            var mapping: [UUID: UUID] = [:]
+            let members = [id] + inventory.descendants(of: id, liveOnly: true)
+            for original in members { mapping[original] = UUID() }
+            for original in members {
+                guard var item = inventory[original], let newID = mapping[original] else { throw FMError.invalidData }
+                let oldStorage = item.storageID
+                item.id = newID
+                item.parent = original == id ? parent : item.parent.flatMap { mapping[$0] }
+                item.trashed = nil
+                // A copy enters the library now; its original's creation date stays.
+                item.created = item.created ?? item.added ?? item.modified
+                item.added = Date()
+                if !item.folder { item.contentID = UUID(); blobs.append((from: oldStorage, to: item.storageID)) }
+                if original == id { roots.append((index: upserts.count, wanted: selected.name, style: style)) }
+                upserts.append(item)
+            }
+        }
+        var created: [URL] = []
+        do {
+            for blob in blobs {
+                try Task.checkCancellation()
+                let source = Self.blob(blob.from, in: directory), target = Self.blob(blob.to, in: directory)
+                created.append(target)
+                try await BackgroundWork.run {
+                    let reader = try CryptoReader(url: source, master: master, expectedID: blob.from)
+                    defer { reader.revoke() }
+                    try CryptoReader.copy(reader: reader, to: target, master: master, id: blob.to)
+                }
+            }
+            guard session === s else { throw FMError.locked }
+            guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The destination folder was deleted during the copy.") }
+            var taken = s.inventory.liveNameKeys(in: parent)
+            for root in roots {
+                let name = try FileNaming.unique(root.wanted, folder: upserts[root.index].folder, style: root.style) { taken.contains(FileNaming.key($0)) }
+                taken.insert(FileNaming.key(name)); upserts[root.index].name = name
+            }
+            try commit(InventoryChange(upserts: upserts))
+        } catch { created.forEach { try? fm.removeItem(at: $0) }; throw error }
+        return roots.map { upserts[$0.index] }
+    }
+    @discardableResult
+    public func duplicate(_ ids: [UUID]) async throws -> [LibraryItem] {
+        let inventory = try inventory
+        var results: [LibraryItem] = []
+        // Group by folder so every duplicate lands beside its original.
+        var groups: [UUID?: [UUID]] = [:], order: [UUID?] = []
+        for id in ids {
+            guard let item = inventory[id] else { throw FMError.invalidPath }
+            if groups[item.parent] == nil { order.append(item.parent) }
+            groups[item.parent, default: []].append(id)
+        }
+        for parent in order { results += try await copyItems(groups[parent] ?? [], to: parent) }
+        return results
+    }
+    public func delete(_ id: UUID) throws { try deletePermanently([id]) }
+
+    // MARK: Export, backup and restore
+
+    /// A new, complete plaintext tree. The encrypted store is never changed.
+    public func exportDecrypted(to destination: URL, progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws {
+        let s = try current()
+        let parent = destination.deletingLastPathComponent()
+        let canonicalParent = parent.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let flags = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard flags.isDirectory == true, flags.isSymbolicLink != true,
+              !fm.fileExists(atPath: destination.path),
+              canonicalParent != canonicalRoot, !canonicalParent.hasPrefix(canonicalRoot + "/"),
+              !destination.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/"), destination != root else { throw FMError.invalidPath }
+        let staging = parent.appendingPathComponent(".FileManager-export-" + UUID().uuidString, isDirectory: true)
+        // External USB/file-provider volumes may not implement iOS file protection.
+        // This explicit plaintext export inherits the chosen destination's policy.
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        // Recently Deleted is not part of the exported library.
+        let visible = s.inventory.items.values.filter { !s.inventory.isHidden($0.id) }
+        var paths: [UUID: String] = [:]
+        func path(_ item: LibraryItem) throws -> String {
+            if let value = paths[item.id] { return value }
+            let value: String
+            if let parent = item.parent, let folder = s.inventory[parent] { value = try path(folder) + "/" + item.name } else { value = item.name }
+            try PathPolicy.validate(value); paths[item.id] = value; return value
+        }
+        for (index, item) in visible.enumerated() {
+            try Task.checkCancellation()
+            let target = try PathPolicy.child(path(item), of: staging)
+            if item.folder { try fm.createDirectory(at: target, withIntermediateDirectories: true) }
+            else {
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let reader = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
+                defer { reader.revoke() }
+                guard reader.size == UInt64(item.size), fm.createFile(atPath: target.path, contents: nil) else { throw FMError.invalidData }
+                let output = try FileHandle(forWritingTo: target); defer { try? output.close() }
+                var offset: UInt64 = 0
+                while offset < reader.size {
+                    try Task.checkCancellation()
+                    let data = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+                    try output.write(contentsOf: data); offset += UInt64(data.count)
+                }
+                try output.synchronize(); try output.close()
+            }
+            progress(index + 1, visible.count)
+        }
+        try Task.checkCancellation()
+        guard !fm.fileExists(atPath: destination.path) else { throw FMError.conflict }
+        try fm.moveItem(at: staging, to: destination)
+    }
+
+    /// Copies the open library, still encrypted, into a new folder inside `parent`, and
+    /// authenticates every chunk on the way. The copy opens with the passcode on any device
+    /// and in the Windows recovery tool. A damaged file does not stop the backup: it is
+    /// left out and named in the report, and everything else is copied.
+    @discardableResult
+    public func backup(into parent: URL, progress: @Sendable (Int64, Int64) -> Void = { _, _ in }) throws -> BackupReport {
+        let s = try current()
+        let canonicalParent = parent.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        guard canonicalParent != canonicalRoot, !canonicalParent.hasPrefix(canonicalRoot + "/") else { throw FMError.invalidPath }
+        // A fresh snapshot makes the copied journal empty and the backup self-contained.
+        try s.ledger.compact(s.inventory.items.values, count: s.inventory.count)
+        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd HH.mm"
+        let name = try FileNaming.unique("Private Library Backup " + formatter.string(from: Date()), folder: true) { self.fm.fileExists(atPath: parent.appendingPathComponent($0).path) }
+        let staging = parent.appendingPathComponent(".FileManager-backup-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let index = staging.appendingPathComponent("Index", isDirectory: true)
+        try fm.createDirectory(at: index, withIntermediateDirectories: false)
+
+        var libraries: [(source: URL, target: URL, master: SymmetricKey, items: [LibraryItem], main: Bool)] = [
+            (s.directory, index, s.master, Array(s.inventory.items.values), true)
+        ]
+        if s.main, let spare = s.spare {
+            let source = spare.directory(in: root)
+            let loaded = try VaultLedger.load(from: source, master: spare.master)
+            loaded.ledger.close()
+            if loaded.ledger.records > 0 || loaded.repaired { try loaded.ledger.compact(loaded.items, count: loaded.items.count) }
+            let target = spare.directory(in: index)
+            try fm.createDirectory(at: target, withIntermediateDirectories: false)
+            libraries.append((source, target, spare.master, loaded.items, false))
+        }
+        let total = libraries.reduce(Int64(0)) { sum, library in library.items.reduce(sum) { $0 + ($1.folder ? 0 : $1.size) } }
+        var done: Int64 = 0, damaged: [String] = []
+        for library in libraries {
+            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "resume.dat", "order.dat"] + VaultBrowserPart.allCases.map(\.filename) {
+                let source = library.source.appendingPathComponent(name)
+                guard fm.fileExists(atPath: source.path) else { continue }
+                try fm.copyItem(at: source, to: library.target.appendingPathComponent(name))
+            }
+            // The snapshot and every file are authenticated chunk by chunk while copying.
+            let snapshot = try CryptoReader(url: library.source.appendingPathComponent(VaultLedger.snapshotName), master: library.master, domain: VaultLedger.domain)
+            let snapshotID = snapshot.id; snapshot.revoke()
+            try CryptoReader.verifiedCopy(from: library.source.appendingPathComponent(VaultLedger.snapshotName), to: library.target.appendingPathComponent(VaultLedger.snapshotName),
+                                          master: library.master, id: snapshotID, domain: VaultLedger.domain)
+            for item in library.items where !item.folder {
+                try Task.checkCancellation()
+                let file = item.storageID.uuidString.lowercased() + ".dat"
+                do {
+                    try CryptoReader.verifiedCopy(from: library.source.appendingPathComponent(file), to: library.target.appendingPathComponent(file),
+                                                  master: library.master, id: item.storageID, expectedSize: UInt64(item.size))
+                } catch is CancellationError { throw CancellationError() }
+                catch { if library.main { damaged.append(item.name) } }
+                done += item.size; progress(done, total)
+            }
+        }
+        try Task.checkCancellation()
+        let destination = parent.appendingPathComponent(name, isDirectory: true)
+        guard !fm.fileExists(atPath: destination.path) else { throw FMError.conflict }
+        try fm.moveItem(at: staging, to: destination)
+        return BackupReport(folder: destination, damaged: damaged)
+    }
+    /// The Index folder inside whatever the person picked: the Index itself, a backup
+    /// folder that holds it, or the folder above.
+    static func indexFolder(in chosen: URL) throws -> URL {
+        if VaultCatalog.exists(in: chosen) { return chosen }
+        for candidate in [chosen.appendingPathComponent("Index", isDirectory: true)] where VaultCatalog.exists(in: candidate) { return candidate }
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: chosen.path) {
+            for name in names.sorted().reversed() where name.hasPrefix("Private Library Backup") {
+                let candidate = chosen.appendingPathComponent(name, isDirectory: true).appendingPathComponent("Index", isDirectory: true)
+                if VaultCatalog.exists(in: candidate) { return candidate }
+            }
+        }
+        throw FMError.unsupported("This folder does not contain a private library backup. Choose the backup folder or its Index folder.")
+    }
+
+    /// Restores a backed-up Index folder into a fresh installation with its passcode, then
+    /// opens it. Every chunk is authenticated before anything is published; files whose
+    /// data is missing or damaged are reported and everything else is restored. Existing
+    /// data is never replaced.
+    @discardableResult
+    public func restore(from chosen: URL, passcode: String, progress: @Sendable (Int64, Int64) -> Void = { _, _ in }) throws -> RestoreReport {
+        guard !exists else { throw FMError.unsupported("Restore is available before a private library is created. Existing libraries are never replaced.") }
+        try requireVacantRoot()
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Enter the backup's 4 to 6 digit passcode.") }
+        let source = try Self.indexFolder(in: chosen)
+        // A wrong passcode fails before creating or copying any data.
+        let catalog = try VaultCatalog.read(source)
+        guard let master = catalog.open(digits) else { throw FMError.wrongPasscode }
+        let staged = try stageForNewLibrary()
+        defer { try? fm.removeItem(at: staged) }
+        var report = RestoreReport(files: 0, bytes: 0, missing: [], incomplete: false)
+        var hints: [UUID: LibraryItem] = [:]
+        /// Copies one library into the staged restore.
+        func copyLibrary(from directory: URL, to target: URL, master: SymmetricKey, counted: Bool) throws {
+            let loaded = try VaultLedger.load(from: directory, master: master, readOnly: true)
+            var items = (try? Inventory(loaded.items, strictNames: false)).map { Array($0.items.values) } ?? []
+            let damagedList = loaded.rebuilt || loaded.damaged
+            if counted { report.incomplete = report.incomplete || damagedList; hints = loaded.hints }
+            let total = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) }
+            var done: Int64 = 0, lost = Set<UUID>()
+            for item in items where !item.folder {
+                try Task.checkCancellation()
+                let name = item.storageID.uuidString.lowercased() + ".dat"
+                do {
+                    try CryptoReader.verifiedCopy(from: directory.appendingPathComponent(name), to: target.appendingPathComponent(name), master: master, id: item.storageID, expectedSize: UInt64(item.size))
+                    if counted { report.files += 1 }
+                } catch is CancellationError { throw CancellationError() }
+                catch { lost.insert(item.id); if counted { report.missing.append(item.name) } }
+                done += item.size; if counted { progress(done, total) }
+            }
+            items.removeAll { lost.contains($0.id) }
+            if damagedList {
+                // The list was damaged: bring along every authentic file without a record,
+                // so the library can rescue it after opening.
+                let referenced = Set(items.lazy.filter { !$0.folder }.map(\.storageID))
+                for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasSuffix(".dat") {
+                    guard let id = UUID(uuidString: String(name.dropLast(4))), !referenced.contains(id) else { continue }
+                    try? CryptoReader.verifiedCopy(from: directory.appendingPathComponent(name), to: target.appendingPathComponent(name.lowercased()), master: master, id: id)
+                }
+            }
+            if counted { report.bytes = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) } }
+            try VaultLedger.create(in: target, master: master, items: items)
+            let playlists = directory.appendingPathComponent("playlists.dat")
+            if fm.fileExists(atPath: playlists.path), let lists = try? Self.decodePlaylists(at: playlists, key: master) {
+                let sealed = try KeyDerivation.seal(JSONEncoder().encode(lists), key: master, aad: Data("FileManager/playlists/v1".utf8))
+                try sealed.write(to: target.appendingPathComponent("playlists.dat"), options: [.withoutOverwriting, .completeFileProtection])
+            }
+            // Resume positions are verified like playlists; damaged ones are simply left out.
+            let resume = directory.appendingPathComponent("resume.dat")
+            if let flags = try? resume.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
+               let sealed = try? BoundedIO.read(resume, limit: 4 * 1_048_576 + 28),
+               let data = try? KeyDerivation.open(sealed, key: master, aad: Data("FileManager/resume/v2".utf8)), (try? ResumeBook.decode(data)) != nil {
+                try sealed.write(to: target.appendingPathComponent("resume.dat"), options: [.withoutOverwriting, .completeFileProtection])
+            }
+            for part in VaultBrowserPart.allCases {
+                let source = directory.appendingPathComponent(part.filename)
+                guard (try? Self.readBrowserPart(part, at: source, key: master)) != nil else { continue }
+                try fm.copyItem(at: source, to: target.appendingPathComponent(part.filename))
+            }
+            // Manual folder order, verified the same way.
+            let order = directory.appendingPathComponent("order.dat")
+            if let orders = Self.decodeOrders(at: order, key: master), let data = try? JSONEncoder().encode(orders) {
+                try KeyDerivation.seal(data, key: master, aad: Data("FileManager/order/v1".utf8))
+                    .write(to: target.appendingPathComponent("order.dat"), options: [.withoutOverwriting, .completeFileProtection])
+            }
+        }
+        try copyLibrary(from: source, to: staged, master: master, counted: true)
+        var restoredCatalog = catalog
+        restoredCatalog.retired = nil
+        // The second library comes along when it is readable; otherwise a new empty one.
+        var spareRestored = false
+        if let reference = try? catalog.openSpare(using: master), let spareCatalog = try? VaultCatalog.read(reference.directory(in: source)), spareCatalog.vaultID == reference.vault {
+            let target = reference.directory(in: staged)
+            try fm.createDirectory(at: target, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+            let copied: Bool
+            do {
+                try copyLibrary(from: reference.directory(in: source), to: target, master: reference.master, counted: false)
+                copied = true
+            } catch FMError.unsupported(let message) { throw FMError.unsupported(message) }
+            catch { copied = false }
+            if copied {
+                try spareCatalog.write(to: target, replacing: false)
+                spareRestored = true
+            } else { try? fm.removeItem(at: target) }
+        }
+        if !spareRestored {
+            let fresh = try createSpare(in: staged)
+            try restoredCatalog.setSpare(master: fresh.master, folder: fresh.folder, vault: fresh.vault, using: master)
+        }
+        try restoredCatalog.write(to: staged, replacing: false)
+        FileSystemSupport.excludeFromBackup(staged)
+        try Task.checkCancellation()
+        try publish(staged)
+        try? keys.saveAttempts(UnlockAttempts(), for: restoredCatalog.vaultID)
+        lock()
+        try openMain(master: master, catalog: restoredCatalog)
+        if report.incomplete { report.files += (try? rescueFiles(hints: hints)) ?? 0 }
+        return report
+    }
+
+    // MARK: Inventory
+
+    /// Validates, records durably, then applies a change. Nothing changes in memory when
+    /// the journal write fails.
+    func commit(_ change: InventoryChange) throws {
+        guard !change.isEmpty else { return }
+        let s = try current()
+        try s.inventory.check(change)
+        try s.ledger.append(change)
+        s.inventory.apply(change)
+        // A change only appends its record. The snapshot is rewritten when the library
+        // locks (in the background), so no change waits for it.
+        if s.ledger.mustCompact { try? s.ledger.compact(s.inventory.items.values, count: s.inventory.count) }
+    }
+    /// Distinct items that are not inside another listed item, in their order: what a move,
+    /// copy or deletion of `ids` acts on.
+    public func topLevel(_ ids: [UUID]) throws -> [UUID] { topLevel(ids, in: try inventory) }
+    private func topLevel(_ ids: [UUID], in inventory: Inventory) -> [UUID] {
+        var seen = Set<UUID>()
+        let unique = ids.filter { seen.insert($0).inserted }
+        return unique.filter { id in
+            var cursor = inventory[id]?.parent, depth = 0
+            while let current = cursor, depth <= Inventory.maximumDepth {
+                if seen.contains(current) { return false }
+                depth += 1; cursor = inventory[current]?.parent
+            }
+            return true
+        }
+    }
+    private func uniqueName(_ name: String, folder: Bool, parent: UUID?) throws -> String {
+        let taken = try inventory.liveNameKeys(in: parent)
+        return try FileNaming.unique(name, folder: folder) { taken.contains(FileNaming.key($0)) }
+    }
+    private func check(name: String, parent: UUID?, excluding: UUID? = nil) throws {
+        let inventory = try inventory
+        try PathPolicy.filename(name)
+        guard inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
+        if let owner = inventory.owner(ofName: FileNaming.key(name), in: parent), owner != excluding { throw FMError.conflict }
+    }
+    private func blob(_ id: UUID, in directory: URL) -> URL { Self.blob(id, in: directory) }
+    static func blob(_ id: UUID, in directory: URL) -> URL { directory.appendingPathComponent(id.uuidString.lowercased() + ".dat") }
+
+    private func requireVacantRoot() throws {
+        guard fm.fileExists(atPath: root.path) else { return }
+        let flags = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard flags.isDirectory == true, flags.isSymbolicLink != true, try fm.contentsOfDirectory(atPath: root.path).isEmpty else {
+            throw FMError.unsupported("Existing library data will not be replaced. Keep an external backup and restore in a fresh data container.")
+        }
+    }
+    private func stageForNewLibrary() throws -> URL {
+        try requireVacantRoot()
+        let parent = root.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        let flags = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard flags.isDirectory == true, flags.isSymbolicLink != true else { throw FMError.invalidPath }
+        let staged = try StagingArea.freshURL()
+        try fm.createDirectory(at: staged, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+        return staged
+    }
+    /// Publishes a complete staged library. A partial setup never appears as a library.
+    private func publish(_ staged: URL) throws {
+        try requireVacantRoot()
+        // Removing only an empty directory cannot delete data that appeared after the check.
+        if fm.fileExists(atPath: root.path) { try FileSystemSupport.removeEmptyDirectory(root) }
+        try fm.moveItem(at: staged, to: root)
+    }
+}

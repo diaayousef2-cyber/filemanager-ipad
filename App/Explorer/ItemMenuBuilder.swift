@@ -1,0 +1,71 @@
+import SwiftUI
+import UIKit
+import FileManagerCore
+
+/// The item menu (long press, right click, ⋯ in the selection bar), as UIKit menus so the
+/// collection view combines them with its drag lift and previews.
+@MainActor enum ItemMenuBuilder {
+    static func menu(model: AppModel, entry: ExplorerEntry, targets: [ExplorerEntry]) -> UIMenu {
+        if entry.inTrash {
+            return UIMenu(children: [
+                action("Restore", "arrow.uturn.backward") { model.restore(targets) },
+                action("Get Info", "info.circle") { model.sheet = .info(targets) },
+                UIMenu(options: .displayInline, children: [
+                    action("Delete Permanently", "trash.slash", destructive: true) { model.confirmation = .deletePermanently(targets) }
+                ])
+            ])
+        }
+        let single = targets.count == 1
+        let movable = !targets.contains(where: \.anchor)
+        var open: [UIMenuElement] = []
+        if single {
+            open.append(action("Open", entry.folder ? "folder" : "arrow.up.forward.app") {
+                if entry.folder { model.openFolder(entry) } else { model.navigate(entry) }
+            })
+        }
+        if single, model.showsLocations { open.append(action("Show in Enclosing Folder", "folder.badge.questionmark") { model.reveal(entry) }) }
+        open.append(action("Get Info", "info.circle") { model.sheet = .info(targets) })
+
+        var edit: [UIMenuElement] = [action("Copy", "doc.on.doc") { model.copyToClipboard(targets, cut: false) }]
+        if movable { edit.append(action("Cut", "scissors") { model.copyToClipboard(targets, cut: true) }) }
+        edit.append(action("Duplicate", "plus.square.on.square") { model.duplicate(targets) })
+        if movable {
+            edit.append(single ? action("Rename", "pencil") { model.prompt = .rename(entry) }
+                               : action("Rename \(targets.count) Items…", "character.cursor.ibeam") { model.sheet = .batchRename(targets) })
+        }
+        var place: [UIMenuElement] = []
+        if movable { place.append(action("Move To…", "folder") { model.sheet = .destination(DestinationRequest(items: targets, mode: .move)) }) }
+        place.append(action("Copy To…", "doc.on.doc") { model.sheet = .destination(DestinationRequest(items: targets, mode: .copy)) })
+        if movable { place.append(action(single ? "New Folder with Item" : "New Folder with Items", "folder.badge.plus") { model.prompt = .folderWithSelection(targets) }) }
+        place.append(action("Compress", "archivebox") { model.prompt = .compress(targets) })
+        if single, entry.kind == .archive {
+            place.append(action("Extract", "archivebox.fill") { model.extract(entry) })
+            place.append(action("Extract To…", "arrow.up.bin") { model.sheet = .destination(DestinationRequest(items: [entry], mode: .extract)) })
+        }
+
+        var media: [UIMenuElement] = []
+        if single, entry.kind.media {
+            media.append(action("Add to Playlist", "text.badge.plus") { model.playlistCandidate = entry })
+            if entry.kind == .video { media.append(action("Choose Preview…", "film.stack") { model.segmentCandidate = entry }) }
+        }
+
+        var share: [UIMenuElement] = [action("Share…", "square.and.arrow.up") { model.share(targets) }]
+        if targets.contains(where: { $0.kind == .image }) {
+            share.append(action("Share Without Location", "location.slash") { model.share(targets, stripMetadata: true) })
+        }
+        share.append(action("Export to Files…", "folder.badge.plus") { model.exportToFiles(targets) })
+        if targets.contains(where: \.photosCompatible) { share.append(action("Save to Photos", "photo.badge.arrow.down") { model.saveToPhotos(targets) }) }
+        if model.inVault { share.append(action("Export Decrypted Copy to Downloads", "lock.open") { model.confirmation = .exportDecrypted(targets) }) }
+
+        var groups: [UIMenuElement] = [inline(open), inline(edit), inline(place)]
+        if !media.isEmpty { groups.append(inline(media)) }
+        groups.append(inline(share))
+        if movable { groups.append(inline([action("Move to Recently Deleted", "trash", destructive: true) { model.delete(targets) }])) }
+        return UIMenu(children: groups)
+    }
+
+    private static func inline(_ children: [UIMenuElement]) -> UIMenu { UIMenu(options: .displayInline, children: children) }
+    private static func action(_ title: String, _ symbol: String, destructive: Bool = false, _ handler: @escaping @MainActor () -> Void) -> UIAction {
+        UIAction(title: title, image: UIImage(systemName: symbol), attributes: destructive ? .destructive : []) { _ in handler() }
+    }
+}

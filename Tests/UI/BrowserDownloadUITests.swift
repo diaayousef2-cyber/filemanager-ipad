@@ -1,0 +1,108 @@
+import XCTest
+
+@MainActor final class BrowserDownloadUITests: XCTestCase {
+    func testTouchToolbarTabCommandsSettingsAndIncognito() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--browser-ui-fixture"]
+        app.launch()
+        let newTab = app.buttons["browser.newTab"]
+        XCTAssertTrue(newTab.waitForExistence(timeout: 25))
+        XCTAssertLessThan(newTab.frame.maxX, app.buttons["browser.tabs"].frame.minX)
+        for id in ["browser.newTab", "browser.downloads", "browser.detectedMedia", "browser.siteControls", "browser.actions"] {
+            let control = app.buttons[id].firstMatch
+            XCTAssertTrue(control.exists, id)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44, id)
+        }
+        let address = app.descendants(matching: .any)["browser.addressLabel"].firstMatch
+        let downloads = app.buttons["browser.downloads"]
+        let sessions = app.descendants(matching: .any)["browser.sessions"].firstMatch
+        XCTAssertGreaterThan(downloads.frame.midX, address.frame.maxX)
+        XCTAssertEqual(downloads.frame.midY, address.frame.midY, accuracy: 4)
+        XCTAssertLessThan(sessions.frame.maxX, app.buttons["browser.siteControls"].frame.midX)
+        let outside = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.48))
+        downloads.tap()
+        let header = app.staticTexts["Downloads"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 6))
+        XCTAssertGreaterThan(header.frame.minY, downloads.frame.maxY)
+        XCTAssertLessThan(header.frame.minY - downloads.frame.maxY, 52)
+        outside.tap()
+        XCTAssertTrue(header.waitForNonExistence(timeout: 6))
+        let media = app.buttons["browser.detectedMedia"]
+        media.tap()
+        let mediaHeader = app.staticTexts["Detected Media"].firstMatch
+        XCTAssertTrue(mediaHeader.waitForExistence(timeout: 6))
+        XCTAssertGreaterThan(mediaHeader.frame.minY, media.frame.maxY)
+        XCTAssertLessThan(mediaHeader.frame.minY - media.frame.maxY, 52)
+        outside.tap()
+        XCTAssertTrue(mediaHeader.waitForNonExistence(timeout: 6))
+        attach("Touch browser with detected media", app: app)
+        newTab.tap()
+        app.buttons["browser.tabs"].tap()
+        let actions = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Actions for New Tab")).firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 8))
+        actions.tap()
+        let closeOthers = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Close Other Tabs")).firstMatch
+        XCTAssertTrue(closeOthers.waitForExistence(timeout: 6))
+        closeOthers.tap()
+        app.buttons["overview.done"].tap()
+        XCTAssertEqual(app.buttons.matching(identifier: "browser.tab").count, 1)
+
+        app.buttons["browser.actions"].tap()
+        let settings = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Browser Settings")).firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 6))
+        settings.tap()
+        XCTAssertTrue(app.textFields["browser.homepage"].waitForExistence(timeout: 8))
+        attach("Browser defaults", app: app)
+        app.buttons["Done"].tap()
+
+        app.descendants(matching: .any)["browser.sessions"].firstMatch.tap()
+        let incognito = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Open Incognito")).firstMatch
+        XCTAssertTrue(incognito.waitForExistence(timeout: 6))
+        incognito.tap()
+        XCTAssertTrue(app.staticTexts["Incognito"].firstMatch.waitForExistence(timeout: 8))
+        attach("Incognito start page", app: app)
+    }
+
+    /// A stream found inside an embedded player: the quality sheet lists its choice, the download
+    /// finishes as one video, and the downloads list shows it with its actions.
+    func testDownloadDiscoveredStreamFromBrowserPanel() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--browser-ui-fixture"]
+        app.launch()
+        let media = app.buttons["browser.detectedMedia"]
+        XCTAssertTrue(media.waitForExistence(timeout: 30))
+        media.tap()
+        let download = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@", "browser.media.download", "Choose quality and download")).firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 20))
+        attach("Detected embedded media", app: app)
+        download.tap()
+        let start = app.buttons["streamOptions.download"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["streamOptions.destination"].waitForExistence(timeout: 10))
+        attach("Quality sheet", app: app)
+        start.tap()
+        let row = app.descendants(matching: .any).matching(identifier: "download.row").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let open = app.buttons["Open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 60))
+        XCTAssertGreaterThanOrEqual(open.frame.height, 44)
+        attach("Browser download complete", app: app)
+        let options = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Download options")).firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 6))
+        options.tap()
+        let settings = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Download Settings")).firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 6))
+        settings.tap()
+        XCTAssertTrue(app.switches["downloads.organize"].waitForExistence(timeout: 6))
+        attach("Download settings", app: app)
+    }
+
+    private func attach(_ name: String, app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
