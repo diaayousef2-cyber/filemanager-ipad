@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 import CoreVideo
+import CryptoKit
 import UIKit
 @testable import FileManager
 import FileManagerCore
@@ -26,6 +27,35 @@ import FileManagerCore
         let reference = root.appendingPathComponent("reference.mp4")
         try await download("reference.mp4", to: reference)
         try await assertSeeks(OpenFile(entry: entry("reference.mp4"), url: reference), label: "reference", streamed: false, random: &random)
+    }
+
+    /// AVFoundation opens a movie by asking for all of it. A private video larger than any one
+    /// answer still plays with Apple's decoder, at once, and seeks.
+    func testLargePrivateVideoPlaysAndSeeks() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var movie = try await URLSession.shared.data(from: URL(string: fixtures + "reference.mp4")!).0
+        // 90 MB of padding the player skips.
+        let padding = 90 * 1_048_576
+        movie.append(contentsOf: withUnsafeBytes(of: UInt32(padding).bigEndian, Array.init) + Array("free".utf8))
+        movie.append(Data(count: padding - 8))
+        let key = SymmetricKey(size: .bits256), id = UUID(), file = root.appendingPathComponent("large.dat")
+        try CryptoReader.write(data: movie, to: file, master: key, id: id)
+        let reader = try CryptoReader(url: file, master: key, expectedID: id)
+        let loader = EncryptedAssetLoader(reader: reader, name: "large.mp4")
+        let begun = Date()
+        let playable = try await loader.asset.load(.isPlayable)
+        XCTAssertTrue(playable)
+        let duration = try await loader.asset.load(.duration).seconds
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 5)
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: loader.asset))
+        try await waitUntil(10, "ready") { player.currentItem?.status == .readyToPlay }
+        for part in [0.8, 0.1, 0.5] {
+            let finished = await player.seek(to: CMTime(seconds: duration * part, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            XCTAssertTrue(finished)
+            XCTAssertEqual(player.currentTime().seconds, duration * part, accuracy: 0.1)
+        }
+        player.replaceCurrentItem(with: nil)
     }
 
     func testPrivateSavedStreamPlaysFromTheLibraryWithoutPlaintext() async throws {

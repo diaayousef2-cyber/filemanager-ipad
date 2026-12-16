@@ -234,7 +234,7 @@ struct BrowserView: View {
                 frozenTabFrames = tabFrames
                 focusedAddress = nil
                 bubble = nil
-                model.captureSnapshot(item.tab)
+                model.captureNow(item.tab)
                 withAnimation(dragSpring) { tabDrag = (item, point) }
                 if !reduceMotion { UISelectionFeedbackGenerator().selectionChanged() }
             } else {

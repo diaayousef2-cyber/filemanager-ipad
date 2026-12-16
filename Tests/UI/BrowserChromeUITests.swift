@@ -187,6 +187,60 @@ import XCTest
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         right.press(forDuration: 0.03, thenDragTo: middleLeft)
         XCTAssertTrue(second.waitForExistence(timeout: 10))
+        // A quick flick is enough; it does not have to cross the middle.
+        let near = window.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.46))
+        left.press(forDuration: 0.01, thenDragTo: near, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        // The buttons move the same way.
+        app.buttons["browser.forward"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        app.buttons["browser.back"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(link.isHittable, "nothing stays over the page")
+    }
+
+    /// Holding the plus button opens the tab groups; the new-tab card is as large as a tab's card.
+    func testTabGroupsFromThePlusButtonAndCardSizes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--browser-ui-fixture"]
+        app.launchEnvironment["FM_BROWSER_URL"] = "http://127.0.0.1:8765/browser-controls/first"
+        app.launch()
+        let add = app.buttons["browser.newTab"]
+        XCTAssertTrue(add.waitForExistence(timeout: 25))
+        add.press(forDuration: 1)
+        let create = app.buttons["New Tab Group…"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 6))
+        attach("Plus button held", app: app)
+        create.tap()
+        let name = app.textFields["group.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        name.tap()
+        name.typeText("Reading")
+        attach("New tab group", app: app)
+        app.buttons["group.save"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["browser.startPage"].waitForExistence(timeout: 8), "an empty group opens with a new tab")
+        XCTAssertEqual(app.buttons.matching(identifier: "browser.tab").count, 2)
+        add.press(forDuration: 1)
+        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reading")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 6))
+        group.tap()
+        let cards = app.buttons.matching(identifier: "overview.card")
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(cards.count, 1, "only the group's tabs are shown")
+        XCTAssertFalse(app.buttons["overview.newGroup"].exists)
+        app.buttons.matching(identifier: "overview.group").firstMatch.tap()
+        XCTAssertTrue(cards.element(boundBy: 1).waitForExistence(timeout: 6))
+        sleep(1)
+        attach("Overview with a group", app: app)
+        let added = app.buttons["overview.newTab"].firstMatch
+        XCTAssertTrue(added.exists)
+        // A card is its picture plus the title row and border (44 points).
+        XCTAssertEqual(added.frame.height, cards.firstMatch.frame.height + 44, accuracy: 2)
+        XCTAssertEqual(added.frame.width, cards.firstMatch.frame.width + 4, accuracy: 2)
+        cards.firstMatch.tap()
+        XCTAssertTrue(app.buttons["browser.tabs"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["browser.overview"].waitForNonExistence(timeout: 6))
     }
 
     func testAutomaticPaginationLoadsTheNextPageAfterSwiping() {

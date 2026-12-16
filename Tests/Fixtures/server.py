@@ -78,6 +78,21 @@ class Handler(SimpleHTTPRequestHandler):
     def browser_media(self, path, query, head):
         name = path.removeprefix("/browser-media/")
         root = Path(self.directory) / "Streams"
+        if name == "worker-page":
+            # The stream is only ever requested from a worker, which page scripts cannot look into.
+            return self.send_fixture(b"""<!doctype html><title>Worker player</title><p>Player</p><script>
+            setTimeout(() => {
+              const code = "fetch('" + location.origin + "/browser-media/worker' + '-stream').then(r => r.text())";
+              new Worker(URL.createObjectURL(new Blob([code], {type: 'text/javascript'})));
+            }, 200);</script>""", "text/html", head)
+        if name == "worker-stream":
+            text = (root / "clear" / "index.m3u8").read_text().replace("seg00", "/Streams/clear/seg00")
+            return self.send_fixture(text.encode(), "application/vnd.apple.mpegurl", head)
+        if name == "gap.m3u8":
+            # One segment the server has lost, between two that still play.
+            lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-PLAYLIST-TYPE:VOD"]
+            for address in ["/Streams/clear/seg000.ts", "/browser-media/lost.ts", "/Streams/clear/seg001.ts"]: lines += ["#EXTINF:2.0,", address]
+            return self.send_fixture(("\n".join(lines + ["#EXT-X-ENDLIST"]) + "\n").encode(), "application/vnd.apple.mpegurl", head)
         if name == "page":
             return self.send_fixture(b'<title>Media sandbox</title><iframe src="player"></iframe>', "text/html", head)
         if name == "player":

@@ -266,6 +266,53 @@ import FileManagerCore
         browser.suspend()
     }
 
+    /// The next page and pull to refresh: a browser setting, and a website's own choice over it.
+    func testScrollingChoicesPerWebsiteAreRemembered() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let view = browser.currentView
+        browser.navigate(base + "image")
+        try await waitForTitle("Image page", browser)
+        let key = try XCTUnwrap(browser.siteKey(for: browser.currentPageURL))
+        XCTAssertNotNil(view.scrollView.refreshControl)
+        browser.changeSite(key) { $0.pullToRefresh = false; $0.infinitePaging = false }
+        XCTAssertNil(view.scrollView.refreshControl, "applies to the open page at once")
+        XCTAssertEqual(browser.options(for: browser.selectedTab)?.infinitePaging, false)
+        browser.persistNow()
+        let again = BrowserModel(snapshotURL: browser.sessionsURL, shield: try BrowserShield.fixture(in: root))
+        XCTAssertEqual(again.siteSettings[key]?.pullToRefresh, false)
+        XCTAssertEqual(again.siteSettings[key]?.infinitePaging, false)
+        browser.changePreference(\.pullToRefresh, to: false)
+        browser.changeSite(key) { $0.pullToRefresh = true; $0.infinitePaging = nil }
+        XCTAssertNotNil(view.scrollView.refreshControl, "the website's choice beats the browser's")
+        XCTAssertEqual(browser.options(for: browser.selectedTab)?.infinitePaging, true)
+        browser.suspend()
+    }
+
+    func testGroupingByWebsiteAndClosingDuplicates() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for address in ["https://a.test/1", "https://b.test/1", "https://a.test/2", "https://c.test/1", "https://b.test/1"] {
+            browser.newTab(url: URL(string: address), background: true)
+        }
+        let selected = browser.selectedTab
+        XCTAssertEqual(browser.duplicateTabs.count, 1)
+        browser.closeDuplicateTabs()
+        XCTAssertEqual(browser.tabs.count, 5)
+        browser.newTab(url: URL(string: "https://b.test/2"), background: true)
+        browser.groupTabsByWebsite()
+        XCTAssertEqual(browser.groups.count, 2)
+        XCTAssertEqual(browser.selectedTab, selected)
+        for group in browser.groups {
+            let places = browser.tabs.indices.filter { browser.tabs[$0].group == group.id }
+            XCTAssertEqual(places.count, 2)
+            XCTAssertEqual(places[1], places[0] + 1, "tabs of a group stand together")
+        }
+        browser.groupTabsByWebsite()
+        XCTAssertEqual(browser.groups.count, 2, "grouping again changes nothing")
+        browser.suspend()
+    }
+
     // MARK: Groups, split panes, residency (F-71, F-74, B-55)
 
     func testGroupsSplitPanesAndResidency() async throws {

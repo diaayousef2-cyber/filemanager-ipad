@@ -104,6 +104,32 @@ import FileManagerCore
         XCTAssertEqual(duration, 4, accuracy: 0.3)
     }
 
+    func testStreamsRequestedByAWorkerAreFound() async throws {
+        let (browser, _, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        controller.view = browser.currentView
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        browser.navigate(fixture + "worker-page")
+        try await waitUntil { browser.media.contains { $0.kind == .hls && $0.url.lastPathComponent == "worker-stream" } }
+    }
+
+    /// A part the server lost leaves a gap, not a failed download.
+    func testALostSegmentDoesNotLoseTheVideo() async throws {
+        let (browser, center, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try XCTUnwrap(browser.startDownload(try XCTUnwrap(URL(string: fixture + "gap.m3u8")), page: nil, tab: nil, title: "Gap", kind: .stream))
+        try await waitUntil { center.item(id)?.state == .completed }
+        let item = try XCTUnwrap(center.item(id))
+        XCTAssertEqual(item.detail?.contains("1 part was missing"), true, item.detail ?? "no note")
+        let duration = try await AVURLAsset(url: root.appendingPathComponent("Library/Downloads").appendingPathComponent(item.name)).load(.duration).seconds
+        XCTAssertGreaterThan(duration, 3.5)
+    }
+
     func testRefusedSignedManifestRefreshesFromThePlayerPage() async throws {
         let (browser, center, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
