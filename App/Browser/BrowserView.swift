@@ -371,6 +371,7 @@ struct BrowserView: View {
             // With no other tab the page only gives a little.
             tabSwipe = TabSwipe(x: neighbour == nil ? x / 5 : x, neighbour: neighbour)
         case .ended(let x, let velocity):
+            guard tabSwipe?.settling != true else { return }
             let neighbour = model.adjacentTab(tab, forward: x < 0)
             let commit = neighbour != nil && (abs(x + velocity * 0.2) > width * 0.35 || (abs(x) > 50 && abs(velocity) > 260)) && x * velocity >= -1
             guard tabSwipe != nil else {

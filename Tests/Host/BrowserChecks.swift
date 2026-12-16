@@ -177,11 +177,18 @@ enum BrowserChecks {
             if random.chance(50) { site.websiteMode = random.pick(BrowserWebsiteMode.allCases) }
             if random.chance(50) { site.zoom = random.int(-50...500) }
             if random.chance(50) { site.allowJavaScript = random.chance(50) }
+            if random.chance(50) { site.infinitePaging = random.chance(50) }
+            if random.chance(50) { site.pullToRefresh = random.chance(50) }
+            let paging = random.chance(50), refresh = random.chance(50)
             var tab = BrowserTabOptions()
             if random.chance(40) { tab.websiteMode = random.pick(BrowserWebsiteMode.allCases) }
             if random.chance(40) { tab.zoom = random.int(-50...500) }
             if random.chance(40) { tab.appearance = random.pick(BrowserAppearance.allCases) }
-            let value = BrowserResolvedOptions(tab: tab, site: site, websiteMode: defaultMode, appearance: defaultAppearance)
+            let value = BrowserResolvedOptions(tab: tab, site: site, websiteMode: defaultMode, appearance: defaultAppearance,
+                                               infinitePaging: paging, pullToRefresh: refresh)
+            check(value.infinitePaging == (site.infinitePaging ?? paging) && value.pullToRefresh == (site.pullToRefresh ?? refresh), "a website's scrolling choices beat the browser's")
+            check(value.requiresReload(from: value) == false, "nothing changed")
+            if let data = try? JSONEncoder().encode(site) { check((try? JSONDecoder().decode(BrowserSiteSettings.self, from: data)) == site, "website settings survive saving") }
             check(value.websiteMode == (tab.websiteMode ?? site.websiteMode ?? defaultMode), "mode precedence")
             check(value.appearance == (tab.appearance ?? defaultAppearance), "appearance precedence")
             check(BrowserZoom.range.contains(value.zoom) && value.zoom == BrowserZoom.clamp(tab.zoom ?? site.zoom ?? 100), "zoom clamp and precedence")

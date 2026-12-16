@@ -55,6 +55,23 @@ private struct LibraryFile: Codable {
     var bookmarks: BookmarkTree?
     var preferences: BrowserPreferences?
     var sites: [String: BrowserSiteSettings]?
+
+    init(bookmarks: BookmarkTree?, preferences: BrowserPreferences?, sites: [String: BrowserSiteSettings]?) {
+        self.bookmarks = bookmarks; self.preferences = preferences; self.sites = sites
+    }
+
+    /// Each part on its own, and each website on its own: one unreadable value never costs the bookmarks.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        bookmarks = try? values.decodeIfPresent(BookmarkTree.self, forKey: .bookmarks)
+        preferences = try? values.decodeIfPresent(BrowserPreferences.self, forKey: .preferences)
+        sites = (try? values.decodeIfPresent([String: Lenient<BrowserSiteSettings>].self, forKey: .sites))?.compactMapValues(\.value)
+    }
+
+    private struct Lenient<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+    }
 }
 
 @MainActor final class BrowserModel: ObservableObject {
