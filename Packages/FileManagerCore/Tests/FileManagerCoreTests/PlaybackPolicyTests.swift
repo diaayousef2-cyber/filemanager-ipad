@@ -1,0 +1,69 @@
+import XCTest
+@testable import FileManagerCore
+
+final class PlaybackPolicyTests: XCTestCase {
+    func testLoopbackRequestsRefuseTraversalAndParseRanges() {
+        let token = "AbCdEfGhIjKlMnOpQrStUv01"
+        func parse(_ target: String, _ headers: [String] = []) -> LoopbackHTTP.Parsed {
+            LoopbackHTTP.parse(Array((["GET " + target + " HTTP/1.1"] + headers + ["", ""]).joined(separator: "\r\n").utf8))
+        }
+        guard case let .request(request, _) = parse("/\(token)/video/seg%20001.ts", ["Range: bytes=10-19"]) else { return XCTFail("valid request") }
+        XCTAssertEqual(request.path, ["video", "seg 001.ts"]); XCTAssertEqual(request.range, .from(10, through: 19))
+        for evil in ["..", "%2e%2e", "a%2Fb", "a%00", "a%5Cb"] {
+            if case .request = parse("/\(token)/" + evil) { XCTFail("accepted \(evil)") }
+        }
+        XCTAssertEqual(LoopbackHTTP.slice(.suffix(5), size: 3), .partial(0, 2))
+        XCTAssertEqual(LoopbackHTTP.slice(.from(3, through: nil), size: 3), .unsatisfiable)
+    }
+
+    func testSubtitlesInAllThreeFormats() throws {
+        let srt = try SubtitleTrack.parse("1\n00:00:01,000 --> 00:00:02,000\n<b>Hi</b>\n")
+        XCTAssertEqual(srt.text(at: 1.5), "Hi")
+        let vtt = try SubtitleTrack.parse("WEBVTT\n\n00:01.000 --> 00:02.000 align:start\nYo &amp; you\n")
+        XCTAssertEqual(vtt.text(at: 1.1), "Yo & you")
+        let ass = try SubtitleTrack.parse("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{\\i1}One\\Ntwo\n")
+        XCTAssertEqual(ass.text(at: 1.5), "One\ntwo")
+        XCTAssertNil(ass.text(at: 2))
+    }
+
+    func testEditTimeMapThroughTrimAndSpeed() throws {
+        var edits = VideoEdits(); edits.trimStart = 10; edits.trimEnd = 30; edits.speed = 2
+        let map = try XCTUnwrap(EditTimeMap(edits: edits, duration: 60))
+        XCTAssertEqual(map.duration, 10)
+        XCTAssertEqual(map.edited(fromSource: 20), 5); XCTAssertEqual(map.source(fromEdited: 5), 20)
+        XCTAssertEqual(map.edited(fromSource: 0), 0); XCTAssertEqual(map.source(fromEdited: 99), 30)
+        edits.trimEnd = 5; XCTAssertNil(EditTimeMap(edits: edits, duration: 60))
+    }
+
+    func testLoopTapsAndSwipe() {
+        var loop = ABLoop.next(nil, at: 5, duration: 60)
+        loop = ABLoop.next(loop, at: 3, duration: 60)
+        XCTAssertEqual(loop, ABLoop(start: 3, end: 5))
+        XCTAssertEqual(loop?.jump(at: 5.01), 3)
+        XCTAssertNil(ABLoop.next(loop, at: 9, duration: 60))
+        var taps = TapSeekAccumulator()
+        _ = taps.tap(direction: 1, at: 0); _ = taps.tap(direction: 1, at: 0.3)
+        XCTAssertEqual(taps.total, 20)
+        XCTAssertEqual(SwipeSeek.target(origin: 50, translation: 500, width: 1000, duration: 60), 60)
+    }
+
+    func testResumeBookAndSmartRules() throws {
+        var book = ResumeBook(), now = Date()
+        XCTAssertFalse(book.record(key: "a.mp4", name: "a", position: 30, duration: 3000, now: now))
+        XCTAssertTrue(book.record(key: "a.mp4", name: "a", position: 300, duration: 3000, now: now))
+        book.relocate(from: "a.mp4", to: "b.mp4"); XCTAssertEqual(book.position(for: "b.mp4"), 300)
+        now = now.addingTimeInterval(1)
+        XCTAssertTrue(book.record(key: "b.mp4", name: "b", position: 2990, duration: 3000, now: now))
+        XCTAssertNil(book.position(for: "b.mp4"))
+        var rules = SmartRules(); rules.kinds = ["video"]; rules.folder = "Movies"; rules.sort = .name
+        let items = [SmartCandidate(name: "B", kind: "video", ancestors: ["Movies"], modified: now, size: 1),
+                     SmartCandidate(name: "A", kind: "video", ancestors: ["Movies", "Movies/Old"], modified: now, size: 1),
+                     SmartCandidate(name: "C", kind: "audio", ancestors: ["Movies"], modified: now, size: 1)]
+        XCTAssertEqual(SmartPlaylistEngine.evaluate(rules, candidates: items, now: now, entropy: 0), [1, 0])
+        rules.includeSubfolders = false
+        XCTAssertEqual(SmartPlaylistEngine.evaluate(rules, candidates: items, now: now, entropy: 0), [0])
+        var list = MediaPlaylist(name: "Smart", rules: rules); try MediaPlaylist.validate([list], privateMode: false)
+        list.entries = [PlaylistReference(path: "x.mp4")]
+        XCTAssertThrowsError(try MediaPlaylist.validate([list], privateMode: false), "smart playlists have no fixed entries")
+    }
+}

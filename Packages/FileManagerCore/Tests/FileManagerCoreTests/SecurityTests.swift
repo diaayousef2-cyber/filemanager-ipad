@@ -1,0 +1,275 @@
+import XCTest
+import Foundation
+import CryptoKit
+@testable import FileManagerCore
+
+final class SecurityTests: XCTestCase {
+    private var scratch: URL!
+    override func setUpWithError() throws {
+        scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: scratch) }
+    private func source(_ data: Data, name: String = "source.bin") throws -> URL {
+        let url = scratch.appendingPathComponent(name); try data.write(to: url); return url
+    }
+    func testRandomAccessAcrossAuthenticatedRecords() throws {
+        let data = Data((0..<(3 * CryptoReader.chunkSize + 53)).map { UInt8(truncatingIfNeeded: $0 &* 37) })
+        let key = SymmetricKey(size: .bits256), encrypted = scratch.appendingPathComponent("encrypted")
+        try CryptoReader.write(from: source(data), to: encrypted, master: key)
+        let r = try CryptoReader(url: encrypted, master: key)
+        for start in [0, 1, CryptoReader.chunkSize - 7, CryptoReader.chunkSize, data.count - 51, data.count] {
+            let count = min(120_000, data.count - start)
+            XCTAssertEqual(try r.read(offset: UInt64(start), count: count), data.subdata(in: start..<(start + count)))
+        }
+        XCTAssertEqual(try r.all(), data)
+        r.revoke(); XCTAssertThrowsError(try r.read(offset: 0, count: 1))
+    }
+    func testTamperAndTruncationFailClosed() throws {
+        let key = SymmetricKey(size: .bits256), encrypted = scratch.appendingPathComponent("encrypted")
+        try CryptoReader.write(from: source(Data(repeating: 0xA5, count: 4096)), to: encrypted, master: key)
+        let original = try Data(contentsOf: encrypted)
+        for position in [0, 8, 20, 32, 63, 64, original.count - 1] {
+            var changed = original; changed[position] ^= 1; try changed.write(to: encrypted)
+            XCTAssertThrowsError(try CryptoReader(url: encrypted, master: key).all(), "Tamper at \(position) accepted")
+        }
+        try original.dropLast().write(to: encrypted)
+        XCTAssertThrowsError(try CryptoReader(url: encrypted, master: key))
+        try (original + Data([0])).write(to: encrypted)
+        XCTAssertThrowsError(try CryptoReader(url: encrypted, master: key))
+    }
+    func testEmptyAndWrongKey() throws {
+        let key = SymmetricKey(size: .bits256), encrypted = scratch.appendingPathComponent("empty")
+        try CryptoReader.write(from: source(Data()), to: encrypted, master: key)
+        XCTAssertEqual(try CryptoReader(url: encrypted, master: key).all(), Data())
+        XCTAssertThrowsError(try CryptoReader(url: encrypted, master: SymmetricKey(size: .bits256)))
+    }
+    func testRecordReorderingFails() throws {
+        let key = SymmetricKey(size: .bits256), encrypted = scratch.appendingPathComponent("encrypted")
+        try CryptoReader.write(from: source(Data(repeating: 3, count: 2 * CryptoReader.chunkSize)), to: encrypted, master: key)
+        var data = try Data(contentsOf: encrypted)
+        let record = CryptoReader.chunkSize + 28
+        let a = data.subdata(in: 64..<(64 + record)), b = data.subdata(in: (64 + record)..<(64 + 2 * record))
+        data.replaceSubrange(64..<(64 + record), with: b); data.replaceSubrange((64 + record)..<(64 + 2 * record), with: a)
+        try data.write(to: encrypted)
+        XCTAssertThrowsError(try CryptoReader(url: encrypted, master: key).read(offset: 0, count: 1))
+    }
+    func testBlobIsBoundToItsInventoryIdentifier() throws {
+        let key = SymmetricKey(size: .bits256), file = scratch.appendingPathComponent("bound.dat"), id = UUID()
+        try CryptoReader.write(data: Data([1,2,3]), to: file, master: key, id: id)
+        XCTAssertEqual(try CryptoReader(url: file, master: key, expectedID: id).all(), Data([1,2,3]))
+        XCTAssertThrowsError(try CryptoReader(url: file, master: key, expectedID: UUID()))
+    }
+    func testEncryptedPullStreamSeekShortReadsRevocationAndClose() throws {
+        let plain = Data((0..<(2 * CryptoReader.chunkSize + 19)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let file = scratch.appendingPathComponent("stream.dat"), key = SymmetricKey(size: .bits256)
+        try CryptoReader.write(from: source(plain), to: file, master: key)
+        let reader = try CryptoReader(url: file, master: key), stream = EncryptedInputStream(reader: reader)
+        XCTAssertEqual(stream.streamStatus, .notOpen); stream.open()
+        XCTAssertEqual(stream.streamStatus, .open)
+        var seed: UInt64 = 0xC0FFEE, buffer = [UInt8](repeating: 0, count: 65536)
+        for _ in 0..<256 {
+            seed = seed &* 6364136223846793005 &+ 1
+            let offset = Int(seed % UInt64(plain.count + 1))
+            seed = seed &* 6364136223846793005 &+ 1
+            let length = Int(seed % 65537)
+            XCTAssertTrue(stream.setProperty(NSNumber(value: offset), forKey: .fileCurrentOffsetKey))
+            let count = buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: length) }
+            XCTAssertEqual(count, min(length, plain.count - offset))
+            XCTAssertEqual(Data(buffer.prefix(count)), plain.subdata(in: offset..<(offset + count)))
+        }
+        XCTAssertFalse(stream.setProperty(NSNumber(value: -1), forKey: .fileCurrentOffsetKey))
+        XCTAssertFalse(stream.setProperty(NSNumber(value: UInt64.max), forKey: .fileCurrentOffsetKey))
+        XCTAssertTrue(stream.setProperty(NSNumber(value: plain.count), forKey: .fileCurrentOffsetKey))
+        XCTAssertEqual(buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 1) }, 0)
+        XCTAssertEqual(stream.streamStatus, .atEnd)
+        XCTAssertTrue(stream.setProperty(NSNumber(value: 0), forKey: .fileCurrentOffsetKey))
+        reader.revoke()
+        XCTAssertEqual(buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 1) }, -1)
+        XCTAssertEqual(stream.streamStatus, .error); XCTAssertNotNil(stream.streamError)
+        stream.close(); stream.open(); XCTAssertEqual(stream.streamStatus, .closed)
+    }
+    func testVaultPortableRestoreAndRecursiveDeletion() async throws {
+        let root = scratch.appendingPathComponent("old"), restoredRoot = scratch.appendingPathComponent("new")
+        let store = VaultStore(root: root, keys: MemoryDeviceKeyStore()), restored = VaultStore(root: restoredRoot, keys: MemoryDeviceKeyStore())
+        try await store.setup(passcode: "2468")
+        try await store.createFolder(name: "Images", parent: nil)
+        let folder = try await store.list(parent: nil)[0]
+        let plain = Data("private content".utf8)
+        try await store.importFile(source(plain, name: "secret.txt"), parent: folder.id)
+        let imported = try await store.list(parent: folder.id)[0]
+        try await store.setThumbnail(imported.id, time: 2.5)
+        await store.lock()
+        // Another device needs nothing but the passcode.
+        let report = try await restored.restore(from: root, passcode: "2468")
+        XCTAssertEqual(report.missing, [])
+        let item = try await restored.list(parent: folder.id)[0]
+        XCTAssertEqual(item.thumbnailTime, 2.5)
+        let reader = try await restored.reader(for: item.id)
+        XCTAssertEqual(try reader.all(), plain)
+        await restored.lock(); XCTAssertThrowsError(try reader.all())
+        try await restored.unlock(passcode: "2468")
+        try await restored.delete(folder.id)
+        let remaining = try await restored.list(parent: nil); XCTAssertTrue(remaining.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: restoredRoot.appendingPathComponent(item.storageID.uuidString.lowercased() + ".dat").path))
+    }
+    func testCopiedLibraryOpensWithThePasscodeAnywhere() async throws {
+        let root = scratch.appendingPathComponent("device"), copy = scratch.appendingPathComponent("copy")
+        let store = VaultStore(root: root, keys: MemoryDeviceKeyStore())
+        try await store.setup(passcode: "2468")
+        try await store.createText(name: "note.txt", text: "kept", parent: nil)
+        await store.lock()
+        try FileManager.default.copyItem(at: root, to: copy)
+        let elsewhere = VaultStore(root: copy, keys: MemoryDeviceKeyStore())
+        try await elsewhere.unlock(passcode: "2468")
+        let files = try await elsewhere.allFiles(); XCTAssertEqual(files.map(\.name), ["note.txt"])
+        await elsewhere.lock()
+        // The main catalog lost: its hidden copy still opens the library.
+        try FileManager.default.removeItem(at: copy.appendingPathComponent("catalog.dat"))
+        try await elsewhere.unlock(passcode: "2468")
+        await elsewhere.lock()
+    }
+    func testDamagedFileInBackupIsReportedAndTheRestRestored() async throws {
+        let store = VaultStore(root: scratch.appendingPathComponent("old"), keys: MemoryDeviceKeyStore())
+        let restored = VaultStore(root: scratch.appendingPathComponent("new"), keys: MemoryDeviceKeyStore())
+        try await store.setup(passcode: "2468")
+        try await store.importFile(source(Data([1, 2, 3]), name: "damaged.bin"), parent: nil)
+        try await store.createText(name: "fine.txt", text: "fine", parent: nil)
+        let damaged = try await store.allFiles().first { $0.name == "damaged.bin" }!
+        await store.lock()
+        let blob = scratch.appendingPathComponent("old/" + damaged.storageID.uuidString.lowercased() + ".dat")
+        var data = try Data(contentsOf: blob); data[data.count - 1] ^= 1; try data.write(to: blob)
+        let report = try await restored.restore(from: scratch.appendingPathComponent("old"), passcode: "2468")
+        XCTAssertEqual(report.missing, ["damaged.bin"])
+        let files = try await restored.allFiles(); XCTAssertEqual(files.map(\.name), ["fine.txt"])
+    }
+    func testSetupAndRestoreNeverReplaceRecoverableData() async throws {
+        let target = scratch.appendingPathComponent("damaged"), sourceRoot = scratch.appendingPathComponent("source-vault")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let inventory = target.appendingPathComponent("inventory.dat"), original = Data("recoverable data".utf8)
+        try original.write(to: inventory)
+        let store = VaultStore(root: target, keys: MemoryDeviceKeyStore()), backup = VaultStore(root: sourceRoot, keys: MemoryDeviceKeyStore())
+        try await backup.setup(passcode: "2468"); await backup.lock()
+        do { try await store.setup(passcode: "2468"); XCTFail("Replaced a partial vault") } catch {}
+        do { try await store.restore(from: sourceRoot, passcode: "2468"); XCTFail("Destroyed recoverable data") } catch {}
+        XCTAssertEqual(try Data(contentsOf: inventory), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), ["inventory.dat"])
+    }
+    func testRestoreAuthenticatesBeforeStagingAndCopiesCiphertextExactly() async throws {
+        let sourceRoot = scratch.appendingPathComponent("backup"), target = scratch.appendingPathComponent("fresh/System Resources/Index")
+        let sourceStore = VaultStore(root: sourceRoot, keys: MemoryDeviceKeyStore()), destination = VaultStore(root: target, keys: MemoryDeviceKeyStore())
+        try await sourceStore.setup(passcode: "2468")
+        try await sourceStore.createText(name: "note.txt", text: "keep me", parent: nil)
+        let item = try await sourceStore.list(parent: nil)[0]
+        await sourceStore.lock()
+        do { try await destination.restore(from: sourceRoot, passcode: "1357"); XCTFail("Accepted a wrong passcode") }
+        catch { XCTAssertEqual(error as? FMError, .wrongPasscode) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.deletingLastPathComponent().path))
+        try await destination.restore(from: sourceRoot, passcode: "2468")
+        let name = item.storageID.uuidString.lowercased() + ".dat"
+        XCTAssertEqual(try Data(contentsOf: sourceRoot.appendingPathComponent(name)), try Data(contentsOf: target.appendingPathComponent(name)))
+        let reader = try await destination.reader(for: item.id)
+        XCTAssertEqual(try reader.all(), Data("keep me".utf8)); await destination.release(reader)
+    }
+    func testFailedReauthenticationRevokesExistingReader() async throws {
+        let store = VaultStore(root: scratch.appendingPathComponent("locked"), keys: MemoryDeviceKeyStore())
+        try await store.setup(passcode: "2468")
+        try await store.createText(name: "note.txt", text: "private", parent: nil)
+        let item = try await store.list(parent: nil)[0], reader = try await store.reader(for: item.id)
+        do { try await store.unlock(passcode: "1111"); XCTFail("Accepted wrong passcode") } catch {}
+        XCTAssertThrowsError(try reader.all())
+        let unlocked = await store.unlocked; XCTAssertFalse(unlocked)
+    }
+    func testLockoutSurvivesRestartAndSecondPasscodeOpensSecondLibrary() async throws {
+        let keys = MemoryDeviceKeyStore(), root = scratch.appendingPathComponent("lockout")
+        let store = VaultStore(root: root, keys: keys)
+        try await store.setup(passcode: "2468")
+        try await store.setSecondPasscode("8024")
+        try await store.createText(name: "main.txt", text: "main", parent: nil)
+        await store.lock()
+        try await store.unlock(passcode: "8024")
+        let second = try await store.list(parent: nil); XCTAssertTrue(second.isEmpty)
+        let security = try await store.security(); XCTAssertFalse(security.mainLibrary)
+        await store.lock()
+        for _ in 0..<6 { do { try await store.unlock(passcode: "0000") } catch {} }
+        let restarted = VaultStore(root: root, keys: keys)
+        do { try await restarted.unlock(passcode: "2468"); XCTFail("Lockout ignored after restart") }
+        catch { if case .lockedOut = error as? FMError {} else { XCTFail("Unexpected \(error)") } }
+    }
+    func testMemoryOnlyNoteEditsAndTreeCopies() async throws {
+        let store = VaultStore(root: scratch.appendingPathComponent("notes"), keys: MemoryDeviceKeyStore())
+        try await store.setup(passcode: "2468")
+        try await store.createFolder(name: "Notes", parent: nil)
+        let folder = try await store.list(parent: nil)[0]
+        try await store.createText(name: "Example.txt", text: "original", parent: folder.id)
+        let note = try await store.list(parent: folder.id)[0]
+        try await store.saveText(note.id, text: "updated")
+        let reader = try await store.reader(for: note.id)
+        XCTAssertEqual(try reader.all(), Data("updated".utf8))
+        await store.release(reader)
+        do { try await store.transfer([folder.id], to: folder.id, copy: false); XCTFail("Moved folder into itself") } catch {}
+        try await store.transfer([note.id], to: nil, copy: true)
+        let root = try await store.list(parent: nil), copy = root.first { !$0.folder }!
+        XCTAssertNotEqual(copy.id, note.id)
+        let copyReader = try await store.reader(for: copy.id)
+        XCTAssertEqual(try copyReader.all(), Data("updated".utf8))
+        await store.release(copyReader)
+        try await store.delete(folder.id)
+        let remainingReader = try await store.reader(for: copy.id)
+        XCTAssertEqual(try remainingReader.all(), Data("updated".utf8)); await store.release(remainingReader)
+    }
+    func testProtectedFoldersAndTraversal() async throws {
+        let store = PublicStore(root: scratch.appendingPathComponent("public")); try await store.prepare()
+        do { try await store.rename("Projects", to: "Elsewhere"); XCTFail("Renamed anchor") } catch {}
+        do { try await store.delete(["Downloads"]); XCTFail("Removed anchor") } catch {}
+        do { try await store.delete(["downloads"]); XCTFail("Accepted case-variant anchor mutation") } catch {}
+        for bad in ["", "/etc/passwd", "../escape", "a/../b", "a//b", "a\\b", "C:foo", "a/", "a\0b", "a/."] { XCTAssertThrowsError(try PathPolicy.validate(bad), bad) }
+        try PathPolicy.validate("Pictures/صورة.jpg")
+        let inside = scratch.appendingPathComponent("public/Projects/inside.txt")
+        try Data("inside".utf8).write(to: inside)
+        let outside = try source(Data("outside".utf8), name: "outside.txt")
+        try FileManager.default.createSymbolicLink(at: scratch.appendingPathComponent("public/Projects/link.txt"), withDestinationURL: outside)
+        let indexed = try await store.allFiles()
+        XCTAssertTrue(indexed.contains { $0.path == "Projects/inside.txt" })
+        XCTAssertFalse(indexed.contains { $0.path.contains("link.txt") || $0.name == "outside.txt" })
+    }
+    func testPublicCreationAndCancelledCopyPreserveExistingData() async throws {
+        let root = scratch.appendingPathComponent("public-copy"), store = PublicStore(root: root)
+        try await store.prepare()
+        try await store.createText("original", path: "Projects/note.txt")
+        do { try await store.createText("replacement", path: "Projects/note.txt"); XCTFail("Overwrote existing note") } catch {}
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Projects/note.txt")), Data("original".utf8))
+        let operation = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await store.transfer("Projects/note.txt", to: "Pictures", copy: true)
+        }
+        do { try await operation.value; XCTFail("Published cancelled copy") } catch is CancellationError {} catch { XCTFail("Unexpected error: \(error)") }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Pictures").path).isEmpty)
+    }
+    func testSymlinkEscape() throws {
+        let root = scratch.appendingPathComponent("root"), outside = scratch.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("escape"), withDestinationURL: outside)
+        XCTAssertThrowsError(try PathPolicy.child("escape/file.txt", of: root))
+    }
+    func testSequenceTimeoutAndOverlap() {
+        var sequence = FolderSequence(); let now = Date()
+        for name in FolderSequence.code.dropLast() { XCTAssertFalse(sequence.tap(name, now: now)) }
+        XCTAssertFalse(sequence.tap(FolderSequence.code.last!, now: now.addingTimeInterval(13)))
+        for name in FolderSequence.code.dropLast() { XCTAssertFalse(sequence.tap(name, now: now.addingTimeInterval(14))) }
+        XCTAssertTrue(sequence.tap(FolderSequence.code.last!, now: now.addingTimeInterval(14)))
+        XCTAssertFalse(sequence.tap("Downloads", now: now.addingTimeInterval(14)))
+    }
+    func testCookiesNeverCrossHostPathOrTransportBoundaries() throws {
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: ".example.com", .path: "/private", .name: "session", .value: "secret", .secure: "TRUE"]))
+        func sent(_ value: String) -> Bool { HTTPPolicy.request(URL(string: value)!, cookies: [cookie]).value(forHTTPHeaderField: "Cookie")?.contains("secret") == true }
+        XCTAssertTrue(sent("https://media.example.com/private/video.mp4"))
+        XCTAssertFalse(sent("https://example.com.evil.test/private/video.mp4"))
+        XCTAssertFalse(sent("https://unrelated.test/private/video.mp4"))
+        XCTAssertFalse(sent("https://example.com/private-other/video.mp4"))
+        XCTAssertFalse(sent("http://example.com/private/video.mp4"))
+        XCTAssertFalse(HTTPPolicy.allowed(URL(string: "file:///etc/passwd")!))
+        XCTAssertFalse(HTTPPolicy.allowed(URL(string: "https://name:password@example.com/")!))
+    }
+}

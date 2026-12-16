@@ -1,0 +1,15 @@
+name: probe
+on: {push: {branches: [probe]}}
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ffmpeg >/dev/null 2>&1; swift build -c release 2>&1 | tail -5
+      - run: |
+          ffmpeg -v error -f lavfi -i "testsrc2=s=640x360:r=30" -f lavfi -i "sine=f=440:r=44100" -t 86 -c:v libx264 -profile:v main -bf 1 -g 150 -c:a aac -f mpegts small.ts
+          ffmpeg -v error -f lavfi -i "testsrc2=s=1920x1080:r=30" -f lavfi -i "sine=f=440:r=44100" -vf noise=alls=25:allf=t -t 240 -c:v libx264 -preset ultrafast -bf 0 -g 300 -b:v 9M -maxrate 9M -bufsize 9M -c:a aac -movflags +faststart big.mp4
+          ffmpeg -v error -i big.mp4 -c copy -f mpegts long.ts
+          ls -la *.ts *.mp4
+          .build/release/probe big.mp4 small.ts long.ts

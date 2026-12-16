@@ -1,0 +1,327 @@
+import Foundation
+
+/// The private library's records with indexes that are updated per change instead of
+/// rebuilt, so a rename, move or import touches only the items involved even in a
+/// library of two million items.
+///
+/// Invariants (checked by `check` before every change, and fully at load):
+/// - IDs are unique; every parent exists and is a folder; no cycles; at most 128 ancestors.
+/// - Names pass `PathPolicy.filename`; sizes are 0…2⁴⁰.
+/// - Items that are not themselves in Recently Deleted have distinct `FileNaming.key`
+///   names among their siblings. Deleted items keep their name for restoration.
+/// - Files have distinct storage IDs. An item never changes between file and folder.
+///
+/// Not thread-safe: owned by `VaultStore`'s actor (and by host tests).
+public final class Inventory {
+    public static let maximumDepth = 128
+    public private(set) var items: [UUID: LibraryItem]
+    /// Direct children of each folder, deleted ones included.
+    private var children: [UUID: Set<UUID>] = [:]
+    private var roots: Set<UUID> = []
+    /// Items in Recently Deleted and everything inside a deleted folder.
+    private var hidden: Set<UUID> = []
+    /// Visible children per folder, for folders that have any.
+    public private(set) var visibleCounts: [UUID: Int] = [:]
+    /// Owner of each file's storage ID.
+    private var storage: [UUID: UUID] = [:]
+    /// Name keys of the non-deleted children per folder (nil key = top level), built on
+    /// first use and kept current afterwards. Dropped on memory pressure.
+    private var nameCache: [UUID?: [String: UUID]] = [:]
+
+    public var count: Int { items.count }
+
+    public init() { items = [:] }
+    /// Loads and validates a complete inventory. `strictNames` also checks that visible
+    /// siblings have distinct names, which folds every name once; data written by this
+    /// app was checked when it was written, so unlocking may skip it.
+    public init(_ list: [LibraryItem], strictNames: Bool) throws {
+        guard list.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
+        var map = [UUID: LibraryItem](minimumCapacity: list.count)
+        for (offset, item) in list.enumerated() {
+            if offset & 4095 == 0 { try Task.checkCancellation() }
+            guard map.updateValue(item, forKey: item.id) == nil else { throw FMError.invalidData }
+            try Self.validateFields(item)
+        }
+        items = map
+        children.reserveCapacity(list.count / 8)
+        for item in list {
+            if let parent = item.parent {
+                guard let folder = map[parent], folder.folder, parent != item.id else { throw FMError.invalidData }
+                children[parent, default: []].insert(item.id)
+            } else { roots.insert(item.id) }
+            if !item.folder { guard storage.updateValue(item.id, forKey: item.storageID) == nil else { throw FMError.invalidData } }
+        }
+        // Depth and cycles: depths are memoized, so the whole check is linear.
+        var depths = [UUID: Int](minimumCapacity: map.count)
+        for item in list where depths[item.id] == nil {
+            var chain: [UUID] = [item.id], cursor = item.parent
+            var base = 0
+            while let current = cursor {
+                if let known = depths[current] { base = known + 1; break }
+                guard chain.count <= Self.maximumDepth else { throw FMError.invalidData }
+                chain.append(current); cursor = map[current]?.parent
+            }
+            // `chain` runs from the item to its outermost unknown ancestor.
+            if Set(chain).count != chain.count { throw FMError.invalidData }
+            for (offset, id) in chain.reversed().enumerated() {
+                let depth = base + offset
+                guard depth <= Self.maximumDepth else { throw FMError.invalidData }
+                depths[id] = depth
+            }
+        }
+        recomputeVisibility()
+        if strictNames {
+            var parents: [UUID?] = [nil]
+            parents += children.keys.map { Optional($0) }
+            for parent in parents { _ = try names(in: parent, strict: true) }
+        }
+    }
+
+    static func validateFields(_ item: LibraryItem) throws {
+        try PathPolicy.filename(item.name)
+        guard item.size >= 0, item.size <= 1 << 40, item.thumbnailTime.map({ $0.isFinite && $0 >= 0 }) ?? true,
+              item.modified.timeIntervalSinceReferenceDate.isFinite, item.trashed.map({ $0.timeIntervalSinceReferenceDate.isFinite }) ?? true,
+              item.parent != item.id else { throw FMError.invalidData }
+        if item.folder { guard item.contentID == nil else { throw FMError.invalidData } }
+    }
+
+    // MARK: Queries
+
+    public subscript(id: UUID) -> LibraryItem? { items[id] }
+    public func isHidden(_ id: UUID) -> Bool { hidden.contains(id) }
+    public func isVisible(_ id: UUID) -> Bool { items[id] != nil && !hidden.contains(id) }
+    public func childIDs(of parent: UUID?) -> Set<UUID> { parent.map { children[$0] ?? [] } ?? roots }
+    public func visibleChildren(of parent: UUID?) -> [LibraryItem] {
+        childIDs(of: parent).compactMap { hidden.contains($0) ? nil : items[$0] }
+    }
+    /// Outermost first, excluding the item.
+    public func ancestors(of id: UUID) -> [LibraryItem] {
+        var chain: [LibraryItem] = [], cursor = items[id]?.parent
+        while let current = cursor, chain.count <= Self.maximumDepth, let parent = items[current] { chain.append(parent); cursor = parent.parent }
+        return chain.reversed()
+    }
+    /// Every descendant, parents before children. `liveOnly` skips deleted items and their contents.
+    public func descendants(of id: UUID, liveOnly: Bool) -> [UUID] {
+        var result: [UUID] = [], queue: [UUID] = [id], cursor = 0
+        while cursor < queue.count {
+            let current = queue[cursor]; cursor += 1
+            for child in children[current] ?? [] {
+                guard !liveOnly || items[child]?.trashed == nil else { continue }
+                result.append(child); queue.append(child)
+            }
+        }
+        return result
+    }
+    /// True when a folder and all of its ancestors exist and none is deleted.
+    public func isLiveFolder(_ folder: UUID?) -> Bool {
+        guard let folder else { return true }
+        guard let item = items[folder], item.folder else { return false }
+        return !hidden.contains(folder)
+    }
+    /// Name keys in use among a folder's non-deleted children.
+    public func liveNameKeys(in parent: UUID?) -> Set<String> { Set(liveNames(in: parent).keys) }
+    public func owner(ofName key: String, in parent: UUID?) -> UUID? { liveNames(in: parent)[key] }
+    private func liveNames(in parent: UUID?) -> [String: UUID] { (try? names(in: parent, strict: false)) ?? [:] }
+    public func dropCaches() { nameCache.removeAll() }
+
+    private func names(in parent: UUID?, strict: Bool) throws -> [String: UUID] {
+        if let cached = nameCache[parent] { return cached }
+        var map: [String: UUID] = [:]
+        for id in childIDs(of: parent) {
+            guard let item = items[id], item.trashed == nil else { continue }
+            let key = FileNaming.key(item.name)
+            if let other = map[key] {
+                if strict { throw FMError.invalidData }
+                // A collision can only come from data written outside this app; keep the
+                // smaller ID so the choice is stable.
+                if other.uuidString < id.uuidString { continue }
+            }
+            map[key] = id
+        }
+        nameCache[parent] = map
+        return map
+    }
+
+    // MARK: Changing
+
+    /// Throws when the change would break an invariant. Never mutates records.
+    public func check(_ change: InventoryChange) throws {
+        var upserts = [UUID: LibraryItem](minimumCapacity: change.upserts.count)
+        for item in change.upserts {
+            guard upserts.updateValue(item, forKey: item.id) == nil else { throw FMError.invalidData }
+            try Self.validateFields(item)
+            if let old = items[item.id], old.folder != item.folder { throw FMError.invalidData }
+        }
+        let removed = Set(change.removals)
+        guard removed.count == change.removals.count else { throw FMError.invalidData }
+        for id in removed {
+            guard items[id] != nil, upserts[id] == nil else { throw FMError.invalidPath }
+        }
+        let added = upserts.keys.reduce(0) { $0 + (items[$1] == nil ? 1 : 0) }
+        guard items.count + added - removed.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
+
+        func post(_ id: UUID) -> LibraryItem? { removed.contains(id) ? nil : (upserts[id] ?? items[id]) }
+
+        // Parents exist in the result and are folders.
+        var movedIn: [UUID: [UUID]] = [:]
+        for item in upserts.values {
+            if let parent = item.parent {
+                guard let folder = post(parent), folder.folder else { throw FMError.invalidPath }
+            }
+            if items[item.id]?.parent != item.parent || items[item.id] == nil, let parent = item.parent { movedIn[parent, default: []].append(item.id) }
+        }
+        // A removed folder takes all of its children with it, unless they move out.
+        for id in removed {
+            for child in children[id] ?? [] where !removed.contains(child) {
+                guard let moved = upserts[child], moved.parent != id else { throw FMError.invalidPath }
+            }
+        }
+        // Cycles and depth for every item whose parent is new.
+        func postChildren(_ id: UUID) -> [UUID] {
+            var result = (children[id] ?? []).filter { !removed.contains($0) && (upserts[$0].map { $0.parent == id } ?? true) }.map { $0 }
+            result.append(contentsOf: movedIn[id] ?? [])
+            return result
+        }
+        for item in upserts.values where items[item.id]?.parent != item.parent || items[item.id] == nil {
+            var depth = 0, cursor = item.parent
+            while let current = cursor {
+                guard current != item.id else { throw FMError.unsupported("A folder cannot be placed inside itself.") }
+                depth += 1
+                guard depth <= Self.maximumDepth, let parent = post(current) else { throw FMError.invalidData }
+                cursor = parent.parent
+            }
+            guard item.folder else { continue }
+            // The deepest descendant must stay within the limit too.
+            var level = [item.id], height = 0, seen: Set<UUID> = [item.id]
+            while !level.isEmpty {
+                var next: [UUID] = []
+                for id in level { for child in postChildren(id) where seen.insert(child).inserted { next.append(child) } }
+                if next.isEmpty { break }
+                height += 1; level = next
+                guard depth + height <= Self.maximumDepth else { throw FMError.unsupported("Folders cannot be nested more than \(Self.maximumDepth) levels deep.") }
+            }
+        }
+        // Storage IDs stay unique.
+        var claimed: [UUID: UUID] = [:]
+        for item in upserts.values where !item.folder {
+            guard claimed.updateValue(item.id, forKey: item.storageID) == nil else { throw FMError.invalidData }
+            if let owner = storage[item.storageID], owner != item.id {
+                let released = removed.contains(owner) || (upserts[owner].map { $0.folder || $0.storageID != item.storageID } ?? false)
+                guard released else { throw FMError.invalidData }
+            }
+        }
+        // Visible sibling names stay unique in every folder the change touches.
+        // Leaving a folder never creates a clash, so only destination folders matter.
+        let affected = Set(upserts.values.map(\.parent))
+        let changed = Set(upserts.keys).union(removed)
+        for parent in affected {
+            let existing = try names(in: parent, strict: false)
+            var incoming: [String: UUID] = [:]
+            for item in upserts.values where item.parent == parent && item.trashed == nil {
+                let key = FileNaming.key(item.name)
+                guard incoming.updateValue(item.id, forKey: key) == nil else { throw FMError.conflict }
+                if let other = existing[key], other != item.id, !changed.contains(other) { throw FMError.conflict }
+            }
+        }
+    }
+
+    /// Applies a change that `check` accepted.
+    public func apply(_ change: InventoryChange) {
+        // Items whose visibility may change: removed items, and upserts whose parent or
+        // deletion state changed, with everything below them.
+        let removedSet = Set(change.removals)
+        var touched: [UUID] = []
+        var touchedSet = Set<UUID>()
+        func touch(_ id: UUID) { if !removedSet.contains(id), touchedSet.insert(id).inserted { touched.append(id) } }
+        for item in change.upserts {
+            let old = items[item.id]
+            if old == nil || old?.parent != item.parent || (old?.trashed == nil) != (item.trashed == nil) {
+                touch(item.id)
+                if item.folder { for id in descendants(of: item.id, liveOnly: false) { touch(id) } }
+            }
+        }
+        // Visible items leaving their parent's count.
+        for id in change.removals where !hidden.contains(id) { decrement(items[id]?.parent) }
+        for id in touched where items[id] != nil && !hidden.contains(id) { decrement(items[id]?.parent) }
+
+        for id in change.removals {
+            guard let old = items.removeValue(forKey: id) else { continue }
+            detach(old)
+            hidden.remove(id); visibleCounts.removeValue(forKey: id); children.removeValue(forKey: id); nameCache.removeValue(forKey: id)
+        }
+        for item in change.upserts {
+            if let old = items[item.id] { detach(old) }
+            items[item.id] = item
+            attach(item)
+        }
+        // Recompute visibility top-down for the touched items.
+        var memo: [UUID: Bool] = [:]
+        func isHiddenNow(_ id: UUID) -> Bool {
+            if let known = memo[id] { return known }
+            guard touchedSet.contains(id), let item = items[id] else { return hidden.contains(id) }
+            let value = item.trashed != nil || (item.parent.map { isHiddenNow($0) } ?? false)
+            memo[id] = value; return value
+        }
+        for id in touched where items[id] != nil {
+            if isHiddenNow(id) { hidden.insert(id) } else { hidden.remove(id) }
+        }
+        for id in touched where items[id] != nil && !hidden.contains(id) { increment(items[id]?.parent) }
+    }
+
+    private func detach(_ item: LibraryItem) {
+        if let parent = item.parent {
+            children[parent]?.remove(item.id)
+            if children[parent]?.isEmpty == true { children.removeValue(forKey: parent) }
+        } else { roots.remove(item.id) }
+        if !item.folder, storage[item.storageID] == item.id { storage.removeValue(forKey: item.storageID) }
+        if item.trashed == nil, nameCache[item.parent] != nil {
+            let key = FileNaming.key(item.name)
+            if nameCache[item.parent]?[key] == item.id { nameCache[item.parent]?.removeValue(forKey: key) }
+        }
+    }
+    private func attach(_ item: LibraryItem) {
+        if let parent = item.parent { children[parent, default: []].insert(item.id) } else { roots.insert(item.id) }
+        if !item.folder { storage[item.storageID] = item.id }
+        if item.trashed == nil, nameCache[item.parent] != nil { nameCache[item.parent]?[FileNaming.key(item.name)] = item.id }
+    }
+    private func decrement(_ parent: UUID?) {
+        guard let parent, let value = visibleCounts[parent] else { return }
+        if value <= 1 { visibleCounts.removeValue(forKey: parent) } else { visibleCounts[parent] = value - 1 }
+    }
+    private func increment(_ parent: UUID?) {
+        guard let parent else { return }
+        visibleCounts[parent, default: 0] += 1
+    }
+    /// Full rebuild of `hidden` and `visibleCounts`, used at load.
+    private func recomputeVisibility() {
+        var result = Set<UUID>(), queue: [UUID] = []
+        for item in items.values where item.trashed != nil { queue.append(item.id); result.insert(item.id) }
+        var cursor = 0
+        while cursor < queue.count {
+            let id = queue[cursor]; cursor += 1
+            for child in children[id] ?? [] where result.insert(child).inserted { queue.append(child) }
+        }
+        hidden = result
+        var counts: [UUID: Int] = [:]
+        for item in items.values where !result.contains(item.id) { if let parent = item.parent { counts[parent, default: 0] += 1 } }
+        visibleCounts = counts
+    }
+
+    // MARK: Consistency (tests)
+
+    /// Compares every index with a rebuild from the records. Host fuzzing calls this
+    /// after each change; it returns a description of the first difference.
+    public func consistencyProblem() -> String? {
+        guard let rebuilt = try? Inventory(Array(items.values), strictNames: false) else { return "records no longer form a valid inventory" }
+        if rebuilt.children != children { return "children index differs" }
+        if rebuilt.roots != roots { return "roots differ" }
+        if rebuilt.hidden != hidden { return "hidden set differs" }
+        if rebuilt.visibleCounts != visibleCounts { return "visible counts differ" }
+        if rebuilt.storage != storage { return "storage index differs" }
+        for (parent, cached) in nameCache {
+            guard let fresh = try? rebuilt.names(in: parent, strict: true) else { return "visible names collide" }
+            if fresh != cached { return "name cache differs" }
+        }
+        return nil
+    }
+}

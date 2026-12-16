@@ -1,0 +1,114 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(CommonCrypto)
+import CommonCrypto
+#else
+import _CryptoExtras
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif os(Windows)
+import WinSDK
+#endif
+
+/// Key derivation and random bytes shared by the vault. On Apple platforms this uses
+/// CryptoKit and CommonCrypto; the host checks build the same source with swift-crypto.
+enum KeyDerivation {
+    /// PBKDF2-HMAC-SHA256 with a 32-byte output.
+    static func pbkdf2(_ secret: [UInt8], salt: Data, rounds: Int) throws -> SymmetricKey {
+        guard !secret.isEmpty, secret.count <= 1024, salt.count >= 16, rounds >= 100_000, rounds <= 10_000_000 else { throw FMError.invalidData }
+        #if canImport(CommonCrypto)
+        var output = [UInt8](repeating: 0, count: 32)
+        let status = salt.withUnsafeBytes { saltBytes in
+            secret.withUnsafeBufferPointer { password in
+                password.withMemoryRebound(to: Int8.self) { characters in
+                    CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), characters.baseAddress, characters.count,
+                                         saltBytes.bindMemory(to: UInt8.self).baseAddress, saltBytes.count,
+                                         CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(rounds), &output, output.count)
+                }
+            }
+        }
+        guard status == kCCSuccess else { throw FMError.invalidData }
+        defer { output.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) } }
+        return SymmetricKey(data: output)
+        #else
+        return try KDF.Insecure.PBKDF2.deriveKey(from: secret, salt: salt, using: .sha256, outputByteCount: 32, unsafeUncheckedRounds: rounds)
+        #endif
+    }
+    static func hkdf(_ input: SymmetricKey, salt: Data, info: String) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: input, salt: salt, info: Data(info.utf8), outputByteCount: 32)
+    }
+    static func randomData(_ count: Int) -> Data {
+        var generator = SystemRandomNumberGenerator()
+        return Data((0..<count).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
+    }
+    static func bytes(_ key: SymmetricKey) -> Data { key.withUnsafeBytes { Data($0) } }
+    static func uuidBytes(_ id: Foundation.UUID) -> Data { var raw = id.uuid; return withUnsafeBytes(of: &raw) { Data($0) } }
+    static func seal(_ plain: Data, key: SymmetricKey, aad: Data) throws -> Data {
+        guard let combined = try AES.GCM.seal(plain, using: key, authenticating: aad).combined else { throw FMError.invalidData }
+        return combined
+    }
+    static func open(_ sealed: Data, key: SymmetricKey, aad: Data) throws -> Data {
+        try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key, authenticating: aad)
+    }
+}
+
+/// File operations the vault needs with exact semantics on every platform.
+enum FileSystemSupport {
+    /// Atomically replaces `destination` with `source` (both on the same volume).
+    static func replace(_ destination: URL, with source: URL) throws {
+        #if os(Windows)
+        let ok = native(destination).withCString(encodedAs: UTF16.self) { target in
+            native(source).withCString(encodedAs: UTF16.self) { origin in
+                MoveFileExW(origin, target, DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            }
+        }
+        guard ok else { throw CocoaError(.fileWriteUnknown) }
+        #else
+        let status = source.withUnsafeFileSystemRepresentation { origin in
+            destination.withUnsafeFileSystemRepresentation { target in rename(origin!, target!) }
+        }
+        guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        #endif
+    }
+    /// Removes a directory only when it is empty. Never deletes content that appeared
+    /// after a check.
+    static func removeEmptyDirectory(_ url: URL) throws {
+        #if os(Windows)
+        let ok = native(url).withCString(encodedAs: UTF16.self) { RemoveDirectoryW($0) }
+        guard ok else { throw FMError.unsupported("Existing library data will not be replaced.") }
+        #else
+        let status = url.withUnsafeFileSystemRepresentation { rmdir($0!) }
+        guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        #endif
+    }
+    #if os(Windows)
+    private static func native(_ url: URL) -> String { url.withUnsafeFileSystemRepresentation { String(cString: $0!) } }
+    #endif
+    /// Security-scoped access for URLs chosen in a document picker.
+    static func beginAccess(_ url: URL) -> Bool {
+        #if canImport(Darwin)
+        return url.startAccessingSecurityScopedResource()
+        #else
+        return false
+        #endif
+    }
+    static func endAccess(_ url: URL) {
+        #if canImport(Darwin)
+        url.stopAccessingSecurityScopedResource()
+        #endif
+    }
+    /// Marks a directory as excluded from device backups where the platform supports it.
+    static func excludeFromBackup(_ url: URL) {
+        #if canImport(Darwin)
+        var target = url, values = URLResourceValues(); values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
+        #endif
+    }
+}

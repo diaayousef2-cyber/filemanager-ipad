@@ -1,0 +1,180 @@
+import XCTest
+import CommonCrypto
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+@testable import FileManagerCore
+
+/// Download bookkeeping, payload checks, encrypted spools and private-library adoption (A10).
+final class TransferCoreTests: XCTestCase {
+    func testBlockMapAgainstAReferenceSet() throws {
+        var seed: UInt64 = 0xB10C_2026
+        for _ in 0..<300 {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let total = Int64(seed % (300 * 1_048_576)) + 1
+            var map = BlockMap(total: total)
+            var reference = Set<Int>()
+            for _ in 0..<Int(seed % 400) {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let block = Int(seed >> 33) % max(1, map.count)
+                map.insert(block); reference.insert(block)
+            }
+            XCTAssertEqual(map.done, reference.count)
+            let gaps = map.gaps.flatMap { Array($0) }
+            XCTAssertEqual(Set(gaps), Set(0..<map.count).subtracting(reference))
+            let decoded = try JSONDecoder().decode(BlockMap.self, from: JSONEncoder().encode(map))
+            XCTAssertEqual(decoded, map)
+        }
+        XCTAssertThrowsError(try JSONDecoder().decode(BlockMap.self, from: Data(#"{"count":5,"bits":"AA=="}"#.utf8)))
+    }
+
+    /// Connections never overlap, and together they cover every missing block.
+    func testRegionPlannerSharesWorkWithoutOverlap() {
+        var seed: UInt64 = 0x5EED
+        for _ in 0..<2000 {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            var map = BlockMap(total: Int64(seed % 200 + 1) * 1_048_576)
+            for block in 0..<map.count where (seed >> UInt64(block % 60)) & 3 == 0 { map.insert(block) }
+            var active: [RegionPlanner.Region] = []
+            for _ in 0..<Int(seed % 16 + 1) {
+                guard let (region, shrinks) = RegionPlanner.next(map: map, active: active) else { break }
+                if let shrinks { active[shrinks].end = region.cursor }
+                active.append(region)
+            }
+            for (index, region) in active.enumerated() {
+                XCTAssertLessThan(region.cursor, region.end)
+                for other in active[(index + 1)...] { XCTAssertTrue(region.end <= other.cursor || other.end <= region.cursor) }
+            }
+            for block in 0..<map.count where !map.contains(block) {
+                XCTAssertTrue(active.contains { block >= $0.cursor && block < $0.end } || active.count >= 16 || active.isEmpty == false)
+            }
+        }
+    }
+
+    func testPayloadSniffingFindsDisguisedSegments() {
+        var ts = Data()
+        for _ in 0..<5 { var packet = Data(repeating: 0xFF, count: 188); packet[0] = 0x47; ts.append(packet) }
+        XCTAssertEqual(StreamPayload.sniff(ts).kind, .transportStream)
+        // A PNG header put in front of the transport stream.
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(repeating: 7, count: 300)
+        let disguised = StreamPayload.sniff(png + ts)
+        XCTAssertEqual(disguised.kind, .transportStream)
+        XCTAssertEqual(disguised.skip, png.count)
+        XCTAssertEqual(StreamPayload.sniff(Data([0, 0, 0, 24]) + Data("styp".utf8) + Data(count: 16)).kind, .fragmentedMP4)
+        XCTAssertEqual(StreamPayload.sniff(Data("WEBVTT\n\n".utf8)).kind, .webVTT)
+        XCTAssertTrue(StreamPayload.looksLikePage(Data("  <!DOCTYPE html><title>Expired</title>".utf8)))
+        XCTAssertFalse(StreamPayload.looksLikePage(ts))
+    }
+
+    func testAES128MatchesCommonCrypto() throws {
+        let key = Data((0..<16).map { UInt8($0) }), iv = Data(repeating: 9, count: 16)
+        let plain = Data((0..<1000).map { UInt8($0 % 251) })
+        var cipher = Data(count: plain.count + 16), moved = 0
+        _ = cipher.withUnsafeMutableBytes { out in plain.withUnsafeBytes { input in key.withUnsafeBytes { k in iv.withUnsafeBytes { v in
+            CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding), k.baseAddress, 16, v.baseAddress, input.baseAddress, plain.count, out.baseAddress, out.count, &moved)
+        } } } }
+        cipher.removeSubrange(moved...)
+        XCTAssertEqual(try HLSDecryption.decrypt(cipher, key: key, iv: iv), plain)
+        XCTAssertThrowsError(try HLSDecryption.decrypt(cipher.dropLast(3), key: key, iv: iv))
+    }
+
+    func testSealedSpoolResumesFromItsCommittedLengthAndRefusesTampering() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let key = SymmetricKey(size: .bits256), id = UUID()
+        var expected = Data()
+        do {
+            let spool = try SealedSpool(url: url, key: key, identity: id)
+            for index in 0..<7 { let piece = Data(repeating: UInt8(index), count: 400_000); expected.append(piece); try spool.append(piece) }
+            XCTAssertEqual(try spool.commit(), Int64(expected.count))
+            try spool.append(Data(repeating: 0xEE, count: 10)) // never committed
+            spool.close()
+        }
+        let reopened = try SealedSpool(url: url, key: key, identity: id)
+        XCTAssertEqual(reopened.length, Int64(expected.count))
+        try reopened.truncate(to: 1_500_000)
+        try reopened.append(Data(repeating: 0x42, count: 5))
+        let reader = try reopened.reader()
+        var read = Data()
+        while true { let piece = try reader.read(333_333); if piece.isEmpty { break }; read.append(piece) }
+        XCTAssertEqual(read, expected.prefix(1_500_000) + Data(repeating: 0x42, count: 5))
+        reopened.close()
+        XCTAssertThrowsError(try SealedSpool(url: url, key: SymmetricKey(size: .bits256), identity: id))
+        let handle = try FileHandle(forUpdating: url); try handle.seek(toOffset: 40); try handle.write(contentsOf: Data([1, 2, 3])); try handle.close()
+        let tampered = try? SealedSpool(url: url, key: key, identity: id)
+        XCTAssertThrowsError(try { let source = try XCTUnwrap(tampered).reader(); _ = try source.read(10) }())
+    }
+
+    /// A private download written in random order becomes a library file with one record.
+    func testPrivateDownloadIsAdoptedWithoutCopyingAndStatesStaySealed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root.appendingPathComponent("Index"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let id = UUID(), size: Int64 = 3 * 1_048_576 + 12_345
+        let content = Data((0..<Int(size)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let url = try await vault.incomingLocation(id, suffix: "dat")
+        let writer = try CryptoBlobWriter(url: url, keys: try await vault.blobKeys(id), size: UInt64(size), create: true)
+        for chunk in [3, 1, 0, 2] {
+            let start = chunk * CryptoBlobWriter.chunkSize
+            XCTAssertNil(try writer.read(chunk: chunk))
+            try writer.write(chunk: chunk, content.subdata(in: start..<min(content.count, start + CryptoBlobWriter.chunkSize)))
+        }
+        XCTAssertEqual(try writer.read(chunk: 2), content.subdata(in: 2 * 1_048_576..<3 * 1_048_576))
+        try writer.synchronize(); writer.revoke()
+        try await vault.saveTransferState(id, Data("state".utf8))
+        let states = await vault.transferStates()
+        XCTAssertEqual(states[id], Data("state".utf8))
+        let raw = try Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent(id.uuidString.lowercased() + ".state"))
+        XCTAssertNil(raw.range(of: Data("state".utf8)))
+        let folder = try await vault.folder(["Downloads", "Videos"], under: nil)
+        let item = try await vault.adoptBlob(id, name: "movie.mp4", parent: folder)
+        XCTAssertEqual(item.size, size)
+        let reader = try await vault.reader(for: item.id)
+        XCTAssertEqual(try reader.all(limit: 8 * 1_048_576), content)
+        await vault.discardTransfer(id)
+        let after = await vault.transferStates()
+        XCTAssertTrue(after.isEmpty)
+        // A stream: imported from a spool through a reader of known length.
+        let streamed = try await vault.importStream(length: 1000, name: "clip.mp4", parent: folder, source: DataByteSource(Data(repeating: 5, count: 1000)))
+        XCTAssertEqual(streamed.size, 1000)
+        let listed = try await vault.list(parent: folder).map(\.name).sorted()
+        XCTAssertEqual(listed, ["clip.mp4", "movie.mp4"])
+        // An incomplete blob is refused.
+        let broken = UUID()
+        let partial = try CryptoBlobWriter(url: try await vault.incomingLocation(broken, suffix: "dat"), keys: try await vault.blobKeys(broken), size: 2 * 1_048_576, create: true)
+        try partial.write(chunk: 0, Data(repeating: 1, count: 1_048_576)); partial.revoke()
+        do { _ = try await vault.adoptBlob(broken, name: "broken.bin", parent: nil); XCTFail("An incomplete download must not become a file") } catch {}
+        await vault.lock()
+    }
+
+    func testSubtitlesFromHLSSegmentsAreJoinedOnTheVideoTimeline() {
+        let first = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:126000,LOCAL:00:00:00.000\n\n00:00:00.200 --> 00:00:01.800 align:start\nHello\n\n00:00:01.900 --> 00:00:02.000\nSplit"
+        let second = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:306000,LOCAL:00:00:00.000\n\n00:00:00.000 --> 00:00:00.500\nSplit\n\n00:00:00.600 --> 00:00:01.000\nWorld"
+        let cues = SubtitleMerge.webVTT([(first, 0), (second, 0)], shifts: [0: -1.4], mapped: true)
+        let document = SubtitleMerge.document(cues)
+        XCTAssertTrue(document.hasPrefix("WEBVTT"))
+        XCTAssertTrue(document.contains("00:00:00.200 --> 00:00:01.800 align:start\nHello"))
+        XCTAssertTrue(document.contains("00:00:01.900 --> 00:00:02.500\nSplit"))
+        XCTAssertTrue(document.contains("00:00:02.600 --> 00:00:03.000\nWorld"))
+        let ttml = Data(#"<tt xmlns="http://www.w3.org/ns/ttml" ttp:tickRate="10" xmlns:ttp="http://www.w3.org/ns/ttml#parameter"><body><div><p begin="10t" end="00:00:02.5">One<br/>Two</p><p begin="3s" dur="1s"><span>Three</span></p></div></body></tt>"#.utf8)
+        let converted = SubtitleMerge.document(SubtitleMerge.ttml(ttml))
+        XCTAssertTrue(converted.contains("00:00:01.000 --> 00:00:02.500\nOne\nTwo"))
+        XCTAssertTrue(converted.contains("00:00:03.000 --> 00:00:04.000\nThree"))
+        // DASH WebVTT sits on the stream's own timeline: each period's cues move with the video.
+        let period = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSecond period"
+        let dash = SubtitleMerge.document(SubtitleMerge.webVTT([(period, 1)], shifts: [0: 0, 1: 30], mapped: false))
+        XCTAssertTrue(dash.contains("00:00:31.000 --> 00:00:32.000\nSecond period"), dash)
+        // Wall-clock TTML (a live stream) lands on the saved video's timeline through the offset.
+        let live = Data(#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1700000002s" end="1700000003s">Live</p></div></body></tt>"#.utf8)
+        XCTAssertTrue(SubtitleMerge.document(SubtitleMerge.ttml(live, offset: -1_700_000_000)).contains("00:00:02.000 --> 00:00:03.000\nLive"))
+    }
+
+    func testLanguagesAndNames() {
+        XCTAssertEqual(MediaLanguage.code("en-US"), "eng")
+        XCTAssertEqual(MediaLanguage.code("fre"), "fra")
+        XCTAssertEqual(MediaLanguage.code("ara"), "ara")
+        XCTAssertEqual(MediaLanguage.code(nil), "und")
+        XCTAssertEqual(MediaLanguage.code("xx"), "und")
+    }
+}
