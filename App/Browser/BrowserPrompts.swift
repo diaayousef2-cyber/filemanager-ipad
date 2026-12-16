@@ -165,7 +165,7 @@ struct BrowserBannerView: View {
             Button { model.dismissBanner(tab) } label: {
                 Image(systemName: "xmark").font(.caption.weight(.bold)).frame(width: 30, height: 30).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityLabel("Dismiss")
+            .buttonStyle(.pressCard).accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .frame(maxWidth: 640)

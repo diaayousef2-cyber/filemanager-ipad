@@ -62,6 +62,7 @@ struct BrowserMediaPanel: View {
                 } footer: { Text("Paste the address of a file, an HLS (.m3u8) or a DASH (.mpd) stream.") }
             }
             .listStyle(.insetGrouped)
+            .motion(value: model.media.map(\.id))
             .scrollContentBackground(.hidden)
         }
     }

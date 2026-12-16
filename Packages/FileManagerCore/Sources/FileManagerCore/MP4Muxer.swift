@@ -54,7 +54,9 @@ public final class MP4Muxer {
         var decode: [Int64] = []
         var durations: [UInt32] = []
         var offsets: [Int32] = []
-        var editStart: Int64 = 0
+        /// Track time before its first frame, and the media time of that frame (the edit list).
+        var leadIn: Int64 = 0
+        var mediaStart: Int64 = 0
         var mediaDuration: Int64 = 0
         /// Latest presentation end on the media timeline (after composition offsets).
         var presentationEnd: Int64 = 0
@@ -127,8 +129,7 @@ public final class MP4Muxer {
         layout()
         let video = outputs.first { $0.kind == .video }
         let duration = outputs.map { track -> Double in
-            let start = max(0, Double(-track.editStart)) / Double(track.timescale)
-            return start + Double(track.presentationEnd - max(0, track.editStart)) / Double(track.timescale)
+            Double(track.leadIn + max(0, track.presentationEnd - track.mediaStart)) / Double(track.timescale)
         }.max() ?? 0
         let result = Summary(length: Int64(header.count) + mediaBytes, duration: duration,
                              videoCodec: video.map { MediaTrack(kind: .video, timescale: 1, descriptions: $0.descriptions).codec },
@@ -202,6 +203,10 @@ public final class MP4Muxer {
                 presentation.append(try Self.ticks(record.dts, Int64(record.cts), shift, local))
                 previousDuration = Int64(record.duration)
             }
+            // Reordered video shows its first picture a frame or two after the sound starts. Showing it
+            // from the very start keeps a picture at time zero, which exact seeks and thumbnails need.
+            if !audio, let first = presentation.indices.min(by: { presentation[$0] < presentation[$1] }),
+               presentation[first] > 0, presentation[first] <= scale / 2 { presentation[first] = 0 }
             var durations: [UInt32] = []
             durations.reserveCapacity(decode.count)
             for position in decode.indices {
@@ -216,15 +221,24 @@ public final class MP4Muxer {
             let correction = max(0, -lowest)
             if correction > 0 { offsets = offsets.map { $0 + correction } }
             outputs[index].decode = decode
-            outputs[index].durations = durations
             outputs[index].offsets = offsets.map { Int32(clamping: $0) }
-            outputs[index].mediaDuration = durations.reduce(Int64(0)) { $0 + Int64($1) }
             var end: Int64 = 0
             let first = decode.first ?? 0
             for position in decode.indices { end = max(end, decode[position] - first + offsets[position] + Int64(durations[position])) }
             outputs[index].presentationEnd = end
-            // Media time shown at movie time zero; negative means the track starts later.
-            outputs[index].editStart = correction - (decode.first ?? 0)
+            // The media lasts until its last picture ends: players refuse or clip an edit that
+            // runs past the declared length.
+            var total = durations.reduce(Int64(0)) { $0 + Int64($1) }
+            if end > total, let last = durations.indices.last {
+                durations[last] = UInt32(clamping: Int64(durations[last]) + end - total)
+                total = durations.reduce(Int64(0)) { $0 + Int64($1) }
+            }
+            outputs[index].durations = durations
+            outputs[index].mediaDuration = total
+            // The edit starts exactly on the first frame shown, never before it.
+            let shown = presentation.min() ?? 0
+            outputs[index].leadIn = max(0, shown)
+            outputs[index].mediaStart = max(0, max(0, shown) - first + correction)
         }
         return shifts
     }
@@ -246,7 +260,8 @@ public final class MP4Muxer {
     // MARK: Layout
 
     private func layout() {
-        // Interleave inputs by decode time; within an input keep its order.
+        // Interleave inputs by decode time, half a second at a time (alternating frame by frame would
+        // make an index entry for every frame, which a player must load first); within an input keep its order.
         var cursors = Array(repeating: 0, count: inputs.count)
         var position: [[Int32]] = records.map { Array(repeating: -1, count: $0.count) }
         for track in outputs {
@@ -258,13 +273,21 @@ public final class MP4Muxer {
         var offset: Int64 = 0
         var current: (output: Int, description: Int, count: Int, bytes: Int64)?
         for index in outputs.indices { outputs[index].chunkOffsets = []; outputs[index].chunkRuns = [] }
+        func nextTime(_ input: Int) -> Double? {
+            guard cursors[input] < kept[input].count else { return nil }
+            let record = kept[input][cursors[input]]
+            guard let output = routing[input][Int(records[input][record].track)] else { return nil }
+            return Double(outputs[output].decode[Int(position[input][record])]) / Double(outputs[output].timescale)
+        }
+        var run: (input: Int, until: Double)?
         while true {
             var best: (input: Int, time: Double)?
-            for input in inputs.indices where cursors[input] < kept[input].count {
-                let record = kept[input][cursors[input]]
-                guard let output = routing[input][Int(records[input][record].track)] else { continue }
-                let time = Double(outputs[output].decode[Int(position[input][record])]) / Double(outputs[output].timescale)
-                if best == nil || time < best!.time { best = (input, time) }
+            if let run, let time = nextTime(run.input), time < run.until { best = (run.input, time) }
+            else {
+                for input in inputs.indices {
+                    if let time = nextTime(input), best == nil || time < best!.time { best = (input, time) }
+                }
+                run = best.map { ($0.input, $0.time + 0.5) }
             }
             guard let chosen = best else { break }
             let recordIndex = kept[chosen.input][cursors[chosen.input]]
@@ -309,8 +332,7 @@ public final class MP4Muxer {
         var firstAudio = true
         for (index, track) in outputs.enumerated() {
             let scale = Double(track.timescale)
-            let empty = max(0, -track.editStart)
-            let mediaStart = max(0, track.editStart)
+            let empty = track.leadIn, mediaStart = track.mediaStart
             let shown = max(0, track.presentationEnd - mediaStart)
             let emptyMovie = Int64((Double(empty) / scale * Double(movieScale)).rounded())
             let shownMovie = Int64((Double(shown) / scale * Double(movieScale)).rounded())

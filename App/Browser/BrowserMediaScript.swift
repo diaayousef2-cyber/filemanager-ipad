@@ -6,49 +6,83 @@ import FileManagerCore
 enum BrowserMediaScript {
     // Shared by the WebKit detector and the downloader's signed-link refresh.
     static let manifestDiscovery = #"""
-    function fmManifestAddresses(text) {
+    function fmMediaAddresses(text, files = false) {
       if (typeof text !== 'string' || text.length < 12) return [];
       const raw = text.slice(0, 2_097_152);
-      const manifestPattern = /https?:(?:\\?\/){2}[^\s"'<>()\\]{4,2000}?\.(m3u8|mpd)(?:[?#][^\s"'<>()\\]{0,2000})?/gi;
-      function packedPlayer(text) {
-        if (text.length > 262144 || !text.includes(".split('|')")) return '';
-        const match = /\}\s*\(\s*'((?:\\.|[^'\\])*)'\s*,\s*(\d{1,2})\s*,\s*(\d{1,4})\s*,\s*'([^']*)'\s*\.split\('\|'\)/.exec(text);
-        if (!match || !/\|(?:m3u8|mpd)(?:\||$)/i.test(match[4])) return '';
-        const radix = Number(match[2]), count = Number(match[3]);
-        if (radix < 2 || radix > 62 || count > 4096 || match[1].length > 64000 || match[4].length > 64000) return '';
-        const alphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0,radix);
-        const words = match[4].split('|');
-        let budget = 524288;
-        return match[1].replace(/\b[\da-z]{1,4}\b/gi, token => {
-          let index = 0;
-          for (const char of token) {
-            const digit = alphabet.indexOf(char);
-            if (digit < 0) return token;
-            index = index * radix + digit;
-          }
-          const word = index < count ? words[index] || token : token;
-          budget -= word.length;
-          return budget > 0 ? word : '';
-        });
+      const wanted = files ? 'm3u8|mpd|mp4|m4v|webm|mov|mkv|m4a|mp3' : 'm3u8|mpd';
+      const absolute = new RegExp(`https?:\\/\\/[^\\s"'<>()\\\\\`{}|^]{4,2000}?\\.(?:${wanted})(?:[?#][^\\s"'<>()\\\\\`]{0,4000})?(?=[\\s"'<>()\\\\\`,;&]|$)`, 'gi');
+      const encoded = new RegExp(`https?%3A%2F%2F[^\\s"'<>()&\\\\]{4,4000}?\\.(?:${wanted})(?:%3F[^\\s"'<>()&\\\\]{0,4000})?`, 'gi');
+      const relative = /["'`]((?:\/{1,2}|\.{1,2}\/)?[\w%~@.,:+-][\w%~@.,:+\/-]{0,1000}\.(?:m3u8|mpd)(?:\?[^"'`\s<>\\]{0,4000})?)["'`]/gi;
+      // Scripts write addresses as \/, / and \x2F, sometimes escaped twice over.
+      const plain = value => !value.includes('\\') ? value : value
+        .replace(/\\+(?:\/|u002f|x2f)/gi, '/').replace(/\\+(?:u0026|x26)/gi, '&')
+        .replace(/\\+(?:u003d|x3d)/gi, '=').replace(/\\+(?:u003a|x3a)/gi, ':').replace(/\\+(?:u003f|x3f)/gi, '?');
+      const decode64 = value => {
+        if (typeof atob !== 'function') return '';
+        try { return atob(value.replace(/-/g, '+').replace(/_/g, '/')); } catch (_) { return ''; }
+      };
+      function packedPlayers(text) {
+        const found = [];
+        if (!/\.split\((['"])\|\1\)/.test(text)) return found;
+        const pattern = /\}\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1\s*,\s*(\d{1,2})\s*,\s*(\d{1,5})\s*,\s*(['"])((?:(?!\5)[^\\])*)\5\s*\.split\((['"])\|\7\)/g;
+        for (const match of text.slice(0, 1_048_576).matchAll(pattern)) {
+          const [, , payload, base, size, , dictionary] = match;
+          const radix = Number(base), count = Number(size);
+          if (radix < 2 || radix > 62 || count > 20000 || payload.length > 400000 || dictionary.length > 400000) continue;
+          const alphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, radix);
+          const words = dictionary.split('|');
+          let budget = 2_097_152;
+          found.push(plain(payload.replace(/\b[\da-z]{1,4}\b/gi, token => {
+            let index = 0;
+            for (const char of token) {
+              const digit = alphabet.indexOf(char);
+              if (digit < 0) return token;
+              index = index * radix + digit;
+            }
+            const word = index < count ? words[index] || token : token;
+            budget -= word.length;
+            return budget > 0 ? word : '';
+          })));
+          if (found.length >= 8) break;
+        }
+        return found;
       }
       const addresses = new Set();
-      const decoded = packedPlayer(raw);
-      for (const body of [decoded, raw]) {
-        for (const match of body.matchAll(manifestPattern)) {
-          addresses.add(match[0].replace(/\\\//g,'/').replace(/\\u002[fF]/g,'/').replace(/&amp;/g,'&'));
-          if (addresses.size >= 40) return [...addresses];
+      const full = () => addresses.size >= 40;
+      const add = address => { if (!full() && address.length <= 8192) addresses.add(address.replace(/&amp;/g, '&')); };
+      function collect(body) {
+        for (const match of body.matchAll(absolute)) { add(match[0]); if (full()) return; }
+        if (/%3A%2F%2F/i.test(body)) for (const match of body.matchAll(encoded)) {
+          try { add(decodeURIComponent(match[0])); } catch (_) {}
+          if (full()) return;
+        }
+        for (const match of body.matchAll(relative)) {
+          if (!/^https?:/i.test(match[1])) add(match[1].startsWith('//') ? 'https:' + match[1] : match[1]);
+          if (full()) return;
+        }
+      }
+      for (const body of packedPlayers(raw)) collect(body);
+      if (!full()) collect(plain(raw));
+      // "aHR0c" is how base64 writes "http": players hide their source this way.
+      if (!full() && raw.includes('aHR0c')) {
+        let used = 0;
+        for (const match of raw.matchAll(/["'`](aHR0c[\w+\/-]{12,6000}={0,2})["'`]/g)) {
+          if (++used > 60 || full()) break;
+          collect('"' + decode64(match[1]) + '"');
         }
       }
       return [...addresses];
     }
+    const fmManifestAddresses = text => fmMediaAddresses(text);
     """#
 
     static func refreshedManifest(in html: Data, matching original: URL) -> URL? {
         guard let javascript = JSContext() else { return nil }
         javascript.evaluateScript(manifestDiscovery)
+        javascript.evaluateScript("globalThis.fmManifestAddresses = fmManifestAddresses")
         let text = String(decoding: html, as: UTF8.self)
         let result = javascript.objectForKeyedSubscript("fmManifestAddresses")?.call(withArguments: [text])?.toArray()
-        return result?.lazy.compactMap { ($0 as? String).flatMap(URL.init(string:)) }.first {
+        return result?.lazy.compactMap { ($0 as? String).flatMap { URL(string: $0, relativeTo: original)?.absoluteURL } }.first {
             HTTPPolicy.allowed($0) && HTTPPolicy.sameOrigin($0, original) && $0.path == original.path && $0 != original
         }
     }
@@ -126,8 +160,15 @@ enum BrowserMediaScript {
       }
       function protectedPlayback(system) { if (!drm) { drm = String(system || 'DRM').slice(0,80); schedule(); } }
       \#(manifestDiscovery)
+      const teaser = /(?:preview|trailer|teaser|thumb|sprite|poster|storyboard|advert|\/ads?\/|vast)/i;
       function scanText(text, origin='script') {
-        for (const address of fmManifestAddresses(text)) report(address, '', origin);
+        let files = 0;
+        for (const address of fmMediaAddresses(text, true)) {
+          const manifest = /\.(?:m3u8|mpd)(?:[?#]|$)/i.test(address);
+          // Scripts also list the previews of every related video: keep a few likely files only.
+          if (!manifest && (teaser.test(address) || ++files > 12)) continue;
+          report(address, '', origin);
+        }
       }
       function schedule() { if (!queued) { queued=true; setTimeout(flush,60); } }
       function playerStream() { playbackOnly = true; schedule(); }
@@ -197,6 +238,8 @@ enum BrowserMediaScript {
           }
         }
       }
+      const holders = 'shreddit-player,shreddit-player-2,mux-player,mux-video,media-player,hls-video,video-js,amp-video,amp-video-iframe,' +
+        '[data-hls],[data-hls-src],[data-hls-url],[data-stream],[data-stream-url],[data-video-src],[data-video-url],[data-mp4],[data-m3u8],[data-setup]';
       function inspectElement(e) {
         if (!(e instanceof Element)) return;
         const tag = e.localName;
@@ -204,6 +247,8 @@ enum BrowserMediaScript {
           const kind = tag==='audio'||e.parentElement?.localName==='audio'?'audio':'video';
           for (const raw of [e.currentSrc,e.src,e.getAttribute('data-src'),e.getAttribute('data-video-src'),e.getAttribute('data-audio-src')])
             report(raw,kind,'element',e.type || '',e.title||'');
+          for (const name of ['data-hls','data-hls-src','data-hls-url','data-stream','data-stream-url','data-dash','data-mp4','data-file','data-url'])
+            if (e.hasAttribute(name)) report(e.getAttribute(name),'','element','',e.title||'');
           if (e.srcObject && !(typeof MediaStream==='function' && e.srcObject instanceof MediaStream)) playerStream();
         } else if (tag==='meta') {
           const property=(e.getAttribute('property')||e.name||e.getAttribute('itemprop')||'').toLowerCase();
@@ -213,6 +258,12 @@ enum BrowserMediaScript {
         else if (tag==='a') report(e.href,'','link',e.type || '');
         else if (tag==='script' && e.type==='application/ld+json' && e.textContent.length<=96*1024) {
           try { inspectJSON(JSON.parse(e.textContent),'metadata'); } catch (_) {}
+        } else if (e.matches(holders)) {
+          // Custom player elements and placeholders carry the stream as an attribute.
+          for (const {value} of [...e.attributes].slice(0,60))
+            if (value.length<65536 && /\.(?:m3u8|mpd|mp4)/i.test(value)) {
+              if (!/[\s{[]/.test(value)) report(value,'','element'); else scanText(value);
+            }
         } else if (tag==='script' && !e.src && e.textContent.length<=2097152 && scannedCount<64 && !scannedScripts.has(e)) {
           scannedScripts.add(e); scannedCount++;
           scanText(e.textContent);
@@ -223,7 +274,7 @@ enum BrowserMediaScript {
       }
       const scannedScripts = new WeakSet();
       let scannedCount = 0;
-      const selectors = 'video,audio,video source,audio source,meta[property],meta[itemprop],meta[name],link[as],a[href],script,iframe[src],embed[src],object[data]';
+      const selectors = 'video,audio,video source,audio source,meta[property],meta[itemprop],meta[name],link[as],a[href],script,iframe[src],embed[src],object[data],' + holders;
       function scan(root=document) {
         inspectElement(root);
         if (root.querySelectorAll) {
@@ -260,9 +311,23 @@ enum BrowserMediaScript {
       },true);
       document.addEventListener('DOMContentLoaded',scheduleScan,{once:true});
       window.addEventListener('pageshow',scheduleScan);
+      // Video speed: applied here and in every frame below; the page's own speed control still works.
+      let speed = 0;
+      function setSpeed(value) {
+        if (!(value >= .25 && value <= 4)) return;
+        speed = value;
+        for (const root of [document, ...shadowRoots]) for (const media of root.querySelectorAll('video,audio')) media.playbackRate = value;
+        for (let i=0;i<Math.min(48,window.frames.length);i++) window.frames[i].postMessage({__fmSpeed:value},'*');
+      }
+      for (const event of ['play','loadeddata']) document.addEventListener(event,e=>{
+        if (speed && e.target instanceof HTMLMediaElement && e.target.playbackRate!==speed) e.target.playbackRate=speed;
+      },true);
       window.addEventListener('message',e=>{
         if (e.source===window.parent && e.data==='__fmScanMedia') scanNow(true);
+        else if (e.source===window.parent && typeof e.data?.__fmSpeed==='number') setSpeed(e.data.__fmSpeed);
+        else if (speed && e.data==='__fmSpeed?' && e.source) e.source.postMessage({__fmSpeed:speed},'*');
       });
+      if (window.parent!==window) window.parent.postMessage('__fmSpeed?','*');
       const scanNow = (descendants=false) => {
         scan();
         for (const root of shadowRoots) scan(root);
@@ -380,6 +445,7 @@ enum BrowserMediaScript {
       }
       window.__fmMediaTools = Object.freeze({
         scan:()=>scanNow(true),
+        speed:setSpeed,
         saveBlob:(url,name)=>{
           const blob=blobs.get(url);
           if(!blob || blob.source || !document.documentElement) return false;
@@ -462,8 +528,10 @@ enum BrowserWebAppearance {
     """#
 }
 
-/// Progressively joins same-origin pages with an explicit next link. Native "load more" controls
-/// keep using the site's own loader; a fetched continuation is inert HTML with ordinary links.
+/// Joins the pages of a list while it scrolls. A site's own "load more" button or endless scrolling
+/// always goes first. Otherwise the next page is fetched and its new entries are added to the list
+/// itself, so they look like the others; they are inert HTML with ordinary links. Links to the next
+/// article, chapters of another kind and entries already on the page are left alone.
 enum BrowserPagination {
     @MainActor static let world = WKContentWorld.world(name: "BrowserPagination")
     @MainActor static let script = WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
@@ -486,10 +554,13 @@ enum BrowserPagination {
       const isNext = /^(next(?: page| results)?|older (?:entries|posts)|suivant(?:e)?|page suivante|siguiente|página siguiente|próxim[ao]|weiter|nächste seite|следующая|التالية|التالي|下一[页頁]|次へ|次のページ|다음|[›»→])$/iu;
       const isMore = /^(?:(?:show|load|see|view) more(?: results| images| posts| items)?|more results|voir plus|afficher plus|cargar más|ver más|mostrar mais|mehr laden|показать ещё|عرض المزيد|加载更多|もっと見る|더 보기)$/iu;
       const skip = 'script, style, link, base, meta, form, iframe, object, embed, svg, math, template, noscript, nav, header, footer, button, dialog, [hidden], ' + pagers;
-      const tags = new Set('a article aside b blockquote br caption code dd div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img li ol p picture pre section small source span strong table tbody td th thead time tr ul'.split(' '));
+      const tags = new Set('a article aside bdi cite del ins kbd label mark q s sub sup u var aside b blockquote br caption code dd div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img li ol p picture pre section small source span strong table tbody td th thead time tr ul'.split(' '));
       const plain = new Set('alt aria-label class colspan datetime dir height lang role rowspan sizes title width'.split(' '));
       let current = location.href, next, busy = false, failures = 0;
       let appended, imageGrid, scroller;
+      let siteHeight = 0, siteScrolls = false;
+      const expanders = '[aria-expanded], [aria-haspopup], [aria-controls]';
+      const asides = 'article, p, figure, details, aside, nav, header, footer, dialog, form, table';
       const safeURL = (raw, base, sameOrigin = false) => {
         if (!raw || raw.length > 8192) return;
         try {
@@ -520,16 +591,54 @@ enum BrowserPagination {
         }
         return next;
       }
+      // Whether `to` is another page of the same list: only a page number, offset or cursor differs.
+      const pageNames = /^(?:p|pg|pn|page|paged|pagenum|pageno|page_?number|pageindex|start|offset|from|skip|first|after|before|cursor|ctoken|continuation|max_id|since_id|until|b|o)$/i;
+      const pagePart = /^[\/_.-]*(?:p|pg|page|paged|seite|pagina|página|trang|strona|sida|index|part)?[\/_.=-]*(\d{1,4})?[\/_.-]*$/i;
+      function samePagedList(from, to) {
+        const a = new URL(from), b = new URL(to);
+        if (a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '')) {
+          const names = new Set([...a.searchParams.keys(), ...b.searchParams.keys()]);
+          let changed = 0;
+          for (const name of names) {
+            const before = a.searchParams.get(name), after = b.searchParams.get(name);
+            if (before === after) continue;
+            if (!pageNames.test(name) && !(/page/i.test(name) && /^\d+$/.test(after ?? ''))) return false;
+            if (/^\d+$/.test(before ?? '') && /^\d+$/.test(after ?? '') && Number(after) <= Number(before)) return false;
+            changed++;
+          }
+          return changed > 0;
+        }
+        for (const name of new Set([...a.searchParams.keys(), ...b.searchParams.keys()]))
+          if (a.searchParams.get(name) !== b.searchParams.get(name)) return false;
+        // What is left of both paths once their common start and end are gone, on whole numbers.
+        const strip = path => path.replace(/\/+$/, '').replace(/\.(?:html?|php|aspx?)$/i, '');
+        const x = strip(a.pathname), y = strip(b.pathname);
+        let start = 0;
+        while (start < x.length && start < y.length && x[start] === y[start]) start++;
+        // Back to the start of a number cut in two ("1|2" and "1|3"), but not when "-2" was only added.
+        if (start < x.length || /\d/.test(y[start] ?? '')) while (start > 0 && /\d/.test(y[start - 1])) start--;
+        let end = 0;
+        while (end < x.length - start && end < y.length - start && x[x.length - 1 - end] === y[y.length - 1 - end] && !/\d/.test(x[x.length - 1 - end])) end++;
+        const before = pagePart.exec(x.slice(start, x.length - end)), after = pagePart.exec(y.slice(start, y.length - end));
+        if (!before || !after || after[1] === undefined) return false;
+        return Number(after[1]) > Number(before[1] ?? 0) && Number(after[1]) - Number(before[1] ?? 1) <= 200;
+      }
+      const numbered = link => {
+        const pager = link.closest(pagers) ?? link.parentElement?.parentElement;
+        return !!pager && [...pager.querySelectorAll('a, span, strong, li, button')].some(item => /^\d{1,5}$/.test(item.textContent.trim()));
+      };
       function nextLink(doc, base) {
         const images = imageNextLink(doc, base);
         if (images) return images.address;
-        function usable(link) {
-          if (link.closest('[hidden], [aria-disabled="true"]')) return;
+        function usable(link, trusted = false) {
+          if (link.closest('[hidden], [aria-disabled="true"], .disabled')) return;
           const url = safeURL(link.getAttribute('href'), base, true);
-          if (url && url !== safeURL(base, base, true) && !chunks.has(url)) return url;
+          if (!url || url === safeURL(base, base, true) || chunks.has(url)) return;
+          // "Next" under an article leads to another article, not to more of this page.
+          if (trusted || link.hasAttribute('data-next-page') || samePagedList(base, url) || numbered(link)) return url;
         }
         for (const link of doc.querySelectorAll('link[rel~=next i], a[rel~=next i]')) {
-          const address = usable(link);
+          const address = usable(link, link.localName === 'link' && !link.hasAttribute('title'));
           if (address) return address;
         }
         for (const link of doc.querySelectorAll('a[aria-label], a[title], a[data-next-page], a.next, a.next-page, .pagination a, .pager a, .nav-links a, .wp-pagenavi a, [data-pagination] a, nav a')) {
@@ -545,7 +654,7 @@ enum BrowserPagination {
           if (!label || !/^\d{1,7}$/.test(label)) continue;
           for (const link of pager.querySelectorAll('a[href]')) {
             if (link.textContent.trim() !== String(Number(label) + 1)) continue;
-            const address = usable(link);
+            const address = usable(link, true);
             if (address) return address;
           }
         }
@@ -562,6 +671,8 @@ enum BrowserPagination {
           if (height <= (clicked.get(el) ?? -1) || el.disabled || el.closest('[aria-disabled="true"], [hidden]')) continue;
           const google = imageSearch(current) && el.matches('.mye4qd, #islmp input');
           if (!google && el.form && el.type === 'submit') continue;
+          // "Show more" inside an article or on a menu unfolds text; it does not load entries.
+          if (!google && !el.matches('[data-load-more]') && (el.matches(expanders) || el.closest(asides))) continue;
           if (!google && !el.matches('[data-load-more]') &&
               !isMore.test((el.getAttribute('aria-label') || el.value || el.textContent || '').trim().replace(/\s+/g, ' '))) continue;
           const rect = el.getBoundingClientRect();
@@ -645,48 +756,121 @@ enum BrowserPagination {
           }
         } finally { await reader.cancel().catch(() => {}); }
       }
-      function appendContent(doc, base) {
-        const area = scroller?.deref();
-        const nestedSource = area?.id && doc.getElementById(area.id);
-        const [selector, region] = getRegion(document);
-        const destination = nestedSource?.tagName === area?.tagName && nestedSource ? area : region;
-        const source = destination === area ? nestedSource : selector && doc.querySelector(selector);
-        if (!source || source.tagName !== destination.tagName) return false;
-        const section = document.createElement('section');
-        section.setAttribute('aria-label', 'Next page');
+      const styled = node => node.localName + '.' + [...node.classList].filter(name => !/\d/.test(name)).slice(0, 3).sort().join('.');
+      /** The element holding the page's entries: the one with the most content in children of one kind. */
+      function listing(doc, kind) {
+        let best, score = 0, seen = 0;
+        for (const node of (doc.body ?? doc).querySelectorAll('div, ul, ol, section, main, tbody, article, [role=list], [role=feed]')) {
+          if (++seen > 5000) break;
+          if (node.childElementCount < 3 || node.closest('nav, header, footer, aside, dialog, [hidden], ' + pagers)) continue;
+          const groups = new Map();
+          for (const child of node.children) {
+            if (child.matches('script, style, template, link, meta')) continue;
+            const key = styled(child);
+            if (kind && key !== kind) continue;
+            const group = groups.get(key) ?? groups.set(key, []).get(key);
+            group.push(child);
+          }
+          for (const [key, items] of groups) {
+            if (items.length < (kind ? 1 : 3)) continue;
+            let worth = 0, linked = 0;
+            for (const item of items.slice(0, 40)) {
+              worth += Math.min(400, item.textContent.trim().length) + Math.min(3, item.getElementsByTagName('img').length) * 150;
+              if (item.matches('a[href]') || item.querySelector('a[href]')) linked++;
+            }
+            // Entries link somewhere; the paragraphs of an article do not.
+            if (linked * 2 < Math.min(items.length, 40)) continue;
+            worth *= Math.log2(items.length + 1);
+            if (worth > score) { score = worth; best = {node, items, kind: key}; }
+          }
+        }
+        return best;
+      }
+      const identity = (item, base) => {
+        const link = item.matches('a[href]') ? item : item.querySelector('a[href]');
+        const href = link && safeURL(link.getAttribute('href'), base);
+        return href || item.textContent.trim().replace(/\s+/g, ' ').slice(0, 300);
+      };
+      const sources = (value, base) => value.split(/,\s+/).slice(0, 12).map(part => {
+        const [address, size] = part.trim().split(/\s+/);
+        const url = safeURL(address, base);
+        return url ? url + (/^[\d.]+[wx]$/.test(size ?? '') ? ' ' + size : '') : '';
+      }).filter(Boolean).join(', ');
+      function copyInto(root, into, base) {
         let count = 0;
-        function copy(node, into, depth = 0) {
-          if (++count > 3500 || depth > 48) return;
+        function copy(node, into, depth) {
+          if (++count > 6000 || depth > 48) return;
           if (node.nodeType === Node.TEXT_NODE) { into.append(document.createTextNode(node.textContent)); return; }
           if (node.nodeType !== Node.ELEMENT_NODE || node.matches(skip)) return;
           const tag = node.localName;
           const item = tags.has(tag) ? document.createElement(tag) : into;
           if (item !== into) {
             for (const {name, value} of node.attributes) {
-              if (plain.has(name)) item.setAttribute(name, value);
-              else if (name === 'href' && tag === 'a' || name === 'src' && (tag === 'img' || tag === 'source')) {
+              if (plain.has(name) || name.startsWith('data-') && value.length < 2048) item.setAttribute(name, value);
+              else if (name === 'style' && value.length < 2048 && !/position\s*:\s*(?:fixed|sticky)|expression|javascript:/i.test(value)) item.setAttribute(name, value);
+              else if (name === 'srcset' && (tag === 'img' || tag === 'source')) {
+                const list = sources(value, base);
+                if (list) item.setAttribute('srcset', list);
+              } else if (name === 'href' && tag === 'a' || name === 'src' && (tag === 'img' || tag === 'source')) {
                 const url = safeURL(value, base);
                 if (url) item.setAttribute(name, url);
               }
             }
             if (tag === 'img') {
-              const lazy = safeURL(node.getAttribute('data-src') || node.getAttribute('data-original'), base);
-              if (!item.hasAttribute('src') && lazy) item.src = lazy;
+              // The site's lazy loader never sees these: show the picture it would have put here.
+              const lazySet = node.getAttribute('data-srcset') || node.getAttribute('data-lazy-srcset');
+              const lazy = ['data-src', 'data-original', 'data-lazy-src', 'data-lazy', 'data-url', 'data-thumb'].map(name => safeURL(node.getAttribute(name), base)).find(Boolean);
+              if (lazy) { item.src = lazy; item.removeAttribute('srcset'); }
+              if (lazySet) { const list = sources(lazySet, base); if (list) item.setAttribute('srcset', list); }
+              item.className = [...item.classList].filter(name => !/lazy|placeholder|skeleton|loading|blur/i.test(name)).join(' ');
+              item.style.opacity = '1';
               item.loading = 'lazy';
               item.decoding = 'async';
             }
             into.append(item);
           }
           for (const child of node.childNodes) {
-            if (count >= 3500) break;
+            if (count >= 6000) break;
             copy(child, item, depth + 1);
           }
         }
-        for (const child of source.childNodes) {
-          if (count >= 3500) break;
-          copy(child, section);
+        copy(root, into, 0);
+      }
+      /** Adds the next page's new entries to the list. 'known' when every entry is already here. */
+      function appendEntries(doc, base) {
+        const here = listing(document);
+        if (!here) return;
+        const there = listing(doc, here.kind);
+        if (!there) return;
+        // Entries a script places by hand would land on top of each other.
+        if (['absolute', 'fixed'].includes(getComputedStyle(here.items[0]).position)) return;
+        const have = new Set([...here.node.children].map(item => identity(item, current)));
+        const fragment = document.createDocumentFragment();
+        for (const item of there.items) {
+          const key = identity(item, base);
+          if (!key || have.has(key)) continue;
+          have.add(key);
+          copyInto(item, fragment, base);
         }
-        if (!section.textContent.trim() && !section.querySelector('img[src]')) return false;
+        if (!fragment.childElementCount) return 'known';
+        here.items[here.items.length - 1].after(fragment);
+        return 'added';
+      }
+      function appendContent(doc, base) {
+        const entries = appendEntries(doc, base);
+        if (entries) return entries;
+        const area = scroller?.deref();
+        const nestedSource = area?.id && doc.getElementById(area.id);
+        const [selector, region] = getRegion(document);
+        const destination = nestedSource?.tagName === area?.tagName && nestedSource ? area : region;
+        const source = destination === area ? nestedSource : selector && doc.querySelector(selector);
+        if (!source || source.tagName !== destination.tagName) return;
+        const section = document.createElement('section');
+        section.setAttribute('aria-label', 'Next page');
+        for (const child of source.childNodes) copyInto(child, section, base);
+        if (!section.textContent.trim() && !section.querySelector('img[src]')) return;
+        // The same text again: the address changed, the page did not.
+        if (section.textContent.trim().length > 40 && destination.textContent.includes(section.textContent.trim())) return 'known';
         if (appended?.parentNode === destination) appended.after(section);
         else {
           const tail = [...destination.children].findLast(child => child.matches('footer, ' + pagers));
@@ -694,39 +878,60 @@ enum BrowserPagination {
           else destination.append(section);
         }
         appended = section;
-        return true;
+        return 'added';
+      }
+      const pageHeight = () => (scroller?.deref() ?? document.scrollingElement ?? document.documentElement).scrollHeight;
+      /** Whether the site is adding entries itself near its end; then this stays out of its way. */
+      async function siteLoads() {
+        const before = pageHeight();
+        if (siteScrolls && before > siteHeight + 80) { siteHeight = before; return true; }
+        await new Promise(done => setTimeout(done, globalThis.fmPagingPatience ?? 650));
+        const after = pageHeight();
+        siteScrolls = after > before + 80;
+        siteHeight = after;
+        return siteScrolls;
       }
       globalThis.fmNextPage = async () => {
         if (busy || document.hidden) return false;
         if (current !== location.href) {
           current = location.href; next = undefined; failures = 0; chunks.clear(); thumbnails.clear();
-          appended = undefined; imageGrid?.remove(); imageGrid = undefined;
+          appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteHeight = 0;
         }
         if (failures >= 2) return false;
         const more = moreButton();
         if (more) { const [button, height] = more; clicked.set(button, height); button.click(); return true; }
-        const address = next === undefined ? nextLink(document, current) : next;
+        let address = next === undefined ? nextLink(document, current) : next;
         if (!address) return false;
         const images = imageSearch(address) && (imageSearch(current) || !!imageNextLink(document, current));
         if (!images && !getRegion(document)[1]) return false;
         busy = true;
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 8000);
+        let timeout;
         try {
-          const response = await fetch(address, {credentials: 'same-origin', mode: 'same-origin', signal: controller.signal});
-          const base = safeURL(response.url, current, true);
-          if (!response.ok || !base || base === safeURL(current, current, true) || chunks.has(base) || !/^(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('Content-Type') || '')) {
-            failures++; return false;
-          }
-          const html = await boundedHTML(response);
+          if (!images && await siteLoads()) return false;
           if (location.href !== current) return false;
-          if (!html) { failures++; return false; }
-          const doc = new DOMParser().parseFromString(html, 'text/html');
-          if (!(images ? appendImages(doc, base) || appendContent(doc, base) : appendContent(doc, base))) { failures++; return false; }
-          chunks.add(safeURL(current, current, true)); chunks.add(address); chunks.add(base);
-          next = nextLink(doc, base) ?? null;
-          failures = 0;
-          return true;
+          // A site that filled in some pages itself: pass over what is already here.
+          for (let hop = 0; hop < 4 && address; hop++) {
+            clearTimeout(timeout);
+            timeout = setTimeout(() => controller.abort(), 8000);
+            const response = await fetch(address, {credentials: 'same-origin', mode: 'same-origin', signal: controller.signal});
+            const base = safeURL(response.url, current, true);
+            if (!response.ok || !base || base === safeURL(current, current, true) || chunks.has(base) || !/^(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('Content-Type') || '')) {
+              failures++; return false;
+            }
+            const html = await boundedHTML(response);
+            if (location.href !== current) return false;
+            if (!html) { failures++; return false; }
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const result = images && appendImages(doc, base) ? 'added' : appendContent(doc, base);
+            if (!result) { failures++; return false; }
+            chunks.add(safeURL(current, current, true)); chunks.add(address); chunks.add(base);
+            next = nextLink(doc, base) ?? null;
+            if (result === 'added') { failures = 0; siteHeight = pageHeight(); return true; }
+            address = next;
+          }
+          failures++;
+          return false;
         } catch (_) { failures++; return false; }
         finally { clearTimeout(timeout); busy = false; }
       };

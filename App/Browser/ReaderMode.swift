@@ -189,7 +189,7 @@ struct ReaderView: View {
                     ShareLink(item: article.url) { Label("Share Page", systemImage: "square.and.arrow.up") }
                 } label: { BrowserIcon(symbol: "square.and.arrow.down") }.accessibilityLabel("Save article")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressCard)
             .padding(.horizontal, 8)
             .background(.bar)
             Divider()

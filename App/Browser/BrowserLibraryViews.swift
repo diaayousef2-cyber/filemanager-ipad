@@ -122,7 +122,7 @@ private struct BookmarkFolderView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressCard)
         .accessibilityIdentifier("bookmarks.item")
         .contextMenu {
             if let url {
@@ -254,7 +254,7 @@ struct BrowserHistoryPanel: View {
             }
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressCard)
         .contextMenu {
             if let url {
                 Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false); close() }

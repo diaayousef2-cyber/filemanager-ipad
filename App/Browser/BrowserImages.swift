@@ -9,9 +9,19 @@ import FileManagerCore
     @Published private(set) var images: [UUID: UIImage] = [:]
     private var order: [UUID] = []
     private var bytes = 0
+    /// Full-size pictures of the pages left last, oldest first.
+    private var large: [(id: UUID, image: UIImage)] = []
+    private static let largeLimit = DeviceBudget.highMemory ? 5 : 2
 
-    func store(_ image: UIImage, for id: UUID) {
+    /// The best picture at hand for showing a page at its full size.
+    func full(_ id: UUID) -> UIImage? { large.last { $0.id == id }?.image ?? images[id] }
+
+    func store(_ image: UIImage, large picture: UIImage? = nil, for id: UUID) {
         remove(id)
+        if let picture {
+            large.append((id, picture))
+            if large.count > Self.largeLimit { large.removeFirst() }
+        }
         let cost = Self.cost(image)
         guard cost <= Self.budget / 4 else { return }
         images[id] = image
@@ -21,12 +31,14 @@ import FileManagerCore
     }
 
     func remove(_ id: UUID) {
+        large.removeAll { $0.id == id }
         guard let image = images.removeValue(forKey: id) else { return }
         order.removeAll { $0 == id }
         bytes -= Self.cost(image)
     }
 
     func removeAll() {
+        large = []
         guard !images.isEmpty else { return }
         images = [:]; order = []; bytes = 0
     }

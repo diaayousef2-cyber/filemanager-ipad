@@ -713,7 +713,7 @@ struct ShieldBanner: View {
             Button(action: model.dismissShieldNotice) {
                 Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.secondary).frame(width: 36, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressCard)
             .accessibilityLabel("Dismiss")
         }
         .padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 4)
@@ -728,7 +728,6 @@ struct ShieldBanner: View {
         switch notice.kind {
         case .popups: "macwindow.badge.plus"
         case .redirect: "arrow.uturn.left.circle"
-        case .background: "square.on.square"
         case .wall: "theatermasks"
         }
     }
@@ -737,7 +736,6 @@ struct ShieldBanner: View {
         switch notice.kind {
         case .popups(let count, let site, _): count == 1 ? "Blocked a pop-up from \(site)" : "Blocked \(count) pop-ups from \(site)"
         case .redirect(let url): "Stopped a redirect to \(url.host ?? "another site")"
-        case .background(_, let host): "Opened \(host) in a background tab"
         case .wall(let site, let trying): trying.map { "\(site) asked to disable the ad blocker. Trying \($0.title)…" } ?? "\(site) is asking to disable the ad blocker"
         }
     }
@@ -753,8 +751,6 @@ struct ShieldBanner: View {
                 .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("shield.banner.allow")
         case .redirect(let url):
             Button("Go There") { model.dismissShieldNotice(); model.navigate(url.absoluteString) }.buttonStyle(.bordered).controlSize(.small)
-        case .background(let tab, _):
-            Button("Show") { model.dismissShieldNotice(); model.selectTab(tab) }.buttonStyle(.bordered).controlSize(.small)
         case .wall(let site, let trying):
             if trying != nil {
                 Button("Keep") { model.keepAntiAdblockMethod(site: site) }.buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("shield.banner.keepMethod")

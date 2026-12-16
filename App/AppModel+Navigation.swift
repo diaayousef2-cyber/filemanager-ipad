@@ -156,10 +156,10 @@ extension AppModel {
             if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) { return await privateBrowser.cookies(for: session) }
             return await self.browser.cookies(for: session)
         }
-        downloads.webFallback = { [weak self] request, session in
+        downloads.webFallback = { [weak self] request, session, media in
             guard let self else { return false }
-            if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) { return privateBrowser.startWebKitDownload(request, session: session) }
-            return self.browser.startWebKitDownload(request, session: session)
+            if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) { return privateBrowser.startWebKitDownload(request, session: session, media: media) }
+            return self.browser.startWebKitDownload(request, session: session, media: media)
         }
         downloads.opener = { [weak self] item in self?.openDownload(item) }
         downloads.revealer = { [weak self] item in self?.revealDownload(item) }

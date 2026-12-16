@@ -72,7 +72,7 @@ final class RecordWriter: @unchecked Sendable {
     /// Cookies of a browser profile (set by the app).
     var cookies: @MainActor (UUID?) async -> [HTTPCookie] = { _ in [] }
     /// Starts a WebKit download for a request a server refused to the download engine.
-    var webFallback: (@MainActor (URLRequest, UUID?) -> Bool)?
+    var webFallback: (@MainActor (_ request: URLRequest, _ session: UUID?, _ media: Bool) -> Bool)?
     /// Opens a saved download (set by the app).
     var opener: (@MainActor (DownloadItem) -> Void)?
     var revealer: (@MainActor (DownloadItem) -> Void)?
@@ -109,6 +109,12 @@ final class RecordWriter: @unchecked Sendable {
     /// The rows of the library that is open.
     var visible: [DownloadItem] { items.filter { $0.isPrivate == vaultOpen } }
     var activeCount: Int { visible.count { $0.state.active || $0.state == .queued } }
+    /// How far the running downloads are together; nil when none runs.
+    var activeProgress: Double? {
+        let running = visible.filter { $0.state.active || $0.state == .queued }
+        guard !running.isEmpty else { return nil }
+        return running.reduce(0) { $0 + ($1.progress ?? 0) } / Double(running.count)
+    }
 
     // MARK: Settings
 

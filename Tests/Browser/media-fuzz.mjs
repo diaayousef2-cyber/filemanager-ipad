@@ -85,5 +85,46 @@ for (const [radix, shouldDetect] of [[36, true], [93, false]]) {
   if (actual !== shouldDetect) { failures++; console.error('Packed manifest detection', radix, urls); }
   dom.window.close();
 }
+// Every way pages hide a stream address, each next to unrelated text.
+{
+  const dom = new JSDOM('', { runScripts: 'outside-only' });
+  dom.window.eval(literal('manifestDiscovery') + ';window.find = fmMediaAddresses;');
+  const { find } = dom.window;
+  const url = 'https://cdn7.site.example/hls/a_b/master.m3u8?t=x-Y_z&s=179&e=28800';
+  const base64 = Buffer.from(url).toString('base64');
+  const forms = {
+    plain: `file:"${url}"`,
+    json: JSON.stringify({ file: url }).replace(/\//g, '\\/'),
+    twice: JSON.stringify(JSON.stringify({ file: url }).replace(/\//g, '\\/')),
+    unicode: `"${url.replace(/\//g, '\\u002F').replace(/&/g, '\\u0026')}"`,
+    hex: `'${url.replace(/\//g, '\\x2f').replace(/:/g, '\\x3a')}'`,
+    html: `<x src="${url.replace(/&/g, '&amp;')}">`,
+    query: `https://player.example/embed?src=${encodeURIComponent(url)}&autoplay=1`,
+    base64: `atob("${base64}")`,
+    base64url: `"${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}"`,
+    protocolRelative: `src:'${url.slice(6)}'`,
+    template: 'const u = `' + url + '`;',
+    doubleQuotedPack: `}("0 1='2://3.4.5/6/7/8.9?t=x-Y_z&s=179&e=28800'",10,10,"var|file|https|cdn7|site|example|hls|a_b|master|m3u8".split("|"))`,
+  };
+  for (const [name, text] of Object.entries(forms)) {
+    const list = find(`var a=1;/* https://other.example/page */ ${text}; done()`);
+    if (!list.includes(url)) { failures++; console.error('Hidden address', name, list); }
+  }
+  if (find('src: "/vod/movie/index.m3u8?id=1"')[0] !== '/vod/movie/index.m3u8?id=1') { failures++; console.error('Relative address'); }
+  if (find(`"${url.replace('m3u8', 'mp4')}"`).length || find(`"${url.replace('m3u8', 'mp4')}"`, true).length !== 1) { failures++; console.error('Files are optional'); }
+  // Hostile text never makes the scan slow.
+  const hostile = ["}('", '\\/', 'https://', "'aHR0c", '%3A%2F%2F', '"a/', 'https:\\/\\/a', "}('\\'", "'.split('|')", '"//', '.m3u8'];
+  for (let index = 0; index < 60; index++) {
+    let text = '';
+    const piece = index < hostile.length ? hostile[index] : pick(hostile) + pick(hostile) + pick(['', ' ', '"', "'", ',1,2,']);
+    while (text.length < 600_000) text += piece;
+    if (index % 2) text += ".split('|')";
+    const begun = performance.now();
+    find(text, true);
+    const took = performance.now() - begun;
+    if (took > 1500) { failures++; console.error('Slow scan', JSON.stringify(piece), Math.round(took) + ' ms'); }
+  }
+  dom.window.close();
+}
 console.log(`media script fuzz: ${cases} pages, ${reports} reports (${manifests} manifests), ${failures} failures`);
 process.exit(failures ? 1 : 0);

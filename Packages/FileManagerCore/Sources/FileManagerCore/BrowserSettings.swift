@@ -45,6 +45,12 @@ public enum BrowserDownloadQuality: String, Codable, CaseIterable, Identifiable,
     }
 }
 
+/// Where a sideways swipe moves between the pages of a tab.
+public enum BrowserSwipeArea: String, Codable, CaseIterable, Identifiable, Sendable {
+    case edges = "From the edges", anywhere = "Anywhere on the page", off = "Off"
+    public var id: Self { self }
+}
+
 /// How plain-HTTP addresses are handled.
 public enum BrowserHTTPSMode: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Try HTTPS first and fall back to HTTP quietly when the site has no secure version.
@@ -158,6 +164,9 @@ public struct BrowserSiteSettings: Codable, Equatable, Sendable {
     public var motion: SitePermission?
     /// Open articles on this site in Reader automatically.
     public var reader: Bool?
+    /// Load the next page while scrolling, and pull down to reload; nil follows the browser setting.
+    public var infinitePaging: Bool?
+    public var pullToRefresh: Bool?
 
     public init() {}
 
@@ -184,9 +193,12 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
     public let appearance: BrowserAppearance
     public let allowJavaScript: Bool
     public let zoom: Int
+    public let infinitePaging: Bool
+    public let pullToRefresh: Bool
     public let origins: [String: BrowserSettingOrigin]
 
-    public init(tab: BrowserTabOptions?, site: BrowserSiteSettings?, websiteMode defaultMode: BrowserWebsiteMode, appearance defaultAppearance: BrowserAppearance) {
+    public init(tab: BrowserTabOptions?, site: BrowserSiteSettings?, websiteMode defaultMode: BrowserWebsiteMode, appearance defaultAppearance: BrowserAppearance,
+                infinitePaging defaultPaging: Bool = true, pullToRefresh defaultRefresh: Bool = true) {
         var origins: [String: BrowserSettingOrigin] = [:]
         func pick<T>(_ name: String, _ tabValue: T?, _ siteValue: T?, _ fallback: T) -> T {
             if let tabValue { origins[name] = .tab; return tabValue }
@@ -198,6 +210,8 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
         appearance = pick("appearance", tab?.appearance, site?.appearance, defaultAppearance)
         allowJavaScript = pick("allowJavaScript", tab?.allowJavaScript, site?.allowJavaScript, true)
         zoom = BrowserZoom.clamp(pick("zoom", tab?.zoom, site?.zoom, 100))
+        infinitePaging = pick("infinitePaging", nil, site?.infinitePaging, defaultPaging)
+        pullToRefresh = pick("pullToRefresh", nil, site?.pullToRefresh, defaultRefresh)
         self.origins = origins
     }
 
@@ -210,6 +224,7 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
 
     public static func == (left: Self, right: Self) -> Bool {
         left.websiteMode == right.websiteMode && left.appearance == right.appearance && left.allowJavaScript == right.allowJavaScript && left.zoom == right.zoom
+            && left.infinitePaging == right.infinitePaging && left.pullToRefresh == right.pullToRefresh
     }
 }
 

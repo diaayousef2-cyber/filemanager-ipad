@@ -97,6 +97,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var strip: VLCPreviewStrip?
     private var pendingSeek: Double?
     private var seeking = false
+    /// How long seeks take on this file: pictures far from a key frame need many frames decoded.
+    private var seekCost = 0.0
     private var resumeAfterSeek = false
     private var resumeAfterCover = false
     private var suspended = false
@@ -413,11 +415,18 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func drainSeek() {
         guard !seeking, let target = pendingSeek, let player, !stopped else { return }
         pendingSeek = nil; seeking = true
-        let tolerance = scrubbing ? CMTime(seconds: streamed ? 0.5 : 0.08, preferredTimescale: 600) : .zero
+        // Exact when the finger lifts. While it drags, the picture has to keep up with it: files with
+        // sparse key frames (common in saved streams) show the nearest key frame instead.
+        let slack = streamed ? 0.5 : seekCost > 0.12 ? max(2, min(12, duration / 60)) : 0.08
+        let tolerance = scrubbing ? CMTime(seconds: slack, preferredTimescale: 600) : .zero
+        let begun = CACurrentMediaTime(), dragging = scrubbing
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             let owner = self
             onMain {
                 guard let owner, !owner.stopped else { return }; owner.seeking = false
+                let cost = CACurrentMediaTime() - begun
+                // Falls slowly, so fast key-frame seeks do not switch exactness back on at once.
+                if dragging { owner.seekCost = max(cost, owner.seekCost * 0.97) }
                 if owner.pendingSeek != nil { owner.drainSeek() }
                 else {
                     if !owner.scrubbing { owner.finishSeek() }

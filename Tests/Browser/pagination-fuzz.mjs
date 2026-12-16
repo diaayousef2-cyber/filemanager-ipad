@@ -25,6 +25,7 @@ function documentWith(link) {
   element.setAttribute('href', link);
   window.document.head.append(element);
   window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
   window.eval(source);
   return window;
 }
@@ -88,6 +89,7 @@ try {
     offset += 20;
     return response;
   };
+  window.fmPagingPatience = 0;
   window.eval(source);
   assert.equal(await window.fmNextPage(), true);
   assert.equal(await window.fmNextPage(), true);
@@ -111,7 +113,8 @@ for (const link of ['<a title="Nächste Seite" href="/blog/2">Weitere Artikel</a
       Object.defineProperty(reply, 'url', { value: address });
       return reply;
     };
-    window.eval(source);
+    window.fmPagingPatience = 0;
+  window.eval(source);
     assert.equal(await window.fmNextPage(), true);
     assert.equal(window.document.querySelector('section').textContent, 'Second page');
     assert.equal(window.document.querySelector('.pager').previousElementSibling.tagName, 'SECTION');
@@ -131,6 +134,7 @@ try {
   let signals = 0, clicks = 0;
   window.webkit = { messageHandlers: { pagination: {postMessage: () => signals++} } };
   button.onclick = () => clicks++;
+  window.fmPagingPatience = 0;
   window.eval(source);
   feed.scrollTop = 500;
   feed.dispatchEvent(new window.Event('scroll'));
@@ -142,4 +146,84 @@ try {
   assert.equal(await window.fmNextPage(), false);
   assert.equal(clicks, 1);
 } finally { nested.window.close(); }
+// Runs a list page whose next pages come from `pages` (path → HTML); returns the window to inspect.
+async function browse(first, pages, { start = '/list', calls = 1, setup } = {}) {
+  const dom = new JSDOM(first, { url: 'https://fixture.example' + start, runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const requested = [], results = [];
+  window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
+  window.fetch = async address => {
+    const path = address.replace('https://fixture.example', '');
+    requested.push(path);
+    const reply = new Response(pages[path] ?? '', { status: path in pages ? 200 : 404, headers: { 'Content-Type': 'text/html' } });
+    Object.defineProperty(reply, 'url', { value: address });
+    return reply;
+  };
+  setup?.(window);
+  window.eval(source);
+  for (let n = 0; n < calls; n++) results.push(await window.fmNextPage());
+  return { window, document: window.document, requested, results };
+}
+const card = (n, extra = '') => `<div class="card shop-${n}" data-id="${n}" ${extra}><a href="/item/${n}"><img class="thumb lazyload" src="/blank.gif" data-src="/img/${n}.jpg"></a><h3>Item ${n}</h3></div>`;
+const cards = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => card(from + i)).join('');
+const shop = (from, to, next) => `<header>Shop</header><main><aside><ul><li><a href="/a">A</a></li><li><a href="/b">B</a></li><li><a href="/c">C</a></li></ul></aside>
+  <h1>Things</h1><div class="grid">${cards(from, to)}</div><div class="pagination"><a href="/list">1</a>${next ? `<a rel="next" href="${next}">2</a>` : ''}</div></main><footer>Foot</footer>`;
+
+// New entries join the grid itself: same classes, no repeated headings, side lists or pagers.
+{
+  const { window, document, results, requested } = await browse(shop(1, 6, '/list?page=2'), { '/list?page=2': shop(6, 12, '/list?page=3'), '/list?page=3': shop(13, 15) }, { calls: 3 });
+  assert.deepEqual(results, [true, true, false]);
+  assert.deepEqual(requested, ['/list?page=2', '/list?page=3']);
+  const grid = document.querySelector('.grid');
+  assert.deepEqual([...grid.children].map(item => item.dataset.id), Array.from({ length: 15 }, (_, i) => String(i + 1)));
+  assert.equal(document.querySelectorAll('h1, aside, .pagination, main > section').length, 3);
+  const image = grid.children[10].querySelector('img');
+  assert.equal(image.src, 'https://fixture.example/img/11.jpg', 'lazy pictures get their real address');
+  assert.ok(!image.className.includes('lazy'));
+  window.close();
+}
+// "Next" under an article goes to another article: nothing is loaded.
+for (const link of ['<a rel="next" href="/2026/12/another-story">Another story</a>', '<a class="next" href="/about">Next</a>', '<a rel="next" href="/news/901234">Next</a>']) {
+  const { window, requested, results } = await browse(`<main><article><p>Story</p></article><nav class="nav-links">${link}</nav></main>`, {}, { start: '/news/901233' });
+  assert.deepEqual([results, requested], [[false], []], link);
+  window.close();
+}
+// Pages of one list in the forms sites use.
+for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/'], ['/t/cats?sort=new', '/t/cats?sort=new&page=2'], ['/t?start=20', '/t?start=40'], ['/forum-12.html', '/forum-12-2.html'],
+                          ['/f/viewforum.php?f=3', '/f/viewforum.php?f=3&start=50'], ['/x/p1', '/x/p2'], ['/feed?after=aa', '/feed?after=bb'], ['/index.html', '/index_2.html'], ['/chapter-9', '/chapter-10']]) {
+  const { window, requested } = await browse(`<main><p>One</p><a rel="next" href="${to}">Next</a></main>`, { [to]: '<main><p>Two</p></main>' }, { start: from });
+  assert.deepEqual(requested, [to], `${from} → ${to}`);
+  window.close();
+}
+// Sites that scroll endlessly by themselves are left alone, and "show more" on a text is not pressed.
+{
+  let height = 1000;
+  const { window, requested, results } = await browse(shop(1, 6, '/list?page=2'), { '/list?page=2': shop(7, 12) }, {
+    calls: 2, setup: window => Object.defineProperty(window.document.documentElement, 'scrollHeight', { get: () => (height += 500) }),
+  });
+  assert.deepEqual([results, requested], [[false, false], []]);
+  window.close();
+  let presses = 0;
+  const text = await browse('<main><article><p>Words</p><button>Show more</button></article><button aria-expanded="false">See more</button></main>', {}, {
+    setup: window => { for (const button of window.document.querySelectorAll('button')) {
+      button.onclick = () => presses++;
+      button.getBoundingClientRect = () => ({ width: 90, height: 40, top: 100, bottom: 140 });
+    } },
+  });
+  assert.equal(presses, 0);
+  text.window.close();
+}
+// Entries positioned by a script are not added by hand; a page that only repeats itself adds nothing.
+{
+  const masonry = shop(1, 4, '/list?page=2').replaceAll('class="card', 'style="position:absolute;top:0" class="card');
+  const { window, document } = await browse(masonry, { '/list?page=2': shop(5, 9) });
+  assert.equal(document.querySelector('.grid').childElementCount, 4);
+  assert.equal(document.querySelectorAll('main > section').length, 1);
+  window.close();
+  const same = await browse(shop(1, 6, '/list?page=2'), { '/list?page=2': shop(1, 6, '/list?page=3'), '/list?page=3': shop(1, 6) });
+  assert.equal(same.document.querySelectorAll('.card').length, 6);
+  assert.deepEqual(same.results, [false]);
+  same.window.close();
+}
 console.log(`pagination fuzz: ${cases} cases passed`);

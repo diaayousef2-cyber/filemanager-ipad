@@ -318,7 +318,20 @@ struct DownloadsButton: View {
     @ObservedObject var center: DownloadCenter
     var action: () -> Void
     var body: some View {
-        Button(action: action) { BrowserIcon(symbol: "arrow.down.circle", count: center.activeCount) }
+        let progress = center.activeProgress
+        Button(action: action) {
+            BrowserIcon(symbol: progress == nil ? "arrow.down.circle" : "arrow.down", count: center.activeCount)
+                .overlay {
+                    if let progress {
+                        Circle().stroke(Design.accent.opacity(0.2), lineWidth: 2.5)
+                            .overlay { Circle().trim(from: 0, to: max(0.03, progress)).stroke(Design.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90)) }
+                            .frame(width: 29, height: 29)
+                            .animation(.smooth(duration: 0.5), value: progress)
+                            .arrives(scale: 0.6)
+                    }
+                }
+                .motion(Design.Motion.quick, value: progress == nil)
+        }
             .accessibilityLabel("Downloads").accessibilityValue(center.activeCount > 0 ? "\(center.activeCount) in progress" : "")
             .accessibilityIdentifier("browser.downloads")
     }

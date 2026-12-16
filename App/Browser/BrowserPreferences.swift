@@ -14,6 +14,8 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     /// Bars shrink to a slim address line while scrolling down a page.
     var collapseBars = true
     var infinitePaging = true
+    var pullToRefresh = true
+    var swipeNavigation = BrowserSwipeArea.edges
     var favoritesBar = true
     var shortcuts = SearchShortcut.defaults
     var historyRetention = BrowserHistoryRetention.forever
@@ -37,6 +39,8 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
         https = value(.https, defaults.https)
         collapseBars = value(.collapseBars, defaults.collapseBars)
         infinitePaging = value(.infinitePaging, defaults.infinitePaging)
+        pullToRefresh = value(.pullToRefresh, defaults.pullToRefresh)
+        swipeNavigation = value(.swipeNavigation, defaults.swipeNavigation)
         favoritesBar = value(.favoritesBar, defaults.favoritesBar)
         shortcuts = SearchShortcut.sanitized((try? values.decodeIfPresent([SearchShortcut].self, forKey: .shortcuts)) ?? defaults.shortcuts)
         historyRetention = value(.historyRetention, defaults.historyRetention)
@@ -57,7 +61,7 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     }
 
     func resolved(tab: BrowserTabOptions?, site: BrowserSiteSettings?) -> BrowserResolvedOptions {
-        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance)
+        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance, infinitePaging: infinitePaging, pullToRefresh: pullToRefresh)
     }
 }
 

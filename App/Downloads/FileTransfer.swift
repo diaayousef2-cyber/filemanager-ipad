@@ -266,7 +266,11 @@ final class FileTransfer: @unchecked Sendable {
     /// One connection: downloads its region, then takes another until nothing is left.
     private func worker(_ id: Int, first: AsyncStream<Void>.Continuation?) async throws {
         var signal = first
-        defer { signal?.yield(()); signal?.finish(); _ = lock.withLock { connections.removeValue(forKey: id) } }
+        defer {
+            signal?.yield()
+            signal?.finish()
+            lock.withLock { connections[id] = nil }
+        }
         var clock = RetryClock()
         while !Task.isCancelled {
             enum Claim { case work, wait, done }
@@ -355,9 +359,11 @@ final class FileTransfer: @unchecked Sendable {
         try await http.stream(request) { [self] event in
             switch event {
             case .response(let response):
-                do { try accept(response, connection: id, request: request) ; flags.accepted = true }
-                catch { flags.error = error }
-                announce?.yield(())
+                do {
+                    try accept(response, connection: id, request: request)
+                    flags.accepted = true
+                } catch { flags.error = error }
+                announce?.yield()
                 return flags.error == nil && lock.withLock { outcome == nil }
             case .data(let data):
                 do { let (more, wrote) = try receive(data, connection: id); if wrote { flags.wrote = true }; return more }

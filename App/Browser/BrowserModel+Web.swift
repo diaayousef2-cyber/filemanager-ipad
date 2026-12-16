@@ -388,7 +388,7 @@ extension BrowserModel {
             guard let self, let view, self.views[tab] === view, view.url == url, case .success(let value) = result,
                   let info = value as? [String: Any] else { return }
             if info["reader"] as? Bool == true { self.readerAvailable.insert(tab) } else { self.readerAvailable.remove(tab) }
-            self.delegates[tab]?.setPullToRefresh(info["overscroll"] as? Bool != true)
+            self.delegates[tab]?.setPullToRefresh(pageAllows: info["overscroll"] as? Bool != true)
             if !privately, let host = url.host {
                 let icon = (info["icon"] as? String).flatMap { $0.utf8.count <= 2_048 ? URL(string: $0) : nil }.flatMap { Self.allowed($0) ? $0 : nil }
                 self.icons.load(host: host, icon: icon, page: url)
@@ -399,18 +399,29 @@ extension BrowserModel {
         }
     }
 
-    /// Keeps a small picture of a tab for the tab overview (memory only).
-    func captureSnapshot(_ id: UUID) {
-        guard let view = views[id], view.window != nil, view.bounds.width > 40, view.bounds.height > 40, view.url != nil else { return }
-        let configuration = WKSnapshotConfiguration()
-        let bounds = view.bounds
-        configuration.rect = CGRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, bounds.width * 0.75))
-        configuration.snapshotWidth = NSNumber(value: min(360, Double(bounds.width)))
-        configuration.afterScreenUpdates = false
-        view.takeSnapshot(with: configuration) { [weak self] image, _ in
-            guard let self, let image, self.tab(id) != nil else { return }
-            self.snapshots.store(image, for: id)
+    /// Pictures of a page as it looks now, below the bars: a small one for its card, and a large one for
+    /// the moves between pages (memory only). Returns the large one.
+    @discardableResult func captureNow(_ id: UUID) -> UIImage? {
+        guard let view = views[id], view.window != nil, view.url != nil, tab(id) != nil else { return nil }
+        let top = min(view.obscuredContentInsets.top, view.bounds.height / 2)
+        let size = CGSize(width: view.bounds.width, height: view.bounds.height - top)
+        guard size.width > 40, size.height > 40 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = max(1, view.traitCollection.displayScale * 0.75)
+        let background = UIColor.systemBackground.resolvedColor(with: view.traitCollection)
+        let large = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            background.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            view.drawHierarchy(in: CGRect(x: 0, y: -top, width: view.bounds.width, height: view.bounds.height), afterScreenUpdates: false)
         }
+        let width = min(420, size.width), scale = width / size.width
+        format.scale = 2
+        let small = UIGraphicsImageRenderer(size: CGSize(width: width, height: min(size.height * scale, width * 0.75)), format: format).image { _ in
+            large.draw(in: CGRect(x: 0, y: 0, width: width, height: size.height * scale))
+        }
+        snapshots.store(small, large: large, for: id)
+        return large
     }
 
     // MARK: Link and image actions
@@ -421,7 +432,6 @@ extension BrowserModel {
         let entry = BrowserTab(title: url.host ?? "New Tab", address: url.absoluteString, group: activeTab.group)
         let opener = selectedTab
         insertTab(entry, after: opener, select: !background)
-        if background { showShieldNotice(opener, .background(tab: entry.id, host: url.host ?? "a new tab")) }
     }
 
     func downloadLinked(_ url: URL, page: URL?, tab: UUID) {

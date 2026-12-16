@@ -3,7 +3,7 @@ import WebKit
 import FileManagerCore
 
 enum BrowserPanel: String, Identifiable {
-    case sessions, bookmarks, history, media, downloads, settings, addBookmark, clearData
+    case sessions, bookmarks, history, media, downloads, settings, addBookmark, clearData, images
     var id: Self { self }
     var floating: Bool { self == .media || self == .downloads }
 }
@@ -38,8 +38,10 @@ struct BrowserView: View {
     @State private var stripFrame = CGRect.zero
     @State private var pageFrame = CGRect.zero
     @State private var sitePopover: UUID?
-    @State private var overview = false
+    @State private var overview: OverviewRequest?
     @State private var dragShare: Double?
+    @State private var tabSwipe: TabSwipe?
+    @State private var groupDraft: TabGroupDraft?
     @FocusState private var focusedAddress: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -51,63 +53,75 @@ struct BrowserView: View {
             let visibility = focusedAddress == nil && tabDrag == nil && bubble == nil ? model.barVisibility : 1
             ZStack(alignment: .top) {
                 pageArea(split, width: width, visibility: visibility)
-                    .modifier(BrowserPromptAlert(model: model, enabled: sheet == nil && bubble == nil && !overview && sitePopover == nil))
+                    .modifier(BrowserPromptAlert(model: model, enabled: sheet == nil && bubble == nil && overview == nil && sitePopover == nil && groupDraft == nil))
                 BrowserChromeReveal(visibility: visibility, measured: { topBarHeight = $0 }) {
                     VStack(spacing: 0) {
-                        BrowserTabStrip(model: model, showOverview: showOverview,
+                        BrowserTabStrip(model: model, showOverview: { showOverview() }, showGroup: { showOverview(group: $0) },
+                                        newGroup: { groupDraft = TabGroupDraft(model) },
                                         showFiles: showFiles, lock: lock,
                                         drag: dragActions, dragTab: tabDrag?.item.tab,
                                         displacement: tabDisplacements)
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("browserDrag")) } action: { stripFrame = $0 }
                         if split == nil { paneBar(model.selectedTab, style: compact ? .compact : .wide) }
                         if !compact, model.preferences.favoritesBar, !model.incognito, !model.bookmarks.favorites.isEmpty {
-                            BrowserFavoritesBar(model: model)
+                            BrowserFavoritesBar(model: model).arrives(y: -12)
                         }
                     }
+                    .motion(value: model.preferences.favoritesBar && !model.incognito && !model.bookmarks.favorites.isEmpty)
                     .background(.bar)
                 }
                 .zIndex(2)
             }
+            .accessibilityHidden(overview != nil)
             .clipped()
             .background(model.privateLibrary ? Color.purple.opacity(0.10) : model.incognito ? Color.indigo.opacity(0.10) : Color.clear)
             .overlayPreferenceValue(AddressSuggestionsKey.self) { suggestions in
-                if let suggestions {
-                    GeometryReader { proxy in
-                        let bounds = proxy[suggestions.bounds]
-                        Color.clear.contentShape(Rectangle())
-                            .padding(.top, bounds.maxY)
-                            .onTapGesture { focusedAddress = nil }
-                            .accessibilityHidden(true)
-                        suggestions.content
-                            .frame(width: bounds.width)
-                            .offset(x: bounds.minX, y: bounds.maxY + 5)
+                GeometryReader { proxy in
+                    ZStack(alignment: .topLeading) {
+                        if let suggestions {
+                            let bounds = proxy[suggestions.bounds]
+                            Color.clear.contentShape(Rectangle())
+                                .padding(.top, bounds.maxY)
+                                .onTapGesture { focusedAddress = nil }
+                                .accessibilityHidden(true)
+                            suggestions.content
+                                .frame(width: bounds.width)
+                                .arrives(y: -10, scale: 0.97, anchor: .top)
+                                .offset(x: bounds.minX, y: bounds.maxY + 5)
+                        }
                     }
+                    .motion(Design.Motion.quick, value: suggestions != nil)
                 }
             }
             .overlayPreferenceValue(BrowserPanelAnchors.self) { anchors in
-                if let bubble {
-                    GeometryReader { proxy in
-                        let bounds = anchors[BrowserPanelAnchor(panel: bubble, tab: model.selectedTab)].map { proxy[$0] }
-                        let panelWidth = min(470, max(0, proxy.size.width - 24))
-                        let x = max(12, min(proxy.size.width - panelWidth - 12, (bounds?.maxX ?? proxy.size.width) - panelWidth))
-                        let y = (bounds?.maxY ?? (topBarHeight + (split == nil ? 0 : paneBarHeight))) + 6
-                        ZStack(alignment: .topLeading) {
+                GeometryReader { proxy in
+                    ZStack(alignment: .topLeading) {
+                        if let bubble {
+                            let bounds = anchors[BrowserPanelAnchor(panel: bubble, tab: model.selectedTab)].map { proxy[$0] }
+                            let panelWidth = min(470, max(0, proxy.size.width - 24))
+                            let x = max(12, min(proxy.size.width - panelWidth - 12, (bounds?.maxX ?? proxy.size.width) - panelWidth))
+                            let y = (bounds?.maxY ?? (topBarHeight + (split == nil ? 0 : paneBarHeight))) + 6
+                            // Grows out of the button that opened it.
+                            let source = UnitPoint(x: panelWidth > 0 ? min(1, max(0, ((bounds?.midX ?? proxy.size.width) - x) / panelWidth)) : 1, y: 0)
                             Color.clear.contentShape(Rectangle())
                                 .onTapGesture { self.bubble = nil }
                                 .accessibilityHidden(true)
                             panelView(bubble, close: { self.bubble = nil })
                                 .frame(width: panelWidth, height: min(620, max(96, proxy.size.height - y - 12)))
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-                                .clipShape(RoundedRectangle(cornerRadius: 20))
-                                .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.quaternary).allowsHitTesting(false) }
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Design.Radius.panel))
+                                .clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel))
+                                .overlay { RoundedRectangle(cornerRadius: Design.Radius.panel).strokeBorder(.quaternary).allowsHitTesting(false) }
                                 .shadow(color: .black.opacity(0.23), radius: 22, y: 8)
                                 .accessibilityAction(.escape) { self.bubble = nil }
                                 .accessibilityAddTraits(.isModal)
+                                .id(bubble)
+                                .arrives(scale: 0.86, anchor: source)
                                 .offset(x: x, y: y)
                         }
                     }
-                    .transition(.opacity)
+                    .motion(value: bubble)
                 }
+                .allowsHitTesting(bubble != nil)
             }
             .overlay(alignment: .topLeading) {
                 if let tabDrag, let tab = model.tab(tabDrag.item.tab) {
@@ -123,11 +137,19 @@ struct BrowserView: View {
                     .scaleEffect(splitPreview == nil ? 1.05 : 0.96)
                     .rotationEffect(.degrees(reduceMotion ? 0 : splitPreview.map { $0 ? -4 : 4 } ?? 0))
                     .position(x: tabDrag.point.x, y: max(23, tabDrag.point.y - 29))
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity))
+                    .arrives(scale: 0.8)
                     .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .animation(reduceMotion ? nil : Design.spring, value: bubble)
+            .overlay {
+                if let request = overview {
+                    TabOverview(model: model, request: request, page: { pageRect($0, width: width, share: split?.share ?? 0.5) }) { overview = nil }
+                        .id(request.id)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                        .zIndex(5)
+                }
+            }
+            .animation(Design.Motion.fade, value: overview?.id)
         }
         .coordinateSpace(name: "browserDrag")
         .onPreferenceChange(BrowserTabFramesKey.self) { tabFrames = $0 }
@@ -139,20 +161,20 @@ struct BrowserView: View {
                 StreamOptionsSheet(request: request, browser: model, center: center) { present(.downloads) }
             }
         }
-        .fullScreenCover(isPresented: $overview) {
-            TabOverview(model: model) { overview = false }
-                .modifier(StatusBarClearance())
+        .sheet(item: $groupDraft) { draft in
+            TabGroupEditor(model: model, draft: draft) { groupDraft = nil }
         }
         .alert("Browser", isPresented: Binding(get: { model.error != nil && sheet == nil && bubble == nil && sitePopover == nil && model.streamRequest == nil },
                                                set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
         .background {
-            BrowserKeyCommands(model: model, focusAddress: { focusedAddress = model.selectedTab }, present: present, showOverview: showOverview,
+            BrowserKeyCommands(model: model, focusAddress: { focusedAddress = model.selectedTab }, present: present, showOverview: { showOverview() },
                                siteControls: { sitePopover = model.selectedTab })
         }
         .onChange(of: model.selectedTab) { _, _ in
             model.stopZapper()
+            bubble = nil
             if let focusedAddress, !model.visibleTabs.contains(focusedAddress) { self.focusedAddress = nil }
         }
         .onChange(of: model.shieldNotices[model.selectedTab]?.id) { _, id in
@@ -165,16 +187,15 @@ struct BrowserView: View {
     }
 
     private var context: BrowserBarContext {
-        BrowserBarContext(focusedAddress: $focusedAddress, present: present, showOverview: showOverview, sitePopover: $sitePopover, drag: dragActions)
+        BrowserBarContext(focusedAddress: $focusedAddress, present: present, showOverview: { showOverview() }, sitePopover: $sitePopover, drag: dragActions,
+                          swipeTabs: swipeTabs)
     }
 
     private func paneBar(_ tab: UUID, style: BrowserPageBar.Style) -> some View {
         BrowserPaneBar(model: model, tab: tab, style: style, context: context).id(tab)
     }
 
-    private var dragSpring: Animation? {
-        reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78)
-    }
+    private var dragSpring: Animation { Design.Motion.resolved(Design.Motion.lift) }
 
     private var tabDisplacements: [UUID: CGFloat] {
         let tabs = model.tabs
@@ -272,13 +293,16 @@ struct BrowserView: View {
                         }
                     }
                     .frame(width: split == nil ? width : tab == split?.leading ? leadingWidth : width - leadingWidth)
-                    .transition(paneTransition(tab == split?.leading))
+                    .transition(paneTransition(tab, split: split))
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(split == nil ? "Web page" : tab == model.selectedTab ? "Focused pane" : "Other pane")
             }
         }
         .frame(maxHeight: .infinity)
+        .offset(x: tabSwipe.map { $0.landed ? 0 : $0.x } ?? 0)
+        .overlay(alignment: .topLeading) { swipedPage(width: width, inset: pageInset * visibility) }
         .contentShape(Rectangle())
+        .motion(value: model.selectedSession.uuidString + ids.map(\.uuidString).joined())
         .overlay(alignment: .leading) {
             if split != nil {
                 splitHandle(width: width, share: share)
@@ -300,7 +324,7 @@ struct BrowserView: View {
                 .padding(.horizontal, 10)
                 .padding(.top, pageInset * visibility + 10)
                 .padding(.bottom, 10)
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.93, anchor: splitPreview ? .leading : .trailing).combined(with: .opacity))
+                .arrives(scale: 0.93, anchor: splitPreview ? .leading : .trailing)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
@@ -313,11 +337,81 @@ struct BrowserView: View {
         }
     }
 
-    private func paneTransition(_ leading: Bool) -> AnyTransition {
-        guard !reduceMotion else { return .opacity }
-        let anchor: UnitPoint = leading ? .leading : .trailing
-        return .opacity.combined(with: .scale(scale: 0.91, anchor: anchor))
-            .combined(with: .offset(x: leading ? -34 : 34))
+    /// One pane: pages change places in the direction of the tab strip. Two: a pane joins from its side.
+    private func paneTransition(_ tab: UUID, split: BrowserSplit?) -> AnyTransition {
+        guard let split, !model.pageCourse.replacing else { return AnyTransition(PageSwitch(course: model.pageCourse)) }
+        let leading = tab == split.leading
+        return AnyTransition(PageJoin(leading: leading))
+    }
+
+    /// Where a tab's page shows, below the bars, in the browser's space.
+    private func pageRect(_ tab: UUID, width: CGFloat, share: Double) -> CGRect {
+        let top = topBarHeight * model.barVisibility, height = max(1, pageFrame.height - top)
+        guard let split = model.split, width >= 610 else { return CGRect(x: 0, y: top, width: width, height: height) }
+        let inset = top + paneBarHeight * model.barVisibility, leading = width * share
+        return split.leading == tab
+            ? CGRect(x: 0, y: inset, width: leading, height: max(1, pageFrame.height - inset))
+            : CGRect(x: leading, y: inset, width: width - leading, height: max(1, pageFrame.height - inset))
+    }
+
+    // MARK: Swiping between tabs
+
+    private static let pageGap: CGFloat = 14
+    private var pageSwitch: PageCourse { model.pageCourse }
+
+    /// A sideways swipe on the address pulls the neighbouring tab in, following the finger.
+    private func swipeTabs(_ tab: UUID, _ phase: TabSwipePhase) {
+        let width = max(1, pageFrame.width)
+        switch phase {
+        case .moved(let x):
+            guard model.split == nil, !reduceMotion else { return }
+            if tabSwipe == nil { model.captureNow(tab) }
+            guard tabSwipe?.settling != true else { return }
+            let neighbour = model.adjacentTab(tab, forward: x < 0)
+            // With no other tab the page only gives a little.
+            tabSwipe = TabSwipe(x: neighbour == nil ? x / 5 : x, neighbour: neighbour)
+        case .ended(let x, let velocity):
+            let neighbour = model.adjacentTab(tab, forward: x < 0)
+            let commit = neighbour != nil && (abs(x + velocity * 0.2) > width * 0.35 || (abs(x) > 50 && abs(velocity) > 260)) && x * velocity >= -1
+            guard tabSwipe != nil else {
+                if let neighbour, abs(x) > 50 { model.selectTab(neighbour) }
+                return
+            }
+            guard commit, let neighbour else { settleTabs(); return }
+            tabSwipe?.settling = true
+            Design.Motion.run(Design.Motion.move) { tabSwipe?.x = x < 0 ? -width - Self.pageGap : width + Self.pageGap } then: {
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) {
+                    pageSwitch.still = true
+                    model.selectTab(neighbour)
+                    tabSwipe = TabSwipe(x: 0, neighbour: neighbour, settling: true, landed: true)
+                }
+                // The picture stays a moment while the page itself comes to life under it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140)) {
+                    pageSwitch.still = false
+                    withAnimation(Design.Motion.fade) { tabSwipe = nil }
+                }
+            }
+        case .cancelled: settleTabs()
+        }
+    }
+
+    private func settleTabs() {
+        guard tabSwipe != nil else { return }
+        tabSwipe?.settling = true
+        Design.Motion.run(Design.Motion.move) { tabSwipe?.x = 0 } then: { if tabSwipe?.landed != true { tabSwipe = nil } }
+    }
+
+    @ViewBuilder private func swipedPage(width: CGFloat, inset: CGFloat) -> some View {
+        if let swipe = tabSwipe, let id = swipe.neighbour, let tab = model.tab(id) {
+            TabPicture(model: model, snapshots: model.snapshots, tab: tab)
+                .frame(width: width)
+                .padding(.top, inset)
+                .offset(x: swipe.landed ? 0 : swipe.x + (swipe.x < 0 ? width + Self.pageGap : -width - Self.pageGap))
+                .allowsHitTesting(false).accessibilityHidden(true)
+                .transition(.opacity)
+        }
     }
 
     private func splitTarget(_ tab: BrowserTab, leading: Bool) -> some View {
@@ -347,9 +441,14 @@ struct BrowserView: View {
             .frame(width: 22)
             .overlay { Capsule().fill(Color.secondary.opacity(0.75)).frame(width: 5, height: 44) }
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) { Design.Motion.run { model.setSplitShare(0.5, final: true) } }
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { value in
                 let start = model.split?.share ?? 0.5
-                dragShare = min(1, max(0, start + value.translation.width / max(1, width)))
+                let wanted = min(1, max(0, start + value.translation.width / max(1, width)))
+                // The middle holds on a little, with a tick when the panes become equal.
+                let next = abs(wanted - 0.5) < 0.012 ? 0.5 : wanted
+                if next == 0.5, let dragShare, dragShare != 0.5 { UISelectionFeedbackGenerator().selectionChanged() }
+                dragShare = next
             }.onEnded { _ in
                 withAnimation(dragSpring) {
                     if let share = dragShare, let split = model.split {
@@ -384,11 +483,13 @@ struct BrowserView: View {
         }
     }
 
-    private func showOverview() {
+    private func showOverview(group: UUID? = nil) {
+        guard overview == nil else { return }
         focusedAddress = nil
         bubble = nil
-        for id in model.visibleTabs { model.captureSnapshot(id) }
-        overview = true
+        let picture = model.captureNow(model.selectedTab)
+        for id in model.visibleTabs where id != model.selectedTab { model.captureNow(id) }
+        overview = OverviewRequest(tab: model.selectedTab, picture: picture, group: group)
     }
 
     @ViewBuilder private func panelView(_ panel: BrowserPanel, close: @escaping () -> Void) -> some View {
@@ -399,6 +500,7 @@ struct BrowserView: View {
         case .settings: BrowserSettingsPanel(model: model, close: close)
         case .addBookmark: BookmarkEditor(model: model, close: close)
         case .clearData: BrowsingDataView(model: model, close: close)
+        case .images: PageImagesPanel(model: model, close: close) { close(); present(.downloads) }
         case .media: BrowserMediaPanel(model: model, showDownloads: { present(.downloads) })
         case .downloads:
             if let center = model.downloads { DownloadsView(center: center, browser: model) }
@@ -408,6 +510,59 @@ struct BrowserView: View {
     private func dismiss() {
         model.error = nil
         sheet = nil
+    }
+}
+
+/// The tab overview as it was asked for: the page it grows out of, and the group to show.
+struct OverviewRequest: Identifiable {
+    let id = UUID()
+    let tab: UUID
+    let picture: UIImage?
+    var group: UUID?
+}
+
+/// A swipe on the address bar between tabs.
+enum TabSwipePhase { case moved(CGFloat), ended(CGFloat, velocity: CGFloat), cancelled }
+
+private struct TabSwipe {
+    var x: CGFloat
+    var neighbour: UUID?
+    var settling = false
+    /// The other tab is selected; its picture only covers it until it has drawn itself.
+    var landed = false
+}
+
+/// Which way pages trade places. Read while the transition runs: a view on its way out no longer gets
+/// new values of its own.
+@MainActor final class PageCourse {
+    /// The chosen tab lies to the right in the strip.
+    var forward = true
+    /// The finger already moved the pages.
+    var still = false
+    /// A split pane shows another tab (rather than opening or closing).
+    var replacing = false
+}
+
+/// Pages of one pane trading places: the old one leaves the way the strip moves, the new one follows.
+private struct PageSwitch: Transition {
+    let course: PageCourse
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let distance: CGFloat = course.still ? 0 : course.forward ? 64 : -64
+        content
+            .offset(x: phase == .willAppear ? distance : phase == .didDisappear ? -distance : 0)
+            .opacity(phase.isIdentity || course.still ? 1 : 0)
+    }
+}
+
+/// A pane that joins or leaves a split from its own side.
+private struct PageJoin: Transition {
+    let leading: Bool
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .scaleEffect(phase.isIdentity ? 1 : 0.91, anchor: leading ? .leading : .trailing)
+            .offset(x: phase.isIdentity ? 0 : leading ? -34 : 34)
+            .opacity(phase.isIdentity ? 1 : 0)
     }
 }
 
@@ -435,7 +590,6 @@ struct BrowserPaneContent: View {
     var present: (BrowserPanel) -> Void
     var topInset: CGFloat = 0
     var visibleInset: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let start = model.showsStartPage(tab)
@@ -449,6 +603,7 @@ struct BrowserPaneContent: View {
             if start {
                 BrowserStartPage(model: model, tab: tab, focusAddress: focusAddress, present: present)
                     .padding(.top, topInset)
+                    .arrives(scale: 1.015)
                     .contentShape(Rectangle())
                     .simultaneousGesture(TapGesture().onEnded { model.focus(tab) })
             }
@@ -456,12 +611,12 @@ struct BrowserPaneContent: View {
                 ReaderView(model: model, tab: tab, article: article).id(article.id)
                     .padding(.top, topInset)
                     .simultaneousGesture(TapGesture().onEnded { model.focus(tab) })
-                    .transition(.opacity)
+                    .arrives(y: 18)
             }
             if let blocked = model.blockedPages[tab] {
-                ShieldBlockedPage(model: model, url: blocked).padding(.top, topInset)
+                ShieldBlockedPage(model: model, url: blocked).padding(.top, topInset).arrives(scale: 0.98)
             } else if let failure = model.pageErrors[tab] {
-                BrowserErrorPage(model: model, tab: tab, failure: failure).padding(.top, topInset)
+                BrowserErrorPage(model: model, tab: tab, failure: failure).padding(.top, topInset).arrives(scale: 0.98)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -470,11 +625,11 @@ struct BrowserPaneContent: View {
             VStack(spacing: 8) {
                 if let banner = model.banners[tab] {
                     BrowserBannerView(model: model, tab: tab, banner: banner).id(banner.id)
-                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                        .arrives(y: -24, scale: 0.96, anchor: .top)
                 }
                 if focused, let notice = model.shieldNotices[tab], model.zapper == nil {
                     ShieldBanner(model: model, notice: notice).id(notice.id)
-                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                        .arrives(y: -24, scale: 0.96, anchor: .top)
                 }
             }
             .padding(.horizontal, 12).padding(.top, 10 + visibleInset)
@@ -483,13 +638,15 @@ struct BrowserPaneContent: View {
             if let zapper = model.zapper, zapper.tab == tab {
                 ShieldZapperBar(model: model, state: zapper)
                     .padding(.horizontal, 12).padding(.bottom, 14)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .arrives(y: 30, scale: 0.96, anchor: .bottom)
             }
         }
-        .animation(reduceMotion ? nil : Design.spring, value: model.shieldNotices[tab]?.id)
-        .animation(reduceMotion ? nil : Design.spring, value: model.banners[tab]?.id)
-        .animation(reduceMotion ? nil : Design.spring, value: model.zapper?.tab)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.readerArticles[tab]?.id)
+        .motion(value: model.shieldNotices[tab]?.id)
+        .motion(value: model.banners[tab]?.id)
+        .motion(value: model.zapper?.tab)
+        .motion(value: model.readerArticles[tab]?.id)
+        .motion(Design.Motion.fade, value: start)
+        .motion(Design.Motion.fade, value: model.blockedPages[tab] != nil || model.pageErrors[tab] != nil)
     }
 }
 
@@ -515,15 +672,10 @@ struct WebSurface: UIViewRepresentable {
     var topInset: CGFloat = 0
     var visibleInset: CGFloat = 0
 
-    func makeUIView(context: Context) -> UIView { UIView() }
+    func makeUIView(context: Context) -> WebPageContainer { WebPageContainer() }
 
-    func updateUIView(_ container: UIView, context: Context) {
-        if view.superview !== container {
-            for child in container.subviews { child.removeFromSuperview() }
-            view.frame = container.bounds
-            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            container.addSubview(view)
-        }
+    func updateUIView(_ container: WebPageContainer, context: Context) {
+        container.show(view)
         let scroll = view.scrollView
         // Fixed WKWebView frame and scroll margins keep the document under the finger. Tell
         // WebKit separately where the visible bar ends so sticky page controls remain reachable.

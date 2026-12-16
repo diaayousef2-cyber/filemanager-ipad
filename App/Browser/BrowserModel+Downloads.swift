@@ -90,6 +90,28 @@ extension BrowserModel {
         return "DRM"
     }
 
+    /// A response WebKit itself reported (any frame, any worker): finds streams the page script cannot
+    /// see. `referrer` is the page or player frame that asked.
+    func noteResource(_ response: URLResponse, referrer: URL?, in webView: WKWebView, tab: UUID) {
+        guard views[tab] === webView, let url = response.url, Self.allowed(url) else { return }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return }
+        let mime = BrowserMediaKind.from(mime: response.mimeType), path = BrowserMediaKind.from(url: url)
+        let kind = mime.isManifest ? mime : path.isManifest ? path : mime
+        guard kind != .other else { return }
+        if !kind.isManifest {
+            // Whole files only: players also load segments, sounds of the interface and previews.
+            guard response.expectedContentLength >= 2 * 1_048_576, !["ts", "m4s", "m2ts"].contains(url.pathExtension.lowercased()),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+        }
+        var list = discovered[tab] ?? []
+        guard !list.contains(where: { $0.url == url }) else { return }
+        let page = referrer.flatMap { Self.allowed($0) ? $0 : nil } ?? webView.url
+        let link = MediaLink(url: url, kind: kind, title: Self.mediaTitle(nil, url: url, kind: kind, page: webView.title), page: page,
+                             mime: response.mimeType, size: kind.isManifest ? nil : response.expectedContentLength,
+                             priority: kind.isManifest ? 17 : 1, userAgent: userAgents[tab])
+        if Self.insert(link, into: &list) { discovered[tab] = list }
+    }
+
     func addNavigationMedia(_ response: URLResponse, in webView: WKWebView, tab: UUID) -> BrowserMediaKind {
         guard views[tab] === webView, let url = response.url, Self.allowed(url) else { return .other }
         let mime = BrowserMediaKind.from(mime: response.mimeType)
@@ -140,7 +162,7 @@ extension BrowserModel {
     @discardableResult
     func startDownload(_ url: URL, page: URL?, tab: UUID?, title: String? = nil, kind: DownloadRecord.Kind = .file, mediaIntent: Bool = false,
                        selection: StreamSelection? = nil, record: Bool = false, nameHint: String? = nil, webFallback: Bool = false,
-                       userAgent: String? = nil) -> UUID? {
+                       userAgent: String? = nil, destination: DownloadDestination? = nil) -> UUID? {
         guard browsingAvailable, let downloads else { error = "Downloads are not available."; return nil }
         guard Self.allowed(url) else { error = "Enter a valid HTTP or HTTPS download link."; return nil }
         if let tab, tabLocation(tab) == nil { return nil }
@@ -148,7 +170,7 @@ extension BrowserModel {
         let session = tab.flatMap { id in tabLocation(id).map { sessions[$0.0].id } } ?? selectedSession
         if let refreshed = downloads.consumeRefresh(url, page: page, userAgent: agent, session: session, privately: privateLibrary) { return refreshed }
         let request = DownloadRequest(url: url, page: page, session: session, userAgent: agent, title: title, kind: kind, mediaIntent: mediaIntent,
-                                      selection: selection, record: record, nameHint: nameHint, webFallback: webFallback, privately: privateLibrary)
+                                      destination: destination, selection: selection, record: record, nameHint: nameHint, webFallback: webFallback, privately: privateLibrary)
         let id = downloads.enqueue(request)
         if id == nil, let notice = downloads.notice { error = notice }
         return id
@@ -170,7 +192,7 @@ extension BrowserModel {
             return
         }
         startDownload(link.url, page: link.page ?? currentPageURL, tab: tab, title: nil, mediaIntent: true,
-                      nameHint: link.title.contains(".") ? link.title : nil, userAgent: link.userAgent)
+                      nameHint: link.title.contains(".") ? link.title : nil, webFallback: true, userAgent: link.userAgent)
     }
 
     /// The page's title for naming a stream (better than a manifest file name).
@@ -261,6 +283,11 @@ extension BrowserModel {
             startDownload(url, page: page, tab: active.delegate.tab, nameHint: filename, webFallback: true)
             return nil
         }
+        if webKitMedia.remove(original?.url ?? URL(fileURLWithPath: "/")) != nil, ["text/html", "application/xhtml+xml"].contains(response.mimeType?.lowercased() ?? "") {
+            webTransfers[key] = nil
+            error = "This link opens a web page, not a file. Play the media on the page, then download it from Detected Media."
+            return nil
+        }
         guard let downloads else { throw CancellationError() }
         let staging = try StagingArea.freshURL()
         let id = downloads.beginExternal(name: filename, source: original?.url, privately: privateLibrary) { [weak download] in download?.cancel(nil) }
@@ -280,7 +307,7 @@ extension BrowserModel {
     func finishWebDownload(_ download: WKDownload, error: Error? = nil) {
         guard let active = webTransfers.removeValue(forKey: ObjectIdentifier(download)) else { return }
         active.meter?.cancel()
-        if let address = download.originalRequest?.url { webKitOnly.remove(address) }
+        if let address = download.originalRequest?.url { webKitOnly.remove(address); webKitMedia.remove(address) }
         guard let id = active.item, let downloads else {
             if let staging = active.staging { try? FileManager.default.removeItem(at: staging) }
             return
@@ -294,11 +321,12 @@ extension BrowserModel {
     }
 
     /// Starts a request through WebKit when the server refused the download engine.
-    func startWebKitDownload(_ request: URLRequest, session: UUID?) -> Bool {
+    func startWebKitDownload(_ request: URLRequest, session: UUID?, media: Bool = false) -> Bool {
         guard let url = request.url, let session, let profile = sessions.first(where: { $0.id == session }),
               let tab = profile.selected ?? profile.tabs.first?.id,
               let view = liveWebView(tab), let delegate = delegates[tab] else { return false }
         webKitOnly.insert(url)
+        if media { webKitMedia.insert(url) }
         Task { [weak self, weak view, weak delegate] in
             guard let self, let view, let delegate, await self.readyWebsiteData(tab), self.views[tab] === view else { return }
             view.startDownload(using: request) { [weak self, weak view] download in

@@ -87,6 +87,7 @@ struct BrowserIcon: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: 19, weight: .medium))
+            .contentTransition(.symbolEffect(.replace))
             .foregroundStyle(accented ? Design.accent : Color.primary)
             .frame(minWidth: 46, minHeight: 46)
             .contentShape(Rectangle())
@@ -94,12 +95,16 @@ struct BrowserIcon: View {
                 if count > 0 {
                     Text(count > 99 ? "99+" : count.formatted())
                         .font(.system(size: 10, weight: .bold, design: .rounded)).monospacedDigit()
+                        .contentTransition(.numericText(value: Double(count)))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 5).padding(.vertical, 2)
                         .background(Design.accent, in: Capsule())
                         .offset(x: 1, y: 1).accessibilityHidden(true).allowsHitTesting(false)
+                        .arrives(scale: 0.4)
                 }
             }
+            .motion(Design.Motion.quick, value: count)
+            .motion(Design.Motion.quick, value: symbol)
             .hoverEffect(.highlight)
     }
 }
@@ -115,7 +120,7 @@ struct BrowserPanelHeader<Controls: View>: View {
             Spacer(minLength: 0)
             controls
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.press)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
     }
@@ -140,6 +145,9 @@ struct BrowserTabActions: View {
             Divider()
             Button("New Group…", systemImage: "plus") { model.newGroup("Group \(model.groups.count + 1)", tint: BrowserTabGroup.Tint.allCases[model.groups.count % 10], tabs: [tab.id]) }
                 .disabled(model.groups.count >= BrowserTabGroup.maximum)
+        }
+        if model.mutedTabs.contains(tab.id) || model.audibleTabs.contains(tab.id) {
+            Button(model.mutedTabs.contains(tab.id) ? "Unmute Tab" : "Mute Tab", systemImage: model.mutedTabs.contains(tab.id) ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab.id) }
         }
         Divider()
         Button("Close Tab", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) }
@@ -196,12 +204,14 @@ struct BrowserSessionMenu: View {
 struct BrowserTabStrip: View {
     @ObservedObject var model: BrowserModel
     var showOverview: () -> Void
+    var showGroup: (UUID) -> Void
+    var newGroup: () -> Void
     var showFiles: (() -> Void)?
     var lock: (() -> Void)?
     var drag: BrowserDragActions
     var dragTab: UUID?
     var displacement: [UUID: CGFloat]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
 
     var body: some View {
         HStack(spacing: 4) {
@@ -213,11 +223,14 @@ struct BrowserTabStrip: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 5) {
                         ForEach(model.tabs) { tab in
-                            BrowserTabChip(model: model, tab: tab, drag: drag, dragging: dragTab == tab.id)
+                            BrowserTabChip(model: model, tab: tab, drag: drag, dragging: dragTab == tab.id, selection: selection)
                                 .offset(x: displacement[tab.id] ?? 0)
                                 .id(tab.id)
+                                .arrives(scale: 0.6, anchor: .leading)
                         }
                     }
+                    .motion(value: model.tabs.map(\.id))
+                    .motion(value: model.visibleTabs)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 2).padding(.vertical, 3)
                 }
@@ -226,17 +239,11 @@ struct BrowserTabStrip: View {
                 .accessibilityIdentifier("browser.tabStrip")
                 .onAppear { scroll.scrollTo(model.selectedTab, anchor: .center) }
                 .onChange(of: model.selectedTab) { _, id in
-                    if reduceMotion { scroll.scrollTo(id, anchor: .center) }
-                    else { withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo(id, anchor: .center) } }
+                    Design.Motion.run { scroll.scrollTo(id, anchor: .center) }
                 }
             }
-            Button { model.newTab() } label: { BrowserIcon(symbol: "plus", accented: true) }
-                .accessibilityLabel("New tab").accessibilityIdentifier("browser.newTab")
-                .contextMenu {
-                    Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward", action: model.reopenTab).disabled(!model.canReopenTab)
-                    if !model.incognito { Button("New Incognito Tab", systemImage: "eye.slash") { model.enterIncognito() } }
-                    Button("Tab Overview", systemImage: "square.grid.2x2", action: showOverview)
-                }
+            NewTabMenu(model: model, newTab: { model.newTab() }, showGroup: showGroup, newGroup: newGroup) { BrowserIcon(symbol: "plus", accented: true) }
+                .accessibilityIdentifier("browser.newTab")
             Button(action: showOverview) { BrowserIcon(symbol: "square.grid.2x2", count: model.tabs.count) }
                 .accessibilityLabel("Tab overview").accessibilityValue(model.tabs.count.formatted())
                 .accessibilityIdentifier("browser.tabs")
@@ -245,9 +252,8 @@ struct BrowserTabStrip: View {
                     .accessibilityLabel("Lock library").accessibilityIdentifier("browser.lock")
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.press)
         .padding(.horizontal, 6)
-
     }
 }
 
@@ -256,10 +262,12 @@ private struct BrowserTabChip: View {
     let tab: BrowserTab
     let drag: BrowserDragActions
     let dragging: Bool
+    let selection: Namespace.ID
     @State private var hovering = false
 
     private var selected: Bool { tab.id == model.selectedTab }
     private var visible: Bool { model.visibleTabs.contains(tab.id) }
+    private var sounding: Bool { model.audibleTabs.contains(tab.id) || model.mutedTabs.contains(tab.id) }
 
     var body: some View {
         let tint = model.group(tab.group)?.tint.color
@@ -272,10 +280,15 @@ private struct BrowserTabChip: View {
                             .foregroundStyle(selected ? Design.accent : Color.secondary)
                             .accessibilityLabel(split.leading == tab.id ? "Left pane" : "Right pane")
                     }
-                    SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 16)
+                    ZStack {
+                        if model.loadingTabs.contains(tab.id) { ProgressView().controlSize(.mini).tint(Design.accent).arrives(scale: 0.5) }
+                        else { SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 16).arrives(scale: 0.5) }
+                    }
+                    .frame(width: 16, height: 16)
+                    .motion(Design.Motion.quick, value: model.loadingTabs.contains(tab.id))
                     Text(tab.title).font(selected ? .subheadline.weight(.semibold) : .subheadline).lineLimit(1)
                 }
-                .padding(.leading, 12).padding(.trailing, visible || hovering ? 2 : 12)
+                .padding(.leading, 12).padding(.trailing, visible || hovering || sounding ? 2 : 12)
                 .frame(minWidth: 96, maxWidth: 232, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -290,25 +303,43 @@ private struct BrowserTabChip: View {
                 }
                 .accessibilityHidden(true)
             }
+            if sounding {
+                let muted = model.mutedTabs.contains(tab.id)
+                Button { model.toggleMute(tab.id) } label: {
+                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 11, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace)).foregroundStyle(muted ? Color.secondary : Design.accent)
+                        .frame(width: 30, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(muted ? "Unmute \(tab.title)" : "Mute \(tab.title)").accessibilityIdentifier("browser.tab.sound")
+                .arrives(scale: 0.5)
+            }
             if visible || hovering {
                 Button { model.closeTab(tab.id) } label: {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
                         .frame(width: 34, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Close \(tab.title)").accessibilityIdentifier("browser.tab.close")
+                .arrives(scale: 0.5)
             }
         }
-        .buttonStyle(.plain)
-        .background(selected ? Design.panel : visible ? Design.panel.opacity(0.6) : Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+        .buttonStyle(.press)
+        .background {
+            RoundedRectangle(cornerRadius: 12).fill(visible && !selected ? Design.panel.opacity(0.6) : Color(uiColor: .tertiarySystemFill))
+            if selected {
+                // One highlight that travels from tab to tab.
+                RoundedRectangle(cornerRadius: 12).fill(Design.panel)
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Design.accent.opacity(0.35), lineWidth: 1) }
+                    .matchedGeometryEffect(id: "selected", in: selection)
+            }
+        }
         .overlay(alignment: .bottom) {
             if let tint { Capsule().fill(tint).frame(height: 3).padding(.horizontal, 10).allowsHitTesting(false) }
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 12).strokeBorder(Design.accent.opacity(selected ? 0.35 : 0), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .motion(Design.Motion.quick, value: tint)
         .opacity(dragging ? 0.12 : 1)
         .onHover { hovering = $0 }
+        .motion(Design.Motion.quick, value: hovering)
+        .motion(Design.Motion.quick, value: sounding)
         .background {
             GeometryReader { proxy in
                 Color.clear.preference(key: BrowserTabFramesKey.self, value: [tab.id: proxy.frame(in: .named("browserDrag"))])
@@ -324,6 +355,7 @@ struct BrowserBarContext {
     var showOverview: () -> Void
     var sitePopover: Binding<UUID?>
     var drag: BrowserDragActions
+    var swipeTabs: (UUID, TabSwipePhase) -> Void
 }
 
 /// One pane's bar: back, forward, the address pill (site controls, host or field, Reader, reload),
@@ -339,6 +371,8 @@ struct BrowserPageBar: View {
     @State private var selection: TextSelection?
     @State private var suggestions: [BrowserSuggestion] = []
     @State private var lookup: Task<Void, Never>?
+    private enum SwipeDirection { case sideways, up }
+    @State private var swipe: SwipeDirection?
 
     private var focused: Bool { context.focusedAddress.wrappedValue == tab }
     private var entryTab: BrowserTab? { model.tab(tab) }
@@ -359,15 +393,10 @@ struct BrowserPageBar: View {
                     style == .split ? [BrowserPanelAnchor(panel: .media, tab: tab): $0] : [:]
                 }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.press)
         .padding(.horizontal, style == .compact ? 8 : 10).padding(.vertical, 4)
-        .overlay(alignment: .bottomLeading) {
-            if view.loading {
-                GeometryReader { bounds in
-                    Rectangle().fill(Design.accent).frame(width: max(0, min(1, view.progress)) * bounds.size.width, height: 2)
-                }.frame(height: 2).accessibilityHidden(true).allowsHitTesting(false)
-            }
-        }
+        .overlay(alignment: .bottomLeading) { LoadingLine(loading: view.loading, progress: view.progress) }
+        .motion(Design.Motion.quick, value: focused)
         .zIndex(focused ? 2 : 0)
         .onAppear { entry = entryTab?.address == "about:blank" ? "" : (entryTab?.address ?? "") }
         .onChange(of: entryTab?.address) { _, value in if !focused { entry = value == "about:blank" ? "" : (value ?? "") } }
@@ -407,7 +436,7 @@ struct BrowserPageBar: View {
             .layoutPriority(1)
             if focused {
                 if !entry.isEmpty {
-                    Button { entry = "" } label: { BrowserIcon(symbol: "xmark.circle.fill") }.accessibilityLabel("Clear address")
+                    Button { entry = "" } label: { BrowserIcon(symbol: "xmark.circle.fill") }.accessibilityLabel("Clear address").arrives(scale: 0.6)
                 }
             } else if style != .split {
                 if model.readerAvailable.contains(tab) || model.readerArticles[tab] != nil {
@@ -416,6 +445,7 @@ struct BrowserPageBar: View {
                     }
                     .accessibilityLabel(model.readerArticles[tab] != nil ? "Close Reader" : "Show Reader")
                     .accessibilityIdentifier("browser.reader")
+                    .arrives(scale: 0.6)
                 }
                 Button {
                     if view.loading { view.view?.stopLoading() } else { model.reload(tab) }
@@ -425,6 +455,8 @@ struct BrowserPageBar: View {
                     .disabled(!view.loading && model.pageURL(tab) == nil)
             }
         }
+        .motion(Design.Motion.quick, value: entry.isEmpty)
+        .motion(Design.Motion.quick, value: model.readerAvailable.contains(tab))
         .background(Design.panel, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
             RoundedRectangle(cornerRadius: 14).strokeBorder(Design.accent.opacity(focused ? 0.65 : model.visibleTabs.count > 1 && tab == model.selectedTab ? 0.35 : 0.08))
@@ -456,10 +488,15 @@ struct BrowserPageBar: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: editAddress)
         .modifier(BrowserAddressDrag(model: model, tab: tab, actions: context.drag, edit: editAddress))
-        .gesture(DragGesture(minimumDistance: 24).onEnded { value in
+        .gesture(DragGesture(minimumDistance: 14, coordinateSpace: .global).onChanged { value in
             let dx = value.translation.width, dy = value.translation.height
-            if abs(dx) > abs(dy) * 1.5, abs(dx) > 50, let next = model.adjacentTab(tab, forward: dx < 0) { model.selectTab(next) }
-            else if dy < -40, abs(dy) > abs(dx) { context.showOverview() }
+            if swipe == nil { swipe = abs(dx) > abs(dy) * 1.2 ? .sideways : .up }
+            if swipe == .sideways { context.swipeTabs(tab, .moved(dx)) }
+        }.onEnded { value in
+            let direction = swipe
+            swipe = nil
+            if direction == .sideways { context.swipeTabs(tab, .ended(value.translation.width, velocity: value.velocity.width)) }
+            else if value.translation.height < -40 || value.velocity.height < -500 { context.showOverview() }
         })
         .accessibilityElement(children: .combine)
         .accessibilityLabel(url.map { "Address, " + Self.displayHost($0) } ?? "Address")
@@ -526,7 +563,7 @@ struct BrowserPageBar: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .buttonStyle(.plain)
+        .buttonStyle(.pressCard)
         .frame(height: CGFloat(min(6, suggestions.count + 1)) * 48 + 8)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.quaternary) }
@@ -604,6 +641,43 @@ struct BrowserPageBar: View {
     }
 }
 
+/// The thin line under the address: grows with the page, runs to its end and fades when it is done.
+struct LoadingLine: View {
+    let loading: Bool
+    let progress: Double
+    @State private var value = 0.0
+    @State private var shown = false
+    @State private var ending: Task<Void, Never>?
+
+    var body: some View {
+        GeometryReader { bounds in
+            Capsule().fill(LinearGradient(colors: [Design.accent.opacity(0.55), Design.accent], startPoint: .leading, endPoint: .trailing))
+                .frame(width: max(0, min(1, value)) * bounds.size.width, height: 2.5)
+                .shadow(color: Design.accent.opacity(0.5), radius: 3)
+        }
+        .frame(height: 2.5)
+        .opacity(shown ? 1 : 0)
+        .accessibilityHidden(true).allowsHitTesting(false)
+        .onChange(of: loading, initial: true) { _, now in
+            ending?.cancel()
+            if now {
+                value = max(0.06, min(0.95, progress))
+                withAnimation(Design.Motion.fade) { shown = true }
+            } else if shown {
+                withAnimation(Design.Motion.fade) { value = 1 }
+                ending = Task {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(Design.Motion.fade) { shown = false }
+                }
+            }
+        }
+        .onChange(of: progress) { _, now in
+            if loading, now > value { withAnimation(.smooth(duration: 0.45)) { value = min(0.98, now) } }
+        }
+    }
+}
+
 /// Live loading state of one web view for its bar (observed per pane, not by the whole browser).
 @MainActor final class WebPageState: ObservableObject {
     @Published private(set) var loading = false
@@ -676,6 +750,14 @@ struct BrowserPageMenu: View {
                     }
                     Button("Hide Elements on Page", systemImage: "eye.slash") { model.focus(tab); model.startZapper() }
                         .disabled(model.zapper != nil)
+                    Button("Images on Page…", systemImage: "photo.on.rectangle.angled") { model.focus(tab); context.present(.images) }
+                        .accessibilityIdentifier("browser.images")
+                    Menu("Video Speed", systemImage: "gauge.with.dots.needle.67percent") {
+                        Picker("Video Speed", selection: Binding(get: { model.pageSpeeds[tab] ?? 1 }, set: { model.setPageSpeed($0, tab: tab) })) {
+                            ForEach(BrowserModel.pageSpeedChoices, id: \.self) { Text($0 == 1 ? "Normal" : $0.formatted() + "×").tag($0) }
+                        }
+                    }
+                    Button(model.mutedTabs.contains(tab) ? "Unmute Tab" : "Mute Tab", systemImage: model.mutedTabs.contains(tab) ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab) }
                     Menu("Save Page", systemImage: "square.and.arrow.down") {
                         ForEach(WebpageFormat.allCases, id: \.self) { format in
                             Button("Save as \(format.rawValue)") { model.focus(tab); context.present(.downloads); model.savePage(format) }
@@ -720,7 +802,7 @@ struct BrowserFavoritesBar: View {
                             .contentShape(Capsule())
                             .hoverEffect(.highlight)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressCard)
                         .contextMenu {
                             Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false) }
                             Button("Open in Background", systemImage: "square.on.square.dashed") { model.openInNewTab(url, background: true) }

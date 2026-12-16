@@ -61,8 +61,13 @@ public struct BlockMap: Codable, Equatable, Sendable {
         guard count >= 0, count <= Int(DownloadPolicy.maximum / Self.size) + 1 else { throw FMError.invalidData }
         let data = try values.decode(Data.self, forKey: .bits)
         guard data.count == ((count + 63) / 64) * 8 else { throw FMError.invalidData }
-        bits = stride(from: 0, to: data.count, by: 8).map { start in
-            (0..<8).reduce(UInt64(0)) { $0 | UInt64(data[data.startIndex + start + $1]) << UInt64(8 * $1) }
+        bits = stride(from: 0, to: data.count, by: 8).map { start -> UInt64 in
+            var word: UInt64 = 0
+            for byte in 0..<8 {
+                let value = UInt64(data[data.startIndex + start + byte])
+                word |= value << UInt64(8 * byte)
+            }
+            return word
         }
         if count & 63 != 0, let last = bits.last { bits[bits.count - 1] = last & ((1 << UInt64(count & 63)) - 1) }
         done = bits.reduce(0) { $0 + $1.nonzeroBitCount }

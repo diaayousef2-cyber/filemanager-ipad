@@ -65,7 +65,7 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         defer { try? FileManager.default.removeItem(at: root) }
         let center = DownloadCenter.testing(root)
         var handed: [URL] = []
-        center.webFallback = { request, _ in handed.append(request.url!); return true }
+        center.webFallback = { request, _, _ in handed.append(request.url!); return true }
         let refused = URL(string: "\(server)/browser-media/authorize?run=\(UUID())")!
         let page = URL(string: "\(server)/dl/page?run=\(UUID())")!
         let gone = URL(string: "\(server)/missing/\(UUID()).bin")!

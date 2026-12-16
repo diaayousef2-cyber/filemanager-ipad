@@ -213,26 +213,56 @@ final class EncryptedAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unch
         asset = AVURLAsset(url: URL(string: "fm-encrypted://local/asset.\(ext)")!)
         super.init(); asset.resourceLoader.setDelegate(self, queue: queue)
     }
+    /// One request AVFoundation is waiting on, served a slice at a time.
+    private final class Job {
+        let request: AVAssetResourceLoadingRequest
+        var offset: UInt64
+        let end: UInt64
+        var served: UInt64 = 0
+        init(request: AVAssetResourceLoadingRequest, offset: UInt64, end: UInt64) { self.request = request; self.offset = offset; self.end = end }
+    }
+    /// Newest last. The newest goes first: after a seek its bytes matter, not the old read-ahead.
+    private var jobs: [Job] = []
+    private var serving = false
+    /// What one request may put into AVFoundation's buffers before it has to ask for more.
+    private static let requestLimit: UInt64 = 24 * 1_048_576
+
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
-        do {
-            if let info = request.contentInformationRequest { info.contentType = type; info.contentLength = Int64(reader.size); info.isByteRangeAccessSupported = true }
-            if let data = request.dataRequest {
-                guard data.requestedOffset >= 0, data.requestedLength >= 0 else { throw FMError.invalidData }
-                var offset = UInt64(max(data.currentOffset, data.requestedOffset))
-                guard offset <= reader.size else { throw FMError.invalidData }
-                let requestedEnd = UInt64(data.requestedOffset) + UInt64(data.requestedLength)
-                let end = data.requestsAllDataToEndOfResource ? reader.size : min(reader.size, requestedEnd)
-                // A pathological decoder request must not enqueue a whole large
-                // movie into AVFoundation's buffers. VLC's pull stream is bounded.
-                guard end >= offset, end - offset <= 64 * 1_048_576 else { throw FMError.tooLarge }
-                while offset < end && !request.isCancelled {
-                    let bytes = try reader.read(offset: offset, count: Int(min(UInt64(CryptoReader.chunkSize), end - offset)))
-                    guard !bytes.isEmpty else { throw FMError.invalidData }; data.respond(with: bytes); offset += UInt64(bytes.count)
-                }
-            }
-            if !request.isCancelled { request.finishLoading() }
-        } catch { if !request.isCancelled { request.finishLoading(with: error) } }
+        if let info = request.contentInformationRequest { info.contentType = type; info.contentLength = Int64(reader.size); info.isByteRangeAccessSupported = true }
+        guard let data = request.dataRequest else { request.finishLoading(); return true }
+        let offset = UInt64(max(0, max(data.currentOffset, data.requestedOffset)))
+        // AVFoundation opens a movie by asking for all of it ("to the end"), however large it is.
+        let end = data.requestsAllDataToEndOfResource ? reader.size : min(reader.size, UInt64(max(0, data.requestedOffset)) + UInt64(max(0, data.requestedLength)))
+        guard offset <= end else { request.finishLoading(with: FMError.invalidData); return true }
+        jobs.append(Job(request: request, offset: offset, end: end))
+        if !serving { serving = true; queue.async { self.serve() } }
         return true
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
+        jobs.removeAll { $0.request === request }
+    }
+
+    /// Sends one slice, then gives the queue back, so a cancelled request or a seek gets in between.
+    private func serve() {
+        guard let job = jobs.last else { serving = false; return }
+        // Read-ahead is paced: the player cancels it once it has enough, and needs a moment to say so.
+        defer { queue.asyncAfter(deadline: .now() + .milliseconds(job.served > 6 * 1_048_576 ? 6 : 0)) { self.serve() } }
+        func finish(_ error: Error?) {
+            jobs.removeAll { $0 === job }
+            guard !job.request.isCancelled else { return }
+            if let error { job.request.finishLoading(with: error) } else { job.request.finishLoading() }
+        }
+        guard !job.request.isCancelled, job.offset < job.end, let data = job.request.dataRequest else { finish(nil); return }
+        do {
+            // Up to the next record boundary, so no record is decrypted twice.
+            let chunk = UInt64(CryptoReader.chunkSize)
+            let bytes = try reader.read(offset: job.offset, count: Int(min(chunk - job.offset % chunk, job.end - job.offset)))
+            guard !bytes.isEmpty else { throw FMError.invalidData }
+            data.respond(with: bytes)
+            job.offset += UInt64(bytes.count); job.served += UInt64(bytes.count)
+            if job.offset >= job.end || job.served >= Self.requestLimit { finish(nil) }
+        } catch { finish(error) }
     }
 }
 

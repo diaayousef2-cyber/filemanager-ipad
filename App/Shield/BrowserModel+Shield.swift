@@ -57,7 +57,6 @@ struct ShieldNotice: Identifiable, Equatable {
     enum Kind: Equatable {
         case popups(count: Int, site: String, last: URL?)
         case redirect(URL)
-        case background(tab: UUID, host: String)
         /// An anti-adblock wall; `trying` is the method the page was just reloaded with, if any.
         case wall(site: String, trying: ShieldAntiAdblockMethod?)
     }
@@ -712,7 +711,6 @@ extension BrowserModel {
             shieldTabs[tab.id] = child
             let view = makeWebView(for: tab, configuration: configuration)
             insertTab(tab, after: id, select: !background)
-            if background { showShieldNotice(id, .background(tab: tab.id, host: target.host ?? "a new tab")) }
             return view
         }
     }

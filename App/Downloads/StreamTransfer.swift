@@ -16,6 +16,8 @@ struct StreamProgress: Codable, Sendable {
         var seconds = 0.0
     }
     var tracks: [Track]
+    /// Pieces the server no longer has (skipped, so the rest of the video is still saved).
+    var missing: Int?
     /// AES keys already fetched, by key index.
     var keys: [Int: Data] = [:]
     init(tracks: Int) { self.tracks = Array(repeating: Track(), count: tracks) }
@@ -60,6 +62,8 @@ final class StreamTransfer: @unchecked Sendable {
     private let coordinator = Coordinator()
     private var lastCheckpoint = ContinuousClock.now
     private var received: Int64 = 0
+    /// When a piece last arrived whole: the link and the host still work.
+    private var lastSuccess: ContinuousClock.Instant?
     private static let bufferLimit = 192 * 1_048_576
 
     init(plan: StreamPlan, progress: StreamProgress, http: TransferHTTP, spools: [TransferSpool], connections: Int, recording: RecordingControl?,
@@ -173,7 +177,7 @@ final class StreamTransfer: @unchecked Sendable {
     /// The bytes of piece `index` of `track`, ready to append.
     private func piece(_ track: Int, _ index: Int) async throws -> Data {
         var clock = RetryClock(limit: 10)
-        var renewals = 0
+        var renewals = 0, refusals = 0, damaged = 0
         while true {
             try Task.checkCancellation()
             let (piece, role, keyAddress, version) = lock.withLock {
@@ -184,21 +188,61 @@ final class StreamTransfer: @unchecked Sendable {
                 var data = try await fetch(piece)
                 if let keyIndex = piece.key, let keyAddress {
                     let key = try await key(keyIndex, keyAddress)
-                    data = try HLSDecryption.decrypt(data, key: key, iv: keyAddress.vector(sequence: piece.sequence))
+                    do { data = try HLSDecryption.decrypt(data, key: key, iv: keyAddress.vector(sequence: piece.sequence)) }
+                    catch {
+                        // A cut or garbled body: the same address usually sends it whole the next time.
+                        damaged += 1
+                        if damaged <= 3 { throw TransferInterruption.shortBody }
+                        throw error
+                    }
                 }
-                return try clean(data, track: track, role: role, piece: piece)
+                let ready = try clean(data, track: track, role: role, piece: piece)
+                lock.withLock { lastSuccess = .now }
+                return ready
             } catch {
                 var problem = TransferProblem.classify(error)
                 if error is StreamPageError { problem = .expired }
                 if case .throttled = problem { lock.withLock { concurrency = max(1, concurrency - 1) } }
+                let status = (error as? HTTPStatusError)?.status
+                if status == 403, refusals < 3, working(within: 10) {
+                    // Other pieces still arrive, so the link is good: the host limits connections.
+                    refusals += 1
+                    lock.withLock { concurrency = max(1, concurrency / 2) }
+                    try await Task.sleep(for: .milliseconds(600 * (1 << refusals)))
+                    continue
+                }
                 if problem == .expired, renewals < 3, plan.format == .hls || plan.format == .dash {
                     renewals += 1
                     if try await coordinator.renew(track: track, seen: version, work: { try await self.renew(track) }) { continue }
+                    if skip(piece, status: status) { return Data() }
                     throw StreamExpired()
                 }
-                if problem == .expired { throw StreamExpired() }
-                guard try await clock.wait(for: problem) else { throw error }
+                if problem == .expired {
+                    if skip(piece, status: status) { return Data() }
+                    throw StreamExpired()
+                }
+                guard try await clock.wait(for: problem) else {
+                    if skip(piece, status: status) { return Data() }
+                    throw error
+                }
             }
+        }
+    }
+
+    /// Whether some piece arrived within the last `seconds`.
+    private func working(within seconds: Double) -> Bool {
+        lock.withLock { lastSuccess.map { ContinuousClock.now - $0 < .seconds(seconds) } ?? false }
+    }
+
+    /// Leaves out a piece the server has lost (players jump over it too) while the rest of the
+    /// stream still arrives: at most 2 % of the pieces, and never an initialization piece.
+    private func skip(_ piece: StreamPlanPiece, status: Int?) -> Bool {
+        guard !piece.isInit, let status, [404, 410, 500, 502, 503, 504].contains(status), working(within: 60) else { return false }
+        return lock.withLock {
+            let total = plan.tracks.reduce(0) { $0 + $1.pieces.count }, missing = progress.missing ?? 0
+            guard missing < max(2, total / 50) else { return false }
+            progress.missing = missing + 1
+            return true
         }
     }
 

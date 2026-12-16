@@ -40,7 +40,7 @@ extension DownloadCenter {
                     records[id] = record
                     update(id) { $0.stream = true }
                 case .page:
-                    if handOver(id, record: record) { return }
+                    if !record.mediaIntent, handOver(id, record: record) { return }
                     throw FMError.unsupported("This link opens a web page, not a file. Open the page, play the media, then download it from Detected Media.")
                 }
             }
@@ -71,9 +71,11 @@ extension DownloadCenter {
     /// is replaced by WebKit's. Returns false when the download did not come from a page.
     private func handOver(_ id: UUID, record: DownloadRecord) -> Bool {
         guard record.webFallback, let fallback = webFallback else { return false }
+        // A media link that was good a moment ago has expired: it needs a fresh one, not another client.
+        if record.mediaIntent, Date().timeIntervalSince(record.created) > 60 { return false }
         var request = URLRequest(url: record.source)
         DownloadContext(page: record.page, userAgent: record.userAgent).apply(to: &request)
-        guard fallback(request, record.session) else { return false }
+        guard fallback(request, record.session, record.mediaIntent) else { return false }
         running[id] = nil
         remove(id)
         drain()
@@ -328,6 +330,10 @@ extension DownloadCenter {
         } else { note = "Saved as the original stream: this format cannot be joined into an MP4." }
         if saved == nil { saved = try await writeOriginal(spools: media.map { (spools[$0], progress.tracks[$0].container) }, stem: stem, record: record, privately: privately) }
         guard var result = saved else { throw FMError.invalidData }
+        if let missing = progress.missing, missing > 0 {
+            let gaps = missing == 1 ? "1 part was missing on the server and is skipped" : "\(missing) parts were missing on the server and are skipped"
+            note = note.map { $0 + " " + gaps + "." } ?? gaps + "."
+        }
         result.note = note
         // Subtitles beside the video, named like it, so the player finds them.
         for index in plan.tracks.indices where plan.tracks[index].role == .subtitle && progress.tracks[index].appended > 0 {

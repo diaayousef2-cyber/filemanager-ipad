@@ -191,7 +191,7 @@ import FileManagerCore
         center.change { $0.askQuality = false }
         browser.downloads = center
         center.cookies = { [weak browser] session in await browser?.cookies(for: session) ?? [] }
-        center.webFallback = { [weak browser] request, session in browser?.startWebKitDownload(request, session: session) ?? false }
+        center.webFallback = { [weak browser] request, session, media in browser?.startWebKitDownload(request, session: session, media: media) ?? false }
         retained.append(center)
         return (browser, center, root)
     }

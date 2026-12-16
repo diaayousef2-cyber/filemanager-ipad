@@ -28,7 +28,7 @@ struct BrowserStartPage: View {
                         .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.tile))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressCard)
                     .accessibilityIdentifier("browser.startSearch")
                     if !model.preferences.shortcuts.isEmpty {
                         Text("Shortcuts: " + model.preferences.shortcuts.prefix(5).map { "\($0.keyword) → \($0.name)" }.joined(separator: " · "))
@@ -101,7 +101,7 @@ struct BrowserStartPage: View {
             .contentShape(Rectangle())
             .hoverEffect(.lift)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressCard)
         .contextMenu {
             Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false) }
             Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
@@ -115,7 +115,7 @@ struct BrowserStartPage: View {
             Label(title, systemImage: symbol).font(.subheadline.weight(.medium)).lineLimit(1)
                 .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.control)).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.pressCard)
     }
 
     private func row(_ title: String, address: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -131,7 +131,7 @@ struct BrowserStartPage: View {
             }
             .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
             .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.control)).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.pressCard)
     }
 }
 
@@ -208,7 +208,7 @@ struct BrowserSessionsPanel: View {
                 Spacer()
                 if session.id == model.selectedSession { Image(systemName: "checkmark").foregroundStyle(Design.accent) }
             }.frame(minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.pressCard)
     }
 
     private func edit(_ session: BrowserSession?) {
@@ -259,9 +259,17 @@ struct BrowserSettingsPanel: View {
                 }
                 Section {
                     Toggle("Shrink bars while scrolling", isOn: preference(\.collapseBars)).accessibilityIdentifier("browser.collapseBars")
-                    Toggle("Load next page while scrolling", isOn: preference(\.infinitePaging))
                     Toggle("Show favorites bar", isOn: preference(\.favoritesBar))
-                } header: { Text("Layout") } footer: { Text("Swipe the address sideways to change tabs, or up for the tab overview. Pull down on a page to reload.") }
+                } header: { Text("Layout") } footer: { Text("Swipe the address sideways to change tabs, or up for the tab overview. Hold the plus button for tab groups.") }
+                Section {
+                    Toggle("Load next page while scrolling", isOn: preference(\.infinitePaging)).accessibilityIdentifier("browser.infinitePaging")
+                    Toggle("Pull down to refresh", isOn: preference(\.pullToRefresh)).accessibilityIdentifier("browser.pullToRefresh")
+                    Picker("Swipe between pages", selection: preference(\.swipeNavigation)) {
+                        ForEach(BrowserSwipeArea.allCases) { Text($0.rawValue).tag($0) }
+                    }.accessibilityIdentifier("browser.swipeArea")
+                } header: { Text("Scrolling and Gestures") } footer: {
+                    Text("A website that behaves oddly can have its own choice for the next page and pull to refresh: open Site Controls (the shield beside the address) on that website.")
+                }
                 Section {
                     Picker("Website version", selection: preference(\.websiteMode)) {
                         ForEach(BrowserWebsiteMode.allCases) { Text($0.rawValue).tag($0) }

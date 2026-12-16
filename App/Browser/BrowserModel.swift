@@ -86,6 +86,12 @@ private struct LibraryFile: Codable {
     /// A stream whose quality the person is choosing.
     @Published var streamRequest: StreamChoiceRequest?
     @Published var error: String?
+    /// Tabs loading a page, playing sound, and muted by hand.
+    @Published var loadingTabs: Set<UUID> = []
+    @Published var audibleTabs: Set<UUID> = []
+    @Published private(set) var mutedTabs: Set<UUID> = []
+    /// Video speed chosen for a tab (missing: the page's own).
+    @Published private(set) var pageSpeeds: [UUID: Double] = [:]
     /// Runs every download of the app (set by the app model).
     weak var downloads: DownloadCenter?
     /// A browser whose persistent state is sealed by the currently unlocked vault.
@@ -93,6 +99,8 @@ private struct LibraryFile: Codable {
     var webTransfers: [ObjectIdentifier: WebTransfer] = [:]
     /// Addresses handed back to WebKit after the download engine was refused.
     var webKitOnly: Set<URL> = []
+    /// Those of them that must be media: a web page in reply is a refusal, not a file.
+    var webKitMedia: Set<URL> = []
     var views: [UUID: WKWebView] = [:]
     var delegates: [UUID: BrowserDelegate] = [:]
     private var stores: [UUID: WKWebsiteDataStore] = [:]
@@ -145,6 +153,7 @@ private struct LibraryFile: Codable {
     var visitGrants: [UUID: Set<String>] = [:]
     var bannerTimers: [UUID: Task<Void, Never>] = [:]
     private var barScroll = BrowserBarScroll()
+    let pageCourse = PageCourse()
     let snapshots = BrowserSnapshotCache()
     let icons = SiteIconCache()
     private var lastRegularSession = UUID()
@@ -450,6 +459,7 @@ private struct LibraryFile: Codable {
     @discardableResult
     func placeTab(_ id: UUID, leading: Bool) -> Bool {
         guard tabs.contains(where: { $0.id == id }) else { return false }
+        pageCourse.replacing = false
         var session = sessions[sessionIndex]
         if let split {
             let target = leading ? split.leading : split.trailing
@@ -483,6 +493,7 @@ private struct LibraryFile: Codable {
     /// Back to one pane, keeping `keep` (default: the focused tab).
     func closeSplit(keeping keep: UUID? = nil) {
         guard sessions[sessionIndex].split != nil else { return }
+        pageCourse.replacing = false
         let keeping = keep ?? selectedTab
         var session = sessions[sessionIndex]
         session.split = nil
@@ -603,6 +614,7 @@ private struct LibraryFile: Codable {
         observePage(view, tab: tab.id)
         touch(tab.id)
         applyOptions(options, to: view, tab: tab.id)
+        if mutedTabs.contains(tab.id) { Self.setMuted(true, view) }
         Task { [weak self] in self?.evict(keeping: tab.id) }
         return view
     }
@@ -754,6 +766,7 @@ private struct LibraryFile: Codable {
         }
         let zoom = CGFloat(options.zoom) / 100
         if view.pageZoom != zoom { view.pageZoom = zoom }
+        delegates[tab]?.setPullToRefresh(wanted: options.pullToRefresh)
         applyShield(to: view, tab: tab)
     }
 
@@ -850,6 +863,8 @@ private struct LibraryFile: Codable {
         guard let view = views[tab], backward ? view.canGoBack : view.canGoForward else { return }
         userNavigations.insert(tab)
         clearPageState(tab)
+        // With the page on screen it slides, as it does under a finger; that calls `go(to:in:)`.
+        if visibleTabs.contains(tab), delegates[tab]?.swipe?.run(backward: backward) == true { return }
         if backward { view.goBack() } else { view.goForward() }
     }
 
@@ -927,8 +942,10 @@ private struct LibraryFile: Codable {
         guard id != selectedTab, tabs.contains(where: { $0.id == id }) else { return }
         let previous = selectedTab
         if visibleTabs.contains(id) { focus(id); return }
-        captureSnapshot(previous)
+        captureNow(previous)
         views[previous]?.pauseAllMediaPlayback(completionHandler: nil)
+        pageCourse.forward = (tabs.firstIndex { $0.id == id } ?? 0) > (tabs.firstIndex { $0.id == previous } ?? 0)
+        pageCourse.replacing = split != nil
         // In a split, the focused pane shows the chosen tab.
         var session = sessions[sessionIndex]
         if var value = split {
@@ -1005,6 +1022,11 @@ private struct LibraryFile: Codable {
         if group.selected == nil || group.selected.map(ids.contains) == true {
             group.selected = group.tabs[min(max(0, previous - removedBefore), group.tabs.count - 1)].id
         }
+        if group.id == selectedSession {
+            // The neighbour that takes over comes from the side it lies on.
+            pageCourse.forward = removedBefore == 0 && previous < group.tabs.count
+            pageCourse.replacing = false
+        }
         sessions[session] = group
         for id in ids { forgetTab(id) }
         if group.id == selectedSession { touch(selectedTab); resetBars() }
@@ -1025,6 +1047,8 @@ private struct LibraryFile: Codable {
         dialogGates[id] = nil
         userNavigations.remove(id)
         pageErrors[id] = nil
+        mutedTabs.remove(id)
+        pageSpeeds[id] = nil
         dismissBanner(id)
     }
 
@@ -1105,14 +1129,50 @@ private struct LibraryFile: Codable {
         else if !incognito { save() }
     }
 
+    /// Puts tabs of the same website that are in no group yet together, one group per website with
+    /// at least two tabs, and moves each group's tabs next to each other.
+    func groupTabsByWebsite() {
+        var sites: [(key: String, tabs: [UUID])] = []
+        for tab in tabs where tab.group == nil {
+            guard let key = siteKey(for: URL(string: tab.address)) else { continue }
+            if let index = sites.firstIndex(where: { $0.key == key }) { sites[index].tabs.append(tab.id) } else { sites.append((key, [tab.id])) }
+        }
+        for site in sites where site.tabs.count > 1 && groups.count < BrowserTabGroup.maximum {
+            let tints = BrowserTabGroup.Tint.allCases
+            newGroup(site.key, tint: tints[groups.count % tints.count], tabs: site.tabs)
+        }
+        // In the order the groups first appear; tabs keep their order within a group.
+        var ordered: [BrowserTab] = [], placed = Set<UUID>()
+        for tab in tabs where !placed.contains(tab.id) {
+            let members = tab.group == nil ? [tab] : tabs.filter { $0.group == tab.group }
+            ordered += members
+            placed.formUnion(members.map(\.id))
+        }
+        guard ordered != tabs else { return }
+        let selected = selectedTab
+        sessions[sessionIndex].tabs = ordered
+        sessions[sessionIndex].selected = selected
+        if !incognito { save() }
+    }
+
+    /// Tabs showing an address another tab already shows (the open one is kept, else the first).
+    var duplicateTabs: Set<UUID> {
+        var seen: Set<String> = [activeTab.address], extra = Set<UUID>()
+        for tab in tabs where tab.id != activeTab.id && !seen.insert(tab.address).inserted { extra.insert(tab.id) }
+        return extra.subtracting(visibleTabs)
+    }
+    func closeDuplicateTabs() { closeTabs(duplicateTabs) }
+
     func group(_ id: UUID?) -> BrowserTabGroup? { id.flatMap { value in groups.first { $0.id == value } } }
 
     // MARK: Sessions
 
     func switchSession(_ id: UUID) {
         guard id != selectedSession, let current = sessions.first(where: { $0.id == id }) else { return }
-        captureSnapshot(selectedTab)
+        captureNow(selectedTab)
         suspend()
+        pageCourse.forward = (sessions.firstIndex { $0.id == id } ?? 0) > sessionIndex
+        pageCourse.replacing = false
         selectedSession = id
         if current.incognito != true { lastRegularSession = id; save() }
         resetBars()
@@ -1243,6 +1303,7 @@ private struct LibraryFile: Codable {
     func finished(_ view: WKWebView, tab: UUID) {
         guard views[tab] === view else { return }
         shieldFinished(tab)
+        if let speed = pageSpeeds[tab] { setPageSpeed(speed, tab: tab) }
         guard let (session, index) = tabLocation(tab), let url = view.url,
               Self.allowed(url) || url.absoluteString == "about:blank" else { return }
         let title = Self.pageTitle(view.title, url: url)
@@ -1294,6 +1355,29 @@ private struct LibraryFile: Codable {
             }
     }
 
+    // MARK: Sound and speed
+
+    /// Silences every player of a page, in all its frames (a long-standing WebKit call, read defensively).
+    private static func setMuted(_ muted: Bool, _ view: WKWebView) {
+        let selector = NSSelectorFromString("_setPageMuted:")
+        guard view.responds(to: selector), let method = view.method(for: selector) else { return }
+        typealias Call = @convention(c) (AnyObject, Selector, UInt) -> Void
+        unsafeBitCast(method, to: Call.self)(view, selector, muted ? 1 : 0)
+    }
+
+    func toggleMute(_ id: UUID) {
+        let muted = !mutedTabs.contains(id)
+        if muted { mutedTabs.insert(id) } else { mutedTabs.remove(id) }
+        if let view = views[id] { Self.setMuted(muted, view) }
+    }
+
+    static let pageSpeedChoices: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+
+    func setPageSpeed(_ speed: Double, tab: UUID) {
+        pageSpeeds[tab] = speed == 1 ? nil : speed
+        views[tab]?.evaluateJavaScript("window.__fmMediaTools?.speed(\(speed))", completionHandler: nil)
+    }
+
     // MARK: Bars
 
     func beganScroll(_ tab: UUID, offset: Double) {
@@ -1309,7 +1393,7 @@ private struct LibraryFile: Codable {
         let next = barScroll.visibility
         guard barVisibility != next else { return }
         let sustainedReveal = next == 1 && delta > 0
-        withAnimation(sustainedReveal && !UIAccessibility.isReduceMotionEnabled ? .spring(response: 0.34, dampingFraction: 0.9) : nil) {
+        withAnimation(sustainedReveal ? Design.Motion.resolved(Design.Motion.move) : nil) {
             barVisibility = next
         }
     }
@@ -1347,6 +1431,7 @@ private struct LibraryFile: Codable {
     func trimMemory() {
         snapshots.removeAll()
         icons.removeAll()
+        HistoryPictures.removeAll()
         for old in BrowserResidency.victims(recency: viewRecency, pinned: pinnedTabs, limit: 0) { unloadView(old, preserveHistory: true) }
     }
 
@@ -1385,6 +1470,8 @@ private struct LibraryFile: Codable {
         if pageErrors[id] != nil { pageErrors[id] = nil }
         userAgents[id] = nil
         readerArticles[id] = nil
+        if loadingTabs.contains(id) { loadingTabs.remove(id) }
+        if audibleTabs.contains(id) { audibleTabs.remove(id) }
         clearMedia(in: id)
     }
 

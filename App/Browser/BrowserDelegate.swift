@@ -11,23 +11,18 @@ import FileManagerCore
     var lastCrash: Double?
     private var paneGestures: [UIGestureRecognizer] = []
     private var pagingObservation: NSKeyValueObservation?
+    private var loadingObservation: NSKeyValueObservation?
+    /// WebKit's "this page makes sound" (a private property, observed only where it exists).
+    private static let soundKey = "_isPlayingAudio"
+    private var observesSound = false
     private var lastTranslation = 0.0
     private var lastPageForward = 0.0
-    private weak var historyPan: UIPanGestureRecognizer?
-    private var historyDirection: CGFloat = 0
-    private var historyItem: WKBackForwardListItem?
-    private var historyPreview: UIView?
-    private var historyTransition: Task<Void, Never>?
-    private let historyImages: NSCache<WKBackForwardListItem, UIImage> = {
-        let cache = NSCache<WKBackForwardListItem, UIImage>()
-        cache.countLimit = 4
-        cache.totalCostLimit = 12 * 1_048_576
-        return cache
-    }()
-    private var edgeFeedback: UIVisualEffectView?
+    private(set) var swipe: HistorySwipe?
     private weak var view: WKWebView?
     private var refresh: UIRefreshControl?
+    /// Pull to refresh needs both: the page leaves overscroll to the browser, and the settings want it.
     private var pullAllowed = true
+    private var pullWanted = true
 
     init(model: BrowserModel, tab: UUID) { self.model = model; self.tab = tab }
 
@@ -50,47 +45,70 @@ import FileManagerCore
         }
         let tap = UITapGestureRecognizer(target: self, action: #selector(focusedPane))
         tap.cancelsTouchesInView = false
-        let edge = UIPanGestureRecognizer(target: self, action: #selector(trackHistory(_:)))
-        edge.maximumNumberOfTouches = 1
-        historyPan = edge
-        paneGestures = [tap, edge]
-        view.scrollView.panGestureRecognizer.require(toFail: edge)
+        paneGestures = [tap]
         for gesture in paneGestures {
             gesture.delegate = self
             view.addGestureRecognizer(gesture)
         }
+        let tab = tab
+        let swipe = HistorySwipe(area: { [weak self] in self?.model?.preferences.swipeNavigation ?? .off },
+                                 focus: { [weak self] in self?.focusedPane() },
+                                 go: { [weak self] item in self?.model?.go(to: item, in: tab) })
+        swipe.attach(to: view)
+        self.swipe = swipe
+        loadingObservation = view.observe(\.isLoading, options: [.new]) { [weak self] web, _ in
+            MainActor.assumeIsolated { self?.set(web.isLoading, in: \.loadingTabs) }
+        }
+        observesSound = view.responds(to: NSSelectorFromString(Self.soundKey))
+        if observesSound { view.addObserver(self, forKeyPath: Self.soundKey, options: [.new], context: nil) }
+        observeResources(of: view, true)
     }
 
     func detach(from view: WKWebView) {
         pagingObservation?.invalidate()
         pagingObservation = nil
+        loadingObservation?.invalidate()
+        loadingObservation = nil
+        if observesSound { view.removeObserver(self, forKeyPath: Self.soundKey); observesSound = false }
         view.scrollView.panGestureRecognizer.removeTarget(self, action: #selector(panned(_:)))
         for gesture in paneGestures { view.removeGestureRecognizer(gesture) }
         paneGestures.removeAll()
-        historyPan = nil
-        historyTransition?.cancel()
-        historyTransition = nil
-        historyPreview?.removeFromSuperview()
-        historyPreview = nil
-        historyImages.removeAllObjects()
-        view.scrollView.transform = .identity
-        edgeFeedback?.removeFromSuperview()
-        edgeFeedback = nil
+        swipe?.detach()
+        swipe = nil
+        observeResources(of: view, false)
+        referrers.removeAll()
         self.view = nil
         if view.scrollView.refreshControl === refresh { view.scrollView.refreshControl = nil }
         refresh = nil
     }
 
+    private func set(_ value: Bool, in tabs: ReferenceWritableKeyPath<BrowserModel, Set<UUID>>) {
+        guard let model, model[keyPath: tabs].contains(tab) != value else { return }
+        if value { model[keyPath: tabs].insert(tab) } else { model[keyPath: tabs].remove(tab) }
+    }
+
+    nonisolated override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        let sounding = (change?[.newKey] as? NSNumber)?.boolValue ?? false
+        onMain { [weak self] in self?.set(sounding, in: \.audibleTabs) }
+    }
+
     /// Off on pages that handle overscroll themselves (maps, editors, games).
-    func setPullToRefresh(_ allowed: Bool) {
-        guard allowed != pullAllowed else { return }
-        pullAllowed = allowed
-        if allowed { installRefresh() }
-        else if let view, view.scrollView.refreshControl === refresh { view.scrollView.refreshControl = nil; refresh = nil }
+    func setPullToRefresh(pageAllows: Bool) { pullAllowed = pageAllows; applyRefresh() }
+
+    /// Off when the browser or this website is set not to.
+    func setPullToRefresh(wanted: Bool) { pullWanted = wanted; applyRefresh() }
+
+    private func applyRefresh() {
+        if pullAllowed && pullWanted { installRefresh() }
+        else if let refresh {
+            refresh.endRefreshing()
+            if let view, view.scrollView.refreshControl === refresh { view.scrollView.refreshControl = nil }
+            self.refresh = nil
+        }
     }
 
     private func installRefresh() {
-        guard pullAllowed, let view, refresh == nil else { return }
+        guard pullAllowed, pullWanted, let view, refresh == nil else { return }
         let control = UIRefreshControl()
         control.addTarget(self, action: #selector(pulled(_:)), for: .valueChanged)
         view.scrollView.refreshControl = control
@@ -128,7 +146,7 @@ import FileManagerCore
                            viewportHeight: viewport, delta: delta, velocity: -velocity.y, time: CACurrentMediaTime())
             if delta > 0 { pageForwardIfNeeded(speed: -velocity.y) }
         case .ended, .cancelled, .failed:
-            withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .spring(response: 0.31, dampingFraction: 0.88)) {
+            Design.Motion.run {
                 model.endedScroll(tab, cancelled: pan.state != .ended)
                 if pan.state == .ended, pan.velocity(in: view).y >= 0,
                    scroll.contentOffset.y + scroll.adjustedContentInset.top <= 2 { settleChromeAtTop() }
@@ -140,165 +158,27 @@ import FileManagerCore
 
     private func settleChromeAtTop() {
         guard let model, tab == model.selectedTab, model.barVisibility < 1 else { return }
-        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .spring(response: 0.28, dampingFraction: 0.88)) {
+        Design.Motion.run {
             model.resetBars()
         }
     }
 
     private func pageForwardIfNeeded(speed: CGFloat = 0, documentNearEnd: Bool = false) {
-        guard let model, model.selectedTab == tab, model.preferences.infinitePaging,
-              let view, view.window != nil, model.readerArticles[tab] == nil, model.pageErrors[tab] == nil,
-              model.blockedPages[tab] == nil else { return }
+        guard let model, model.selectedTab == tab, let view, view.window != nil, model.readerArticles[tab] == nil,
+              model.pageErrors[tab] == nil, model.blockedPages[tab] == nil else { return }
         let scroll = view.scrollView
         let viewport = scroll.bounds.height
         let remaining = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.contentOffset.y - viewport
         let now = CACurrentMediaTime()
         let lead = max(480, viewport * 1.5, min(viewport * 3, speed * 0.85))
-        guard viewport > 0, documentNearEnd || remaining <= lead, now - lastPageForward >= 0.32 else { return }
+        guard viewport > 0, documentNearEnd || remaining <= lead, now - lastPageForward >= 0.32,
+              model.options(for: tab)?.infinitePaging == true else { return }
         lastPageForward = now
         view.callAsyncJavaScript("return (await globalThis.fmNextPage?.()) ?? false", arguments: [:], in: nil,
                                  in: BrowserPagination.world, completionHandler: nil)
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = historyPan, gestureRecognizer === pan, let view else { return true }
-        let velocity = pan.velocity(in: view)
-        let start = pan.location(in: view).x - pan.translation(in: view).x
-        guard abs(velocity.x) > max(30, abs(velocity.y) * 1.35) else { return false }
-        if start <= 28, velocity.x > 0 { historyDirection = 1 }
-        else if start >= view.bounds.width - 28, velocity.x < 0 { historyDirection = -1 }
-        else { return false }
-        guard historyTransition == nil else { return false }
-        historyItem = historyDirection > 0 ? view.backForwardList.backItem : view.backForwardList.forwardItem
-        return true
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        gestureRecognizer !== historyPan || otherGestureRecognizer !== view?.scrollView.panGestureRecognizer
-    }
-
-    private func rememberHistoryPage(_ web: WKWebView) {
-        guard let item = web.backForwardList.currentItem, web.window != nil,
-              web.bounds.width > 0, web.bounds.height > 0 else { return }
-        let configuration = WKSnapshotConfiguration()
-        configuration.snapshotWidth = NSNumber(value: Double(min(680, web.bounds.width)))
-        web.takeSnapshot(with: configuration) { [weak self, weak web] image, _ in
-            guard let self, let web, self.view === web, web.backForwardList.currentItem === item,
-                  let image, let pixel = image.cgImage else { return }
-            self.historyImages.setObject(image, forKey: item, cost: pixel.bytesPerRow * pixel.height)
-        }
-    }
-
-    private func makeHistoryPreview(_ item: WKBackForwardListItem, frame: CGRect) -> UIView {
-        let preview = UIImageView(image: historyImages.object(forKey: item))
-        preview.frame = frame
-        preview.backgroundColor = .systemBackground
-        preview.contentMode = .scaleAspectFill
-        preview.clipsToBounds = true
-        if preview.image == nil {
-            let title = UILabel(frame: frame.insetBy(dx: 38, dy: 0).offsetBy(dx: -frame.minX, dy: -frame.minY))
-            title.text = item.title ?? item.url.host
-            title.textAlignment = .center
-            title.textColor = .secondaryLabel
-            title.font = .preferredFont(forTextStyle: .title2)
-            title.numberOfLines = 2
-            preview.addSubview(title)
-        }
-        preview.isUserInteractionEnabled = false
-        preview.accessibilityElementsHidden = true
-        return preview
-    }
-
-    @objc private func trackHistory(_ pan: UIPanGestureRecognizer) {
-        guard let view else { return }
-        let backward = historyDirection > 0
-        let direction = historyDirection
-        let distance = max(0, direction * pan.translation(in: view).x)
-        let motion = !UIAccessibility.isReduceMotionEnabled
-        let width = view.bounds.width
-        switch pan.state {
-        case .began:
-            focusedPane()
-            if let item = historyItem, motion {
-                let preview = makeHistoryPreview(item, frame: view.bounds.offsetBy(dx: -direction * width, dy: 0))
-                view.addSubview(preview)
-                historyPreview = preview
-            } else if historyItem == nil {
-                showHistoryLimit(backward: backward, at: pan.location(in: view).y, in: view)
-            }
-        case .changed:
-            if historyItem != nil, motion {
-                let travel = direction * min(width, distance)
-                view.scrollView.transform = CGAffineTransform(translationX: travel, y: 0)
-                historyPreview?.transform = CGAffineTransform(translationX: travel, y: 0)
-            } else if historyItem == nil {
-                edgeFeedback?.alpha = min(1, distance / 44)
-                if motion {
-                    view.scrollView.transform = CGAffineTransform(translationX: direction * min(18, distance / 9), y: 0)
-                }
-            }
-        case .ended, .cancelled, .failed:
-            let item = historyItem
-            historyItem = nil
-            let committed = pan.state == .ended && distance >= width * 0.52
-            if committed, let item {
-                guard motion, let preview = historyPreview else { model?.go(to: item, in: tab); return }
-                historyTransition = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(1.2))
-                    guard !Task.isCancelled else { return }
-                    self?.finishHistoryTransition()
-                }
-                UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
-                    view.scrollView.transform = CGAffineTransform(translationX: direction * width, y: 0)
-                    preview.transform = CGAffineTransform(translationX: direction * width, y: 0)
-                } completion: { [weak self] _ in
-                    guard let self, self.historyPreview === preview else { return }
-                    self.model?.go(to: item, in: self.tab)
-                }
-                return
-            }
-            if item == nil, pan.state == .ended, distance > 35 {
-                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                UIAccessibility.post(notification: .announcement, argument: backward ? "No previous page" : "No next page")
-            }
-            let preview = historyPreview, badge = edgeFeedback
-            historyPreview = nil; edgeFeedback = nil
-            UIView.animate(withDuration: motion ? 0.32 : 0.12, delay: 0, usingSpringWithDamping: 0.90,
-                           initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
-                view.scrollView.transform = .identity
-                preview?.transform = .identity
-                badge?.alpha = 0
-            } completion: { _ in preview?.removeFromSuperview(); badge?.removeFromSuperview() }
-        default: break
-        }
-    }
-
-    private func showHistoryLimit(backward: Bool, at y: CGFloat, in view: WKWebView) {
-        edgeFeedback?.removeFromSuperview()
-        let badge = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        badge.frame = CGRect(x: backward ? 12 : view.bounds.width - 56, y: max(12, min(y - 22, view.bounds.height - 56)), width: 44, height: 44)
-        badge.layer.cornerRadius = 22
-        badge.clipsToBounds = true
-        badge.isUserInteractionEnabled = false
-        let symbol = backward ? "chevron.left.to.line" : "chevron.right.to.line"
-        let icon = UIImageView(image: UIImage(systemName: symbol))
-        icon.tintColor = .secondaryLabel
-        icon.contentMode = .center
-        icon.frame = badge.bounds
-        badge.contentView.addSubview(icon)
-        badge.alpha = 0
-        view.addSubview(badge)
-        edgeFeedback = badge
-    }
-
-    private func finishHistoryTransition() {
-        guard let preview = historyPreview else { return }
-        historyTransition?.cancel()
-        historyTransition = nil
-        historyPreview = nil
-        view?.scrollView.transform = .identity
-        UIView.animate(withDuration: 0.16) { preview.alpha = 0 } completion: { _ in preview.removeFromSuperview() }
-    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 
     // MARK: Messages
 
@@ -322,24 +202,54 @@ import FileManagerCore
         model?.countBlockedRequest(webView, tab: tab, url: url as URL?)
     }
 
+    /// WebKit's own report of each resource a page loads, with its request headers (a long-standing
+    /// private delegate, read defensively): it also sees players that fetch from a worker.
+    private var referrers: [UInt64: URL] = [:]
+
+    private static func loadID(_ info: NSObject?) -> UInt64? {
+        guard let info, info.responds(to: NSSelectorFromString("resourceLoadID")) else { return nil }
+        return (info.value(forKey: "resourceLoadID") as? NSNumber)?.uint64Value
+    }
+
+    @objc(webView:resourceLoad:didSendRequest:)
+    func pageRequested(_ webView: WKWebView?, resource: NSObject?, request: URLRequest?) {
+        guard let id = Self.loadID(resource), let request, let value = request.value(forHTTPHeaderField: "Referer") ?? request.value(forHTTPHeaderField: "Origin"),
+              value.utf8.count <= 4_096, let referrer = URL(string: value) else { return }
+        if referrers.count >= 400 { referrers.removeAll(keepingCapacity: true) }
+        referrers[id] = referrer
+    }
+
+    @objc(webView:resourceLoad:didReceiveResponse:)
+    func pageReceived(_ webView: WKWebView?, resource: NSObject?, response: URLResponse?) {
+        let referrer = Self.loadID(resource).flatMap { referrers.removeValue(forKey: $0) }
+        guard let webView, let response else { return }
+        model?.noteResource(response, referrer: referrer, in: webView, tab: tab)
+    }
+
+    private func observeResources(of view: WKWebView, _ observe: Bool) {
+        let setter = NSSelectorFromString("_setResourceLoadDelegate:")
+        if view.responds(to: setter) { view.perform(setter, with: observe ? self : nil) }
+    }
+
     // MARK: Navigation
 
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { model?.committed(webView, tab: tab) }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        swipe?.committed()
+        model?.committed(webView, tab: tab)
+    }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refresh?.endRefreshing()
-        finishHistoryTransition()
         model?.finished(webView, tab: tab)
-        rememberHistoryPage(webView)
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { model?.started(webView, tab: tab) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         refresh?.endRefreshing()
-        finishHistoryTransition()
+        swipe?.loadEnded()
         model?.loadFailed(error, in: webView, tab: tab, provisional: true)
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         refresh?.endRefreshing()
-        finishHistoryTransition()
+        swipe?.loadEnded()
         model?.loadFailed(error, in: webView, tab: tab, provisional: false)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { model?.contentProcessEnded(webView, tab: tab) }
@@ -382,6 +292,7 @@ import FileManagerCore
                 if model.shieldWaitsForLists(tab: tab, url: url) { await model.shield.ready(within: 2) }
             }
             guard model.configureNavigation(webView, tab: tab, preferences: preferences, destination: url) else { return (.cancel, preferences) }
+            swipe?.leaving()
         } else if BrowserModel.allowed(url) {
             model.prepareShieldFrame(webView, tab: tab, url: url)
         }

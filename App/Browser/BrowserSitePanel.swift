@@ -57,6 +57,7 @@ struct BrowserSitePanel: View {
                 else { model.changeSite(key) { $0.allowJavaScript = value ? nil : false } }
             }))
             if !tabOnly {
+                SiteBehaviorToggles(model: model, key: key, privately: privately)
                 Toggle("Open articles in Reader", isOn: Binding(get: { model.siteSettings(key, privately: privately)?.reader == true },
                                                                set: { value in model.changeSite(key) { $0.reader = value } }))
             }
@@ -101,6 +102,24 @@ struct BrowserSitePanel: View {
     }
 }
 
+/// A website's own choice for loading the next page and pulling to refresh. Saved only while it
+/// differs from the browser's setting, so a website without one keeps following that setting.
+private struct SiteBehaviorToggles: View {
+    @ObservedObject var model: BrowserModel
+    let key: String
+    let privately: Bool
+
+    var body: some View {
+        toggle("Load next page while scrolling", \.infinitePaging, standard: model.preferences.infinitePaging).accessibilityIdentifier("site.infinitePaging")
+        toggle("Pull down to refresh", \.pullToRefresh, standard: model.preferences.pullToRefresh).accessibilityIdentifier("site.pullToRefresh")
+    }
+
+    private func toggle(_ title: String, _ path: WritableKeyPath<BrowserSiteSettings, Bool?>, standard: Bool) -> some View {
+        Toggle(title, isOn: Binding(get: { model.siteSettings(key, privately: privately)?[keyPath: path] ?? standard },
+                                    set: { value in model.changeSite(key, privately: privately) { $0[keyPath: path] = value == standard ? nil : value } }))
+    }
+}
+
 /// Every website with its own settings; swipe to reset.
 struct WebsiteSettingsList: View {
     @ObservedObject var model: BrowserModel
@@ -138,6 +157,8 @@ struct WebsiteSettingsList: View {
             if let value = settings[keyPath: kind.setting] { parts.append(kind.title + " " + value.rawValue.lowercased()) }
         }
         if settings.reader == true { parts.append("Reader") }
+        if let paging = settings.infinitePaging { parts.append(paging ? "Loads next page" : "No automatic next page") }
+        if let refresh = settings.pullToRefresh { parts.append(refresh ? "Pull to refresh" : "No pull to refresh") }
         return parts.joined(separator: " · ")
     }
 }
@@ -163,6 +184,7 @@ private struct WebsiteSettingsDetail: View {
                 }
                 Toggle("Allow JavaScript", isOn: Binding(get: { model.siteSettings[key]?.allowJavaScript ?? true },
                                                          set: { value in model.changeSite(key, privately: false) { $0.allowJavaScript = value ? nil : false } }))
+                SiteBehaviorToggles(model: model, key: key, privately: false)
                 Toggle("Open articles in Reader", isOn: Binding(get: { model.siteSettings[key]?.reader == true },
                                                                 set: { value in model.changeSite(key, privately: false) { $0.reader = value } }))
             }

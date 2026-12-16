@@ -107,26 +107,26 @@ public final class TSSampleSource: MediaSampleSource {
         return low
     }
 
-    /// Reads up to 64 packets.
+    /// Reads a run of packets (about 96 KB) in place: a long film has tens of millions of them.
     private func step() throws {
-        for _ in 0..<64 {
-            let packet = try input.peek(188)
-            if packet.count < 188 {
-                ended = true
-                for (_, stream) in streams.sorted(by: { $0.key < $1.key }) {
-                    try flush(stream)
-                    try flushVideo(stream)
-                }
-                return
+        let window = try input.peek(188 * 512)
+        guard window.count >= 188 else {
+            ended = true
+            for (_, stream) in streams.sorted(by: { $0.key < $1.key }) {
+                try flush(stream)
+                try flushVideo(stream)
             }
-            if packet[packet.startIndex] != 0x47 {
-                try resynchronize()
-                continue
-            }
-            let position = input.position
-            _ = try input.read(188)
-            try handle(packet, at: position)
+            return
         }
+        let position = input.position
+        var used = 0
+        try window.withUnsafeBytes { raw in
+            while used + 188 <= raw.count, raw[used] == 0x47 {
+                try handle(UnsafeRawBufferPointer(rebasing: raw[used..<(used + 188)]), at: position + Int64(used))
+                used += 188
+            }
+        }
+        if used > 0 { try input.skip(Int64(used)) } else { try resynchronize() }
     }
 
     private func resynchronize() throws {
@@ -140,24 +140,23 @@ public final class TSSampleSource: MediaSampleSource {
         try input.skip(Int64(min(offset, max(1, window.count))))
     }
 
-    private func handle(_ packet: Data, at position: Int64) throws {
-        let b = [UInt8](packet)
-        let pid = Int(b[1] & 0x1F) << 8 | Int(b[2])
-        let start = b[1] & 0x40 != 0
-        let control = (b[3] >> 4) & 3
+    private func handle(_ packet: UnsafeRawBufferPointer, at position: Int64) throws {
+        let pid = Int(packet[1] & 0x1F) << 8 | Int(packet[2])
+        let start = packet[1] & 0x40 != 0
+        let control = (packet[3] >> 4) & 3
         var offset = 4
-        if control == 2 || control == 3 { offset += 1 + Int(b[4]) }
+        if control == 2 || control == 3 { offset += 1 + Int(packet[4]) }
         guard control == 1 || control == 3, offset < 188 else { return }
-        let payload = packet.subdata(in: (packet.startIndex + offset)..<packet.endIndex)
-        if pid == 0 { if start { parsePAT(payload) }; return }
-        if pid == pmtPID { if start { try parsePMT(payload) }; return }
+        let payload = UnsafeRawBufferPointer(rebasing: packet[offset...])
+        if pid == 0 { if start { parsePAT(Data(payload)) }; return }
+        if pid == pmtPID { if start { try parsePMT(Data(payload)) }; return }
         guard let stream = streams[pid] else { return }
         if start {
             try flush(stream)
             stream.start = position
-            stream.buffer = payload
+            stream.buffer = Data(payload)
         } else if !stream.buffer.isEmpty {
-            stream.buffer.append(payload)
+            stream.buffer.append(contentsOf: payload)
             guard stream.buffer.count <= 64 * 1_048_576 else { throw FMError.tooLarge }
         }
     }
