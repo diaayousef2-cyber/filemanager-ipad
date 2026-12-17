@@ -326,7 +326,9 @@ import XCTest
         forward.tap()
         XCTAssertTrue(tabs.element(boundBy: 1).waitForExistence(timeout: 8))
         XCTAssertFalse(forward.exists)
-        // The same with a swipe from the edge.
+        // The same with a swipe from the edge, once the page is back.
+        XCTAssertTrue(tabs.matching(NSPredicate(format: "label == %@", "Popup child")).firstMatch.waitForExistence(timeout: 10))
+        sleep(1)
         let window = app.windows.firstMatch
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.46))
             .press(forDuration: 0.03, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.46)))

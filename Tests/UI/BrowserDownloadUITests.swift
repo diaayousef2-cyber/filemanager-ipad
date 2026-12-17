@@ -25,6 +25,8 @@ import XCTest
         XCTAssertTrue(header.waitForExistence(timeout: 6))
         XCTAssertGreaterThan(header.frame.minY, downloads.frame.maxY)
         XCTAssertLessThan(header.frame.minY - downloads.frame.maxY, 52)
+        // A tap while the panel is still opening can go nowhere.
+        sleep(1)
         outside.tap()
         XCTAssertTrue(header.waitForNonExistence(timeout: 6))
         let media = app.buttons["browser.detectedMedia"]
@@ -33,6 +35,7 @@ import XCTest
         XCTAssertTrue(mediaHeader.waitForExistence(timeout: 6))
         XCTAssertGreaterThan(mediaHeader.frame.minY, media.frame.maxY)
         XCTAssertLessThan(mediaHeader.frame.minY - media.frame.maxY, 52)
+        sleep(1)
         outside.tap()
         XCTAssertTrue(mediaHeader.waitForNonExistence(timeout: 6))
         attach("Touch browser with detected media", app: app)
