@@ -51,6 +51,8 @@ struct TabTouch: UIViewRepresentable {
         // The right button of a mouse or trackpad.
         let click = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.click(_:)))
         click.buttonMaskRequired = .secondary
+        // Only a pointer has buttons: a finger's tap must never count as a right click.
+        click.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         for gesture in [hold, tap, click] { view.addGestureRecognizer(gesture) }
         return view
     }
@@ -146,7 +148,7 @@ struct TabTouch: UIViewRepresentable {
         switch hold.phase {
         case .began: begin(hold, model: model)
         case .menu:
-            guard held == nil else { return false }
+            guard held == nil, !hold.item.fromAddress else { return false }
             begin(hold, model: model)
             showMenu()
         case .moved:
