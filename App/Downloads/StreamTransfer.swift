@@ -215,15 +215,15 @@ final class StreamTransfer: @unchecked Sendable {
                 if problem == .expired, renewals < 3, plan.format == .hls || plan.format == .dash {
                     renewals += 1
                     if try await coordinator.renew(track: track, seen: version, work: { try await self.renew(track) }) { continue }
-                    if skip(piece, status: status) { return Data() }
+                    if try await skip(piece, status: status) { return Data() }
                     throw StreamExpired()
                 }
                 if problem == .expired {
-                    if skip(piece, status: status) { return Data() }
+                    if try await skip(piece, status: status) { return Data() }
                     throw StreamExpired()
                 }
                 guard try await clock.wait(for: problem) else {
-                    if skip(piece, status: status) { return Data() }
+                    if try await skip(piece, status: status) { return Data() }
                     throw error
                 }
             }
@@ -247,8 +247,12 @@ final class StreamTransfer: @unchecked Sendable {
 
     /// Leaves out a piece the server has lost (players jump over it too) while the rest of the
     /// stream still arrives: at most 2 % of the pieces, and never an initialization piece.
-    private func skip(_ piece: StreamPlanPiece, status: Int?) -> Bool {
-        guard !piece.isInit, let status, [404, 410, 500, 502, 503, 504].contains(status), working(within: 60) else { return false }
+    private func skip(_ piece: StreamPlanPiece, status: Int?) async throws -> Bool {
+        guard !piece.isInit, let status, [404, 410, 500, 502, 503, 504].contains(status) else { return false }
+        // A refusal is quicker than a segment: the pieces requested beside this one show whether
+        // the stream itself still works, once they have had time to arrive.
+        for _ in 0..<60 where !working(within: 60) { try await Task.sleep(for: .milliseconds(250)) }
+        guard working(within: 60) else { return false }
         return lock.withLock {
             let total = plan.tracks.reduce(0) { $0 + $1.pieces.count }, missing = progress.missing ?? 0
             guard missing < max(2, total / 50) else { return false }

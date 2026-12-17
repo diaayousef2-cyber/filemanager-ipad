@@ -47,7 +47,7 @@ struct TabGroupDraft: Identifiable {
     var members: Set<UUID> = []
 
     @MainActor init(_ model: BrowserModel, members: Set<UUID> = []) {
-        tint = BrowserTabGroup.Tint.allCases[model.groups.count % BrowserTabGroup.Tint.allCases.count]
+        tint = BrowserTabGroup.Tint.allCases[(model.groups.count + 1) % BrowserTabGroup.Tint.allCases.count]
         self.members = members
     }
     @MainActor init(editing group: BrowserTabGroup, in model: BrowserModel) {
