@@ -596,7 +596,7 @@ private struct BrowserKeyCommands: View {
             Button("Find") { model.currentView.findInteraction?.presentFindNavigator(showingReplace: false) }.keyboardShortcut("f", modifiers: .command)
             Button("Add or Edit Bookmark") { if model.currentPageURL != nil, !model.incognito { present(.addBookmark) } }.keyboardShortcut("d", modifiers: .command)
             Group {
-                Button("Downloads") { present(.downloads) }.keyboardShortcut("l", modifiers: [.command, .option])
+                Button("Show Downloads") { present(.downloads) }.keyboardShortcut("l", modifiers: [.command, .option])
                 Button("Print") { model.printPage(model.selectedTab) }.keyboardShortcut("p", modifiers: .command)
                 Button("Duplicate Tab") { model.duplicateTab(model.selectedTab) }.keyboardShortcut("k", modifiers: [.command, .shift])
                 Button("New Incognito Tab") { if model.incognito { model.newTab() } else { model.enterIncognito() } }.keyboardShortcut("n", modifiers: [.command, .shift])

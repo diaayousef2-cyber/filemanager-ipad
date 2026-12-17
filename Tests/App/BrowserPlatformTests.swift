@@ -489,19 +489,21 @@ import FileManagerCore
     }
 
     /// WebKit lets a page of a view outside any window wait: the tab is put on screen, as in the app.
-    /// Fails the test instead of throwing: XCTest itself can crash on an error thrown from an async test.
+    /// Puts the tab on screen and waits for its page. A plain loop that fails the test instead of throwing.
     private func shown(_ title: String, _ browser: BrowserModel, line: UInt = #line) async -> Bool {
         show(browser.currentView)
-        do { try await waitForTitle(title, browser, line: line); return true } catch { return false }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
+            if browser.activeTab.title == title, !browser.currentView.isLoading { return true }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        let view = browser.currentView
+        XCTFail("Waiting for “\(title)”: tab \(browser.activeTab.title) at \(browser.activeTab.address), view \(view.url?.absoluteString ?? "none") loading \(view.isLoading), \(browser.tabs.count) tabs", line: line)
+        return false
     }
 
     private func waitForTitle(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
-        do { try await wait(line: line) { browser.activeTab.title == title && !browser.currentView.isLoading } }
-        catch {
-            let view = browser.currentView
-            XCTFail("Waiting for “\(title)”: tab \(browser.activeTab.title) at \(browser.activeTab.address), view \(view.url?.absoluteString ?? "none") loading \(view.isLoading) title \(view.title ?? "none"), \(browser.tabs.count) tabs, error \(browser.pageErrors[browser.selectedTab]?.detail ?? browser.error ?? "none")", line: line)
-            throw error
-        }
+        try await wait(line: line) { browser.activeTab.title == title && !browser.currentView.isLoading }
     }
 
     private func wait(line: UInt = #line, _ condition: () async -> Bool) async throws {
