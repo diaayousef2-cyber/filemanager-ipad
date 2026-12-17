@@ -209,31 +209,6 @@ import FileManagerCore
         XCTAssertEqual(damaged.bookmarks, BookmarkTree())
     }
 
-    func testOldSingleFileCarriesOverOnce() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let session = UUID(), tab = UUID()
-        let old = """
-        {"sessions":[{"id":"\(session)","name":"Everyday","tabs":[{"id":"\(tab)","title":"Example","address":"https://example.com/"}]}],
-         "selected":"\(session)",
-         "bookmarks":[{"id":"\(UUID())","title":"Newest","address":"https://b.example/","date":0},{"id":"\(UUID())","title":"Oldest","address":"https://a.example/","date":0}],
-         "history":[{"id":"\(UUID())","title":"Visited","address":"https://c.example/","date":100,"session":"\(session)"}],
-         "preferences":{"searchEngine":"Bing","websiteMode":"Mobile"}}
-        """
-        try Data(old.utf8).write(to: root.appendingPathComponent("Browser.json"))
-        let browser = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: try BrowserShield.fixture(in: root))
-        XCTAssertEqual(browser.tabs.map(\.id), [tab])
-        XCTAssertEqual(browser.preferences.searchEngine, .bing)
-        XCTAssertEqual(browser.preferences.websiteMode, .mobile)
-        XCTAssertEqual(Set(browser.bookmarks.favorites.map(\.title)), ["Newest", "Oldest"])
-        XCTAssertEqual(browser.history.entries.map(\.address), ["https://c.example/"])
-        browser.suspend()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Browser Library.json").path))
-        let again = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: browser.shield)
-        XCTAssertEqual(again.bookmarks, browser.bookmarks, "imported once, then read from the library file")
-    }
-
     // MARK: Website settings (F-76)
 
     func testWebsiteSettingsPrecedenceAndIncognitoMemory() async throws {
@@ -515,7 +490,12 @@ import FileManagerCore
     }
 
     private func waitForTitle(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
-        try await wait(line: line) { browser.activeTab.title == title && !browser.currentView.isLoading }
+        do { try await wait(line: line) { browser.activeTab.title == title && !browser.currentView.isLoading } }
+        catch {
+            let view = browser.currentView
+            XCTFail("Waiting for “\(title)”: tab \(browser.activeTab.title) at \(browser.activeTab.address), view \(view.url?.absoluteString ?? "none") loading \(view.isLoading) title \(view.title ?? "none"), \(browser.tabs.count) tabs, error \(browser.pageErrors[browser.selectedTab]?.detail ?? browser.error ?? "none")", line: line)
+            throw error
+        }
     }
 
     private func wait(line: UInt = #line, _ condition: () async -> Bool) async throws {

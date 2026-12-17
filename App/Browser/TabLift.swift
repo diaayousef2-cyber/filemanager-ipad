@@ -34,7 +34,8 @@ struct TabHold {
 struct TabTouch: UIViewRepresentable {
     let item: BrowserTabDrag
     let select: () -> Void
-    let hold: (TabHold) -> Void
+    /// True when the touch turned out to be a tap after all.
+    let hold: (TabHold) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(surface: self) }
 
@@ -43,7 +44,7 @@ struct TabTouch: UIViewRepresentable {
         view.isAccessibilityElement = false
         view.accessibilityElementsHidden = true
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
-        hold.minimumPressDuration = 0.24
+        hold.minimumPressDuration = 0.3
         hold.allowableMovement = 8
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap))
         tap.require(toFail: hold)
@@ -62,21 +63,21 @@ struct TabTouch: UIViewRepresentable {
         init(surface: TabTouch) { self.surface = surface }
 
         @objc func tap() { surface.select() }
-        @objc func click(_ gesture: UITapGestureRecognizer) { report(gesture, .menu) }
+        @objc func click(_ gesture: UITapGestureRecognizer) { _ = report(gesture, .menu) }
 
         @objc func hold(_ gesture: UILongPressGestureRecognizer) {
             switch gesture.state {
-            case .began: report(gesture, .began)
-            case .changed: report(gesture, .moved)
-            case .ended: report(gesture, .ended)
-            case .cancelled, .failed: report(gesture, .cancelled)
+            case .began: _ = report(gesture, .began)
+            case .changed: _ = report(gesture, .moved)
+            case .ended: if report(gesture, .ended) { surface.select() }
+            case .cancelled, .failed: _ = report(gesture, .cancelled)
             default: break
             }
         }
 
-        private func report(_ gesture: UIGestureRecognizer, _ phase: TabHold.Phase) {
-            guard let view = gesture.view else { return }
-            surface.hold(TabHold(item: surface.item, phase: phase, point: gesture.location(in: nil), frame: view.convert(view.bounds, to: nil)))
+        @discardableResult private func report(_ gesture: UIGestureRecognizer, _ phase: TabHold.Phase) -> Bool {
+            guard let view = gesture.view else { return false }
+            return surface.hold(TabHold(item: surface.item, phase: phase, point: gesture.location(in: nil), frame: view.convert(view.bounds, to: nil)))
         }
     }
 }
@@ -140,15 +141,17 @@ struct TabTouch: UIViewRepresentable {
     private var settling = false
     private var timer: Task<Void, Never>?
 
-    func handle(_ hold: TabHold, model: BrowserModel) {
+    /// Returns true for a touch that ends as a tap: let go before the list showed, without moving.
+    @discardableResult
+    func handle(_ hold: TabHold, model: BrowserModel) -> Bool {
         switch hold.phase {
         case .began: begin(hold, model: model)
         case .menu:
-            guard held == nil else { return }
+            guard held == nil else { return false }
             begin(hold, model: model)
             showMenu()
         case .moved:
-            guard let held, held.item.tab == hold.item.tab, !settling else { return }
+            guard let held, held.item.tab == hold.item.tab, !settling else { return false }
             let way = CGSize(width: hold.point.x - held.start.x, height: hold.point.y - held.start.y)
             if !moved {
                 guard hypot(way.width, way.height) > 10 else { return }
@@ -162,13 +165,18 @@ struct TabTouch: UIViewRepresentable {
             let speed: Double = held.item.fromAddress || !overStrip(point) ? 0 : point.x < ruler.frame.minX + reach ? -9 : point.x > ruler.frame.maxX - reach ? 9 : 0
             ruler.drift(speed) { [weak self] in self?.place(point) }
         case .ended:
-            guard let held, held.item.tab == hold.item.tab, !settling else { return }
+            guard let held, held.item.tab == hold.item.tab, !settling else { return false }
             if moved { drop(held, at: hold.point, model: model) }
-            else if held.item.fromAddress { settle(to: held.frame) }
-            else { showMenu() }
+            else if !menu {
+                // Too short for the list (or the address, which has none): a tap after all.
+                timer?.cancel()
+                finish()
+                return true
+            }
         case .cancelled:
             if let held, !settling, !menu { settle(to: held.frame) }
         }
+        return false
     }
 
     private func overStrip(_ point: CGPoint) -> Bool { ruler.frame.insetBy(dx: -40, dy: -12).contains(point) }
@@ -189,7 +197,7 @@ struct TabTouch: UIViewRepresentable {
         Design.Motion.run(Design.Motion.lift) { motion.raised = true }
         guard hold.phase == .began, !hold.item.fromAddress else { return }
         timer = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(210))
+            try? await Task.sleep(for: .milliseconds(220))
             if !Task.isCancelled { self?.showMenu() }
         }
     }

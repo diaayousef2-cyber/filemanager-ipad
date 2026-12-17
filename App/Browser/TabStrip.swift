@@ -131,7 +131,7 @@ struct BrowserTabStrip: View {
 struct BrowserTabChip: View {
     @ObservedObject var model: BrowserModel
     let tab: BrowserTab
-    var hold: (TabHold) -> Void = { _ in }
+    var hold: (TabHold) -> Bool = { _ in false }
     @State private var hovering = false
 
     private var selected: Bool { tab.id == model.selectedTab }
@@ -200,7 +200,7 @@ struct BrowserTabChip: View {
             // The whole tab is picked up, not only the part with the title.
             var report = report
             report.frame.size.width += (sounding ? Self.soundWidth : 0) + (visible || hovering ? Self.closeWidth : 0)
-            hold(report)
+            return hold(report)
         }
     }
 

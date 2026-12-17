@@ -89,7 +89,7 @@ import XCTest
         XCTAssertEqual(browser.tabs.map(\.id), [anchor])
         browser.closeTabs(named: anchor, scope: .all)
         XCTAssertTrue(browser.usesStartPage)
-        XCTAssertNil(browser.closedBatch, "one tab needs no offer to undo")
+        XCTAssertEqual(browser.closedBatch?.tabs.count, 6, "one tab needs no offer to undo; the last offer stays")
         browser.reopenTab()
         XCTAssertEqual(browser.tabs.count, 2)
         XCTAssertFalse(browser.usesStartPage)

@@ -71,16 +71,18 @@ import XCTest
         XCTAssertTrue(first.waitForExistence(timeout: 25))
         let add = app.buttons["browser.newTab"]
         for _ in 0..<14 { add.tap() }
-        XCTAssertFalse(first.isHittable)
-        let strip = app.scrollViews["browser.tabStrip"]
+        let strip = app.scrollViews["browser.tabStrip"], second = app.buttons.matching(identifier: "browser.tab").element(boundBy: 1)
         XCTAssertTrue(strip.exists)
+        XCTAssertEqual(first.frame.minX, strip.frame.minX, accuracy: 3, "the first tab waits in the pile at the left")
+        XCTAssertLessThan(second.frame.minX, first.frame.maxX - 40, "under the next one")
         let leading = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.52))
         let trailing = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.52))
         let before = first.frame
-        for _ in 0..<3 where !first.isHittable {
+        for _ in 0..<3 where second.frame.minX < first.frame.maxX {
             leading.press(forDuration: 0.01, thenDragTo: trailing, withVelocity: .fast, thenHoldForDuration: 0)
         }
-        XCTAssertTrue(first.isHittable, "Tab frame \(before) → \(first.frame), strip \(strip.frame)")
+        XCTAssertGreaterThanOrEqual(second.frame.minX, first.frame.maxX, "Tab frame \(before) → \(first.frame), strip \(strip.frame)")
+        XCTAssertTrue(first.isHittable)
     }
 
     func testFilesAutocompleteReorderSplitAndClose() {
@@ -343,9 +345,10 @@ import XCTest
         let menu = app.buttons["browser.actions"]
         XCTAssertTrue(app.webViews.links["Second page"].waitForExistence(timeout: 25))
         menu.tap()
-        let add = app.buttons["Add Bookmark…"]
+        let add = app.buttons["menu.bookmark"]
         XCTAssertTrue(add.waitForExistence(timeout: 6))
-        XCTAssertLessThan(app.buttons["Bookmarks"].frame.minY, add.frame.minY)
+        XCTAssertEqual(add.label, "Add Bookmark…")
+        XCTAssertLessThan(app.buttons["menu.bookmarks"].frame.minY, add.frame.minY)
         for gone in ["Detected Media", "Reload", "Forward", "Close Tab", "Add to Favorites", "Remove Bookmark", "Video Speed"] { XCTAssertFalse(app.buttons[gone].exists, gone) }
         attach("Page menu", app: app)
         add.tap()
@@ -354,9 +357,9 @@ import XCTest
         app.buttons["bookmark.save"].tap()
         XCTAssertTrue(app.buttons["bookmark.save"].waitForNonExistence(timeout: 6))
         menu.tap()
-        let edit = app.buttons["Edit Bookmark…"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 6))
-        edit.tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        XCTAssertEqual(add.label, "Edit Bookmark…")
+        add.tap()
         let delete = app.buttons["bookmark.delete"]
         XCTAssertTrue(delete.waitForExistence(timeout: 6))
         if !delete.isHittable { app.swipeUp() }
@@ -365,6 +368,7 @@ import XCTest
         XCTAssertTrue(delete.waitForNonExistence(timeout: 6))
         menu.tap()
         XCTAssertTrue(add.waitForExistence(timeout: 6))
+        XCTAssertEqual(add.label, "Add Bookmark…")
     }
 
     func testAutomaticPaginationLoadsTheNextPageAfterSwiping() {

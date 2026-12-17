@@ -96,7 +96,7 @@ struct BrowserBarContext {
     var dismissPanel: () -> Void
     var content: (BrowserPanel) -> AnyView
     var showOverview: () -> Void
-    var hold: (TabHold) -> Void
+    var hold: (TabHold) -> Bool
     var swipeTabs: (UUID, TabSwipePhase) -> Void
 }
 
@@ -406,14 +406,15 @@ struct BrowserPageBar: View {
 private struct ForwardSlot<Content: View>: View {
     let shown: Bool
     @ViewBuilder var content: Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        content
-            .scaleEffect(shown || reduceMotion ? 1 : 0.4).opacity(shown ? 1 : 0)
-            .animation(shown ? Design.Motion.quick.delay(0.18) : .easeOut(duration: 0.12), value: shown)
-            .frame(width: shown ? 46 : 0)
-            .allowsHitTesting(shown).accessibilityHidden(!shown)
+        ZStack {
+            if shown {
+                content.transition(.asymmetric(insertion: .scale(scale: 0.4).combined(with: .opacity).animation(Design.Motion.quick.delay(0.18)),
+                                               removal: .opacity.animation(.easeOut(duration: 0.12))))
+            }
+        }
+        .frame(width: shown ? 46 : 0)
     }
 }
 
@@ -492,10 +493,10 @@ struct BrowserPageMenu: View {
         Menu {
             let url = model.pageURL(tab)
             Section {
-                Button("Bookmarks", systemImage: "book") { context.present(.bookmarks) }
+                Button("Bookmarks", systemImage: "book") { context.present(.bookmarks) }.accessibilityIdentifier("menu.bookmarks")
                 if url != nil, !model.incognito {
                     let saved = model.bookmark(for: tab) != nil
-                    Button(saved ? "Edit Bookmark…" : "Add Bookmark…", systemImage: saved ? "bookmark.fill" : "bookmark") { model.focus(tab); context.present(.addBookmark) }
+                    Button(saved ? "Edit Bookmark…" : "Add Bookmark…", systemImage: saved ? "bookmark.fill" : "bookmark") { model.focus(tab); context.present(.addBookmark) }.accessibilityIdentifier("menu.bookmark")
                 }
                 if !model.incognito { Button("History", systemImage: "clock") { context.present(.history) } }
             }
@@ -608,7 +609,7 @@ struct BrowserFavoritesBar: View {
 private struct BrowserAddressDrag: ViewModifier {
     let model: BrowserModel
     let tab: UUID
-    let hold: (TabHold) -> Void
+    let hold: (TabHold) -> Bool
     let edit: () -> Void
 
     func body(content: Content) -> some View {
