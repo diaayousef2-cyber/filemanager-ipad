@@ -460,14 +460,18 @@ import FileManagerCore
         return (browser, root)
     }
 
+    /// One window for the whole test; the page shown is swapped inside it, as the browser swaps panes.
     private func show(_ view: WKWebView) {
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        let window = UIWindow(windowScene: scene)
-        let controller = UIViewController()
-        controller.view = view
-        window.rootViewController = controller
-        window.isHidden = false
-        self.window = window
+        if window == nil, let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIViewController()
+            window.isHidden = false
+            self.window = window
+        }
+        guard let root = window?.rootViewController?.view, view.superview !== root else { return }
+        for child in root.subviews { child.removeFromSuperview() }
+        view.frame = root.bounds
+        root.addSubview(view)
     }
 
     private func modified(_ url: URL) throws -> Date {
@@ -498,6 +502,7 @@ import FileManagerCore
             try? await Task.sleep(for: .milliseconds(40))
         }
         let view = browser.currentView
+        NSLog("FMTEST waiting for %@ at line %d failed: loading %d, %@", title, Int(line), view.isLoading ? 1 : 0, view.url?.absoluteString ?? "none")
         XCTFail("Waiting for “\(title)”: tab \(browser.activeTab.title) at \(browser.activeTab.address), view \(view.url?.absoluteString ?? "none") loading \(view.isLoading), \(browser.tabs.count) tabs", line: line)
         return false
     }
