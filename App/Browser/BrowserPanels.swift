@@ -262,13 +262,15 @@ struct BrowserSettingsPanel: View {
                     Toggle("Show favorites bar", isOn: preference(\.favoritesBar))
                 } header: { Text("Layout") } footer: { Text("Swipe the address sideways to change tabs, or up for the tab overview. Hold the plus button for all tabs and groups, or a tab for its actions.") }
                 Section {
-                    Toggle("Load next page while scrolling", isOn: preference(\.infinitePaging)).accessibilityIdentifier("browser.infinitePaging")
+                    Picker("Load next page", selection: preference(\.paging)) {
+                        ForEach(BrowserPagingMode.allCases) { Text($0.rawValue).tag($0) }
+                    }.accessibilityIdentifier("browser.paging")
                     Toggle("Pull down to refresh", isOn: preference(\.pullToRefresh)).accessibilityIdentifier("browser.pullToRefresh")
                     Picker("Swipe between pages", selection: preference(\.swipeNavigation)) {
                         ForEach(BrowserSwipeArea.allCases) { Text($0.rawValue).tag($0) }
                     }.accessibilityIdentifier("browser.swipeArea")
                 } header: { Text("Scrolling and Gestures") } footer: {
-                    Text("A website that behaves oddly can have its own choice for the next page and pull to refresh: open Site Controls (the shield beside the address) on that website.")
+                    Text("Lists split into pages (search results, forums, shops) can continue below while you scroll. With the overlay button, a round button offers it near the end of such a page: tap it for this page, or hold it to always or never do it on that website. A website can have its own choice in Site Controls (the shield beside the address).")
                 }
                 Section {
                     Picker("Website version", selection: preference(\.websiteMode)) {

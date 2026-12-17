@@ -17,6 +17,7 @@ enum BrowserChecks {
         barScrollFuzz(seed: seed &+ 5, cases: max(2_000, cases / 20))
         tabStripFuzz(seed: seed &+ 11, cases: max(4_000, cases / 10))
         tabChainFuzz(seed: seed &+ 12, cases: max(4_000, cases / 10))
+        tabCarryFuzz(seed: seed &+ 13, cases: max(2_000, cases / 20))
         dialogGateChecks()
         bookmarkFuzz(seed: seed &+ 6, cases: max(400, cases / 100))
         historyFuzz(seed: seed &+ 7, cases: max(400, cases / 100))
@@ -179,16 +180,16 @@ enum BrowserChecks {
             if random.chance(50) { site.websiteMode = random.pick(BrowserWebsiteMode.allCases) }
             if random.chance(50) { site.zoom = random.int(-50...500) }
             if random.chance(50) { site.allowJavaScript = random.chance(50) }
-            if random.chance(50) { site.infinitePaging = random.chance(50) }
+            if random.chance(50) { site.paging = random.pick(BrowserPagingMode.allCases) }
             if random.chance(50) { site.pullToRefresh = random.chance(50) }
-            let paging = random.chance(50), refresh = random.chance(50)
+            let paging = random.pick(BrowserPagingMode.allCases), refresh = random.chance(50)
             var tab = BrowserTabOptions()
             if random.chance(40) { tab.websiteMode = random.pick(BrowserWebsiteMode.allCases) }
             if random.chance(40) { tab.zoom = random.int(-50...500) }
             if random.chance(40) { tab.appearance = random.pick(BrowserAppearance.allCases) }
             let value = BrowserResolvedOptions(tab: tab, site: site, websiteMode: defaultMode, appearance: defaultAppearance,
-                                               infinitePaging: paging, pullToRefresh: refresh)
-            check(value.infinitePaging == (site.infinitePaging ?? paging) && value.pullToRefresh == (site.pullToRefresh ?? refresh), "a website's scrolling choices beat the browser's")
+                                               paging: paging, pullToRefresh: refresh)
+            check(value.paging == (site.paging ?? paging) && value.pullToRefresh == (site.pullToRefresh ?? refresh), "a website's scrolling choices beat the browser's")
             check(value.requiresReload(from: value) == false, "nothing changed")
             if let data = try? JSONEncoder().encode(site) { check((try? JSONDecoder().decode(BrowserSiteSettings.self, from: data)) == site, "website settings survive saving") }
             check(value.websiteMode == (tab.websiteMode ?? site.websiteMode ?? defaultMode), "mode precedence")
@@ -321,6 +322,46 @@ enum BrowserChecks {
                 check(strip.slot(at: strip.place(slot, offset: shown), offset: shown) == slot, "a centred tab lies in its own slot")
             }
             check((0..<count).contains(strip.slot(at: Double(random.int(-900...2_500)), offset: offset)), "slot within the strip")
+        }
+    }
+
+    /// A carried tab: sideways moves stay in the row, and the page only takes it well inside the page.
+    static func tabCarryFuzz(seed: UInt64, cases: Int) {
+        typealias Carry = BrowserTabCarry
+        let strip = 100.0...900.0, top = 20.0, bottom = 70.0, pageTop = 130.0, page: ClosedRange<Double>? = 0.0...1_000.0
+        var carry = Carry()
+        // A finger that wobbles while it goes sideways never leaves the row.
+        for x in stride(from: 60.0, through: 940.0, by: 7) {
+            carry.move(x: x, y: 45 + (x.truncatingRemainder(dividingBy: 2) == 0 ? 30 : -20), stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: page)
+            check(carry.target == .strip, "a sideways move with some wobble stays in the row at \(x)")
+        }
+        // Just below the bars nothing happens yet; well inside the page it does.
+        check(carry.move(x: 300, y: pageTop + 20, stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: page) == .none, "just under the bars is nowhere")
+        check(carry.move(x: 300, y: pageTop + Carry.pageDepth, stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: page) == .page(leading: true), "deep in the page is its left half")
+        check(carry.move(x: 300, y: pageTop + Carry.pageExit, stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: page) == .page(leading: true), "a little back up keeps it")
+        check(carry.move(x: 510, y: 400, stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: page) == .page(leading: true), "the middle has some give")
+        check(carry.move(x: 540, y: 400, stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: page) == .page(leading: false), "past it, the right half")
+        check(carry.move(x: 540, y: 400, stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: nil) == .none, "a narrow page takes no tab")
+        var random = Random(state: seed)
+        for _ in 0..<cases {
+            carry.reset()
+            let narrow = random.chance(15)
+            var previous = carry.target
+            for _ in 0..<random.int(1...40) {
+                let x = Double(random.int(-100...1_100)), y = Double(random.int(-80...900))
+                let now = carry.move(x: x, y: y, stripX: strip, stripTop: top, stripBottom: bottom, pageTop: pageTop, pageX: narrow ? nil : page)
+                if case .page = now {
+                    check(!narrow && y >= pageTop + Carry.pageExit && page!.contains(x), "the page takes a tab only inside it")
+                    if case .page = previous {} else { check(y >= pageTop + Carry.pageDepth, "the page makes room only well inside it") }
+                }
+                if case .page(let before) = previous, case .page(let after) = now, before != after {
+                    check(abs(x - 500) >= Carry.sideGive, "a half changes only past the middle's give")
+                }
+                if now == .strip { check(y <= bottom + Carry.rowSlack && y >= top - Carry.rowSlack, "the row has a floor and a ceiling") }
+                if previous != .strip, now == .strip { check(y <= bottom + Carry.rowReturn, "back to the row only well up") }
+                if previous == .strip, y <= bottom + Carry.rowReturn, y >= top - Carry.rowSlack, x >= 60, x <= 940 { check(now == .strip, "the row holds what is near it") }
+                previous = now
+            }
         }
     }
 

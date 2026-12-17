@@ -226,4 +226,108 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.deepEqual(same.results, [false]);
   same.window.close();
 }
+// Google's web results: the next page changes tracking values too; its results join the list.
+{
+  const result = n => `<div class="MjjYud"><div class="g"><a href="https://site${n}.test/"><h3>Result ${n}</h3></a><span>Snippet ${n}</span></div></div>`;
+  const results = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => result(from + i)).join('');
+  const page = (from, to, start) => `<div id="search"><div id="rso">${results(from, to)}</div></div>
+    <table class="AaVjTc"><tr><td><a aria-label="Page 2" href="/search?q=cats&sca_esv=9&ei=b&start=10&sa=N">2</a></td>
+    <td><a id="pnnext" aria-label="Next page" href="/search?q=cats&sca_esv=${start}&ei=x${start}&start=${start}&sa=N&ved=y"><span>Next</span></a></td></tr></table>`;
+  const dom = new JSDOM(page(1, 10, 10), { url: 'https://www.google.com/search?q=cats&sca_esv=1&ei=a', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const requested = [];
+  window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
+  window.fetch = async address => {
+    requested.push(address);
+    const reply = new Response(page(11, 20, 20), { headers: { 'Content-Type': 'text/html' } });
+    Object.defineProperty(reply, 'url', { value: address });
+    return reply;
+  };
+  window.eval(source);
+  assert.equal(await window.fmNextPage(), true);
+  assert.deepEqual(requested, ['https://www.google.com/search?q=cats&sca_esv=1&ei=x10&start=10&sa=N&ved=y'.replace('sca_esv=1', 'sca_esv=10')]);
+  assert.equal(window.document.querySelectorAll('#rso h3').length, 20, 'the next results join the list');
+  window.close();
+}
+// A pager of bare numbers: the nearest later page. An article's previous and next posts are not a pager.
+{
+  const pager = '<div class="links"><a href="/thread?id=5&page=3">3</a><a href="/thread?id=5&page=2">2</a><a href="/thread?id=5&page=9">9</a></div>';
+  const { window, requested } = await browse(`<main>${cards(1, 4)}</main>${pager}`, { '/thread?id=5&page=2': `<main>${cards(5, 8)}</main>` }, { start: '/thread?id=5' });
+  assert.deepEqual(requested, ['/thread?id=5&page=2']);
+  assert.equal(window.document.querySelectorAll('.card').length, 8);
+  window.close();
+  for (const links of ['<a href="/?p=122">Older</a><a href="/?p=124">Newer</a>', '<a href="/story/122">A</a><a href="/story/124">B</a><a href="/story/125">C</a>']) {
+    const article = await browse(`<main><article><p>Story</p>${cards(1, 3)}</article>${links}</main>`, {}, { start: '/?p=123'.replace('/?p=123', links.includes('story') ? '/story/123' : '/?p=123') });
+    assert.deepEqual([article.results, article.requested], [[false], []], links);
+    article.window.close();
+  }
+}
+// A list numbered only in its own address, with a pager drawn by script: the pages after it, until
+// one adds nothing new.
+{
+  const { window, requested, results } = await browse(`<main><div class="grid">${cards(1, 6)}</div></main>`, {
+    '/items?sort=new&page=4': `<main><div class="grid">${cards(7, 12)}</div></main>`,
+    '/items?sort=new&page=5': `<main><div class="grid">${cards(7, 12)}</div></main>`,
+  }, { start: '/items?sort=new&page=3', calls: 3 });
+  assert.deepEqual(results, [true, false, false]);
+  assert.deepEqual(requested, ['/items?sort=new&page=4', '/items?sort=new&page=5']);
+  assert.equal(window.document.querySelectorAll('.card').length, 12);
+  window.close();
+  const text = await browse('<main><article><p>Chapter text</p><p>More text</p></article></main>', {}, { start: '/read?page=3' });
+  assert.deepEqual([text.results, text.requested], [[false], []], 'a page without a list is not continued by guess');
+  text.window.close();
+}
+// The overlay button: nothing joins before it is pressed; after that, for the rest of this page.
+{
+  const { window, requested } = await browse(shop(1, 6, '/list?page=2'), { '/list?page=2': shop(7, 12, '/list?page=3'), '/list?page=3': shop(13, 18) }, { calls: 0 });
+  assert.equal(window.fmPagingOffer(), true);
+  assert.equal(await window.fmNextPage(true), false);
+  assert.deepEqual(requested, []);
+  assert.equal(await window.fmPagingAllow(), true);
+  assert.equal(window.fmPagingOffer(), false, 'no button once allowed');
+  assert.equal(await window.fmNextPage(true), true);
+  assert.deepEqual(requested, ['/list?page=2', '/list?page=3']);
+  window.close();
+  const hidden = await browse(shop(1, 6, '/list?page=2'), {}, { calls: 0 });
+  hidden.window.fmPagingHide();
+  assert.equal(hidden.window.fmPagingOffer(), false, 'hidden for the rest of the page');
+  hidden.window.close();
+  const plain = await browse('<main><article><p>Just words</p></article></main>', {}, { calls: 0 });
+  assert.equal(plain.window.fmPagingOffer(), false, 'nothing to offer');
+  plain.window.close();
+}
+// The lower tenth of the page is reported once on the way in and once on the way out.
+{
+  const dom = new JSDOM('<main><p>Long</p></main>', { url: 'https://fixture.example/long', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const messages = [];
+  window.webkit = { messageHandlers: { pagination: { postMessage: value => messages.push(value) } } };
+  const root = window.document.documentElement;
+  Object.defineProperty(root, 'scrollHeight', { value: 10_000 });
+  Object.defineProperty(window, 'innerHeight', { value: 800 });
+  window.eval(source);
+  const scrollTo = y => { root.scrollTop = y; window.document.dispatchEvent(new window.Event('scroll')); };
+  for (const y of [1_000, 5_000, 8_100, 8_300, 9_000, 9_200, 8_100, 7_900, 6_000]) scrollTo(y);
+  const lower = messages.filter(value => value && 'lower' in value).map(value => value.lower);
+  assert.deepEqual(lower, [true, false], 'in at 90 %, out only well above it');
+  assert.ok(messages.includes(null), 'near the end it still asks for the next page');
+  window.close();
+}
+// Random addresses never throw in the page-number rules, and a guess is always a later page.
+for (let index = 0; index < cases; index++) {
+  const words = ['page', 'p', 'start', 'offset', 'id', 'q', 'sa', 'ved', 'pg', 'after'];
+  const query = () => Array.from({ length: next(4) }, () => `${words[next(words.length)]}=${next(3) ? next(60) : 'x' + next(9)}`).join('&');
+  const path = () => ['/list', '/page/' + next(30), '/forum-' + next(9) + '-' + next(9) + '.html', '/p' + next(20), '/a/b'][next(5)];
+  const start = path() + '?' + query();
+  const links = Array.from({ length: next(8) }, () => `<a href="${next(2) ? path() : start.split('?')[0]}?${query()}">${next(40)}</a>`).join('');
+  const { window, requested } = await browse(`<main><div class="grid">${cards(1, 4)}</div>${links}</main>`, {}, { start });
+  for (const address of requested) {
+    const from = new URL('https://fixture.example' + start), to = new URL('https://fixture.example' + address);
+    assert.equal(from.origin, to.origin);
+    assert.notEqual(to.href, from.href, `${start} → ${address}`);
+  }
+  assert.ok(requested.length <= 4, 'at most four pages a call');
+  window.close();
+}
 console.log(`pagination fuzz: ${cases} cases passed`);

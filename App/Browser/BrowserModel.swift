@@ -176,6 +176,7 @@ private struct LibraryFile: Codable {
     var visitGrants: [UUID: Set<String>] = [:]
     var bannerTimers: [UUID: Task<Void, Never>] = [:]
     let bars = BrowserBars()
+    let pagingOffers = BrowserPagingOffers()
     let snapshots = BrowserSnapshotCache()
     let icons = SiteIconCache()
     private var lastRegularSession = UUID()
@@ -782,6 +783,7 @@ private struct LibraryFile: Codable {
         for id in tabs {
             guard let view = views[id], let current = options(for: id) else { continue }
             applyOptions(current, to: view, tab: id)
+            if current.paging != .overlay { pagingOffers.set(id, false) }
             if let before = previous[id], current.requiresReload(from: before), pageURL(id) != nil { reload(id) }
         }
     }
@@ -1281,6 +1283,7 @@ private struct LibraryFile: Codable {
     func committed(_ view: WKWebView, tab: UUID) {
         guard views[tab] === view else { return }
         userNavigations.remove(tab)
+        pagingOffers.set(tab, false)
         dialogGates[tab] = nil
         visitGrants[tab] = visitGrants[tab]?.filter { $0.hasPrefix((siteKey(for: view.url) ?? "") + "|") }
         readerAvailable.remove(tab)
@@ -1487,6 +1490,7 @@ private struct LibraryFile: Codable {
         if pageErrors[id] != nil { pageErrors[id] = nil }
         userAgents[id] = nil
         readerArticles[id] = nil
+        pagingOffers.set(id, false)
         if loadingTabs.contains(id) { loadingTabs.remove(id) }
         if audibleTabs.contains(id) { audibleTabs.remove(id) }
         clearMedia(in: id)

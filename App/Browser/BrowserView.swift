@@ -526,6 +526,11 @@ struct BrowserPaneContent: View {
             .padding(.horizontal, 12).padding(.top, 10)
             .modifier(BrowserBarRoom(bars: model.bars, height: topInset))
         }
+        .overlay {
+            if !start, model.readerArticles[tab] == nil, model.pageErrors[tab] == nil, model.blockedPages[tab] == nil {
+                PagingBubble(offers: model.pagingOffers, model: model, tab: tab, topInset: topInset)
+            }
+        }
         .overlay(alignment: .bottom) {
             if let zapper = model.zapper, zapper.tab == tab {
                 ShieldZapperBar(model: model, state: zapper)

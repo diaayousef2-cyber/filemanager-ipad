@@ -141,6 +141,7 @@ struct TabTouch: UIViewRepresentable {
     var dropArea = CGRect.zero
     private var moved = false
     private var settling = false
+    private var carry = BrowserTabCarry()
 
     /// Returns true for a touch that ends as a tap (an address held and let go where it was).
     @discardableResult
@@ -159,10 +160,21 @@ struct TabTouch: UIViewRepresentable {
                 moved = true
                 if menu { withoutAnimation { menu = false } }
             }
-            motion.frame = held.frame.offsetBy(dx: way.width, dy: way.height)
-            place(hold.point)
-            let point = hold.point, reach = 44.0
-            let speed: Double = held.item.fromAddress || !overStrip(point) ? 0 : point.x < ruler.frame.minX + reach ? -9 : point.x > ruler.frame.maxX - reach ? 9 : 0
+            let point = hold.point
+            if held.item.fromAddress {
+                motion.frame = held.frame.offsetBy(dx: way.width, dy: way.height)
+            } else {
+                let wasInRow = carry.inRow
+                carry.move(x: point.x, y: point.y, stripX: ruler.frame.minX...max(ruler.frame.minX, ruler.frame.maxX),
+                           stripTop: ruler.frame.minY, stripBottom: ruler.frame.maxY,
+                           pageTop: dropArea.minY, pageX: dropArea.isEmpty ? nil : dropArea.minX...dropArea.maxX)
+                // In the row only sideways moves count; out of it the tab follows the finger.
+                let frame = held.frame.offsetBy(dx: way.width, dy: carry.inRow ? 0 : way.height)
+                if wasInRow != carry.inRow { Design.Motion.run(Design.Motion.quick) { motion.frame = frame } } else { motion.frame = frame }
+            }
+            place(point)
+            let reach = 44.0
+            let speed: Double = held.item.fromAddress || !carry.inRow ? 0 : point.x < ruler.frame.minX + reach ? -9 : point.x > ruler.frame.maxX - reach ? 9 : 0
             ruler.drift(speed) { [weak self] in self?.place(point) }
         case .ended:
             guard let held, held.item.tab == hold.item.tab, !settling else { return false }
@@ -185,7 +197,7 @@ struct TabTouch: UIViewRepresentable {
         // From the address, a tab of ordinary size under the finger.
         let size = CGSize(width: 200, height: BrowserTabStrip.height)
         let frame = hold.item.fromAddress ? CGRect(x: hold.point.x - size.width / 2, y: hold.point.y - size.height / 2, width: size.width, height: size.height) : hold.frame
-        settling = false; moved = false
+        settling = false; moved = false; carry.reset()
         withoutAnimation {
             menu = false; slot = nil; leading = nil
             motion.frame = frame; motion.raised = false
@@ -209,8 +221,14 @@ struct TabTouch: UIViewRepresentable {
 
     private func place(_ point: CGPoint) {
         guard let held, !settling else { return }
-        let next = !held.item.fromAddress && overStrip(point) ? ruler.layout.slot(at: motion.frame.minX - ruler.frame.minX, offset: ruler.offset) : nil
-        let side = next == nil && !held.item.fromAddress && dropArea.contains(point) ? point.x < dropArea.midX : nil
+        var next: Int?, side: Bool?
+        if !held.item.fromAddress {
+            switch carry.target {
+            case .strip: next = ruler.layout.slot(at: motion.frame.minX - ruler.frame.minX, offset: ruler.offset)
+            case .page(let leading): side = leading
+            case .none: break
+            }
+        }
         guard slot != next || leading != side else { return }
         if leading != side, side != nil { UISelectionFeedbackGenerator().selectionChanged() }
         Design.Motion.run { slot = next; leading = side }

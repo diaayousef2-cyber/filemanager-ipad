@@ -13,7 +13,7 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     var https = BrowserHTTPSMode.automatic
     /// Bars shrink to a slim address line while scrolling down a page.
     var collapseBars = true
-    var infinitePaging = true
+    var paging = BrowserPagingMode.overlay
     var pullToRefresh = true
     var swipeNavigation = BrowserSwipeArea.edges
     var favoritesBar = true
@@ -38,7 +38,7 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
         shield = value(.shield, defaults.shield)
         https = value(.https, defaults.https)
         collapseBars = value(.collapseBars, defaults.collapseBars)
-        infinitePaging = value(.infinitePaging, defaults.infinitePaging)
+        paging = value(.paging, defaults.paging)
         pullToRefresh = value(.pullToRefresh, defaults.pullToRefresh)
         swipeNavigation = value(.swipeNavigation, defaults.swipeNavigation)
         favoritesBar = value(.favoritesBar, defaults.favoritesBar)
@@ -61,7 +61,7 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     }
 
     func resolved(tab: BrowserTabOptions?, site: BrowserSiteSettings?) -> BrowserResolvedOptions {
-        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance, infinitePaging: infinitePaging, pullToRefresh: pullToRefresh)
+        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance, paging: paging, pullToRefresh: pullToRefresh)
     }
 }
 

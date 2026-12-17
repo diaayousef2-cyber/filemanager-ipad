@@ -16,6 +16,10 @@ import FileManagerCore
     private var observesSound = false
     private var lastOffset: CGFloat = 0
     private var lastPageForward = 0.0
+    /// The page reported being in its lower tenth (for the overlay button).
+    private(set) var pageIsLow = false
+    /// The scroll indicator was matched to this page's background.
+    private var shaded = false
     private(set) var swipe: HistorySwipe?
     private weak var view: WKWebView?
     private var refresh: UIRefreshControl?
@@ -116,7 +120,37 @@ import FileManagerCore
 
     @objc private func focusedPane() { model?.focus(tab) }
 
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { model?.focus(tab) }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        model?.focus(tab)
+        // Late styles and pages that change their colors are caught when the page is first moved.
+        if !shaded { shadeIndicator() }
+    }
+
+    /// The scroll indicator in the colour that stands out on this page: light on dark pages, dark on
+    /// light ones, without the system's thin border that makes it faint on either.
+    func shadeIndicator() {
+        guard let view else { return }
+        shaded = true
+        view.callAsyncJavaScript(Self.pageShade, arguments: [:], in: nil, in: BrowserPagination.world) { [weak self, weak view] result in
+            guard let self, let view, self.view === view else { return }
+            let luminance = (try? result.get()) as? Double
+            let dark = luminance.map { $0 < 0.5 } ?? (view.traitCollection.userInterfaceStyle == .dark)
+            let style: UIScrollView.IndicatorStyle = dark ? .white : .black
+            if view.scrollView.indicatorStyle != style { view.scrollView.indicatorStyle = style }
+        }
+    }
+
+    /// 1 when what the page paints behind its content is light, 0 when dark, nil where it paints nothing.
+    private static let pageShade = #"""
+    for (const node of [document.body, document.documentElement]) {
+      if (!node) continue;
+      const parts = getComputedStyle(node).backgroundColor.match(/[\d.]+/g)?.map(Number);
+      if (!parts || parts.length < 3 || (parts.length > 3 && parts[3] < 0.5)) continue;
+      const [r, g, b] = parts.map(value => { const c = value / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? 1 : 0;
+    }
+    return null;
+    """#
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let model else { return }
@@ -151,9 +185,10 @@ import FileManagerCore
         let now = CACurrentMediaTime()
         let lead = max(480, viewport * 1.5, min(viewport * 3, speed * 0.85))
         guard viewport > 0, documentNearEnd || remaining <= lead, now - lastPageForward >= 0.32,
-              model.options(for: tab)?.infinitePaging == true else { return }
+              let mode = model.options(for: tab)?.paging, mode != .off else { return }
         lastPageForward = now
-        view.callAsyncJavaScript("return (await globalThis.fmNextPage?.()) ?? false", arguments: [:], in: nil,
+        // In the overlay mode the page joins only after its button was pressed.
+        view.callAsyncJavaScript("return (await globalThis.fmNextPage?.(consent)) ?? false", arguments: ["consent": mode == .overlay], in: nil,
                                  in: BrowserPagination.world, completionHandler: nil)
     }
 
@@ -167,7 +202,11 @@ import FileManagerCore
         case "vaultStorage": model?.receiveVaultStorage(message, tab: tab)
         case "media": model?.receiveMedia(message, tab: tab)
         case "pagination":
-            if message.frameInfo.isMainFrame, message.webView === view { pageForwardIfNeeded(documentNearEnd: true) }
+            guard message.frameInfo.isMainFrame, message.webView === view else { return }
+            if let report = message.body as? [String: Any], let lower = report["lower"] as? Bool {
+                pageIsLow = lower
+                model?.pagingLower(tab, lower)
+            } else { pageForwardIfNeeded(documentNearEnd: true) }
         default: break
         }
     }
@@ -213,11 +252,14 @@ import FileManagerCore
     // MARK: Navigation
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        pageIsLow = false
+        shaded = false
         swipe?.committed()
         model?.committed(webView, tab: tab)
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refresh?.endRefreshing()
+        shadeIndicator()
         model?.finished(webView, tab: tab)
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { model?.started(webView, tab: tab) }

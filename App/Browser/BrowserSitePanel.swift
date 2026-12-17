@@ -110,7 +110,11 @@ private struct SiteBehaviorToggles: View {
     let privately: Bool
 
     var body: some View {
-        toggle("Load next page while scrolling", \.infinitePaging, standard: model.preferences.infinitePaging).accessibilityIdentifier("site.infinitePaging")
+        Picker("Load next page", selection: Binding(get: { model.siteSettings(key, privately: privately)?.paging },
+                                                    set: { value in model.changeSite(key, privately: privately) { $0.paging = value } })) {
+            Text("Default (\(model.preferences.paging.rawValue))").tag(BrowserPagingMode?.none)
+            ForEach(BrowserPagingMode.allCases) { Text($0.rawValue).tag(Optional($0)) }
+        }.accessibilityIdentifier("site.paging")
         toggle("Pull down to refresh", \.pullToRefresh, standard: model.preferences.pullToRefresh).accessibilityIdentifier("site.pullToRefresh")
     }
 
@@ -157,7 +161,12 @@ struct WebsiteSettingsList: View {
             if let value = settings[keyPath: kind.setting] { parts.append(kind.title + " " + value.rawValue.lowercased()) }
         }
         if settings.reader == true { parts.append("Reader") }
-        if let paging = settings.infinitePaging { parts.append(paging ? "Loads next page" : "No automatic next page") }
+        switch settings.paging {
+        case .automatic: parts.append("Loads next page")
+        case .overlay: parts.append("Next page with button")
+        case .off: parts.append("No next page")
+        case nil: break
+        }
         if let refresh = settings.pullToRefresh { parts.append(refresh ? "Pull to refresh" : "No pull to refresh") }
         return parts.joined(separator: " · ")
     }

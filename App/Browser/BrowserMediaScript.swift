@@ -563,6 +563,15 @@ enum BrowserWebAppearance {
 /// always goes first. Otherwise the next page is fetched and its new entries are added to the list
 /// itself, so they look like the others; they are inert HTML with ordinary links. Links to the next
 /// article, chapters of another kind and entries already on the page are left alone.
+///
+/// The next page is a labelled link ("Next", rel=next, the pager's next number), else the nearest later
+/// page among the links that differ only in a page number or offset (`?page=3`, `/page/3`, `&start=40`),
+/// else, on a page whose own address numbers it (`?page=3`), the page after it. The last two are only
+/// guesses: they may only add entries to the page's own list, and the first one that adds none ends it.
+///
+/// In the overlay mode the browser asks `fmPagingOffer()` whether to show its button once the page is
+/// in its lower tenth (reported as `{lower}`), and pages join only after `fmPagingAllow()`, for as long
+/// as this document lives.
 enum BrowserPagination {
     @MainActor static let world = WKContentWorld.world(name: "BrowserPagination")
     @MainActor static let script = WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
@@ -587,7 +596,8 @@ enum BrowserPagination {
       const skip = 'script, style, link, base, meta, form, iframe, object, embed, svg, math, template, noscript, nav, header, footer, button, dialog, [hidden], ' + pagers;
       const tags = new Set('a article aside bdi cite del ins kbd label mark q s sub sup u var aside b blockquote br caption code dd div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img li ol p picture pre section small source span strong table tbody td th thead time tr ul'.split(' '));
       const plain = new Set('alt aria-label class colspan datetime dir height lang role rowspan sizes title width'.split(' '));
-      let current = location.href, next, busy = false, failures = 0;
+      let current = location.href, next, busy = false, failures = 0, allowed = false, dismissed = false;
+      const guessed = new Set();
       let appended, imageGrid, scroller;
       let siteHeight = 0, siteScrolls = false, siteAsked = false;
       const expanders = '[aria-expanded], [aria-haspopup], [aria-controls]';
@@ -624,23 +634,35 @@ enum BrowserPagination {
       }
       // Whether `to` is another page of the same list: only a page number, offset or cursor differs.
       const pageNames = /^(?:p|pg|pn|page|paged|pagenum|pageno|page_?number|pageindex|start|offset|from|skip|first|after|before|cursor|ctoken|continuation|max_id|since_id|until|b|o)$/i;
+      // Names whose numbers start at 0 rather than 1, and names that only ever mean a page number.
+      const offsetNames = /^(?:start|offset|from|skip|first|b|o)$/i;
+      const pageOnly = /^(?:page|paged|pagenum|pageno|page_?number|pagenumber|pageindex|pg)$/i;
+      // Search engines and trackers change these between pages of one list.
+      const passing = /^(?:ved|ei|sa|sxsrf|sca_esv|sca_upv|biw|bih|dpr|oq|gs_lp|gs_lcrp|sclient|sourceid|ie|oe|uact|iflsig|fbclid|gclid|ref_src|utm_[a-z]+)$/i;
       const pagePart = /^[\/_.-]*(?:p|pg|page|paged|seite|pagina|página|trang|strona|sida|index|part)?[\/_.=-]*(\d{1,4})?[\/_.-]*$/i;
-      function samePagedList(from, to) {
+      /** How many pages `to` lies after `from` when only a page number, offset or cursor differs:
+       *  a whole number, Infinity for a cursor (later, by how much unknown), undefined for another list. */
+      function pageStep(from, to) {
         const a = new URL(from), b = new URL(to);
+        const names = [...new Set([...a.searchParams.keys(), ...b.searchParams.keys()])].filter(name => !passing.test(name));
         if (a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '')) {
-          const names = new Set([...a.searchParams.keys(), ...b.searchParams.keys()]);
-          let changed = 0;
+          let step;
           for (const name of names) {
             const before = a.searchParams.get(name), after = b.searchParams.get(name);
             if (before === after) continue;
-            if (!pageNames.test(name) && !(/page/i.test(name) && /^\d+$/.test(after ?? ''))) return false;
-            if (/^\d+$/.test(before ?? '') && /^\d+$/.test(after ?? '') && Number(after) <= Number(before)) return false;
-            changed++;
+            if (!pageNames.test(name) && !(/page/i.test(name) && /^\d+$/.test(after ?? ''))) return;
+            // Without its number a list is at its first page.
+            if (after === null && /^\d+$/.test(before ?? '')) return;
+            if (/^\d+$/.test(after ?? '') && (before === null || /^\d+$/.test(before))) {
+              const gap = Number(after) - (before === null ? (offsetNames.test(name) ? 0 : 1) : Number(before));
+              if (gap <= 0) return;
+              step = Math.min(step ?? Infinity, gap);
+            } else step ??= Infinity;
           }
-          return changed > 0;
+          return step;
         }
-        for (const name of new Set([...a.searchParams.keys(), ...b.searchParams.keys()]))
-          if (a.searchParams.get(name) !== b.searchParams.get(name)) return false;
+        for (const name of names)
+          if (a.searchParams.get(name) !== b.searchParams.get(name)) return;
         // What is left of both paths once their common start and end are gone, on whole numbers.
         const strip = path => path.replace(/\/+$/, '').replace(/\.(?:html?|php|aspx?)$/i, '');
         const x = strip(a.pathname), y = strip(b.pathname);
@@ -651,8 +673,29 @@ enum BrowserPagination {
         let end = 0;
         while (end < x.length - start && end < y.length - start && x[x.length - 1 - end] === y[y.length - 1 - end] && !/\d/.test(x[x.length - 1 - end])) end++;
         const before = pagePart.exec(x.slice(start, x.length - end)), after = pagePart.exec(y.slice(start, y.length - end));
-        if (!before || !after || after[1] === undefined) return false;
-        return Number(after[1]) > Number(before[1] ?? 0) && Number(after[1]) - Number(before[1] ?? 1) <= 200;
+        if (!before || !after || after[1] === undefined) return;
+        const gap = Number(after[1]) - Number(before[1] ?? 1);
+        return Number(after[1]) > Number(before[1] ?? 0) && gap <= 200 ? Math.max(1, gap) : undefined;
+      }
+      const samePagedList = (from, to) => pageStep(from, to) !== undefined;
+      /** A page number in the query, or after a page word at the end of the path (`/page/3`, `/p3`). */
+      const numberedAddress = raw => {
+        const url = new URL(raw);
+        for (const [name, value] of url.searchParams) if (pageNames.test(name) && /^\d{1,7}$/.test(value)) return true;
+        return /(?:^|[\/_.-])(?:page|p|pg|seite|pagina|trang|strona|sida|part)[\/_.=-]?\d{1,4}\/?(?:\.(?:html?|php|aspx?))?$/i.test(url.pathname);
+      };
+      /** The page after this one, from its own address: `?page=3` → `?page=4`, `/page/3/` → `/page/4/`. */
+      function followingAddress(base) {
+        const url = new URL(base);
+        for (const [name, value] of url.searchParams) {
+          if (!pageOnly.test(name) || !/^\d{1,5}$/.test(value)) continue;
+          url.searchParams.set(name, String(Number(value) + 1));
+          return url.href;
+        }
+        const path = url.pathname.replace(/\/(page|p|seite|pagina)\/(\d{1,5})(\/?)$/i, (_, word, number, slash) => `/${word}/${Number(number) + 1}${slash}`);
+        if (path === url.pathname) return;
+        url.pathname = path;
+        return url.href;
       }
       const numbered = link => {
         const pager = link.closest(pagers) ?? link.parentElement?.parentElement;
@@ -689,6 +732,29 @@ enum BrowserPagination {
             if (address) return address;
           }
         }
+        // Pages numbered only in their addresses, as in a pager (at least three of them, so the
+        // previous and next article do not count): the nearest later one. Else, on a list whose own
+        // address numbers it, the page after it.
+        const here = safeURL(base, base, true);
+        const siblings = new Set();
+        let nearest, distance = Infinity, seen = 0;
+        for (const link of doc.querySelectorAll('a[href]')) {
+          if (++seen > 4000) break;
+          const url = safeURL(link.getAttribute('href'), base, true);
+          if (!url || url === here || siblings.has(url) || link.closest('[hidden], [aria-disabled="true"], .disabled') || !numberedAddress(url)) continue;
+          const step = pageStep(base, url);
+          if (Number.isFinite(step)) {
+            siblings.add(url);
+            if (step < distance && !chunks.has(url)) { distance = step; nearest = url; }
+          } else if (Number.isFinite(pageStep(url, base))) siblings.add(url);
+        }
+        // A page that shows its own pager has said where the list ends.
+        let guess = siblings.size >= 3 ? nearest : undefined;
+        if (!siblings.size && !doc.querySelector(pagers)) {
+          const following = followingAddress(base);
+          if (following && listing(doc)) guess = following;
+        }
+        if (guess && guess !== here && !chunks.has(guess)) { guessed.add(guess); return guess; }
       }
       function moreButton() {
         const rootScroll = document.scrollingElement || document.documentElement;
@@ -925,12 +991,26 @@ enum BrowserPagination {
         siteHeight = after;
         return siteScrolls;
       }
-      globalThis.fmNextPage = async () => {
-        if (busy || document.hidden) return false;
-        if (current !== location.href) {
-          current = location.href; next = undefined; failures = 0; chunks.clear(); thumbnails.clear();
-          appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteAsked = false; siteHeight = 0;
-        }
+      /** A site that changed its address without loading: start over. */
+      function sync() {
+        if (current === location.href) return;
+        current = location.href; next = undefined; failures = 0; chunks.clear(); thumbnails.clear(); guessed.clear();
+        appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteAsked = false; siteHeight = 0;
+      }
+      /** Whether the overlay button has something to load here. */
+      globalThis.fmPagingOffer = () => {
+        sync();
+        if (allowed || dismissed || busy || failures >= 2 || document.hidden) return false;
+        if (moreButton()) return true;
+        const address = next === undefined ? nextLink(document, current) : next;
+        return !!address && (imageSearch(address) || !!getRegion(document)[1]);
+      };
+      globalThis.fmPagingAllow = () => { allowed = true; dismissed = false; return globalThis.fmNextPage(true); };
+      globalThis.fmPagingHide = () => { dismissed = true; };
+      /** With `consent`, only once the overlay button was pressed on this page. */
+      globalThis.fmNextPage = async (consent = false) => {
+        if (busy || document.hidden || (consent && !allowed)) return false;
+        sync();
         if (failures >= 2) return false;
         const more = moreButton();
         if (more) { const [button, height] = more; clicked.set(button, height); button.click(); return true; }
@@ -957,7 +1037,10 @@ enum BrowserPagination {
             if (location.href !== current) return false;
             if (!html) { failures++; return false; }
             const doc = new DOMParser().parseFromString(html, 'text/html');
-            const result = images && appendImages(doc, base) ? 'added' : appendContent(doc, base);
+            // A guessed address may only add entries to the page's own list.
+            const guess = guessed.has(address);
+            const result = images && appendImages(doc, base) ? 'added' : guess ? appendEntries(doc, base) : appendContent(doc, base);
+            if (guess && result !== 'added') { failures = 2; return false; }
             if (!result) { failures++; return false; }
             chunks.add(safeURL(current, current, true)); chunks.add(address); chunks.add(base);
             next = nextLink(doc, base) ?? null;
@@ -970,21 +1053,34 @@ enum BrowserPagination {
         finally { clearTimeout(timeout); busy = false; }
       };
       const positions = new WeakMap();
-      let lastSignal = -Infinity;
+      let lastSignal = -Infinity, lower = false;
+      const post = value => globalThis.webkit?.messageHandlers.pagination?.postMessage(value);
+      // A page back from the back-forward cache starts again for the browser.
+      addEventListener('pageshow', event => { if (event.persisted) lower = false; });
       addEventListener('scroll', event => {
-        const area = event.target === document ? document.scrollingElement : event.target;
+        const page = document.scrollingElement || document.documentElement;
+        const area = event.target === document ? page : event.target;
         if (!area || !(area instanceof Element)) return;
-        const offset = area.scrollTop;
-        const previous = positions.get(area) ?? 0;
+        const root = area === page;
+        const viewport = root ? innerHeight : area.clientHeight;
+        if (viewport < 200 || (!root && area.clientWidth < innerWidth * .35)) return;
+        const offset = area.scrollTop, previous = positions.get(area) ?? 0;
         positions.set(area, offset);
-        const viewport = area === document.scrollingElement ? innerHeight : area.clientHeight;
-        if (offset <= previous || viewport < 200 || (area !== document.scrollingElement && area.clientWidth < innerWidth * .35)) return;
-        scroller = area === document.scrollingElement ? undefined : new WeakRef(area);
-        if (area.scrollHeight - offset - viewport > Math.max(480, viewport * 1.5) || busy || document.hidden) return;
+        if (offset > previous) scroller = root ? undefined : new WeakRef(area);
+        const remaining = area.scrollHeight - offset - viewport;
+        // The lower tenth of the list being scrolled (the page, or the panel last moved down), with
+        // some give on the way back up.
+        if (root ? !scroller?.deref() : area === scroller?.deref()) {
+          const edge = Math.max(area.scrollHeight * .1, viewport * .25);
+          const low = area.scrollHeight > viewport * 1.2 && remaining <= (lower ? edge * 1.5 + 40 : edge);
+          if (low !== lower) { lower = low; post({lower: low}); }
+        }
+        if (offset <= previous) return;
+        if (remaining > Math.max(480, viewport * 1.5) || busy || document.hidden) return;
         const now = performance.now();
         if (now - lastSignal < 320) return;
         lastSignal = now;
-        globalThis.webkit?.messageHandlers.pagination?.postMessage(null);
+        post(null);
       }, {capture:true, passive:true});
     })();
     """#

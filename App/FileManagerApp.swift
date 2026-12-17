@@ -587,6 +587,7 @@ final class AppModel: ObservableObject {
             }
             if ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") {
                 destination = .browser
+                if let raw = ProcessInfo.processInfo.environment["FM_BROWSER_PAGING"], let mode = BrowserPagingMode(rawValue: raw) { browser.changePreference(\.paging, to: mode) }
                 browser.navigate(ProcessInfo.processInfo.environment["FM_BROWSER_URL"] ?? "http://127.0.0.1:8765/browser-media/page")
             }
             #endif

@@ -26,6 +26,13 @@ public enum BrowserWebsiteMode: String, Codable, CaseIterable, Identifiable, Sen
     public var id: Self { self }
 }
 
+/// Joining the next page of a list while scrolling: always, only after a tap on the page's button
+/// (for that page until it is loaded again), or never.
+public enum BrowserPagingMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case automatic = "Automatically", overlay = "With Overlay Button", off = "Off"
+    public var id: Self { self }
+}
+
 public enum BrowserAppearance: String, Codable, CaseIterable, Identifiable, Sendable {
     case system = "Match iPad", light = "Light", dark = "Dark"
     public var id: Self { self }
@@ -165,7 +172,7 @@ public struct BrowserSiteSettings: Codable, Equatable, Sendable {
     /// Open articles on this site in Reader automatically.
     public var reader: Bool?
     /// Load the next page while scrolling, and pull down to reload; nil follows the browser setting.
-    public var infinitePaging: Bool?
+    public var paging: BrowserPagingMode?
     public var pullToRefresh: Bool?
 
     public init() {}
@@ -193,12 +200,12 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
     public let appearance: BrowserAppearance
     public let allowJavaScript: Bool
     public let zoom: Int
-    public let infinitePaging: Bool
+    public let paging: BrowserPagingMode
     public let pullToRefresh: Bool
     public let origins: [String: BrowserSettingOrigin]
 
     public init(tab: BrowserTabOptions?, site: BrowserSiteSettings?, websiteMode defaultMode: BrowserWebsiteMode, appearance defaultAppearance: BrowserAppearance,
-                infinitePaging defaultPaging: Bool = true, pullToRefresh defaultRefresh: Bool = true) {
+                paging defaultPaging: BrowserPagingMode = .overlay, pullToRefresh defaultRefresh: Bool = true) {
         var origins: [String: BrowserSettingOrigin] = [:]
         func pick<T>(_ name: String, _ tabValue: T?, _ siteValue: T?, _ fallback: T) -> T {
             if let tabValue { origins[name] = .tab; return tabValue }
@@ -210,7 +217,7 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
         appearance = pick("appearance", tab?.appearance, site?.appearance, defaultAppearance)
         allowJavaScript = pick("allowJavaScript", tab?.allowJavaScript, site?.allowJavaScript, true)
         zoom = BrowserZoom.clamp(pick("zoom", tab?.zoom, site?.zoom, 100))
-        infinitePaging = pick("infinitePaging", nil, site?.infinitePaging, defaultPaging)
+        paging = pick("paging", nil, site?.paging, defaultPaging)
         pullToRefresh = pick("pullToRefresh", nil, site?.pullToRefresh, defaultRefresh)
         self.origins = origins
     }
@@ -224,7 +231,7 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
 
     public static func == (left: Self, right: Self) -> Bool {
         left.websiteMode == right.websiteMode && left.appearance == right.appearance && left.allowJavaScript == right.allowJavaScript && left.zoom == right.zoom
-            && left.infinitePaging == right.infinitePaging && left.pullToRefresh == right.pullToRefresh
+            && left.paging == right.paging && left.pullToRefresh == right.pullToRefresh
     }
 }
 

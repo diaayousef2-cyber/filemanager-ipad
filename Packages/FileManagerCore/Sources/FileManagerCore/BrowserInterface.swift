@@ -170,3 +170,56 @@ public struct BrowserForwardMark: Equatable, Sendable {
     /// Pages rewrite their query and fragment while they are open.
     private static func key(_ url: URL?) -> String { url.map { ($0.host ?? "") + $0.path } ?? "" }
 }
+
+/// Where a tab carried by the finger goes. Along the strip it keeps to the strip's row, so a sideways
+/// move only ever moves it sideways and a wobbling finger changes nothing. It leaves the row only once
+/// the finger is clearly below the strip, and the page makes room for it (side by side) only once the
+/// finger is well inside the page. Both edges have some give, so the tab does not flicker between them.
+public struct BrowserTabCarry: Equatable, Sendable {
+    public enum Target: Equatable, Sendable {
+        /// A place in the strip; one half of the page; nowhere (let go, it goes back).
+        case strip, page(leading: Bool), none
+    }
+    /// How far below the strip the finger may stray and still carry the tab along the row, and how far
+    /// back up it has to come to take it back there.
+    public static let rowSlack = 44.0, rowReturn = 22.0
+    /// How far into the page the finger has to go before the page makes room, and how far up it can
+    /// come back before the page takes that back.
+    public static let pageDepth = 110.0, pageExit = 64.0
+    /// A half of the page changes only this far past the middle.
+    public static let sideGive = 28.0
+    /// Sideways, the row reaches this far past the strip's ends.
+    public static let rowReach = 40.0
+
+    public private(set) var target = Target.strip
+    public var inRow: Bool { target == .strip }
+
+    public init() {}
+
+    /// The finger is at (`x`, `y`). The strip spans `stripX` across and ends at `stripBottom`; the page
+    /// starts at `pageTop` and spans `pageX`, or `pageX` is nil when the page is too narrow for two.
+    @discardableResult
+    public mutating func move(x: Double, y: Double, stripX: ClosedRange<Double>, stripTop: Double, stripBottom: Double,
+                              pageTop: Double, pageX: ClosedRange<Double>?) -> Target {
+        guard x.isFinite, y.isFinite else { return target }
+        let reach = (stripX.lowerBound - Self.rowReach)...(stripX.upperBound + Self.rowReach)
+        let rowFloor = stripBottom + (inRow ? Self.rowSlack : Self.rowReturn)
+        if reach.contains(x), y >= stripTop - Self.rowSlack, y <= rowFloor {
+            target = .strip
+            return target
+        }
+        guard let pageX, pageX.upperBound - pageX.lowerBound > 0, pageX.contains(x) else { target = .none; return target }
+        let depth: Double
+        if case .page = target { depth = Self.pageExit } else { depth = Self.pageDepth }
+        guard y >= pageTop + depth else { target = .none; return target }
+        let middle = (pageX.lowerBound + pageX.upperBound) / 2
+        if case .page(let leading) = target {
+            target = .page(leading: leading ? x < middle + Self.sideGive : x < middle - Self.sideGive)
+        } else {
+            target = .page(leading: x < middle)
+        }
+        return target
+    }
+
+    public mutating func reset() { target = .strip }
+}

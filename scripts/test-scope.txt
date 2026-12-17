@@ -1,0 +1,5 @@
+# Simulator tests run by CI for the next build (target/class[/test]); empty runs every test.
+# Only what the change touched: paging modes, the overlay button, the scroll indicator, tab carrying.
+FileManagerTests/BrowserPlatformTests
+FileManagerTests/BrowserControlsTests
+FileManagerUITests/BrowserChromeUITests

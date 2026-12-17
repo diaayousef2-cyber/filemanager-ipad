@@ -375,6 +375,7 @@ import XCTest
         let app = XCUIApplication()
         app.launchArguments = ["--browser-ui-fixture"]
         app.launchEnvironment["FM_BROWSER_URL"] = "http://127.0.0.1:8765/browser-platform/paging?long=1"
+        app.launchEnvironment["FM_BROWSER_PAGING"] = "Automatically"
         app.launch()
         let page = app.webViews.firstMatch
         let first = page.staticTexts["First page result"]
@@ -388,6 +389,27 @@ import XCTest
         }
         XCTAssertTrue(next.exists)
         XCTAssertFalse(page.staticTexts["Continuation loaded at the bottom"].exists)
+    }
+
+    /// The default: near the end of the list a round button offers the next page; nothing joins before.
+    func testOverlayButtonOffersTheNextPageNearTheEnd() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--browser-ui-fixture"]
+        app.launchEnvironment["FM_BROWSER_URL"] = "http://127.0.0.1:8765/browser-platform/paging?long=1"
+        app.launch()
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(page.staticTexts["First page result"].waitForExistence(timeout: 25))
+        let bubble = app.descendants(matching: .any)["browser.pagingBubble"]
+        for _ in 0..<6 where !bubble.exists {
+            page.swipeUp(velocity: .fast)
+            _ = bubble.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(bubble.exists)
+        XCTAssertTrue(page.staticTexts["Continuation pending"].exists, "nothing joins before the button is pressed")
+        bubble.tap()
+        XCTAssertTrue(page.staticTexts["Continuation loaded at the bottom"].waitForExistence(timeout: 10))
+        XCTAssertTrue(bubble.waitForNonExistence(timeout: 4))
     }
 
     private func launch(_ path: String) -> XCUIApplication {

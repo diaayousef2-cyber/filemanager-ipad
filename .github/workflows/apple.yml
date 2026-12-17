@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Test filter for the unit and UI jobs (-only-testing value), empty for all
+        description: Tests to run (comma separated target/class[/test]); empty uses scripts/test-scope.txt, which empty runs all
         default: ''
 permissions:
   contents: read
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prepare
       - name: iPad simulator tests
-        run: bash scripts/test-apple.sh "${{ matrix.suite }}${{ inputs.only }}"
+        run: bash scripts/test-apple.sh "${{ matrix.suite }}" "${{ inputs.only }}"
       - name: Failures and screenshots
         if: always()
         run: |

@@ -185,7 +185,7 @@ import FileManagerCore
         browser.changeSite("127.0.0.1", privately: false) { $0.zoom = 150 }
         let group = try XCTUnwrap(browser.newGroup("Work", tint: .teal, tabs: [browser.selectedTab]))
         browser.openSplit()
-        browser.changePreference(\.infinitePaging, to: false)
+        browser.changePreference(\.paging, to: .off)
         browser.suspend()
         XCTAssertFalse(browser.hasUnsavedChanges)
 
@@ -197,7 +197,7 @@ import FileManagerCore
         XCTAssertEqual(restored.groups.map(\.id), [group])
         XCTAssertEqual(restored.tabs.first { $0.id == browser.selectedTab }?.group, group)
         XCTAssertEqual(restored.split, browser.split)
-        XCTAssertFalse(restored.preferences.infinitePaging)
+        XCTAssertEqual(restored.preferences.paging, .off)
         XCTAssertEqual(restored.history.entries.map(\.address), browser.history.entries.map(\.address))
 
         // Damaged files never stop the browser from opening.
@@ -250,17 +250,17 @@ import FileManagerCore
         try await waitForTitle("Image page", browser)
         let key = try XCTUnwrap(browser.siteKey(for: browser.currentPageURL))
         XCTAssertNotNil(view.scrollView.refreshControl)
-        browser.changeSite(key) { $0.pullToRefresh = false; $0.infinitePaging = false }
+        browser.changeSite(key) { $0.pullToRefresh = false; $0.paging = .off }
         XCTAssertNil(view.scrollView.refreshControl, "applies to the open page at once")
-        XCTAssertEqual(browser.options(for: browser.selectedTab)?.infinitePaging, false)
+        XCTAssertEqual(browser.options(for: browser.selectedTab)?.paging, .off)
         browser.persistNow()
         let again = BrowserModel(snapshotURL: browser.sessionsURL, shield: try BrowserShield.fixture(in: root))
         XCTAssertEqual(again.siteSettings[key]?.pullToRefresh, false)
-        XCTAssertEqual(again.siteSettings[key]?.infinitePaging, false)
+        XCTAssertEqual(again.siteSettings[key]?.paging, .off)
         browser.changePreference(\.pullToRefresh, to: false)
-        browser.changeSite(key) { $0.pullToRefresh = true; $0.infinitePaging = nil }
+        browser.changeSite(key) { $0.pullToRefresh = true; $0.paging = nil }
         XCTAssertNotNil(view.scrollView.refreshControl, "the website's choice beats the browser's")
-        XCTAssertEqual(browser.options(for: browser.selectedTab)?.infinitePaging, true)
+        XCTAssertEqual(browser.options(for: browser.selectedTab)?.paging, .overlay)
         browser.suspend()
     }
 
