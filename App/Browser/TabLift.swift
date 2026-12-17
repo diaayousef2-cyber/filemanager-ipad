@@ -154,7 +154,7 @@ struct TabTouch: UIViewRepresentable {
             guard let held, held.item.tab == hold.item.tab, !settling else { return false }
             let way = CGSize(width: hold.point.x - held.start.x, height: hold.point.y - held.start.y)
             if !moved {
-                guard hypot(way.width, way.height) > 10 else { return }
+                guard hypot(way.width, way.height) > 10 else { return false }
                 moved = true
                 timer?.cancel()
                 if menu { withoutAnimation { menu = false } }
