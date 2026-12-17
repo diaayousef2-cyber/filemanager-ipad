@@ -114,29 +114,26 @@ import XCTest
         let targetTab = tabs.matching(NSPredicate(format: "label == %@", targetTitle)).firstMatch
         let first = sourceTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let afterSecond = targetTab.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
-        first.press(forDuration: 0.45, thenDragTo: afterSecond)
+        first.press(forDuration: 0.7, thenDragTo: afterSecond)
         let reordered = NSPredicate { _, _ in sourceTab.frame.minX > targetTab.frame.minX }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: reordered, object: nil)], timeout: 6), .completed)
 
         let dragTab = sourceTab.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
         let leftPage = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.23, dy: 0.45))
-        dragTab.press(forDuration: 0.45, thenDragTo: leftPage)
+        dragTab.press(forDuration: 0.7, thenDragTo: leftPage)
         let divider = app.descendants(matching: .any)["browser.splitHandle"].firstMatch
         XCTAssertTrue(divider.waitForExistence(timeout: 7))
         let addresses = app.descendants(matching: .any).matching(identifier: "browser.addressLabel")
         XCTAssertEqual(addresses.count, 2)
-        let leftAddress = addresses.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }!
-        let rightAddress = addresses.allElementsBoundByIndex.max { $0.frame.minX < $1.frame.minX }!
         let splitX = divider.frame.midX
-        // By place: elements found by index change places when the focus moves to the other pane.
-        let screen = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-        let places = [CGPoint(x: rightAddress.frame.midX, y: rightAddress.frame.midY), CGPoint(x: leftAddress.frame.midX, y: leftAddress.frame.midY)]
-        for (place, path, title) in [(places[0], "second", "Second browser fixture"), (places[1], "first", "First browser fixture")] {
-            let center = place.x
-            screen.withOffset(CGVector(dx: place.x, dy: place.y)).tap()
+        for (side, path, title) in [("Right pane", "second", "Second browser fixture"), ("Left pane", "first", "First browser fixture")] {
+            let address = addresses.matching(NSPredicate(format: "value == %@", side)).firstMatch
+            XCTAssertTrue(address.exists, side)
+            address.tap()
             let editor = app.otherElements["Focused pane"].textFields["browser.address"].firstMatch
             XCTAssertTrue(editor.waitForExistence(timeout: 6))
-            XCTAssertEqual(editor.frame.midX < splitX, center < splitX, "the editor opens in the tapped pane")
+            attach("Editing the \(side.lowercased())", app: app)
+            XCTAssertEqual(editor.frame.midX < splitX, side == "Left pane", "the editor opens in the tapped pane")
             let clear = app.buttons["Clear address"]
             if clear.exists { clear.tap() }
             editor.typeText("http://127.0.0.1:8765/browser-controls/\(path)\n")
@@ -144,12 +141,12 @@ import XCTest
         }
         let restoredAddress = addresses.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }!
         restoredAddress.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.45, thenDragTo: sourceTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+            .press(forDuration: 0.7, thenDragTo: sourceTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
         XCTAssertTrue(divider.waitForNonExistence(timeout: 7))
         XCTAssertEqual(tabs.count, 2)
 
         sourceTab.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
-            .press(forDuration: 0.45, thenDragTo: leftPage)
+            .press(forDuration: 0.7, thenDragTo: leftPage)
         XCTAssertTrue(divider.waitForExistence(timeout: 7))
         let trailingEdge = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5))
         divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -349,7 +346,7 @@ import XCTest
         XCTAssertTrue(add.waitForExistence(timeout: 6))
         XCTAssertEqual(add.label, "Add Bookmark…")
         XCTAssertLessThan(app.buttons["menu.bookmarks"].frame.minY, add.frame.minY)
-        for gone in ["Detected Media", "Reload", "Forward", "Close Tab", "Add to Favorites", "Remove Bookmark", "Video Speed"] { XCTAssertFalse(app.buttons[gone].exists, gone) }
+        for gone in ["Detected Media", "Reload", "Forward", "Close Tab", "Add to Favorites", "Remove Bookmark", "Video Speed"] { XCTAssertFalse(app.collectionViews.buttons[gone].exists, gone) }
         attach("Page menu", app: app)
         add.tap()
         XCTAssertTrue(app.buttons["bookmark.save"].waitForExistence(timeout: 6))

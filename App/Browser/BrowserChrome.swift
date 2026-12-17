@@ -256,6 +256,7 @@ struct BrowserPageBar: View {
         .accessibilityHint("Edits the address. Swipe left or right to change tabs.")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("browser.addressLabel")
+        .accessibilityValue(style == .split ? (model.split?.leading == tab ? "Left pane" : "Right pane") : "")
         .accessibilityAction { editAddress() }
         .accessibilityAction(named: "Next Tab") { if let next = model.adjacentTab(tab, forward: true) { model.selectTab(next) } }
         .accessibilityAction(named: "Previous Tab") { if let next = model.adjacentTab(tab, forward: false) { model.selectTab(next) } }

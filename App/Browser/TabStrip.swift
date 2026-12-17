@@ -9,23 +9,20 @@ struct HoldButton<Content: View>: View {
     var tap: () -> Void
     var hold: () -> Void
     @ViewBuilder var content: Content
-    @State private var pressed = false
+    /// The finger that lifts after a hold must not also tap.
+    @State private var heldAt: Date?
 
     var body: some View {
-        content
-            .scaleEffect(pressed ? 0.9 : 1).opacity(pressed ? 0.65 : 1)
-            .motion(Design.Motion.quick, value: pressed)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: tap)
-            .onLongPressGesture(minimumDuration: 0.32) {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                pressed = false
-                hold()
-            } onPressingChanged: { pressed = $0 }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(label).accessibilityHint(hint).accessibilityAddTraits(.isButton)
-            .accessibilityAction { tap() }
-            .accessibilityAction(named: Text(hint)) { hold() }
+        Button {
+            if let heldAt, Date().timeIntervalSince(heldAt) < 5 { self.heldAt = nil } else { heldAt = nil; tap() }
+        } label: { content }
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+            heldAt = Date()
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            hold()
+        })
+        .accessibilityLabel(label).accessibilityHint(hint)
+        .accessibilityAction(named: Text(hint)) { hold() }
     }
 }
 

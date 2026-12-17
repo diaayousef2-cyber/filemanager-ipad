@@ -29,8 +29,8 @@ struct TabHold {
     var frame: CGRect
 }
 
-/// A quick swipe belongs to the strip's scrolling. A finger that rests lifts the tab, and the same touch
-/// then carries it until it is let go.
+/// A quick swipe belongs to the strip's scrolling. A finger that rests lifts the tab with its list of
+/// actions, as the system's menus do, and the same touch then carries it until it is let go.
 struct TabTouch: UIViewRepresentable {
     let item: BrowserTabDrag
     let select: () -> Void
@@ -44,7 +44,7 @@ struct TabTouch: UIViewRepresentable {
         view.isAccessibilityElement = false
         view.accessibilityElementsHidden = true
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
-        hold.minimumPressDuration = 0.3
+        hold.minimumPressDuration = 0.5
         hold.allowableMovement = 8
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap))
         tap.require(toFail: hold)
@@ -139,9 +139,8 @@ struct TabTouch: UIViewRepresentable {
     var dropArea = CGRect.zero
     private var moved = false
     private var settling = false
-    private var timer: Task<Void, Never>?
 
-    /// Returns true for a touch that ends as a tap: let go before the list showed, without moving.
+    /// Returns true for a touch that ends as a tap (an address held and let go where it was).
     @discardableResult
     func handle(_ hold: TabHold, model: BrowserModel) -> Bool {
         switch hold.phase {
@@ -156,7 +155,6 @@ struct TabTouch: UIViewRepresentable {
             if !moved {
                 guard hypot(way.width, way.height) > 10 else { return false }
                 moved = true
-                timer?.cancel()
                 if menu { withoutAnimation { menu = false } }
             }
             motion.frame = held.frame.offsetBy(dx: way.width, dy: way.height)
@@ -168,8 +166,7 @@ struct TabTouch: UIViewRepresentable {
             guard let held, held.item.tab == hold.item.tab, !settling else { return false }
             if moved { drop(held, at: hold.point, model: model) }
             else if !menu {
-                // Too short for the list (or the address, which has none): a tap after all.
-                timer?.cancel()
+                // The address has no list: let go where it was, it is a tap.
                 finish()
                 return true
             }
@@ -183,7 +180,6 @@ struct TabTouch: UIViewRepresentable {
 
     private func begin(_ hold: TabHold, model: BrowserModel) {
         guard model.ownsDrag(hold.item) else { return }
-        timer?.cancel()
         // From the address, a tab of ordinary size under the finger.
         let size = CGSize(width: 200, height: BrowserTabStrip.height)
         let frame = hold.item.fromAddress ? CGRect(x: hold.point.x - size.width / 2, y: hold.point.y - size.height / 2, width: size.width, height: size.height) : hold.frame
@@ -195,15 +191,10 @@ struct TabTouch: UIViewRepresentable {
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         Design.Motion.run(Design.Motion.lift) { motion.raised = true }
-        guard hold.phase == .began, !hold.item.fromAddress else { return }
-        timer = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(220))
-            if !Task.isCancelled { self?.showMenu() }
-        }
+        if hold.phase == .began, !hold.item.fromAddress { showMenu() }
     }
 
     private func showMenu() {
-        timer?.cancel()
         guard held != nil, !moved, !menu, !settling else { return }
         Design.Motion.run(Design.Motion.quick) { menu = true }
     }
@@ -246,7 +237,6 @@ struct TabTouch: UIViewRepresentable {
 
     /// The tab goes to its place and becomes the one in the strip again.
     private func settle(to frame: CGRect) {
-        timer?.cancel()
         ruler.drift(0) {}
         guard let current = held else { return }
         settling = true
@@ -259,7 +249,6 @@ struct TabTouch: UIViewRepresentable {
     }
 
     private func vanish() {
-        timer?.cancel()
         withAnimation(Design.Motion.fade) { held = nil }
         settling = false; moved = false
     }

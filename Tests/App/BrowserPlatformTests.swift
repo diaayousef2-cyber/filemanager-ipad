@@ -336,22 +336,27 @@ import FileManagerCore
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
         let controls = "http://127.0.0.1:8765/browser-controls/"
+        // WebKit lets a page of a view outside any window wait: each tab is put on screen, as in the app.
+        func shown(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
+            show(browser.currentView)
+            try await waitForTitle(title, browser, line: line)
+        }
         let first = browser.selectedTab
         browser.navigate(controls + "first")
-        try await waitForTitle("First browser fixture", browser)
+        try await shown("First browser fixture", browser)
         XCTAssertFalse(browser.canGoBack(first))
         XCTAssertFalse(browser.canGoForward(first))
 
         // First → (new tab) Second → Third in the same tab → (new tab) First again.
         browser.openInNewTab(try XCTUnwrap(URL(string: controls + "second")), background: false)
         let second = browser.selectedTab
-        try await waitForTitle("Second browser fixture", browser)
+        try await shown("Second browser fixture", browser)
         XCTAssertTrue(browser.canGoBack(second), "Back leads to the tab the link was on")
         browser.navigate(controls + "third")
-        try await waitForTitle("Third browser fixture", browser)
+        try await shown("Third browser fixture", browser)
         browser.openInNewTab(try XCTUnwrap(URL(string: controls + "first")), background: false)
         let third = browser.selectedTab
-        try await waitForTitle("First browser fixture", browser)
+        try await shown("First browser fixture", browser)
         XCTAssertEqual(browser.tabs.map(\.id), [first, second, third])
         XCTAssertEqual(browser.origins(of: third).map(\.id), [second, first])
 
@@ -360,7 +365,7 @@ import FileManagerCore
         XCTAssertEqual(browser.selectedTab, second)
         XCTAssertTrue(browser.canGoForward(second))
         browser.goBack()
-        try await waitForTitle("Second browser fixture", browser)
+        try await shown("Second browser fixture", browser)
         XCTAssertEqual(browser.tabs.count, 2, "a tab's own pages come first")
         browser.goBack()
         XCTAssertEqual(browser.tabs.map(\.id), [first])
@@ -369,9 +374,9 @@ import FileManagerCore
         // And all the way forward again, each tab with its own pages.
         browser.goForward()
         XCTAssertEqual(browser.selectedTab, second)
-        try await waitForTitle("Second browser fixture", browser)
+        try await shown("Second browser fixture", browser)
         browser.goForward()
-        try await waitForTitle("Third browser fixture", browser)
+        try await shown("Third browser fixture", browser)
         XCTAssertEqual(browser.selectedTab, second)
         browser.goForward()
         XCTAssertEqual(browser.selectedTab, third)
@@ -382,7 +387,7 @@ import FileManagerCore
         // Another page opened from here replaces what lay ahead.
         browser.goBack()
         browser.navigate(controls + "second")
-        try await waitForTitle("Second browser fixture", browser)
+        try await shown("Second browser fixture", browser)
         XCTAssertFalse(browser.canGoForward(second))
         XCTAssertEqual(browser.recentlyClosedTabs.map(\.id), [third])
 
@@ -403,10 +408,14 @@ import FileManagerCore
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
         let controls = "http://127.0.0.1:8765/browser-controls/"
+        func shown(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
+            show(browser.currentView)
+            try await waitForTitle(title, browser, line: line)
+        }
         browser.navigate(controls + "first")
-        try await waitForTitle("First browser fixture", browser)
+        try await shown("First browser fixture", browser)
         browser.navigate(controls + "second")
-        try await waitForTitle("Second browser fixture", browser)
+        try await shown("Second browser fixture", browser)
         for index in 0..<4 { browser.newTab(url: URL(string: base + "image?n=\(index)")) }
         let order = browser.tabs.map(\.id), selected = browser.selectedTab
         browser.closeTabs(named: order[2], scope: .others)
@@ -423,8 +432,7 @@ import FileManagerCore
         browser.reopenTab()
         XCTAssertEqual(browser.selectedTab, order[0])
         XCTAssertEqual(browser.tabs.map(\.id), order)
-        _ = browser.currentView
-        try await waitForTitle("Second browser fixture", browser)
+        try await shown("Second browser fixture", browser)
         XCTAssertTrue(browser.canGoBack(order[0]), "a reopened tab keeps its pages")
         browser.suspend()
     }
