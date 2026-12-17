@@ -238,7 +238,9 @@ import XCTest
         XCTAssertEqual(added.frame.width, cards.firstMatch.frame.width + 4, accuracy: 2)
         cards.firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["browser.overview"].waitForNonExistence(timeout: 6))
-        XCTAssertTrue(add.isHittable)
+        // The overview fades out over the bars; they answer once it is gone.
+        let reachable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in add.isHittable }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reachable], timeout: 4), .completed)
     }
 
     /// A held tab shows its actions in place; moving it puts the list away and carries the tab.

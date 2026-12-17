@@ -81,6 +81,8 @@ extension DownloadCenter {
             guard Date() < deadline else { XCTFail("Downloads did not finish: \(items.map { "\($0.name) \($0.state)" })"); return }
             try await Task.sleep(for: .milliseconds(50))
         }
+        // What a relaunch reads: the records written so far.
+        await writer.flush()
     }
     func item(_ id: UUID?) -> DownloadItem? { items.first { $0.id == id } }
 }
