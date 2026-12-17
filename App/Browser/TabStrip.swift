@@ -68,21 +68,10 @@ struct BrowserTabStrip: View {
     }
 
     private func strip(_ layout: BrowserTabStripLayout) -> some View {
-        let carried = lift.held.flatMap { held in held.item.fromAddress ? nil : model.tabs.firstIndex { $0.id == held.item.tab } }
+        let carried = carriedTab
         return ScrollView(.horizontal) {
             HStack(spacing: BrowserTabStripLayout.gap) {
-                ForEach(Array(model.tabs.enumerated()), id: \.element.id) { index, tab in
-                    BrowserTabChip(model: model, tab: tab) { lift.handle($0, model: model) }
-                        .frame(width: layout.width, height: Self.height)
-                        .opacity(index == carried ? 0 : 1)
-                        .visualEffect { content, proxy in
-                            let x = proxy.frame(in: .scrollView(axis: .horizontal)).minX
-                            return content.offset(x: layout.place(index, at: x) - x)
-                        }
-                        .offset(x: shift(index, carried: carried, layout: layout))
-                        .zIndex(tab.id == model.selectedTab ? 1_000 : Double(-abs(index - middle)))
-                        .arrives(scale: 0.8)
-                }
+                ForEach(Array(model.tabs.enumerated()), id: \.element.id) { index, tab in slot(index, tab: tab, carried: carried, layout: layout) }
             }
             .motion(value: model.tabs.map(\.id))
             .padding(.vertical, Self.inset)
@@ -108,6 +97,27 @@ struct BrowserTabStrip: View {
         .onChange(of: model.selectedTab) { _, _ in
             if let selected = layout.selected { Design.Motion.run { position.scrollTo(x: layout.centering(selected)) } }
         }
+    }
+
+    private var carriedTab: Int? {
+        guard let held = lift.held, !held.item.fromAddress else { return nil }
+        return model.tabs.firstIndex { $0.id == held.item.tab }
+    }
+
+    /// One tab's place: its own in the row, unless that lies past an end and it waits in the pile there.
+    private func slot(_ index: Int, tab: BrowserTab, carried: Int?, layout: BrowserTabStripLayout) -> some View {
+        let depth: Double = tab.id == model.selectedTab ? 1_000 : Double(-abs(index - middle))
+        return BrowserTabChip(model: model, tab: tab) { lift.handle($0, model: model) }
+            .frame(width: layout.width, height: Self.height)
+            .opacity(index == carried ? 0 : 1)
+            .visualEffect { content, proxy in
+                let x: CGFloat = proxy.frame(in: .scrollView(axis: .horizontal)).minX
+                let place: CGFloat = layout.place(index, at: x)
+                return content.offset(x: place - x)
+            }
+            .offset(x: shift(index, carried: carried, layout: layout))
+            .zIndex(depth)
+            .arrives(scale: 0.8)
     }
 
     /// The other tabs make room where the carried one would go.

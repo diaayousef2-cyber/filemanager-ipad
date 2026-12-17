@@ -39,7 +39,6 @@ enum Design {
     static let accent = Color.indigo
     static let canvas = Color(uiColor: .systemGroupedBackground)
     static let panel = Color(uiColor: .secondarySystemGroupedBackground)
-    static let radius: CGFloat = Radius.panel
     /// Spacing scale.
     enum Space {
         static let xs: CGFloat = 4, s: CGFloat = 8, m: CGFloat = 12, l: CGFloat = 16, xl: CGFloat = 24, xxl: CGFloat = 32
@@ -52,8 +51,6 @@ enum Design {
     enum Size {
         static let touch: CGFloat = 44, primary: CGFloat = 56
     }
-    /// Springs stay short; callers pass `nil` under Reduce Motion.
-    static let spring = Animation.spring(response: 0.32, dampingFraction: 0.86)
     /// One vocabulary of movement. Everything that moves picks by what happens, not by taste:
     /// nothing in the browser sets its own duration or curve. Under Reduce Motion all become `fade`.
     enum Motion {

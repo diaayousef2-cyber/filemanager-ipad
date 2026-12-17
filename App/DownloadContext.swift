@@ -21,20 +21,3 @@ struct DownloadContext: Sendable {
         request.setValue(components?.url?.absoluteString, forHTTPHeaderField: "Referer")
     }
 }
-
-struct DownloadSource: Codable, Sendable {
-    let session: UUID
-    let origin: URL?
-
-    init(session: UUID, page: URL?) {
-        self.session = session
-        guard let page, HTTPPolicy.allowed(page), var components = URLComponents(url: page, resolvingAgainstBaseURL: false) else {
-            origin = nil
-            return
-        }
-        components.path = "/"
-        components.query = nil
-        components.fragment = nil
-        origin = components.url
-    }
-}

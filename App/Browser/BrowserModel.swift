@@ -45,14 +45,6 @@ private struct SessionsFile: Codable {
     var removedStores: Set<UUID>?
 }
 
-/// The single file used before A09; read once so bookmarks, history and settings carry over.
-private struct LegacySnapshot: Decodable {
-    struct Link: Decodable { var title: String; var address: String; var date: Date?; var session: UUID? }
-    var bookmarks: [Link]?
-    var history: [Link]?
-    var preferences: BrowserPreferences?
-}
-
 private struct LibraryFile: Codable {
     var bookmarks: BookmarkTree?
     var preferences: BrowserPreferences?
@@ -244,9 +236,6 @@ private struct LibraryFile: Codable {
         if let saved = Self.read(BrowsingHistory.self, from: historyURL, limit: 16 * 1_048_576) {
             history = saved
             history.keep(sessions: Set(sessions.map(\.id)))
-        } else if !FileManager.default.fileExists(atPath: libraryURL.path),
-                  let legacy = Self.read(LegacySnapshot.self, from: sessionsURL, limit: 32 * 1_048_576), legacy.preferences != nil {
-            importLegacy(legacy)
         }
         shieldTotal = preferences.shield.totalBlocked; savedShieldTotal = shieldTotal
         lastRegularSession = selectedSession
@@ -370,23 +359,6 @@ private struct LibraryFile: Codable {
     private static func read<T: Decodable>(_ type: T.Type, from url: URL, limit: Int) -> T? {
         guard let data = try? BoundedIO.read(url, limit: limit) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
-    }
-
-    /// Moves bookmarks (into Favorites), history and preferences from the old single file into the split files.
-    private func importLegacy(_ legacy: LegacySnapshot) {
-        if let saved = legacy.preferences { preferences = saved }
-        var tree = BookmarkTree()
-        for link in (legacy.bookmarks ?? []).prefix(BookmarkTree.maximumItems - 1).reversed() {
-            _ = try? tree.add(title: link.title, address: link.address, in: BookmarkTree.favoritesID)
-        }
-        bookmarks = tree
-        let known = Set(sessions.map(\.id))
-        for link in (legacy.history ?? []).prefix(BrowsingHistory.limit).reversed() {
-            let session = link.session.flatMap { known.contains($0) ? $0 : nil } ?? selectedSession
-            history.record(title: link.title, address: link.address, session: session, date: link.date ?? Date())
-        }
-        save(.library)
-        save(.history)
     }
 
     private static func valid(_ sessions: [BrowserSession]) -> Bool {

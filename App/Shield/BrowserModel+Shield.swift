@@ -330,7 +330,6 @@ extension BrowserModel {
     }
 
     func shieldSite(for host: String?) -> String { shield.site(host ?? "") }
-    var currentShieldSite: String { shield.site(currentView.url?.host ?? currentPageURL?.host ?? "") }
 
     private func tabAddress(_ tab: UUID) -> String? {
         guard let (session, index) = tabLocation(tab) else { return nil }

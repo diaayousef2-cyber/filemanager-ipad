@@ -195,12 +195,6 @@ public struct ShieldScopeSettings: Codable, Equatable, Sendable {
 
     public var isEmpty: Bool { self == ShieldScopeSettings() }
 
-    /// Whether any switch is set (rules aside).
-    public var hasSwitches: Bool {
-        shields != nil || popups != nil || ads != nil || trackers != nil || malware != nil || cosmetic != nil || scriptlets != nil
-            || redirects != nil || overlays != nil || autoplay != nil || antiAdblock != nil || stealth != nil || cloak != nil || removeWall != nil
-    }
-
     /// Number of rules (allow, block, hide, show, fixes).
     public var ruleCount: Int {
         [allow, block, hide, show, fixes, disabledFixes].reduce(0) { $0 + ($1?.count ?? 0) }
@@ -306,9 +300,6 @@ public struct ShieldEffectiveSettings: Sendable, Equatable {
     public var origins: [Switch: ShieldScope] = [:]
 
     public init() {}
-
-    /// Any request blocking from the lists is on.
-    public var blocksRequests: Bool { shields && (ads || trackers || malware) }
 
     public func value(_ field: Switch) -> Bool {
         switch field {

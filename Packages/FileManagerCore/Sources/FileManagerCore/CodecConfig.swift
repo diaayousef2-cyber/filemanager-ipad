@@ -41,20 +41,6 @@ enum NALUnits {
         }
         return units
     }
-    /// NAL units of an MP4 sample (4-byte lengths).
-    static func lengthPrefixed(_ data: Data, size: Int = 4) -> [Range<Int>] {
-        var units: [Range<Int>] = []
-        var cursor = data.startIndex
-        while cursor + size <= data.endIndex {
-            var length = 0
-            for offset in 0..<size { length = length << 8 | Int(data[cursor + offset]) }
-            cursor += size
-            guard length > 0, cursor + length <= data.endIndex else { break }
-            units.append(cursor..<(cursor + length))
-            cursor += length
-        }
-        return units
-    }
 }
 
 struct VideoDimensions: Equatable { var width: Int; var height: Int }

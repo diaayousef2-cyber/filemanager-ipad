@@ -1,30 +1,5 @@
 import Foundation
 
-public struct DownloadValidator: Codable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case etag, modified }
-    public let kind: Kind
-    public let value: String
-    public static func make(etag: String?, modified: String?, date: String?) -> Self? {
-        if let value = DownloadPolicy.strongETag(etag) { return Self(kind: .etag, value: value) }
-        // RFC 9110: a client may use Last-Modified as strong only when it has
-        // no entity tag and the origin Date is at least 60 seconds later.
-        guard etag == nil, let modified, let date, let stamp = httpDate(modified), let origin = httpDate(date), origin.timeIntervalSince(stamp) >= 60 else { return nil }
-        return Self(kind: .modified, value: modified)
-    }
-    public func validate() throws {
-        guard kind == .etag ? DownloadPolicy.strongETag(value) != nil : Self.httpDate(value) != nil else { throw FMError.invalidData }
-    }
-    public func matches(_ response: HTTPURLResponse) -> Bool {
-        response.value(forHTTPHeaderField: kind == .etag ? "ETag" : "Last-Modified") == value
-    }
-    private static func httpDate(_ value: String) -> Date? {
-        guard value.utf8.count <= 64 else { return nil }
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"; formatter.isLenient = false
-        return formatter.date(from: value)
-    }
-}
-
 public enum DownloadPolicy {
     public static let chunk: Int64 = 2 * 1_048_576
     public static let maximum: Int64 = 1 << 40

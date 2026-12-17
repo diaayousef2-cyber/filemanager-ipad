@@ -82,7 +82,6 @@ public final class TSSampleSource: MediaSampleSource {
         var framer = AudioFramer()
         var audioConfig: AudioFrameHeader?
         var nextAudio: Int64?
-        var dependents = 0
         init(_ codec: Codec) { self.codec = codec }
     }
 

@@ -74,7 +74,7 @@ struct FeedbackOverlay: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, model.selecting ? 72 : 20)
-        .animation(reduceMotion ? nil : Design.spring, value: model.toast?.id)
+        .animation(reduceMotion ? Design.Motion.fade : Design.Motion.move, value: model.toast?.id)
         .sensoryFeedback(trigger: model.toast?.id) { _, new in new == nil ? nil : .success }
         .onChange(of: model.toast?.id) { _, _ in
             if let text = model.toast?.text { UIAccessibility.post(notification: .announcement, argument: text) }
