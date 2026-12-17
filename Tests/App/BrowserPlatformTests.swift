@@ -336,11 +336,6 @@ import FileManagerCore
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
         let controls = "http://127.0.0.1:8765/browser-controls/"
-        // WebKit lets a page of a view outside any window wait: each tab is put on screen, as in the app.
-        func shown(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
-            show(browser.currentView)
-            try await waitForTitle(title, browser, line: line)
-        }
         let first = browser.selectedTab
         browser.navigate(controls + "first")
         try await shown("First browser fixture", browser)
@@ -408,10 +403,6 @@ import FileManagerCore
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
         let controls = "http://127.0.0.1:8765/browser-controls/"
-        func shown(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
-            show(browser.currentView)
-            try await waitForTitle(title, browser, line: line)
-        }
         browser.navigate(controls + "first")
         try await shown("First browser fixture", browser)
         browser.navigate(controls + "second")
@@ -495,6 +486,12 @@ import FileManagerCore
 
     private func data(_ key: String, _ browser: BrowserModel) async -> String? {
         try? await browser.currentView.evaluateJavaScript("document.body && document.body.dataset['\(key)'] || ''") as? String
+    }
+
+    /// WebKit lets a page of a view outside any window wait: the tab is put on screen, as in the app.
+    private func shown(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
+        show(browser.currentView)
+        try await waitForTitle(title, browser, line: line)
     }
 
     private func waitForTitle(_ title: String, _ browser: BrowserModel, line: UInt = #line) async throws {
