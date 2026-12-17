@@ -5,9 +5,15 @@ import FileManagerCore
 struct DownloadContext: Sendable {
     var page: URL? = nil
     var userAgent: String? = nil
+    /// What Advanced Detection says the address needs, in place of the headers made from the page.
+    var headers: [String: String] = [:]
     func apply(to request: inout URLRequest) {
         if let agent = userAgent, agent.utf8.count <= 2048, !agent.contains("\r"), !agent.contains("\n") { request.setValue(agent, forHTTPHeaderField: "User-Agent") }
         request.setValue(nil, forHTTPHeaderField: "Referer")
+        guard headers.isEmpty else {
+            for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+            return
+        }
         guard let target = request.url, let page, HTTPPolicy.allowed(page), !(page.scheme == "https" && target.scheme == "http") else { return }
         var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
         components?.fragment = nil

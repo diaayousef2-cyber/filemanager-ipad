@@ -212,7 +212,7 @@ final class StreamTransfer: @unchecked Sendable {
                     try await Task.sleep(for: .milliseconds(600 * (1 << refusals)))
                     continue
                 }
-                if problem == .expired, renewals < 3, plan.format == .hls || plan.format == .dash {
+                if problem == .expired, renewals < 3 {
                     renewals += 1
                     if try await coordinator.renew(track: track, seen: version, work: { try await self.renew(track) }) { continue }
                     if try await skip(piece, status: status) { return Data() }

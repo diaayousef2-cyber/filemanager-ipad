@@ -33,6 +33,20 @@ struct BrowserMediaPanel: View {
                 if let error = model.error {
                     Section { Label(error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(.secondary) }
                 }
+                if model.currentPageURL != nil {
+                    Section {
+                        Button(action: model.detectMore) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Advanced Detection").font(.body.weight(.semibold)).foregroundStyle(.primary)
+                                    Text("Looks deeper with yt-dlp: every quality, playlists, and picture galleries.").font(.caption).foregroundStyle(.secondary)
+                                }
+                            } icon: { Image(systemName: "sparkle.magnifyingglass").foregroundStyle(Design.accent) }
+                            .frame(maxWidth: .infinity, minHeight: Design.Size.touch, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.pressCard).accessibilityIdentifier("browser.media.advanced")
+                    }
+                }
                 if model.media.isEmpty {
                     ContentUnavailableView("No media found yet", systemImage: "play.rectangle", description: Text(
                         model.hasPlayerStream
@@ -59,7 +73,7 @@ struct BrowserMediaPanel: View {
                 }
                 Section {
                     DownloadLinkEntry(model: model, afterSubmit: showDownloads)
-                } footer: { Text("Paste the address of a file, an HLS (.m3u8) or a DASH (.mpd) stream.") }
+                } footer: { Text("Paste the address of a page with a video, a file, or an HLS or DASH stream.") }
             }
             .listStyle(.insetGrouped)
             .motion(value: model.media.map(\.id))
@@ -126,7 +140,7 @@ struct DownloadLinkEntry: View {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         model.downloadLink(text, mediaOnly: true)
         text = ""
-        if model.streamRequest == nil { afterSubmit() }
+        if model.streamRequest == nil, model.detection == nil { afterSubmit() }
     }
 }
 

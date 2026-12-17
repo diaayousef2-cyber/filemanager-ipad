@@ -75,7 +75,18 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        SWIFT_OBJC_BRIDGING_HEADER: App/Extractor/Bridging.h
+        # The Python build phase writes into the app bundle.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Install Python
+        script: python3 "$PROJECT_DIR/scripts/install-python.py"
+        basedOnDependencyAnalysis: false
     dependencies:
+      # Advanced Detection (yt-dlp, gallery-dl). Weak: the app opens without it.
+      - framework: build/Dependencies/python/Python.xcframework
+        embed: true
+        weak: true
       - package: FileManagerCore
       - package: VLCKit
       - package: LibArchive

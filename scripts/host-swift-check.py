@@ -94,7 +94,7 @@ PURE_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "In
 MEDIA_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "HTTPPolicy.swift", "FileSniffer.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift",
                "Subtitles.swift", "SubtitleMerge.swift", "DownloadPolicy.swift", "TransferBlocks.swift", "MediaBytes.swift", "CodecConfig.swift",
                "TSDemuxer.swift", "FragmentedMP4.swift", "MP4Muxer.swift", "HLSManifest.swift", "DASHManifest.swift", "StreamResource.swift",
-               "StreamCatalog.swift"]
+               "StreamCatalog.swift", "ExtractedMedia.swift"]
 
 
 def vault_models_source() -> str:

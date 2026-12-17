@@ -120,6 +120,14 @@ struct DownloadRecord: Codable, Sendable {
     var webFallback = false
     /// A new address for a stream: plan again, keeping what was downloaded when the stream is the same.
     var replan = false
+    /// The page Advanced Detection reads for this download (again whenever its addresses expire).
+    var extraction: URL?
+    /// Which of the page's videos it is (`ExtractedVideo.id`).
+    var extractedID: String?
+    /// Headers the media address needs.
+    var headers: [String: String]?
+    /// Captions at addresses of their own, saved beside the finished file.
+    var captions: [ExtractedSubtitle]?
 }
 
 /// A row of the downloads list.
@@ -148,6 +156,8 @@ struct DownloadItem: Identifiable, Equatable, Sendable {
     /// Run by WebKit (forms, page blobs, hosts that give files only to the browser): it can be
     /// cancelled, not paused.
     var external = false
+    /// Found by Advanced Detection: `source` is a page, not a file.
+    var extracted = false
     var source: URL?
     var page: URL?
     /// The stream choice, to tell repeated downloads of one source apart.
@@ -198,5 +208,10 @@ struct DownloadRequest: Sendable {
     var webFallback = false
     /// Started by the private library's browser: saved inside it.
     var privately = false
+    /// Found by Advanced Detection: `url` is its page, read when the download starts.
+    var extracted = false
+    /// What was found a moment ago, so the page is not read twice.
+    var found: ExtractedVideo?
+    var headers: [String: String]?
     var cookies: [HTTPCookie]?
 }

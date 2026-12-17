@@ -6,6 +6,8 @@ struct DownloadSettingsView: View {
     @ObservedObject var center: DownloadCenter
     @EnvironmentObject private var app: AppModel
     @State private var choosing = false
+    @State private var updating = false
+    @State private var updateResult: String?
 
     var body: some View {
         Form {
@@ -43,6 +45,17 @@ struct DownloadSettingsView: View {
                 Text("Streams are saved as one MP4 file that plays and seeks anywhere, with subtitles beside it. “Best available” keeps the highest quality, so you never need to download a video again.")
             }
             Section {
+                Button(action: update) {
+                    HStack {
+                        Label("Update yt-dlp and gallery-dl", systemImage: "arrow.triangle.2.circlepath")
+                        if updating { Spacer(); ProgressView() }
+                    }.frame(minHeight: Design.Size.touch)
+                }.disabled(updating).accessibilityIdentifier("downloads.updateDetection")
+                if let updateResult { Text(updateResult).font(.subheadline).foregroundStyle(.secondary) }
+            } header: { Text("Advanced Detection") } footer: {
+                Text("Finds videos the page does not show openly, when you ask for it in Detected Media. Update it when a site stops working.")
+            }
+            Section {
                 Stepper("Downloads at once: \(center.settings.activeDownloads)", value: binding(\.activeDownloads), in: 1...6)
                 Stepper("Connections per download: \(center.settings.connections)", value: binding(\.connections), in: 1...16)
                 Toggle("Use cellular data", isOn: binding(\.cellular))
@@ -62,6 +75,17 @@ struct DownloadSettingsView: View {
                 case .vaultFolder(let id): center.setVaultFolder(id)
                 }
             }, model: app)
+        }
+    }
+
+    private func update() {
+        updating = true; updateResult = nil
+        Task {
+            defer { updating = false }
+            do {
+                let result = try await MediaExtractor.shared.update()
+                updateResult = result.changed ? "Updated to yt-dlp \(result.version)." : "yt-dlp \(result.version) is the newest version."
+            } catch { updateResult = error.localizedDescription }
         }
     }
 

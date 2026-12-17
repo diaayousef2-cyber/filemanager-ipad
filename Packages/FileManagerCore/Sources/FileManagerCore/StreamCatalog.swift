@@ -1,6 +1,10 @@
 import Foundation
 
-public enum StreamFormat: String, Codable, Sendable { case hls, dash }
+public enum StreamFormat: String, Codable, Sendable {
+    case hls, dash
+    /// Files and pieces at addresses of their own, found by Advanced Detection.
+    case files
+}
 
 /// One picture quality a stream offers.
 public struct StreamVideoChoice: Codable, Hashable, Identifiable, Sendable {
@@ -34,7 +38,7 @@ public struct StreamVideoChoice: Codable, Hashable, Identifiable, Sendable {
     /// "HEVC · HDR · 8.2 Mbps".
     public var detail: String {
         var parts: [String] = []
-        if let codec = StreamCodecs.videoName(codecs) { parts.append(codec) }
+        if let codec = audioOnly ? StreamCodecs.audioName(codecs) : StreamCodecs.videoName(codecs) { parts.append(codec) }
         if hdr { parts.append("HDR") }
         if bandwidth > 0 { parts.append(bandwidth >= 1_000_000 ? String(format: "%.1f Mbps", Double(bandwidth) / 1e6) : "\(bandwidth / 1000) kbps") }
         return parts.joined(separator: " · ")
@@ -207,6 +211,8 @@ public struct StreamPlan: Codable, Sendable {
     public var duration: Double?
     /// "1080p", for the file name.
     public var quality: String?
+    /// Nothing but sound was chosen (Advanced Detection; manifests say it through the selection).
+    public var audioOnly: Bool?
 
     public init(format: StreamFormat, source: URL, tracks: [StreamTrackPlan], keys: [HLSKey], live: Bool, duration: Double?, quality: String?) {
         self.format = format; self.source = source; self.tracks = tracks; self.keys = keys; self.live = live; self.duration = duration; self.quality = quality

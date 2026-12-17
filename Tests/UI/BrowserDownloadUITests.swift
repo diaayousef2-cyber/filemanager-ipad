@@ -100,6 +100,34 @@ import XCTest
         attach("Download settings", app: app)
     }
 
+    /// Advanced Detection from the panel: it starts only when tapped, lists the page's video with its
+    /// qualities, and the chosen one is saved.
+    func testAdvancedDetectionFindsAndSavesAVideo() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--browser-ui-fixture"]
+        app.launchEnvironment["FM_BROWSER_URL"] = "http://127.0.0.1:8765/detect/stream.html"
+        app.launch()
+        let media = app.buttons["browser.detectedMedia"]
+        XCTAssertTrue(media.waitForExistence(timeout: 30))
+        media.tap()
+        let advanced = app.buttons["browser.media.advanced"]
+        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
+        attach("Media panel with Advanced Detection", app: app)
+        advanced.tap()
+        let video = app.buttons["detection.video"].firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 60), "the page's video is found")
+        attach("Advanced Detection results", app: app)
+        video.tap()
+        let start = app.buttons["streamOptions.download"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20))
+        attach("Qualities of a found video", app: app)
+        start.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "download.row").firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Open"].firstMatch.waitForExistence(timeout: 90))
+        attach("Found video saved", app: app)
+    }
+
     private func attach(_ name: String, app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

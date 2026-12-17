@@ -12,6 +12,7 @@ Steps:
   recovery  Windows recovery tool suites, format v1 and v2 (needs the cryptography package)
   cguard    production C guards with AddressSanitizer and UBSan (needs clang or .tools/zig)
   shieldjs  seeded fuzz of the browser shield's JavaScript under jsdom (needs Node; installs jsdom once)
+  extractor Extractor/fm_extract.py with the real yt-dlp and gallery-dl against a local server
   browserjs seeded fuzz of the browser's Reader extractor under jsdom (needs Node; installs jsdom once)
 
 A step whose tool is missing is reported as skipped, not passed. Exit status is 1 when any
@@ -114,7 +115,15 @@ def browserjs(quick: bool):
     return run("Browser JavaScript fuzz", ["bash", "scripts/test-browser-js.sh", "0x5eed2026", "150" if quick else "600"])
 
 
-STEPS = {"syntax": syntax, "host": host, "recovery": recovery, "cguard": cguard, "shieldjs": shieldjs, "browserjs": browserjs}
+def extractor(_quick: bool):
+    if sys.version_info < (3, 11):
+        return "skipped (yt-dlp needs Python 3.11)", 0
+    if subprocess.run([sys.executable, "scripts/prepare-python.py", "--packages"], cwd=ROOT).returncode:
+        return "skipped (the packages could not be downloaded)", 0
+    return run("Advanced Detection", [sys.executable, "Tests/Extractor/extractor_tests.py"])
+
+
+STEPS = {"extractor": extractor, "syntax": syntax, "host": host, "recovery": recovery, "cguard": cguard, "shieldjs": shieldjs, "browserjs": browserjs}
 
 
 def main() -> int:

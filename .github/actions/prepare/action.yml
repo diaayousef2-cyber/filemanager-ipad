@@ -17,9 +17,10 @@ runs:
         path: |
           build/Dependencies
           build/DerivedData/SourcePackages
-        key: packages-${{ runner.arch }}-${{ hashFiles('project.yml', 'scripts/prepare-archives.py', 'Tests/ArchiveFuzz.c') }}
+        key: packages-${{ runner.arch }}-${{ hashFiles('project.yml', 'scripts/prepare-archives.py', 'scripts/prepare-python.py', 'Extractor/versions.json', 'Tests/ArchiveFuzz.c') }}
     - name: Archive library and project
       shell: bash
       run: |
         python3 scripts/prepare-archives.py --no-fuzz
+        python3 scripts/prepare-python.py
         xcodegen generate

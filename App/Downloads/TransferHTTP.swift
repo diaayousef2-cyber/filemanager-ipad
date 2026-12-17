@@ -219,10 +219,10 @@ final class TransferHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         identity.context.apply(to: &request)
         if request.value(forHTTPHeaderField: "User-Agent") == nil { request.setValue(Self.defaultAgent, forHTTPHeaderField: "User-Agent") }
         request.setValue(request.value(forHTTPHeaderField: "Accept") ?? "*/*", forHTTPHeaderField: "Accept")
-        request.setValue(Self.languages, forHTTPHeaderField: "Accept-Language")
+        if request.value(forHTTPHeaderField: "Accept-Language") == nil { request.setValue(Self.languages, forHTTPHeaderField: "Accept-Language") }
         if media { request.setValue("identity", forHTTPHeaderField: "Accept-Encoding") }
         request.setValue(HTTPPolicy.request(url, cookies: identity.cookies).value(forHTTPHeaderField: "Cookie"), forHTTPHeaderField: "Cookie")
-        if identity.player, let page = identity.context.page, HTTPPolicy.allowed(page), !HTTPPolicy.sameOrigin(page, url),
+        if identity.player, identity.context.headers.isEmpty, let page = identity.context.page, HTTPPolicy.allowed(page), !HTTPPolicy.sameOrigin(page, url),
            var origin = URLComponents(url: page, resolvingAgainstBaseURL: false) {
             origin.path = ""; origin.query = nil; origin.fragment = nil
             request.setValue(origin.url?.absoluteString, forHTTPHeaderField: "Origin")

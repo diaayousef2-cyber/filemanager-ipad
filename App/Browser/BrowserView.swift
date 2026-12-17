@@ -161,10 +161,15 @@ struct BrowserView: View {
                 StreamOptionsSheet(request: request, browser: model, center: center) { present(.downloads) }
             }
         }
+        .sheet(item: $model.detection) { request in
+            if let center = model.downloads {
+                AdvancedDetectionView(request: request, model: model, center: center) { if bubble != .downloads { present(.downloads) } }
+            }
+        }
         .sheet(item: $groupDraft) { draft in
             TabGroupEditor(model: model, draft: draft) { groupDraft = nil }
         }
-        .alert("Browser", isPresented: Binding(get: { model.error != nil && sheet == nil && bubble == nil && sitePopover == nil && model.streamRequest == nil },
+        .alert("Browser", isPresented: Binding(get: { model.error != nil && sheet == nil && bubble == nil && sitePopover == nil && model.streamRequest == nil && model.detection == nil },
                                                set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }

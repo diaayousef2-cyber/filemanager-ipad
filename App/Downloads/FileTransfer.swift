@@ -131,6 +131,8 @@ final class FileTransfer: @unchecked Sendable {
     private let progress: @Sendable (_ received: Int64, _ total: Int64?, _ connections: Int) -> Void
     private let mediaIntent: Bool
     private let nameHint: String?
+    /// The name is already right: the server's own ("videoplayback") says less.
+    private let keepsName: Bool
     private var connections: [Int: Connection] = [:]
     private var target: Int
     private var received: Int64 = 0
@@ -138,11 +140,11 @@ final class FileTransfer: @unchecked Sendable {
     private var lastCheckpoint = ContinuousClock.now
     private var firstBlockChecked = false
 
-    init(checkpoint: FileCheckpoint, http: TransferHTTP, connections: Int, mediaIntent: Bool, nameHint: String?,
+    init(checkpoint: FileCheckpoint, http: TransferHTTP, connections: Int, mediaIntent: Bool, nameHint: String?, keepsName: Bool = false,
          makeStore: @escaping @Sendable (FileCheckpoint) throws -> BlockStore,
          persist: @escaping @Sendable (FileCheckpoint) -> Void,
          progress: @escaping @Sendable (Int64, Int64?, Int) -> Void) {
-        state = checkpoint; self.http = http; target = max(1, min(32, connections)); self.mediaIntent = mediaIntent; self.nameHint = nameHint
+        state = checkpoint; self.http = http; target = max(1, min(32, connections)); self.mediaIntent = mediaIntent; self.nameHint = nameHint; self.keepsName = keepsName
         self.makeStore = makeStore; self.persist = persist; self.progress = progress
         received = checkpoint.done
     }
@@ -472,6 +474,7 @@ final class FileTransfer: @unchecked Sendable {
     }
 
     private func adoptName(_ response: HTTPURLResponse) {
+        if keepsName { state.name = DownloadPolicy.filename(state.name, mime: response.mimeType); return }
         let raw = response.suggestedFilename.flatMap { $0.isEmpty || $0 == "Unknown" ? nil : $0 } ?? nameHint ?? state.url.lastPathComponent
         state.name = DownloadPolicy.filename(raw, mime: response.mimeType)
     }

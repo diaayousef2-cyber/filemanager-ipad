@@ -63,11 +63,12 @@ struct StreamOptionsSheet: View {
         name = DownloadCenter.streamName(request.title ?? request.url.deletingPathExtension().lastPathComponent)
         do {
             let found = try await browser.inspectStream(request)
-            let preferred = found.options.defaultSelection(maximumHeight: center.settings.quality.height)
+            let preferred = found.extracted?.defaultSelection(maximumHeight: center.settings.quality.height)
+                ?? found.options.defaultSelection(maximumHeight: center.settings.quality.height)
             video = preferred.video
             audio = preferred.audio
             switch center.settings.subtitles {
-            case .all: subtitles = Set(found.options.subtitles.map(\.id))
+            case .all: subtitles = Set(found.extracted?.subtitles.filter { !$0.automatic }.map(\.id) ?? found.options.subtitles.map(\.id))
             case .none: subtitles = []
             case .preferred: subtitles = Set(preferred.subtitles)
             }

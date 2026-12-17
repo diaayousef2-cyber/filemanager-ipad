@@ -28,6 +28,8 @@ struct StreamChoiceRequest: Identifiable {
     var session: UUID?
     var userAgent: String?
     var record = false
+    /// Found by Advanced Detection (the choices are known; `url` is the page).
+    var extracted: ExtractedVideo?
 }
 
 /// A page download WebKit started, saved through the download center.
@@ -177,10 +179,11 @@ extension BrowserModel {
     }
 
     /// A typed or pasted address: streams may show the quality picker.
-    func downloadLink(_ input: String, mediaOnly: Bool = false) {
+    func downloadLink(_ input: String, mediaOnly: Bool = false, asFile: Bool = false) {
         guard let url = BrowserPreferences.address(input) else { error = "Enter a valid HTTP or HTTPS download link."; return }
         let kind = BrowserMediaKind.from(url: url)
         if kind.isManifest { chooseStream(url, page: currentPageURL, title: activeTab.title, tab: selectedTab, record: false); return }
+        if !asFile, kind == .other, Self.looksLikePage(url) { detection = DetectionRequest(url: url, pasted: true); return }
         startDownload(url, page: currentPageURL, tab: selectedTab, mediaIntent: mediaOnly)
     }
 
@@ -217,6 +220,7 @@ extension BrowserModel {
     /// Starts a stream with the choices from the quality picker.
     func startStream(_ request: StreamChoiceRequest, selection: StreamSelection, destination: DownloadDestination?) {
         guard let downloads else { return }
+        if let video = request.extracted { downloadFound(request.url, title: request.title ?? video.title, video: video, selection: selection, destination: destination); return }
         let download = DownloadRequest(url: request.url, page: request.page, session: request.session, userAgent: request.userAgent, title: request.title,
                                        kind: .stream, mediaIntent: true, destination: destination, selection: selection, record: request.record, privately: privateLibrary)
         if downloads.enqueue(download) == nil, let notice = downloads.notice { error = notice }
@@ -224,6 +228,7 @@ extension BrowserModel {
 
     /// Fetches a stream's choices for the picker with this browser's cookies.
     func inspectStream(_ request: StreamChoiceRequest) async throws -> InspectedStream {
+        if let video = request.extracted { return InspectedStream(options: video.options(source: request.url), source: request.url, extracted: video) }
         let cookies = await cookies(for: request.session)
         let http = TransferHTTP(identity: .init(cookies: cookies, context: DownloadContext(page: request.page, userAgent: request.userAgent), player: true))
         defer { http.close() }

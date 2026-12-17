@@ -102,6 +102,8 @@ private struct LibraryFile: Codable {
     @Published var protectedTabs: [UUID: String] = [:]
     /// A stream whose quality the person is choosing.
     @Published var streamRequest: StreamChoiceRequest?
+    /// A page Advanced Detection is looking at.
+    @Published var detection: DetectionRequest?
     @Published var error: String?
     /// Tabs loading a page, playing sound, and muted by hand.
     @Published var loadingTabs: Set<UUID> = []

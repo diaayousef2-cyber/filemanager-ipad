@@ -27,8 +27,9 @@ extension DownloadCenter {
             let cookies: [HTTPCookie]
             if let initial = initialCookies[id] { cookies = initial } else { cookies = await self.cookies(record.session) }
             try Task.checkCancellation()
-            let http = TransferHTTP(identity: .init(cookies: cookies, context: DownloadContext(page: record.page, userAgent: record.userAgent),
-                                                    player: record.kind == .stream || record.mediaIntent),
+            let picked = try await readPage(&record, id: id, cookies: cookies)
+            let context = DownloadContext(page: record.page, userAgent: record.userAgent, headers: record.headers ?? [:])
+            let http = TransferHTTP(identity: .init(cookies: cookies + (foundCookies[id] ?? []), context: context, player: record.kind == .stream || record.mediaIntent),
                                     connections: settings.connections, cellular: settings.cellular)
             defer { http.close() }
             var saved: Saved?
@@ -36,18 +37,32 @@ extension DownloadCenter {
                 switch try await runFile(&record, id: id, token: token, http: http, privately: privately) {
                 case .saved(let result): saved = result
                 case .stream:
+                    // A found file that turns out to be a playlist goes on as an ordinary stream.
+                    if record.extraction != nil, let address = record.file?.url { record.source = address; record.extraction = nil }
                     record.kind = .stream; record.file = nil
                     records[id] = record
                     update(id) { $0.stream = true }
                 case .page:
                     if !record.mediaIntent, handOver(id, record: record) { return }
+                    if record.extraction == nil, !record.webFallback {
+                        // The address of a page: Advanced Detection looks for the video on it.
+                        record.extraction = record.source; record.file = nil; record.kind = .stream
+                        return await again(id, token: token, record: record)
+                    }
                     throw FMError.unsupported("This link opens a web page, not a file. Open the page, play the media, then download it from Detected Media.")
                 }
             }
-            if record.kind == .stream, saved == nil { saved = try await runStream(&record, id: id, token: token, http: http, privately: privately) }
+            if record.kind == .stream, saved == nil { saved = try await runStream(&record, id: id, token: token, http: http, privately: privately, picked: picked) }
             guard let saved else { throw FMError.invalidData }
+            if let captions = record.captions { await saveCaptions(captions, beside: saved, http: http, privately: privately) }
             await complete(id, record: record, saved: saved, privately: privately)
         } catch {
+            // A found address that ran out: its page gives a new one, once per run.
+            if record.kind == .file, record.extraction != nil, !record.replan, !Task.isCancelled, TransferProblem.classify(error) == .expired,
+               renewedFiles.insert(id).inserted {
+                record.replan = true
+                return await again(id, token: token, record: record)
+            }
             // A server that refuses the download engine outright (before any byte) may still give
             // the file to the browser itself, as it did when the page started the download.
             if record.kind == .file, (record.file?.done ?? 0) == 0, !(error is CancellationError), !Task.isCancelled,
@@ -57,6 +72,114 @@ extension DownloadCenter {
         }
         running[id] = nil
         drain()
+    }
+
+    /// Runs the download again at once with a changed record, in the same slot.
+    private func again(_ id: UUID, token: UUID, record: DownloadRecord) async {
+        guard records[id] != nil else { running[id] = nil; return }
+        records[id] = merge(record, into: records[id])
+        save(id)
+        await execute(id, token: token)
+    }
+
+    /// The words yt-dlp reports ("[youtube] aqz-KE-bpKQ: Downloading webpage"), without its labels.
+    nonisolated static func step(_ note: String) -> String {
+        guard note.hasPrefix("["), let end = note.firstIndex(of: "]") else { return note }
+        let text = note[note.index(after: end)...].trimmingCharacters(in: .whitespaces)
+        guard let colon = text.range(of: ": "), !text[..<colon.lowerBound].contains(" ") else { return text }
+        return String(text[colon.upperBound...])
+    }
+
+    // MARK: Advanced Detection
+
+    /// Reads the page of a download found by Advanced Detection (or uses what was just found) and
+    /// turns the choice into a file address or the formats to join. Nothing to do for other
+    /// downloads, and for one whose addresses are still known.
+    private func readPage(_ record: inout DownloadRecord, id: UUID, cookies: [HTTPCookie]) async throws -> (ExtractedVideo, ExtractedPicks)? {
+        guard let page = record.extraction, record.replan || (record.plan == nil && record.file == nil) else { return nil }
+        let video: ExtractedVideo
+        if !record.replan, let known = found[id], Date().timeIntervalSince(known.at) < 900 { video = known.video }
+        else {
+            video = try await readAgain(page, id: id, identity: .init(cookies: cookies, userAgent: record.userAgent), record: record)
+        }
+        found[id] = nil
+        var selection = record.selection ?? video.defaultSelection(maximumHeight: settings.quality.height)
+        if record.selection == nil {
+            switch settings.subtitles {
+            case .all: selection.subtitles = video.subtitles.filter { !$0.automatic }.map(\.id)
+            case .none: selection.subtitles = []
+            case .preferred: break
+            }
+        }
+        let picks = video.picks(selection)
+        guard let main = picks.media.first?.format else {
+            throw FMError.unsupported(video.formats.contains(where: \.protected) ? "This video is protected by DRM and can't be saved." : "This video has no format the app can save.")
+        }
+        record.selection = selection
+        record.extractedID = video.id
+        record.title = record.title ?? video.title
+        record.headers = main.headers
+        record.captions = picks.subtitles.isEmpty ? nil : picks.subtitles
+        if let file = picks.file {
+            let quality = video.quality(file)
+            let stem = Self.streamName(record.title ?? video.title) + (quality.map { " (\($0))" } ?? "")
+            record.kind = .file; record.mediaIntent = true; record.plan = nil; record.stream = nil
+            record.name = DownloadPolicy.filename(stem + "." + file.ext, mime: nil)
+            if record.file == nil { record.file = FileCheckpoint(url: file.url, name: record.name) } else { record.file?.url = file.url }
+            record.replan = false
+            let name = record.name
+            update(id) { $0.name = name; $0.detail = quality; $0.stream = false }
+        } else { record.kind = .stream; record.file = nil }
+        records[id] = merge(record, into: records[id])
+        save(id)
+        return (video, picks)
+    }
+
+    /// The video of a download on its page: a post can hold several.
+    private static func same(_ page: ExtractedPage, _ record: DownloadRecord) -> ExtractedVideo? {
+        page.videos.first { $0.id == record.extractedID } ?? page.videos.first { $0.title == record.title } ?? page.videos.first
+    }
+
+    private func readAgain(_ page: URL, id: UUID, identity: MediaExtractor.Identity, record: DownloadRecord) async throws -> ExtractedVideo {
+        update(id) { $0.state = .preparing; $0.detail = "Finding the video…" }
+        let answer = try await MediaExtractor.shared.page(page, as: identity) { [weak self] note in
+            Task { @MainActor in self?.update(id) { if $0.state == .preparing { $0.detail = Self.step(note) + "…" } } }
+        }
+        foundCookies[id] = answer.cookies.compactMap(\.cookie)
+        guard let video = Self.same(answer, record) else {
+            throw FMError.unsupported("This address lists several videos. Open Advanced Detection on it to choose which to save.")
+        }
+        return video
+    }
+
+    /// Fresh addresses for one track of a found video: from its playlist while that still works
+    /// (and always for a live stream), else from the page.
+    private func renewFound(_ id: UUID, track: Int, plan: StreamPlan, page: URL, selection: StreamSelection, record: DownloadRecord,
+                            identity: MediaExtractor.Identity, http: TransferHTTP) async throws -> StreamRefreshResult? {
+        if plan.format == .hls, let fresh = try? await StreamInspector.refresh(track: track, plan: plan, http: http),
+           fresh.live || fresh.pieces.map(\.url) != plan.tracks[track].pieces.map(\.url) { return fresh }
+        try Task.checkCancellation()
+        let renewed: StreamPlan
+        if let shared = renewedPlans[id], Date().timeIntervalSince(shared.at) < 60 { renewed = shared.plan }
+        else {
+            let answer = try await MediaExtractor.shared.page(page, as: identity)
+            guard let video = Self.same(answer, record) else { return nil }
+            renewed = try await StreamInspector.plan(video, picks: video.picks(selection), source: plan.source, http: http)
+            renewedPlans[id] = (renewed, Date())
+        }
+        guard renewed.format == plan.format, renewed.tracks.indices.contains(track), renewed.tracks.count == plan.tracks.count else { return nil }
+        return StreamRefreshResult(pieces: renewed.tracks[track].pieces, keys: renewed.keys, live: renewed.live)
+    }
+
+    /// Captions are an extra: one that cannot be fetched never costs the video.
+    private func saveCaptions(_ captions: [ExtractedSubtitle], beside saved: Saved, http: TransferHTTP, privately: Bool) async {
+        for caption in captions.prefix(40) {
+            guard !Task.isCancelled, let (data, _) = try? await http.fetch(URLRequest(url: caption.url), limit: 16 * 1_048_576),
+                  let text = try? await BackgroundWork.run({ SubtitleMerge.standalone(data, automatic: caption.automatic) }) else { continue }
+            let base = (saved.name as NSString).deletingPathExtension
+            let name = DownloadPolicy.filename("\(base).\(caption.language.replacingOccurrences(of: "-orig", with: "")).vtt", mime: nil)
+            await saveSidecar(Data(text.utf8), name: name, beside: saved, privately: privately)
+        }
     }
 
     /// A server's no: an HTTP error, a page instead of the file, or a broken response.
@@ -115,7 +238,7 @@ extension DownloadCenter {
     private func complete(_ id: UUID, record: DownloadRecord, saved: Saved, privately: Bool) async {
         records[id] = nil
         requeue.remove(id)
-        initialCookies[id] = nil
+        initialCookies[id] = nil; forgetFound(id)
         await writer.discard(id, privately: privately)
         update(id) { item in
             item.state = .completed; item.name = saved.name; item.location = saved.location; item.folderName = saved.folder
@@ -161,7 +284,8 @@ extension DownloadCenter {
         let transfer = FileTransfer(
             // A page in reply to a request WebKit treated as a download is a refusal (a sign-in or
             // bot check), not the file: WebKit gets it instead.
-            checkpoint: checkpoint, http: http, connections: settings.connections, mediaIntent: record.mediaIntent || record.webFallback, nameHint: record.name,
+            checkpoint: checkpoint, http: http, connections: settings.connections, mediaIntent: record.mediaIntent || record.webFallback || record.extraction != nil, nameHint: record.name,
+            keepsName: record.extraction != nil,
             makeStore: makeStore,
             persist: { state in var copy = base; copy.file = state; copy.name = state.name; writer.save(copy, privately: privately) },
             progress: { [weak self] received, total, connections in
@@ -209,20 +333,17 @@ extension DownloadCenter {
 
     // MARK: Streams
 
-    private func runStream(_ record: inout DownloadRecord, id: UUID, token: UUID, http: TransferHTTP, privately: Bool) async throws -> Saved {
+    private func runStream(_ record: inout DownloadRecord, id: UUID, token: UUID, http: TransferHTTP, privately: Bool,
+                           picked: (ExtractedVideo, ExtractedPicks)?) async throws -> Saved {
         if record.plan == nil || record.stream == nil || record.replan {
             update(id) { $0.state = .preparing; $0.detail = "Reading the stream…" }
-            let inspected = try await StreamInspector.inspect(record.source, http: http)
-            if let drm = inspected.options.drm { throw FMError.unsupported("This video is protected by \(drm) and can't be saved.") }
-            var selection = record.selection ?? inspected.options.defaultSelection(maximumHeight: settings.quality.height)
-            if record.selection == nil {
-                switch settings.subtitles {
-                case .all: selection.subtitles = inspected.options.subtitles.map(\.id)
-                case .none: selection.subtitles = []
-                case .preferred: break
-                }
+            let plan: StreamPlan, selection: StreamSelection
+            if let picked {
+                selection = record.selection ?? StreamSelection(video: nil)
+                plan = try await StreamInspector.plan(picked.0, picks: picked.1, source: record.source, http: http)
+            } else {
+                (plan, selection) = try await planManifest(record, http: http)
             }
-            let plan = try await StreamInspector.plan(inspected, selection: selection, http: http)
             let old = record.plan
             if let progress = record.stream, let old, progress.tracks.count == plan.tracks.count, Self.sameMedia(old, plan) {
                 // Same stream with new addresses: keep what was downloaded.
@@ -244,9 +365,14 @@ extension DownloadCenter {
         let finished = zip(progress.tracks, plan.tracks).allSatisfy { $0.appended >= $1.pieces.count } && !plan.live
         if !finished {
             let base = record, writer = writer
+            var identity = MediaExtractor.Identity(cookies: initialCookies[id] ?? [], userAgent: record.userAgent)
+            if record.extraction != nil, identity.cookies.isEmpty { identity.cookies = await cookies(record.session) }
             let transfer = StreamTransfer(
                 plan: plan, progress: progress, http: http, spools: spools, connections: settings.connections, recording: running[id]?.recording,
-                refresh: { track, plan in try await StreamInspector.refresh(track: track, plan: plan, http: http) },
+                refresh: { [weak self, identity] track, plan in
+                    guard let page = base.extraction, let selection = base.selection else { return try await StreamInspector.refresh(track: track, plan: plan, http: http) }
+                    return try await self?.renewFound(id, track: track, plan: plan, page: page, selection: selection, record: base, identity: identity, http: http)
+                },
                 persist: { plan, progress in var copy = base; copy.plan = plan; copy.stream = progress; writer.save(copy, privately: privately) },
                 report: { [weak self] done, total, bytes, connections in
                     Task { @MainActor in self?.report(id, token: token, received: bytes, total: nil, connections: connections, pieces: (done, total)) }
@@ -264,6 +390,21 @@ extension DownloadCenter {
         }
         update(id) { $0.state = .finishing; $0.speed = 0; $0.detail = "Saving as one video…" }
         return try await finishStream(record, spools: spools, id: id, privately: privately)
+    }
+
+    /// The pieces of an HLS or DASH address, and the choice they were made for.
+    private func planManifest(_ record: DownloadRecord, http: TransferHTTP) async throws -> (StreamPlan, StreamSelection) {
+        let inspected = try await StreamInspector.inspect(record.source, http: http)
+        if let drm = inspected.options.drm { throw FMError.unsupported("This video is protected by \(drm) and can't be saved.") }
+        var selection = record.selection ?? inspected.options.defaultSelection(maximumHeight: settings.quality.height)
+        if record.selection == nil {
+            switch settings.subtitles {
+            case .all: selection.subtitles = inspected.options.subtitles.map(\.id)
+            case .none: selection.subtitles = []
+            case .preferred: break
+            }
+        }
+        return (try await StreamInspector.plan(inspected, selection: selection, http: http), selection)
     }
 
     /// Whether a new plan is the same video as the saved one: the same tracks with the same
@@ -302,7 +443,7 @@ extension DownloadCenter {
         let media = plan.tracks.indices.filter { plan.tracks[$0].role != .subtitle && progress.tracks[$0].appended > 0 }
         guard !media.isEmpty else { throw FMError.unsupported("Nothing was downloaded from this stream.") }
         let separateAudio = media.contains { plan.tracks[$0].role == .audio }
-        let audioOnly = record.selection?.video == "audio" || record.selection?.video == "audio-variant"
+        let audioOnly = plan.audioOnly == true || record.selection?.video == "audio" || record.selection?.video == "audio-variant"
         let title = Self.streamName(record.title ?? (record.source.deletingPathExtension().lastPathComponent))
         let stem = plan.quality.map { "\(title) (\($0))" } ?? title
         var inputs: [MP4Muxer.Input] = []

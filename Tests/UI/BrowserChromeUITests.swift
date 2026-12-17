@@ -125,9 +125,12 @@ import XCTest
         let leftAddress = addresses.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }!
         let rightAddress = addresses.allElementsBoundByIndex.max { $0.frame.minX < $1.frame.minX }!
         let splitX = divider.frame.midX
-        for (point, path, title) in [(rightAddress, "second", "Second browser fixture"), (leftAddress, "first", "First browser fixture")] {
-            let center = point.frame.midX
-            point.tap()
+        // By place: elements found by index change places when the focus moves to the other pane.
+        let screen = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        let places = [CGPoint(x: rightAddress.frame.midX, y: rightAddress.frame.midY), CGPoint(x: leftAddress.frame.midX, y: leftAddress.frame.midY)]
+        for (place, path, title) in [(places[0], "second", "Second browser fixture"), (places[1], "first", "First browser fixture")] {
+            let center = place.x
+            screen.withOffset(CGVector(dx: place.x, dy: place.y)).tap()
             let editor = app.otherElements["Focused pane"].textFields["browser.address"].firstMatch
             XCTAssertTrue(editor.waitForExistence(timeout: 6))
             XCTAssertEqual(editor.frame.midX < splitX, center < splitX, "the editor opens in the tapped pane")

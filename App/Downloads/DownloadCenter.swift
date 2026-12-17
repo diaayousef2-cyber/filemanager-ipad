@@ -82,6 +82,13 @@ final class RecordWriter: @unchecked Sendable {
     var records: [UUID: DownloadRecord] = [:]
     var running: [UUID: Running] = [:]
     var initialCookies: [UUID: [HTTPCookie]] = [:]
+    /// Advanced Detection: what was found for a download, the cookies that came with it, and a plan
+    /// read again for one track that the next may share. Memory only.
+    var found: [UUID: (video: ExtractedVideo, at: Date)] = [:]
+    var foundCookies: [UUID: [HTTPCookie]] = [:]
+    var renewedPlans: [UUID: (plan: StreamPlan, at: Date)] = [:]
+    /// Files whose address was already read again in this run.
+    var renewedFiles: Set<UUID> = []
     var suspended: Set<UUID> = []
     /// Stopped to start again at once with new settings (not a pause).
     var requeue: Set<UUID> = []
@@ -174,13 +181,18 @@ final class RecordWriter: @unchecked Sendable {
         var record = DownloadRecord(id: id, source: request.url, page: request.page, session: request.session, userAgent: request.userAgent, title: request.title,
                                     kind: request.kind, mediaIntent: request.mediaIntent, name: name, destination: request.destination, selection: request.selection,
                                     record: request.record, webFallback: request.webFallback)
-        if request.kind == .file { record.file = FileCheckpoint(url: request.url, name: name) }
+        record.headers = request.headers
+        if request.extracted {
+            record.extraction = request.url
+            if let video = request.found { found[id] = (video, Date()); record.extractedID = video.id }
+        } else if request.kind == .file { record.file = FileCheckpoint(url: request.url, name: name) }
         records[id] = record
         if let cookies = request.cookies { initialCookies[id] = cookies }
         if let selection = request.selection { selections[id] = selection }
         var item = DownloadItem(id: id, name: name, state: .queued, stream: request.kind == .stream, live: request.record, isPrivate: privately, source: request.url, page: request.page)
         item.detail = request.selection.map { _ in "Waiting" }
         item.selectionKey = key(request.selection)
+        item.extracted = request.extracted
         items.insert(item, at: 0)
         writer.save(record, privately: privately)
         notice = nil
@@ -213,6 +225,7 @@ final class RecordWriter: @unchecked Sendable {
     }
 
     private func launch(_ id: UUID) {
+        renewedFiles.remove(id)
         update(id) { $0.state = .preparing; $0.speed = 0 }
         let token = UUID()
         let recording = records[id]?.record == true ? RecordingControl() : nil
@@ -236,7 +249,7 @@ final class RecordWriter: @unchecked Sendable {
     func resume(_ id: UUID) {
         guard var record = records[id], running[id] == nil else { return }
         record.paused = false; record.failure = nil
-        if record.expired { record.expired = false }
+        if record.expired { record.expired = false; if record.extraction != nil { record.replan = true } }
         records[id] = record
         suspended.remove(id)
         update(id) { $0.state = .queued }
@@ -259,7 +272,7 @@ final class RecordWriter: @unchecked Sendable {
         Task {
             while running[id] != nil { try? await Task.sleep(for: .milliseconds(50)) }
             await writer.discard(id, privately: privately)
-            record.file = record.kind == .file ? FileCheckpoint(url: record.source, name: record.name) : nil
+            record.file = record.kind == .file && record.extraction == nil ? FileCheckpoint(url: record.source, name: record.name) : nil
             record.plan = nil; record.stream = nil; record.paused = false; record.failure = nil; record.expired = false; record.changed = false
             records[id] = record
             update(id) { $0.state = .queued; $0.received = 0; $0.total = nil; $0.pieces = nil }
@@ -276,7 +289,7 @@ final class RecordWriter: @unchecked Sendable {
         requeue.remove(id)
         externalCancels.removeValue(forKey: id)?()
         let unfinished = records.removeValue(forKey: id) != nil
-        initialCookies[id] = nil
+        initialCookies[id] = nil; forgetFound(id)
         if refreshing == id { refreshing = nil }
         if unfinished {
             Task { while running[id] != nil { try? await Task.sleep(for: .milliseconds(50)) }; await writer.discard(id, privately: item.isPrivate) }
@@ -292,10 +305,14 @@ final class RecordWriter: @unchecked Sendable {
         // A saved stream's name ends with its quality ("Show (1080p)"); the new copy adds its own.
         var title = (item.name as NSString).deletingPathExtension
         if let quality = item.detail, title.hasSuffix(" (\(quality))") { title = String(title.dropLast(quality.count + 3)) }
-        enqueue(DownloadRequest(url: source, page: item.page, title: item.stream ? title : nil, kind: item.stream ? .stream : .file,
-                                selection: item.selectionKey.isEmpty ? nil : selections[id], webFallback: item.external, privately: item.isPrivate), again: true)
+        enqueue(DownloadRequest(url: source, page: item.page, title: item.stream || item.extracted ? title : nil, kind: item.stream || item.extracted ? .stream : .file,
+                                selection: item.selectionKey.isEmpty ? nil : selections[id], webFallback: item.external, privately: item.isPrivate, extracted: item.extracted), again: true)
     }
     var selections: [UUID: StreamSelection] = [:]
+
+    func forgetFound(_ id: UUID) { found[id] = nil; foundCookies[id] = nil; renewedPlans[id] = nil; renewedFiles.remove(id) }
+    /// Whether a download finds its new address by itself (Advanced Detection reads its page again).
+    func renewsItself(_ id: UUID) -> Bool { records[id]?.extraction != nil }
 
     /// The next media the person picks gives this download its new address.
     func beginRefresh(_ id: UUID) { refreshing = id; notice = "Play or pick the video again on its page; the download continues with the new link." }
@@ -497,7 +514,7 @@ final class RecordWriter: @unchecked Sendable {
         for id in privateIDs where running[id] != nil { suspended.insert(id); running[id]?.task.cancel() }
         while running.keys.contains(where: privateIDs.contains) { try? await Task.sleep(for: .milliseconds(20)) }
         await writer.flush()
-        for id in privateIDs { records[id] = nil; initialCookies[id] = nil; suspended.remove(id); meters[id] = nil; selections[id] = nil }
+        for id in privateIDs { records[id] = nil; initialCookies[id] = nil; forgetFound(id); suspended.remove(id); meters[id] = nil; selections[id] = nil }
         items.removeAll(where: \.isPrivate)
         if let refreshing, privateIDs.contains(refreshing) { self.refreshing = nil }
         vaultOpen = false
@@ -509,6 +526,7 @@ final class RecordWriter: @unchecked Sendable {
     static func item(for record: DownloadRecord, privately: Bool) -> DownloadItem {
         var item = DownloadItem(id: record.id, name: record.name, state: .paused, stream: record.kind == .stream, live: record.record, created: record.created,
                                 isPrivate: privately, source: record.source, page: record.page)
+        item.extracted = record.extraction != nil
         if record.expired { item.state = .expired }
         else if record.changed { item.state = .changed }
         else if let failure = record.failure { item.state = .failed(failure) }

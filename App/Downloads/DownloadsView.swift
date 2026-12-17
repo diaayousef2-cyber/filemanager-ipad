@@ -55,7 +55,7 @@ struct DownloadsView: View {
                 Section {
                     addRow
                     if let url = browser.currentPageURL {
-                        Button { browser.downloadLink(url.absoluteString) } label: {
+                        Button { browser.downloadLink(url.absoluteString, asFile: true) } label: {
                             Label("Download This Page’s Address", systemImage: "link").frame(minHeight: Design.Size.touch)
                         }
                     }
@@ -289,6 +289,7 @@ struct DownloadRow: View {
     }
 
     private func refresh() {
+        if center.renewsItself(item.id) { center.resume(item.id); return }
         center.beginRefresh(item.id)
         if let page = item.page { center.pageOpener?(page) }
     }

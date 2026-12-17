@@ -81,6 +81,29 @@ public enum SubtitleMerge {
         return cues
     }
 
+    /// Machine captions scroll: each cue repeats the line above its new one, word times inside.
+    /// Every line is kept once, without the markup.
+    public static func unrolled(_ cues: [Cue]) -> [Cue] {
+        guard cues.contains(where: { $0.text.contains("<c>") }) else { return cues }
+        var last = "", result: [Cue] = []
+        for cue in cues {
+            let lines = cue.text.replacingOccurrences(of: "<[^>]{0,80}>", with: "", options: .regularExpression)
+                .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            let fresh = lines.drop { $0 == last }
+            guard let newest = fresh.last else { continue }
+            last = newest
+            result.append(Cue(start: cue.start, end: cue.end, settings: "", text: fresh.joined(separator: "\n")))
+        }
+        return result
+    }
+
+    /// Captions saved from an address of their own: WebVTT, SubRip or TTML, timed from the video's start.
+    public static func standalone(_ data: Data, automatic: Bool) -> String? {
+        let cues = StreamPayload.sniff(data).kind == .ttml ? ttml(data) : webVTT([(String(decoding: data, as: UTF8.self), 0)], shifts: [:], mapped: true)
+        let kept = automatic ? unrolled(cues) : cues
+        return kept.isEmpty ? nil : document(kept)
+    }
+
     /// One WebVTT document: cues sorted, repeats joined, nothing before zero.
     public static func document(_ cues: [Cue]) -> String {
         var seen = Set<String>()
