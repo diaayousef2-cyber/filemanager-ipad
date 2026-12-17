@@ -91,7 +91,7 @@ import XCTest
     }
 
     private func open(_ url: String, in app: XCUIApplication) {
-        let address = app.textFields["browser.address"]
+        let address = app.textViews["browser.address"]
         XCTAssertTrue(address.waitForExistence(timeout: 8))
         address.tap()
         let clear = app.buttons["Clear address"]

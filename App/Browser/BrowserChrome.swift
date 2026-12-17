@@ -89,7 +89,7 @@ struct BrowserSessionMenu: View {
 
 /// Everything a pane's address bar needs from the browser view.
 struct BrowserBarContext {
-    var focusedAddress: FocusState<UUID?>.Binding
+    var focusedAddress: Binding<UUID?>
     /// The panel that shows, and the tab whose button it comes from.
     var panel: BrowserPanelRequest?
     var present: (BrowserPanel) -> Void
@@ -124,7 +124,6 @@ struct BrowserPageBar: View {
     let style: Style
     let context: BrowserBarContext
     @State private var entry = ""
-    @State private var selection: TextSelection?
     @State private var suggestions: [BrowserSuggestion] = []
     @State private var lookup: Task<Void, Never>?
     private enum SwipeDirection { case sideways, up }
@@ -156,7 +155,6 @@ struct BrowserPageBar: View {
         .onChange(of: focused) { _, now in
             if now {
                 entry = model.pageURL(tab)?.absoluteString ?? ""
-                selection = TextSelection(range: entry.startIndex..<entry.endIndex)
                 model.focus(tab)
             } else { suggestions = []; lookup?.cancel() }
         }
@@ -171,11 +169,9 @@ struct BrowserPageBar: View {
                 .accessibilityIdentifier("browser.siteControls")
                 .modifier(BrowserPanelPopover(context: context, panel: .site, tab: tab))
             ZStack {
-                TextField("Search or enter address", text: $entry, selection: $selection)
-                    .keyboardType(.webSearch).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .submitLabel(.go).focused(context.focusedAddress, equals: tab)
-                    .accessibilityIdentifier("browser.address")
-                    .onSubmit(submit)
+                AddressEditor(text: $entry, focused: focused, placeholder: "Search or enter address",
+                              focusChanged: { now in context.focusedAddress.wrappedValue = now ? tab : nil }, submit: submit)
+                    .frame(height: 46)
                     .opacity(focused ? 1 : 0)
                     .allowsHitTesting(focused)
                     .accessibilityHidden(!focused)
@@ -527,10 +523,6 @@ struct BrowserPageMenu: View {
                         .disabled(model.zapper != nil)
                     Button("Images on Page…", systemImage: "photo.on.rectangle.angled") { model.focus(tab); context.present(.images) }
                         .accessibilityIdentifier("browser.images")
-                    // Only for a video that is there to change.
-                    if model.playingTabs.contains(tab) {
-                        Menu("Video Speed", systemImage: "gauge.with.dots.needle.67percent") { VideoSpeedPicker(model: model, tab: tab) }
-                    }
                     if model.mutedTabs.contains(tab) || model.audibleTabs.contains(tab) {
                         Button(model.mutedTabs.contains(tab) ? "Unmute Tab" : "Mute Tab", systemImage: model.mutedTabs.contains(tab) ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab) }
                     }

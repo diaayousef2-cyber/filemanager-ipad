@@ -250,6 +250,33 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.equal(window.document.querySelectorAll('#rso h3').length, 20, 'the next results join the list');
   window.close();
 }
+// Google's first page: its own address has values the next page's link lacks (sei) and the link has
+// values the address lacks (sstk, sxsrf…). The same search words make them one list.
+{
+  const item = n => `<div class="MjjYud"><a href="https://site${n}.test/"><h3>Result ${n}</h3></a></div>`;
+  const items = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => item(from + i)).join('');
+  const link = start => `/search?q=hi&sca_esv=96a&sxsrf=AKL5:1797&ei=YHYk&start=${start}&sa=N&sstk=AYl2yk&ved=2ahUK${start}`;
+  const page = (from, to, start) => `<div id="rso">${items(from, to)}</div><a href="/search?q=hi&udm=2&fbs=x">Images</a>
+    <table><tr><td><a aria-label="Page 2" href="${link(10)}">2</a></td><td><a aria-label="Page 3" href="${link(20)}">3</a></td>
+    <td><a id="pnnext" href="${link(start)}"><span>Next</span></a></td></tr></table>`;
+  const dom = new JSDOM(page(1, 10, 10), { url: 'https://www.google.com/search?q=hi&sei=YHYka-aUKPWvhbIPvPWskQI', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const requested = [];
+  window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
+  window.fetch = async address => {
+    requested.push(address.replace('https://www.google.com', ''));
+    const reply = new Response(page(11, 20, 20), { headers: { 'Content-Type': 'text/html' } });
+    Object.defineProperty(reply, 'url', { value: address });
+    return reply;
+  };
+  window.eval(source);
+  assert.equal(window.fmPagingOffer(), true, 'the first page offers its next page');
+  assert.equal(await window.fmNextPage(), true);
+  assert.deepEqual(requested, [link(10)]);
+  assert.equal(window.document.querySelectorAll('#rso h3').length, 20);
+  window.close();
+}
 // A pager of bare numbers: the nearest later page. An article's previous and next posts are not a pager.
 {
   const pager = '<div class="links"><a href="/thread?id=5&page=3">3</a><a href="/thread?id=5&page=2">2</a><a href="/thread?id=5&page=9">9</a></div>';

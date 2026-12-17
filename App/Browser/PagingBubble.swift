@@ -202,7 +202,10 @@ private struct PagingBubbleTouch: UIViewRepresentable {
         }
 
         @objc func panned(_ gesture: UIPanGestureRecognizer) {
-            let way = gesture.translation(in: gesture.view?.window), speed = gesture.velocity(in: gesture.view?.window)
+            // In the browser's space, which stays put while the button moves (the window's can be turned
+            // against the interface in LiveContainer).
+            let space: UIView? = gesture.view.flatMap { view in BrowserTouchSpace.space(of: view).map { $0 as UIView } ?? view.superview }
+            let way = gesture.translation(in: space), speed = gesture.velocity(in: space)
             switch gesture.state {
             case .began, .changed: surface.pan(.moved(CGSize(width: way.x, height: way.y)))
             case .ended: surface.pan(.ended(CGSize(width: way.x, height: way.y), speed: CGSize(width: speed.x, height: speed.y)))

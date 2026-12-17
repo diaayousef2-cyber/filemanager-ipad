@@ -1,2 +1,4 @@
 # Simulator tests run by CI for the next build (target/class[/test]); empty runs every test.
-FileManagerUITests/BrowserChromeUITests/testTabGroupsInTheOverviewAndCardSizes
+FileManagerUITests/BrowserChromeUITests
+FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar
+FileManagerUITests/ShieldUITests/testLinkPopupOpensAndElementPickerHides

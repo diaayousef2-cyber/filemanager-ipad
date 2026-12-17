@@ -638,7 +638,9 @@ enum BrowserPagination {
       const offsetNames = /^(?:start|offset|from|skip|first|b|o)$/i;
       const pageOnly = /^(?:page|paged|pagenum|pageno|page_?number|pagenumber|pageindex|pg)$/i;
       // Search engines and trackers change these between pages of one list.
-      const passing = /^(?:ved|ei|sa|sxsrf|sca_esv|sca_upv|biw|bih|dpr|oq|gs_lp|gs_lcrp|sclient|sourceid|ie|oe|uact|iflsig|fbclid|gclid|ref_src|utm_[a-z]+)$/i;
+      const passing = /^(?:ved|ei|sei|sa|sstk|sxsrf|sca_esv|sca_upv|fbs|biw|bih|dpr|oq|gs_lp|gs_lcrp|gs_ssp|sclient|source|sourceid|ie|oe|uact|iflsig|ictx|form|cvid|fbclid|gclid|ref_src|utm_[a-z]+)$/i;
+      // The words searched for: two addresses with the same ones are one list, whatever else changes.
+      const searchNames = ['q', 'query', 'search_query', 'search', 'text', 'wd', 'keyword', 'keywords', 'k', 'term', 's'];
       const pagePart = /^[\/_.-]*(?:p|pg|page|paged|seite|pagina|página|trang|strona|sida|index|part)?[\/_.=-]*(\d{1,4})?[\/_.-]*$/i;
       /** How many pages `to` lies after `from` when only a page number, offset or cursor differs:
        *  a whole number, Infinity for a cursor (later, by how much unknown), undefined for another list. */
@@ -646,11 +648,15 @@ enum BrowserPagination {
         const a = new URL(from), b = new URL(to);
         const names = [...new Set([...a.searchParams.keys(), ...b.searchParams.keys()])].filter(name => !passing.test(name));
         if (a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '')) {
+          const searched = searchNames.some(name => a.searchParams.get(name)?.trim() && a.searchParams.get(name) === b.searchParams.get(name));
           let step;
           for (const name of names) {
             const before = a.searchParams.get(name), after = b.searchParams.get(name);
             if (before === after) continue;
-            if (!pageNames.test(name) && !(/page/i.test(name) && /^\d+$/.test(after ?? ''))) return;
+            if (!pageNames.test(name) && !(/page/i.test(name) && /^\d+$/.test(after ?? ''))) {
+              if (searched && !searchNames.includes(name)) continue;
+              return;
+            }
             // Without its number a list is at its first page.
             if (after === null && /^\d+$/.test(before ?? '')) return;
             if (/^\d+$/.test(after ?? '') && (before === null || /^\d+$/.test(before))) {
@@ -715,7 +721,7 @@ enum BrowserPagination {
           const address = usable(link, link.localName === 'link' && !link.hasAttribute('title'));
           if (address) return address;
         }
-        for (const link of doc.querySelectorAll('a[aria-label], a[title], a[data-next-page], a.next, a.next-page, .pagination a, .pager a, .nav-links a, .wp-pagenavi a, [data-pagination] a, nav a')) {
+        for (const link of doc.querySelectorAll('a[aria-label], a[title], a[data-next-page], a.next, a.next-page, a#pnnext, a[id*="next" i], a[class*="next" i], .pagination a, .pager a, .nav-links a, .wp-pagenavi a, [data-pagination] a, nav a')) {
           const label = (link.getAttribute('aria-label') || link.title || link.textContent || '').trim().replace(/\s+/g, ' ');
           if (!link.matches('.next, .next-page, [data-next-page]') && !isNext.test(label) && !isNext.test(label.replace(/\s+[›»→>]+$/u, ''))) continue;
           const address = usable(link);

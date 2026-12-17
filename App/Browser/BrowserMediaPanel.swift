@@ -24,7 +24,7 @@ struct BrowserMediaPanel: View {
             }
             Divider()
             List {
-                if model.playingTabs.contains(model.selectedTab) { PlayingVideoControls(model: model, tab: model.selectedTab) }
+                if PlayingVideoControls.shown(model, tab: model.selectedTab) { PlayingVideoControls(model: model, tab: model.selectedTab) }
                 if let drm = model.protectedTabs[model.selectedTab] {
                     Section {
                         Label("This player uses \(drm) protection. Protected video can’t be saved; unprotected sources below still can.", systemImage: "lock.fill")
@@ -120,23 +120,37 @@ struct BrowserMediaPanel: View {
     }
 }
 
-/// Speed, skipping and repeating for the video that plays on the page, also inside embedded players.
+/// The page's media: muting it, and speed, skipping and repeating for the video that plays, also inside
+/// embedded players. The only place for these; the page menu keeps only Mute Tab.
 private struct PlayingVideoControls: View {
     @ObservedObject var model: BrowserModel
     let tab: UUID
 
+    static func shown(_ model: BrowserModel, tab: UUID) -> Bool {
+        model.playingTabs.contains(tab) || model.audibleTabs.contains(tab) || model.mutedTabs.contains(tab)
+    }
+
     var body: some View {
+        let playing = model.playingTabs.contains(tab), muted = model.mutedTabs.contains(tab)
         Section("Playing Now") {
             HStack(spacing: Design.Space.s) {
-                button("Back 10 Seconds", "gobackward.10") { model.controlVideo("skip", value: -10, tab: tab) }
-                button("Forward 10 Seconds", "goforward.10") { model.controlVideo("skip", value: 10, tab: tab) }
-                button("Repeat", "repeat", on: model.loopingTabs.contains(tab)) { model.toggleLoop(tab) }
-                Spacer(minLength: 0)
-                Menu { VideoSpeedPicker(model: model, tab: tab) } label: {
-                    Label((model.pageSpeeds[tab] ?? 1).formatted() + "×", systemImage: "gauge.with.dots.needle.67percent")
-                        .font(.subheadline.weight(.semibold)).monospacedDigit().frame(minHeight: Design.Size.touch).contentShape(Rectangle())
+                if model.audibleTabs.contains(tab) || muted {
+                    button(muted ? "Unmute Media" : "Mute Media", muted ? "speaker.slash.fill" : "speaker.wave.2.fill", on: muted) { model.toggleMute(tab) }
+                        .accessibilityIdentifier("browser.media.mute")
                 }
-                .accessibilityLabel("Video Speed").accessibilityIdentifier("browser.media.speed")
+                if playing {
+                    button("Back 10 Seconds", "gobackward.10") { model.controlVideo("skip", value: -10, tab: tab) }
+                    button("Forward 10 Seconds", "goforward.10") { model.controlVideo("skip", value: 10, tab: tab) }
+                    button("Repeat", "repeat", on: model.loopingTabs.contains(tab)) { model.toggleLoop(tab) }
+                }
+                Spacer(minLength: 0)
+                if playing {
+                    Menu { VideoSpeedPicker(model: model, tab: tab) } label: {
+                        Label((model.pageSpeeds[tab] ?? 1).formatted() + "×", systemImage: "gauge.with.dots.needle.67percent")
+                            .font(.subheadline.weight(.semibold)).monospacedDigit().frame(minHeight: Design.Size.touch).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Video Speed").accessibilityIdentifier("browser.media.speed")
+                }
             }
             .buttonStyle(.borderless)
         }

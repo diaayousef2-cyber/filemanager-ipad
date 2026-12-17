@@ -97,7 +97,7 @@ import XCTest
         XCTAssertFalse(app.buttons["Home"].exists)
         let addressLabel = app.descendants(matching: .any)["browser.addressLabel"].firstMatch
         addressLabel.tap()
-        let field = app.textFields["browser.address"]
+        let field = app.textViews["browser.address"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText("example.test")
         let suggestion = app.buttons["browser.suggestion.go"]
@@ -130,7 +130,7 @@ import XCTest
             let address = addresses.matching(NSPredicate(format: "value == %@", side)).firstMatch
             XCTAssertTrue(address.exists, side)
             address.tap()
-            let editor = app.otherElements["Focused pane"].textFields["browser.address"].firstMatch
+            let editor = app.otherElements["Focused pane"].textViews["browser.address"].firstMatch
             XCTAssertTrue(editor.waitForExistence(timeout: 6))
             attach("Editing the \(side.lowercased())", app: app)
             XCTAssertEqual(editor.frame.midX < splitX, side == "Left pane", "the editor opens in the tapped pane")

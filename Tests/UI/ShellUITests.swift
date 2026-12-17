@@ -35,7 +35,7 @@ import XCTest
         XCTAssertTrue(trash.waitForExistence(timeout: 5))
 
         app.buttons["explorer.browser"].tap()
-        XCTAssertTrue(app.textFields["browser.address"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textViews["browser.address"].waitForExistence(timeout: 10))
         attach("Browser with the Files button", app)
         app.buttons["browser.files"].tap()
         XCTAssertTrue(trash.waitForExistence(timeout: 5))

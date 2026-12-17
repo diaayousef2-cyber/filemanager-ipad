@@ -31,7 +31,8 @@ struct BrowserView: View {
     @State private var dragShare: Double?
     @State private var tabSwipe: TabSwipe?
     @State private var groupDraft: TabGroupDraft?
-    @FocusState private var focusedAddress: UUID?
+    /// The pane whose address is being edited.
+    @State private var focusedAddress: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -76,6 +77,7 @@ struct BrowserView: View {
             topBar(split, style: style, inset: inset).zIndex(2)
         }
         .accessibilityHidden(overview != nil)
+        .background { GeometryReader { BrowserTouchSpaceView(origin: $0.frame(in: .global).origin) }.accessibilityHidden(true) }
         .clipped()
         .background(model.privateLibrary ? Color.purple.opacity(0.10) : model.incognito ? Color.indigo.opacity(0.10) : Color.clear)
         .overlayPreferenceValue(AddressSuggestionsKey.self) { suggestionList($0) }

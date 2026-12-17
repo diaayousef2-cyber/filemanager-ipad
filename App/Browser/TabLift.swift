@@ -19,7 +19,48 @@ struct BrowserTabDrag: Codable, Transferable {
     }
 }
 
-/// A finger held on a tab (or on a pane's address), in window coordinates.
+/// The browser's own space for UIKit touches. A finger's place is taken through this view, which lies in
+/// the browser's layout, never through the window: inside LiveContainer the window can be turned against
+/// the interface, so window coordinates swap x and y (a sideways move came out as a vertical one).
+final class BrowserTouchSpace: UIView {
+    /// Where this view lies in SwiftUI's global space.
+    var origin = CGPoint.zero
+    @MainActor private static var spaces: [ObjectIdentifier: WeakSpace] = [:]
+    private struct WeakSpace { weak var view: BrowserTouchSpace? }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        Self.spaces = Self.spaces.filter { $0.value.view?.window != nil }
+        if let window { Self.spaces[ObjectIdentifier(window)] = WeakSpace(view: self) }
+    }
+
+    /// The browser's space in the window of `view`, if the browser is there.
+    @MainActor static func space(of view: UIView) -> BrowserTouchSpace? {
+        guard let window = view.window, let space = spaces[ObjectIdentifier(window)]?.view, space.window === window else { return nil }
+        return space
+    }
+
+    /// A place and frame of `view` in SwiftUI's global space.
+    @MainActor static func global(_ point: CGPoint, frame: CGRect, of view: UIView) -> (CGPoint, CGRect) {
+        guard let space = space(of: view) else { return (view.convert(point, to: nil), view.convert(frame, to: nil)) }
+        let place = view.convert(point, to: space), box = view.convert(frame, to: space)
+        return (CGPoint(x: place.x + space.origin.x, y: place.y + space.origin.y), box.offsetBy(dx: space.origin.x, dy: space.origin.y))
+    }
+}
+
+/// Puts a `BrowserTouchSpace` under the browser; `origin` is its frame's origin in the global space.
+struct BrowserTouchSpaceView: UIViewRepresentable {
+    let origin: CGPoint
+    func makeUIView(context: Context) -> BrowserTouchSpace {
+        let view = BrowserTouchSpace()
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        return view
+    }
+    func updateUIView(_ view: BrowserTouchSpace, context: Context) { view.origin = origin }
+}
+
+/// A finger held on a tab (or on a pane's address), in SwiftUI's global space.
 struct TabHold {
     enum Phase { case began, moved, ended, cancelled, menu }
     let item: BrowserTabDrag
@@ -79,7 +120,8 @@ struct TabTouch: UIViewRepresentable {
 
         @discardableResult private func report(_ gesture: UIGestureRecognizer, _ phase: TabHold.Phase) -> Bool {
             guard let view = gesture.view else { return false }
-            return surface.hold(TabHold(item: surface.item, phase: phase, point: gesture.location(in: nil), frame: view.convert(view.bounds, to: nil)))
+            let (point, frame) = BrowserTouchSpace.global(gesture.location(in: view), frame: view.bounds, of: view)
+            return surface.hold(TabHold(item: surface.item, phase: phase, point: point, frame: frame))
         }
     }
 }
