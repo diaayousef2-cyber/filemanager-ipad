@@ -3,8 +3,8 @@
 Python-Apple-support) and the pure Python packages, at the versions and checksums of
 Extractor/versions.json. Nothing is kept in the repository.
 
-    python3 scripts/prepare-python.py              # for the Xcode project
-    python3 scripts/prepare-python.py --packages   # only the packages (host tests)
+    python3 Extractor/scripts/prepare-python.py              # for the Xcode project
+    python3 Extractor/scripts/prepare-python.py --packages   # only the packages (host tests)
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build/Dependencies/python"
 VERSIONS = json.loads((ROOT / "Extractor/versions.json").read_text(encoding="utf-8"))
 

@@ -6,7 +6,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
 fi
 command -v xcodegen >/dev/null || { echo 'Install XcodeGen: brew install xcodegen' >&2; exit 1; }
 python3 scripts/prepare-archives.py "$@"  # e.g. --no-fuzz without Homebrew llvm
-python3 scripts/prepare-python.py
+python3 Extractor/scripts/prepare-python.py
 xcodegen generate
 # FM_DERIVED_DATA puts the build products on another volume (source packages stay in build/DerivedData).
 DERIVED="${FM_DERIVED_DATA:-build/DerivedData}"

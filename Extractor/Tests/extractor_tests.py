@@ -1,6 +1,6 @@
 """Runs Extractor/fm_extract.py with the real yt-dlp and gallery-dl against a local server.
 
-    python scripts/prepare-python.py --packages && python Tests/Extractor/extractor_tests.py
+    python Extractor/scripts/prepare-python.py --packages && python Extractor/Tests/extractor_tests.py
 """
 import http.server
 import json

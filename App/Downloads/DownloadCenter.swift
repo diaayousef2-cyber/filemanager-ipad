@@ -310,10 +310,6 @@ final class RecordWriter: @unchecked Sendable {
     }
     var selections: [UUID: StreamSelection] = [:]
 
-    func forgetFound(_ id: UUID) { found[id] = nil; foundCookies[id] = nil; renewedPlans[id] = nil; renewedFiles.remove(id) }
-    /// Whether a download finds its new address by itself (Advanced Detection reads its page again).
-    func renewsItself(_ id: UUID) -> Bool { records[id]?.extraction != nil }
-
     /// The next media the person picks gives this download its new address.
     func beginRefresh(_ id: UUID) { refreshing = id; notice = "Play or pick the video again on its page; the download continues with the new link." }
 

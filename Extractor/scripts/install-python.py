@@ -53,7 +53,7 @@ def add_module(name: str, sources: list[Path], placeholder: Path) -> None:
 
 def main() -> None:
     if not KIT.is_dir():
-        raise SystemExit("error: run scripts/prepare-python.py first")
+        raise SystemExit("error: run Extractor/scripts/prepare-python.py first")
     root = APP / "python"
     shutil.rmtree(root, ignore_errors=True)
     version = next(path.name for path in (KIT / "lib").iterdir() if path.name.startswith("python3."))

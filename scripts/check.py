@@ -118,9 +118,9 @@ def browserjs(quick: bool):
 def extractor(_quick: bool):
     if sys.version_info < (3, 11):
         return "skipped (yt-dlp needs Python 3.11)", 0
-    if subprocess.run([sys.executable, "scripts/prepare-python.py", "--packages"], cwd=ROOT).returncode:
+    if subprocess.run([sys.executable, "Extractor/scripts/prepare-python.py", "--packages"], cwd=ROOT).returncode:
         return "skipped (the packages could not be downloaded)", 0
-    return run("Advanced Detection", [sys.executable, "Tests/Extractor/extractor_tests.py"])
+    return run("Advanced Detection", [sys.executable, "Extractor/Tests/extractor_tests.py"])
 
 
 STEPS = {"extractor": extractor, "syntax": syntax, "host": host, "recovery": recovery, "cguard": cguard, "shieldjs": shieldjs, "browserjs": browserjs}

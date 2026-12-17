@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover - depends on the local tool folder
     sys.exit("tree-sitter is missing. Run with PYTHONPATH=.tools/python.")
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DIRS = ["App", "Packages", "Tests"]
+DEFAULT_DIRS = ["App", "Extractor", "Packages", "Tests"]
 # Third-party or generated sources that are not ours to fix.
 SKIP_PARTS = {"build", ".build", ".tools", "DerivedData"}
 
