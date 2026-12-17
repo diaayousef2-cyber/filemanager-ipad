@@ -200,9 +200,11 @@ extension BrowserModel {
             if resident { try? await Task.sleep(for: .milliseconds(120)) }
             else {
                 let deadline = ContinuousClock.now + .seconds(2.5)
+                // Until the page has loaded, and a moment more for it to be painted.
                 while !Task.isCancelled, ContinuousClock.now < deadline {
                     try? await Task.sleep(for: .milliseconds(60))
-                    if let view = self?.views[id], view.url != nil, await HistorySwipe.drawn(view) { break }
+                    guard let view = self?.views[id] else { break }
+                    if view.url != nil, !view.isLoading { try? await Task.sleep(for: .milliseconds(80)); break }
                 }
             }
             guard !Task.isCancelled, let self, self.landing == id else { return }
