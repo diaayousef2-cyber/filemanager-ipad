@@ -46,6 +46,7 @@ import XCTest
         XCTAssertTrue(closeOthers.waitForExistence(timeout: 6))
         closeOthers.tap()
         app.buttons["overview.done"].tap()
+        XCTAssertTrue(app.buttons["browser.tab"].firstMatch.waitForExistence(timeout: 6))
         XCTAssertEqual(app.buttons.matching(identifier: "browser.tab").count, 1)
 
         app.buttons["browser.actions"].tap()

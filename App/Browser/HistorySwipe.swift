@@ -250,7 +250,8 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
             guard item != nil else { releaseLimit(); return }
             // Where the page would come to rest: a flick counts, a finger that stopped halfway does not.
             let rest = x + velocity * 0.22
-            settle(pan.state == .ended && rest > width * 0.5 && velocity > -150, velocity: velocity)
+            let flick = velocity > 420 && x > 24
+            settle(pan.state == .ended && (flick || rest > width * 0.5) && velocity > -150, velocity: velocity)
         default: break
         }
     }

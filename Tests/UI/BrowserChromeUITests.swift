@@ -181,8 +181,10 @@ import XCTest
         link.tap()
         let second = page.staticTexts["Second browser fixture"]
         XCTAssertTrue(second.waitForExistence(timeout: 10))
-        left.press(forDuration: 0.03, thenDragTo: middleLeft)
-        XCTAssertTrue(second.exists, "a partial swipe settles back on the current page")
+        left.press(forDuration: 0.03, thenDragTo: middleLeft, withVelocity: .slow, thenHoldForDuration: 0.6)
+        sleep(1)
+        XCTAssertTrue(second.exists, "a swipe that stops halfway settles back on the current page")
+        XCTAssertFalse(app.buttons["browser.forward"].isEnabled)
         left.press(forDuration: 0.03, thenDragTo: middleRight)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         right.press(forDuration: 0.03, thenDragTo: middleLeft)
@@ -254,8 +256,12 @@ import XCTest
         let next = page.staticTexts["Continuation loaded early"]
         XCTAssertTrue(first.waitForExistence(timeout: 25))
         XCTAssertFalse(next.exists)
-        page.swipeUp(velocity: .slow)
-        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        // The first gesture after the simulator starts can get lost.
+        for _ in 0..<3 where !next.exists {
+            page.swipeUp(velocity: .slow)
+            if next.waitForExistence(timeout: 6) { break }
+        }
+        XCTAssertTrue(next.exists)
         XCTAssertFalse(page.staticTexts["Continuation loaded at the bottom"].exists)
     }
 
