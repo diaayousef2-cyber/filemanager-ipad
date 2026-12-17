@@ -87,7 +87,7 @@ VAULT_FILES = [
 PURE_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Inventory.swift", "FileSniffer.swift",
               "ShieldRegex.swift", "PublicSuffix.swift", "ShieldFilters.swift", "ShieldPolicy.swift", "ShieldRules.swift",
               "WorkspacePolicies.swift", "PlaybackPolicies.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
-              "RenamePlanner.swift", "HTTPPolicy.swift", "BrowserSettings.swift", "BrowserInput.swift", "BrowserLibrary.swift"]
+              "RenamePlanner.swift", "HTTPPolicy.swift", "BrowserSettings.swift", "BrowserInterface.swift", "BrowserInput.swift", "BrowserLibrary.swift"]
 
 
 # The download engine's parsers, demuxers and muxer.

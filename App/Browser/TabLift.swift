@@ -1,0 +1,424 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import FileManagerCore
+
+extension UTType {
+    static let browserTabOrder = UTType(exportedAs: "local.personal.filemanager.browser-tab")
+}
+
+struct BrowserTabDrag: Codable, Transferable {
+    let owner: UUID
+    let session: UUID
+    let tab: UUID
+    /// Held by the address of its pane.
+    var fromAddress = false
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .browserTabOrder)
+    }
+}
+
+/// A finger held on a tab (or on a pane's address), in window coordinates.
+struct TabHold {
+    enum Phase { case began, moved, ended, cancelled, menu }
+    let item: BrowserTabDrag
+    let phase: Phase
+    let point: CGPoint
+    /// Where the held view is.
+    var frame: CGRect
+}
+
+/// A quick swipe belongs to the strip's scrolling. A finger that rests lifts the tab, and the same touch
+/// then carries it until it is let go.
+struct TabTouch: UIViewRepresentable {
+    let item: BrowserTabDrag
+    let select: () -> Void
+    let hold: (TabHold) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(surface: self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isAccessibilityElement = false
+        view.accessibilityElementsHidden = true
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
+        hold.minimumPressDuration = 0.24
+        hold.allowableMovement = 8
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap))
+        tap.require(toFail: hold)
+        // The right button of a mouse or trackpad.
+        let click = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.click(_:)))
+        click.buttonMaskRequired = .secondary
+        for gesture in [hold, tap, click] { view.addGestureRecognizer(gesture) }
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.surface = self }
+
+    @MainActor final class Coordinator: NSObject {
+        var surface: TabTouch
+
+        init(surface: TabTouch) { self.surface = surface }
+
+        @objc func tap() { surface.select() }
+        @objc func click(_ gesture: UITapGestureRecognizer) { report(gesture, .menu) }
+
+        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began: report(gesture, .began)
+            case .changed: report(gesture, .moved)
+            case .ended: report(gesture, .ended)
+            case .cancelled, .failed: report(gesture, .cancelled)
+            default: break
+            }
+        }
+
+        private func report(_ gesture: UIGestureRecognizer, _ phase: TabHold.Phase) {
+            guard let view = gesture.view else { return }
+            surface.hold(TabHold(item: surface.item, phase: phase, point: gesture.location(in: nil), frame: view.convert(view.bounds, to: nil)))
+        }
+    }
+}
+
+/// Where the strip and its tabs are right now. Not observed: it changes with every scrolled point.
+@MainActor final class TabStripRuler {
+    var frame = CGRect.zero
+    var offset = 0.0
+    var layout = BrowserTabStripLayout(count: 0, selected: nil, viewport: 0)
+    var scroll: (Double) -> Void = { _ in }
+    private var drifting: Task<Void, Never>?
+    private var speed = 0.0
+
+    func slotFrame(_ index: Int, in layout: BrowserTabStripLayout) -> CGRect {
+        CGRect(x: frame.minX + layout.place(index, offset: max(0, min(layout.furthest, offset))), y: frame.minY + BrowserTabStrip.inset,
+               width: layout.width, height: BrowserTabStrip.height)
+    }
+
+    /// Scrolls along while a tab is held near an end.
+    func drift(_ speed: Double, tick: @escaping () -> Void) {
+        self.speed = speed
+        guard speed != 0 else { drifting?.cancel(); drifting = nil; return }
+        guard drifting == nil else { return }
+        drifting = Task { [weak self] in
+            while !Task.isCancelled, let self {
+                let next = max(0, min(self.layout.furthest, self.offset + self.speed))
+                if next != self.offset { self.offset = next; self.scroll(next); tick() }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+}
+
+/// A tab picked up by the finger: where it is, where it would go, and its list of actions while it is
+/// only held. Only coarse changes are published here; the way of the finger is `motion`'s.
+@MainActor final class TabLift: ObservableObject {
+    struct Held: Equatable {
+        let id = UUID()
+        let item: BrowserTabDrag
+        let frame: CGRect
+        let start: CGPoint
+        static func == (left: Held, right: Held) -> Bool { left.id == right.id }
+    }
+
+    @MainActor final class Motion: ObservableObject {
+        @Published var frame = CGRect.zero
+        @Published var raised = false
+    }
+
+    @Published private(set) var held: Held?
+    /// The actions of the held tab are showing.
+    @Published private(set) var menu = false
+    /// Its place in the strip while it is carried, or the half of the page it would take.
+    @Published private(set) var slot: Int?
+    @Published private(set) var leading: Bool?
+    let motion = Motion()
+    let ruler = TabStripRuler()
+    /// The part of the page that takes a tab (window coordinates), empty when it is too narrow for two.
+    var dropArea = CGRect.zero
+    private var moved = false
+    private var settling = false
+    private var timer: Task<Void, Never>?
+
+    func handle(_ hold: TabHold, model: BrowserModel) {
+        switch hold.phase {
+        case .began: begin(hold, model: model)
+        case .menu:
+            guard held == nil else { return }
+            begin(hold, model: model)
+            showMenu()
+        case .moved:
+            guard let held, held.item.tab == hold.item.tab, !settling else { return }
+            let way = CGSize(width: hold.point.x - held.start.x, height: hold.point.y - held.start.y)
+            if !moved {
+                guard hypot(way.width, way.height) > 10 else { return }
+                moved = true
+                timer?.cancel()
+                if menu { withoutAnimation { menu = false } }
+            }
+            motion.frame = held.frame.offsetBy(dx: way.width, dy: way.height)
+            place(hold.point)
+            let point = hold.point, reach = 44.0
+            let speed: Double = held.item.fromAddress || !overStrip(point) ? 0 : point.x < ruler.frame.minX + reach ? -9 : point.x > ruler.frame.maxX - reach ? 9 : 0
+            ruler.drift(speed) { [weak self] in self?.place(point) }
+        case .ended:
+            guard let held, held.item.tab == hold.item.tab, !settling else { return }
+            if moved { drop(held, at: hold.point, model: model) }
+            else if held.item.fromAddress { settle(to: held.frame) }
+            else { showMenu() }
+        case .cancelled:
+            if let held, !settling, !menu { settle(to: held.frame) }
+        }
+    }
+
+    private func overStrip(_ point: CGPoint) -> Bool { ruler.frame.insetBy(dx: -40, dy: -12).contains(point) }
+
+    private func begin(_ hold: TabHold, model: BrowserModel) {
+        guard model.ownsDrag(hold.item) else { return }
+        timer?.cancel()
+        // From the address, a tab of ordinary size under the finger.
+        let size = CGSize(width: 200, height: BrowserTabStrip.height)
+        let frame = hold.item.fromAddress ? CGRect(x: hold.point.x - size.width / 2, y: hold.point.y - size.height / 2, width: size.width, height: size.height) : hold.frame
+        settling = false; moved = false
+        withoutAnimation {
+            menu = false; slot = nil; leading = nil
+            motion.frame = frame; motion.raised = false
+            held = Held(item: hold.item, frame: frame, start: hold.point)
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Design.Motion.run(Design.Motion.lift) { motion.raised = true }
+        guard hold.phase == .began, !hold.item.fromAddress else { return }
+        timer = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(210))
+            if !Task.isCancelled { self?.showMenu() }
+        }
+    }
+
+    private func showMenu() {
+        timer?.cancel()
+        guard held != nil, !moved, !menu, !settling else { return }
+        Design.Motion.run(Design.Motion.quick) { menu = true }
+    }
+
+    func closeMenu() {
+        guard menu, let held else { return }
+        Design.Motion.run(Design.Motion.quick) { menu = false }
+        settle(to: held.frame)
+    }
+
+    private func place(_ point: CGPoint) {
+        guard let held, !settling else { return }
+        let next = !held.item.fromAddress && overStrip(point) ? ruler.layout.slot(at: motion.frame.minX - ruler.frame.minX, offset: ruler.offset) : nil
+        let side = next == nil && !held.item.fromAddress && dropArea.contains(point) ? point.x < dropArea.midX : nil
+        guard slot != next || leading != side else { return }
+        if leading != side, side != nil { UISelectionFeedbackGenerator().selectionChanged() }
+        Design.Motion.run { slot = next; leading = side }
+    }
+
+    private func drop(_ held: Held, at point: CGPoint, model: BrowserModel) {
+        place(point)
+        ruler.drift(0) {}
+        guard model.ownsDrag(held.item), let source = model.tabs.firstIndex(where: { $0.id == held.item.tab }) else { finish(); return }
+        if held.item.fromAddress {
+            if overStrip(point) { Design.Motion.run { _ = model.returnPane(held.item) } }
+            vanish()
+        } else if let leading {
+            Design.Motion.run { self.leading = nil; _ = model.placeTab(held.item.tab, leading: leading) }
+            vanish()
+        } else if let slot {
+            // The others already made room: the new order changes nothing on screen.
+            withoutAnimation {
+                self.slot = nil
+                if source != slot { model.moveTabs(from: IndexSet(integer: source), to: slot > source ? slot + 1 : slot) }
+            }
+            let selected = model.tabs.firstIndex { $0.id == model.selectedTab }
+            settle(to: ruler.slotFrame(slot, in: BrowserTabStripLayout(count: model.tabs.count, selected: selected, viewport: ruler.layout.viewport)))
+        } else { settle(to: ruler.slotFrame(source, in: ruler.layout)) }
+    }
+
+    /// The tab goes to its place and becomes the one in the strip again.
+    private func settle(to frame: CGRect) {
+        timer?.cancel()
+        ruler.drift(0) {}
+        guard let current = held else { return }
+        settling = true
+        Design.Motion.run(Design.Motion.lift) {
+            motion.frame = frame; motion.raised = false
+            slot = nil; leading = nil
+        } then: { [weak self] in
+            if let self, self.held == current { self.finish() }
+        }
+    }
+
+    private func vanish() {
+        timer?.cancel()
+        withAnimation(Design.Motion.fade) { held = nil }
+        settling = false; moved = false
+    }
+
+    private func finish() {
+        withoutAnimation { held = nil; menu = false; slot = nil; leading = nil }
+        settling = false; moved = false
+    }
+
+    private func withoutAnimation(_ changes: () -> Void) {
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet, changes)
+    }
+}
+
+/// The tab under the finger, lifted out of its own place, and its actions below it.
+struct TabLiftOverlay: View {
+    @ObservedObject var model: BrowserModel
+    @ObservedObject var lift: TabLift
+    /// The browser's place in the window and its size.
+    let bounds: CGRect
+    var newGroup: (UUID) -> Void
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if lift.menu {
+                Color.clear.contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { _ in lift.closeMenu() })
+                    .accessibilityHidden(true)
+            }
+            if let held = lift.held, let tab = model.tab(held.item.tab) {
+                HeldTab(model: model, motion: lift.motion, tab: tab, origin: bounds.origin, over: lift.leading != nil)
+                if lift.menu { menu(tab, below: held.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)) }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func menu(_ tab: BrowserTab, below frame: CGRect) -> some View {
+        let width: CGFloat = 272, x = max(8, min(bounds.width - width - 8, frame.minX)), y = frame.maxY + 8
+        return ViewThatFits(in: .vertical) {
+            actions(tab)
+            ScrollView { actions(tab) }
+        }
+        .frame(width: width)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Design.Radius.panel))
+        .clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel))
+        .overlay { RoundedRectangle(cornerRadius: Design.Radius.panel).strokeBorder(.quaternary).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.22), radius: 20, y: 8)
+        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal).accessibilityIdentifier("browser.tabMenu")
+        .accessibilityAction(.escape) { lift.closeMenu() }
+        .frame(maxHeight: max(120, bounds.height - y - 12), alignment: .top)
+        .grows(at: CGPoint(x: x, y: y), from: CGPoint(x: frame.midX, y: frame.maxY), in: bounds.size)
+    }
+
+    private func actions(_ tab: BrowserTab) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tab.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    if let host = URL(string: tab.address)?.host { Text(host).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            Divider()
+            BrowserTabActions(model: model, tab: tab, roomy: bounds.width >= 610, newGroup: { newGroup(tab.id) }, done: { lift.closeMenu() })
+                .buttonStyle(MenuRowStyle())
+        }
+        .padding(.bottom, 4)
+    }
+}
+
+private struct HeldTab: View {
+    @ObservedObject var model: BrowserModel
+    @ObservedObject var motion: TabLift.Motion
+    let tab: BrowserTab
+    let origin: CGPoint
+    /// Held over a half of the page that would take it.
+    let over: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        BrowserTabChip(model: model, tab: tab)
+            .frame(width: motion.frame.width, height: motion.frame.height)
+            .scaleEffect(reduceMotion || !motion.raised ? 1 : over ? 0.94 : 1.05)
+            .shadow(color: .black.opacity(motion.raised ? 0.25 : 0), radius: 14, y: 7)
+            .offset(x: motion.frame.minX - origin.x, y: motion.frame.minY - origin.y)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .motion(Design.Motion.quick, value: over)
+            .transition(.opacity)
+    }
+}
+
+/// What can be done with one tab: the list of a held tab, and the menu of a card in the overview.
+struct BrowserTabActions: View {
+    @ObservedObject var model: BrowserModel
+    let tab: BrowserTab
+    /// Two pages fit side by side.
+    var roomy = false
+    var newGroup: () -> Void
+    var done: () -> Void = {}
+
+    var body: some View {
+        let index = model.tabs.firstIndex { $0.id == tab.id } ?? 0, count = model.tabs.count
+        if model.pageURL(tab.id) != nil {
+            row("Reload", "arrow.clockwise") { model.reload(tab.id) }
+            row("Copy Link", "link") { UIPasteboard.general.url = model.pageURL(tab.id) }
+        }
+        row("Duplicate", "plus.square.on.square") { model.duplicateTab(tab.id) }
+            .disabled(count >= BrowserModel.tabLimit)
+        if roomy {
+            if model.split != nil, model.visibleTabs.contains(tab.id) {
+                row("Swap Sides", "rectangle.2.swap") { Design.Motion.run { model.swapSplit() } }
+                row("Close Split View", "rectangle") { Design.Motion.run { model.closeSplit(keeping: tab.id) } }
+            } else {
+                row("Open Side by Side", "rectangle.split.2x1") { Design.Motion.run { model.openSplit(with: tab.id) } }
+            }
+        }
+        if model.mutedTabs.contains(tab.id) || model.audibleTabs.contains(tab.id) {
+            let muted = model.mutedTabs.contains(tab.id)
+            row(muted ? "Unmute" : "Mute", muted ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab.id) }
+        }
+        Menu {
+            ForEach(model.groups) { group in
+                Button { done(); model.setGroup(group.id, for: tab.id) } label: {
+                    Label { Text(group.name) } icon: { Image(uiImage: group.tint.dot(checked: tab.group == group.id)) }
+                }
+            }
+            if tab.group != nil { Button("Remove from Group", systemImage: "minus.circle") { done(); model.setGroup(nil, for: tab.id) } }
+            Divider()
+            Button("New Group…", systemImage: "plus") { done(); newGroup() }.disabled(model.groups.count >= BrowserTabGroup.maximum)
+        } label: { Label("Add to Group", systemImage: "folder.badge.plus") }
+            .menuStyle(.button).accessibilityIdentifier("tabMenu.group")
+        Divider()
+        row("Close", "xmark", .destructive) { model.closeTab(tab.id) }
+        if index > 0 { row("Close All to the Left", "arrow.left.to.line", .destructive) { model.closeTabs(named: tab.id, scope: .left) } }
+        if index + 1 < count { row("Close All to the Right", "arrow.right.to.line", .destructive) { model.closeTabs(named: tab.id, scope: .right) } }
+        if count > 1 { row("Close All Others", "rectangle.on.rectangle.slash", .destructive) { model.closeTabs(named: tab.id, scope: .others) } }
+    }
+
+    private func row(_ title: String, _ symbol: String, _ role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: symbol, role: role) { done(); action() }
+    }
+}
+
+/// A line of a list of actions, like those of the system's menus.
+private struct MenuRowStyle: ButtonStyle {
+    private struct Line: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 12) {
+                configuration.icon.frame(width: 24)
+                configuration.title.lineLimit(1)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.labelStyle(Line()).font(.body)
+            .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+            .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.1 : 0))
+            .opacity(enabled ? 1 : 0.35)
+            .contentShape(Rectangle())
+            .hoverEffect(.highlight)
+    }
+}

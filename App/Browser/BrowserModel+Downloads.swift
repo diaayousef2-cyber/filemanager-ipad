@@ -53,6 +53,7 @@ extension BrowserModel {
 
     func receiveMedia(_ message: WKScriptMessage, tab: UUID) {
         guard let view = message.webView, views[tab] === view, let batch = message.body as? [String: Any] else { return }
+        if let playing = batch["playing"] as? Bool, let frame = batch["frame"] as? String, frame.utf8.count <= 40 { notePlaying(playing, frame: frame, tab: tab) }
         if batch["playbackOnly"] as? Bool == true, !playbackOnlyTabs.contains(tab) { playbackOnlyTabs.insert(tab) }
         if let system = batch["drm"] as? String, protectedTabs[tab] == nil { protectedTabs[tab] = Self.keySystemName(String(system.prefix(80))) }
         let frame = message.frameInfo

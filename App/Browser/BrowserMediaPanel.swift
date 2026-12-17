@@ -24,6 +24,7 @@ struct BrowserMediaPanel: View {
             }
             Divider()
             List {
+                if model.playingTabs.contains(model.selectedTab) { PlayingVideoControls(model: model, tab: model.selectedTab) }
                 if let drm = model.protectedTabs[model.selectedTab] {
                     Section {
                         Label("This player uses \(drm) protection. Protected video can’t be saved; unprotected sources below still can.", systemImage: "lock.fill")
@@ -110,12 +111,50 @@ struct BrowserMediaPanel: View {
                         if link.kind == .hls { Button("Record Live", systemImage: "record.circle") { model.downloadMedia(link, recordLive: true, ask: true) } }
                         Divider()
                     }
-                    Button("Open in New Tab", systemImage: "plus.square.on.square") { model.newTab(url: link.url, background: true) }
+                    Button("Open in New Tab", systemImage: "plus.square.on.square") { model.openInNewTab(link.url, background: true) }
                     if !model.privateLibrary { Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = link.url } }
                 } label: { BrowserIcon(symbol: "ellipsis.circle") }
                     .buttonStyle(.borderless).accessibilityLabel("Options for \(link.title)")
             }
         }.padding(.vertical, 4)
+    }
+}
+
+/// Speed, skipping and repeating for the video that plays on the page, also inside embedded players.
+private struct PlayingVideoControls: View {
+    @ObservedObject var model: BrowserModel
+    let tab: UUID
+
+    var body: some View {
+        Section("Playing Now") {
+            HStack(spacing: Design.Space.s) {
+                button("Back 10 Seconds", "gobackward.10") { model.controlVideo("skip", value: -10, tab: tab) }
+                button("Forward 10 Seconds", "goforward.10") { model.controlVideo("skip", value: 10, tab: tab) }
+                button("Repeat", "repeat", on: model.loopingTabs.contains(tab)) { model.toggleLoop(tab) }
+                Spacer(minLength: 0)
+                Menu { VideoSpeedPicker(model: model, tab: tab) } label: {
+                    Label((model.pageSpeeds[tab] ?? 1).formatted() + "×", systemImage: "gauge.with.dots.needle.67percent")
+                        .font(.subheadline.weight(.semibold)).monospacedDigit().frame(minHeight: Design.Size.touch).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Video Speed").accessibilityIdentifier("browser.media.speed")
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private func button(_ title: String, _ symbol: String, on: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) { BrowserIcon(symbol: symbol, accented: on) }.accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+struct VideoSpeedPicker: View {
+    @ObservedObject var model: BrowserModel
+    let tab: UUID
+    var body: some View {
+        Picker("Video Speed", selection: Binding(get: { model.pageSpeeds[tab] ?? 1 }, set: { model.setPageSpeed($0, tab: tab) })) {
+            ForEach(BrowserModel.pageSpeedChoices, id: \.self) { Text($0 == 1 ? "Normal" : $0.formatted() + "×").tag($0) }
+        }
+        .pickerStyle(.inline)
     }
 }
 

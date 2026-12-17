@@ -30,6 +30,7 @@ private struct BookmarkFolderView: View {
     var close: () -> Void
     @State private var query = ""
     @State private var editing: BrowserBookmark?
+    @State private var adding = false
     @State private var newFolder = false
     @State private var folderName = ""
     @State private var removing: BrowserBookmark?
@@ -45,9 +46,11 @@ private struct BookmarkFolderView: View {
                 if found.isEmpty { ContentUnavailableView.search(text: query) }
             } else {
                 if folder == nil, model.currentPageURL != nil, !model.incognito {
-                    Button(model.isBookmarked ? "Remove This Page from Bookmarks" : "Add This Page to Favorites",
-                           systemImage: model.isBookmarked ? "star.slash" : "star", action: model.toggleBookmark)
-                        .frame(minHeight: 44).accessibilityIdentifier("bookmarks.toggle")
+                    let saved = model.bookmark(for: model.selectedTab)
+                    Button(saved == nil ? "Add This Page…" : "Edit This Page’s Bookmark…", systemImage: saved == nil ? "bookmark" : "bookmark.fill") {
+                        if let saved { editing = saved } else { adding = true }
+                    }
+                    .frame(minHeight: 44).accessibilityIdentifier("bookmarks.page")
                 }
                 if folder == nil, let favorites = model.bookmarks.item(BookmarkTree.favoritesID) {
                     Section { folderRow(favorites) }
@@ -61,7 +64,7 @@ private struct BookmarkFolderView: View {
                     .onDelete { offsets in for index in offsets { model.deleteBookmark(items[index].id) } }
                     if items.isEmpty, folder != nil || model.bookmarks.favorites.isEmpty {
                         ContentUnavailableView(folder == nil ? "No bookmarks yet" : "This folder is empty", systemImage: "book",
-                                               description: Text("Use Add to Favorites or Add Bookmark… in a page’s menu, or ⌘D."))
+                                               description: Text("Use Add Bookmark… in a page’s menu, or ⌘D."))
                     }
                 }
             }
@@ -82,6 +85,7 @@ private struct BookmarkFolderView: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $editing) { item in BookmarkEditor(model: model, existing: item) { editing = nil } }
+        .sheet(isPresented: $adding) { BookmarkEditor(model: model) { adding = false } }
         .confirmationDialog("Delete “\(removing?.title ?? "")” and everything in it?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { item in
             Button("Delete Folder", role: .destructive) { model.deleteBookmark(item.id) }
@@ -137,10 +141,11 @@ private struct BookmarkFolderView: View {
     }
 }
 
-/// Adds the current page, or edits an existing bookmark or folder (title, address, folder).
+/// Adds the current page, or edits or deletes an existing bookmark or folder (title, address, folder).
 struct BookmarkEditor: View {
     @ObservedObject var model: BrowserModel
-    var existing: BrowserBookmark?
+    /// As it was when the editor opened: deleting it must not turn this into a new one.
+    @State private var existing: BrowserBookmark?
     var close: () -> Void
     @State private var title = ""
     @State private var address = ""
@@ -148,7 +153,7 @@ struct BookmarkEditor: View {
 
     init(model: BrowserModel, existing: BrowserBookmark? = nil, close: @escaping () -> Void) {
         self.model = model
-        self.existing = existing
+        _existing = State(initialValue: existing)
         self.close = close
     }
 
@@ -171,6 +176,12 @@ struct BookmarkEditor: View {
                         }
                     }
                     .pickerStyle(.inline).labelsHidden()
+                }
+                if let existing, !existing.isFolder {
+                    Section {
+                        Button("Delete Bookmark", systemImage: "trash", role: .destructive) { model.error = nil; model.deleteBookmark(existing.id); if model.error == nil { close() } }
+                            .foregroundStyle(.red).frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("bookmark.delete")
+                    }
                 }
             }
             .navigationTitle(existing == nil ? "Add Bookmark" : existing?.isFolder == true ? "Edit Folder" : "Edit Bookmark")
@@ -203,17 +214,30 @@ struct BookmarkEditor: View {
 
 // MARK: History
 
-/// The session's history by day, with search, deleting entries and clearing a time range.
+/// The tabs closed since the app started and the session's history by day, with search, deleting entries
+/// and clearing a time range.
 struct BrowserHistoryPanel: View {
     @ObservedObject var model: BrowserModel
     var close: () -> Void
     @State private var query = ""
     @State private var clearing = false
+    @State private var everyClosed = false
 
     var body: some View {
         NavigationStack {
             let entries = model.history.search(query, session: model.selectedSession, limit: 1_500)
+            let closed = model.recentlyClosedTabs.filter {
+                query.isEmpty || $0.tab.title.localizedCaseInsensitiveContains(query) || $0.tab.address.localizedCaseInsensitiveContains(query)
+            }
             List {
+                if !closed.isEmpty {
+                    Section("Recently Closed Tabs") {
+                        ForEach(everyClosed ? closed : Array(closed.prefix(4))) { item in closedRow(item) }
+                        if closed.count > 4 {
+                            Button(everyClosed ? "Show Fewer" : "Show All \(closed.count)") { Design.Motion.run { everyClosed.toggle() } }.frame(minHeight: 44)
+                        }
+                    }
+                }
                 ForEach(BrowsingHistory.days(entries, calendar: .current), id: \.day) { day in
                     Section(Self.title(day.day)) {
                         ForEach(day.entries) { entry in row(entry) }
@@ -222,7 +246,8 @@ struct BrowserHistoryPanel: View {
                 }
             }
             .overlay {
-                if model.sessionEntries.isEmpty { ContentUnavailableView("No history", systemImage: "clock", description: Text(model.incognito ? "Incognito keeps no history." : "Pages you visit in this session appear here.")) }
+                if !closed.isEmpty { EmptyView() }
+                else if model.sessionEntries.isEmpty { ContentUnavailableView("No history", systemImage: "clock", description: Text(model.incognito ? "Incognito keeps no history." : "Pages you visit in this session appear here.")) }
                 else if entries.isEmpty { ContentUnavailableView.search(text: query) }
             }
             .searchable(text: $query, prompt: "Search history")
@@ -230,7 +255,7 @@ struct BrowserHistoryPanel: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done", action: close) }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear…", role: .destructive) { clearing = true }.disabled(model.sessionEntries.isEmpty)
+                    Button("Clear…", role: .destructive) { clearing = true }.disabled(model.sessionEntries.isEmpty && !model.canReopenTab)
                         .accessibilityIdentifier("history.clear")
                 }
             }
@@ -240,6 +265,23 @@ struct BrowserHistoryPanel: View {
                 }
             } message: { Text("Bookmarks and site data are kept. Use Clear Browsing Data in Browser Settings for cookies and caches.") }
         }
+    }
+
+    /// Opens the tab again in its old place, with its own Back and Forward.
+    private func closedRow(_ closed: ClosedTab) -> some View {
+        Button { model.reopen(closed); close() } label: {
+            HStack(spacing: 12) {
+                SiteIcon(icons: model.icons, address: closed.tab.address, title: closed.tab.title, size: 22)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(closed.tab.title).font(.body.weight(.medium)).lineLimit(1)
+                    Text((URL(string: closed.tab.address)?.host ?? closed.tab.address) + " · " + closed.date.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.uturn.backward").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.pressCard).accessibilityIdentifier("history.closedTab")
     }
 
     private func row(_ entry: HistoryEntry) -> some View {
@@ -259,7 +301,7 @@ struct BrowserHistoryPanel: View {
             if let url {
                 Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false); close() }
                 Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
-                if !model.incognito { Button("Add to Favorites", systemImage: "star") { model.addBookmark(title: entry.title, address: entry.address, in: BookmarkTree.favoritesID) } }
+                if !model.incognito { Button("Add Bookmark", systemImage: "bookmark") { model.addBookmark(title: entry.title, address: entry.address, in: BookmarkTree.favoritesID) } }
             }
             Button("Delete", systemImage: "trash", role: .destructive) { model.deleteHistory([entry.id]) }
         }

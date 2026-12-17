@@ -1,4 +1,5 @@
-import UIKit
+import Combine
+import SwiftUI
 import WebKit
 import FileManagerCore
 
@@ -7,6 +8,8 @@ final class WebPageContainer: UIView {
     private(set) weak var web: WKWebView?
     /// The pane changed size: a swipe in progress can no longer line up.
     var resized: (() -> Void)?
+    private var following: AnyCancellable?
+    private var inset: CGFloat = -1
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -22,10 +25,41 @@ final class WebPageContainer: UIView {
         view.transform = .identity
         view.frame = bounds
         addSubview(view)
+        following = nil
+    }
+
+    /// The web view keeps its size while the bars come and go. The page learns how much room they take at
+    /// most, and, with every frame, where they end now, so what a page pins to its top stays in sight.
+    func follow(_ bars: BrowserBars, inset: CGFloat) {
+        guard let web, following == nil || self.inset != inset else { return }
+        self.inset = inset
+        let scroll = web.scrollView, atTop = scroll.contentOffset.y + scroll.adjustedContentInset.top <= 2
+        tellViewport()
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.contentInset.top = inset
+        if atTop { scroll.contentOffset.y = -inset }
+        following = bars.$visibility.sink { [weak web] visibility in
+            let visible = (inset * visibility * 2).rounded() / 2
+            guard let web, web.obscuredContentInsets.top != visible else { return }
+            web.obscuredContentInsets = UIEdgeInsets(top: visible, left: 0, bottom: 0, right: 0)
+            web.scrollView.verticalScrollIndicatorInsets.top = visible
+        }
+    }
+
+    /// WebKit refuses insets larger than the view, so this waits until it has its size.
+    private func tellViewport() {
+        guard let web, window != nil, inset >= 0, web.bounds.height > inset * 2, web.maximumViewportInset.top != inset else { return }
+        web.setMinimumViewportInset(.zero, maximumViewportInset: UIEdgeInsets(top: inset, left: 0, bottom: 0, right: 0))
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        tellViewport()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        defer { tellViewport() }
         guard let web, web.superview === self, web.bounds.size != bounds.size else { return }
         resized?()
         web.transform = .identity
@@ -97,25 +131,26 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
 
 /// Moving through a tab's pages with the finger: the page being left follows it out while the other page
 /// comes in beside it, as in iPadOS itself. Let go early and the page slides back; let go past the middle,
-/// or flick, and the other page stays. The Back and Forward buttons use the same motion.
+/// or flick, and the other page stays. Past a tab's own pages it leads to the tab it was opened from.
+/// With nowhere to go the page only gives a little.
 @MainActor final class HistorySwipe: NSObject, UIGestureRecognizerDelegate {
-    private enum Phase { case idle, tracking, settling, covering }
+    private enum Phase { case idle, tracking, settling, covering, handing }
 
     private weak var web: WKWebView?
     private let area: () -> BrowserSwipeArea
     private let focus: () -> Void
-    private let go: (WKBackForwardListItem) -> Void
+    private let step: (Bool) -> PageStep?
+    private let preview: (PageStep) -> (title: String, picture: UIImage?)
+    private let take: (PageStep) -> Void
     private let pan = PageSwipeRecognizer()
     private var phase = Phase.idle
     /// 1 goes back (the finger moves right), -1 goes forward.
     private var direction: CGFloat = 1
-    private var item: WKBackForwardListItem?
+    private var target: PageStep?
     private var incoming: UIView?
     private var outgoing: UIView?
     private let dim = UIView()
     private let shade = EdgeShade()
-    private var limit: UIVisualEffectView?
-    private var limitReached = false
     private var progress: CGFloat = 0
     private var animator: UIViewPropertyAnimator?
     private var reveal: Task<Void, Never>?
@@ -124,8 +159,9 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
     /// How far the page underneath moves compared with the one on top.
     private static let parallax: CGFloat = 0.3
 
-    init(area: @escaping () -> BrowserSwipeArea, focus: @escaping () -> Void, go: @escaping (WKBackForwardListItem) -> Void) {
-        self.area = area; self.focus = focus; self.go = go
+    init(area: @escaping () -> BrowserSwipeArea, focus: @escaping () -> Void, step: @escaping (Bool) -> PageStep?,
+         preview: @escaping (PageStep) -> (title: String, picture: UIImage?), take: @escaping (PageStep) -> Void) {
+        self.area = area; self.focus = focus; self.step = step; self.preview = preview; self.take = take
         super.init()
         dim.backgroundColor = .black
         dim.isUserInteractionEnabled = false
@@ -149,7 +185,8 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
     func detach() {
         addresses?.invalidate(); addresses = nil
         if let web { web.removeGestureRecognizer(pan) }
-        clear()
+        // A tab closed by a swipe keeps the next page's picture up until its pane is gone.
+        if phase != .handing { clear() }
         web = nil; known = nil
     }
 
@@ -172,22 +209,27 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
 
     func committed() { known = web?.backForwardList.currentItem }
 
-    private func makeIncoming(_ item: WKBackForwardListItem, in container: UIView) -> UIView {
+    private func makeIncoming(_ target: PageStep, in container: UIView) -> UIView {
         let page = UIView(frame: container.bounds)
         page.backgroundColor = .systemBackground
         page.overrideUserInterfaceStyle = web?.overrideUserInterfaceStyle ?? .unspecified
         page.clipsToBounds = true
         page.isUserInteractionEnabled = false
         page.accessibilityElementsHidden = true
-        if let picture = HistoryPictures.picture(item) {
+        let shown = preview(target)
+        if let picture = shown.picture {
             let view = UIImageView(image: picture)
-            view.frame = CGRect(x: 0, y: 0, width: page.bounds.width, height: page.bounds.width * picture.size.height / max(1, picture.size.width))
+            let height = page.bounds.width * picture.size.height / max(1, picture.size.width)
+            // A tab's picture starts below the bars, so it lines up with the bottom of the page.
+            var top: CGFloat = 0
+            if case .page = target {} else { top = page.bounds.height - height }
+            view.frame = CGRect(x: 0, y: top, width: page.bounds.width, height: height)
             page.addSubview(view)
         } else {
             let symbol = UIImageView(image: UIImage(systemName: "globe", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .medium)))
             symbol.tintColor = .tertiaryLabel
             let title = UILabel()
-            title.text = item.title.flatMap { $0.isEmpty ? nil : $0 } ?? item.url.host
+            title.text = shown.title
             title.font = .preferredFont(forTextStyle: .headline)
             title.textColor = .secondaryLabel
             title.textAlignment = .center
@@ -220,11 +262,11 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
         let backward = sideways.x > 0
         if atEdge { guard (start.x <= PageSwipeRecognizer.edge) == backward else { return false } }
         else if pointer, PageSwipeRecognizer.scrollsSideways(at: start, in: web) { return false }
-        let target = backward ? web.backForwardList.backItem : web.backForwardList.forwardItem
-        // Only a swipe from the edge shows that there is nothing further.
+        let target = step(backward)
+        // Only a swipe from the edge shows, by giving a little, that there is nothing further.
         guard target != nil || atEdge else { return false }
         direction = backward ? 1 : -1
-        item = target
+        self.target = target
         return true
     }
 
@@ -243,11 +285,11 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
             focus()
             begin(in: container)
         case .changed:
-            if item != nil { update(x / max(1, container.bounds.width)) } else { pull(x, in: container) }
+            if target != nil { update(x / max(1, container.bounds.width)) } else { pull(x) }
         case .ended, .cancelled, .failed:
             guard phase == .tracking else { return }
             let velocity = direction * pan.velocity(in: container).x, width = max(1, container.bounds.width)
-            guard item != nil else { releaseLimit(); return }
+            guard target != nil else { letGo(); return }
             // Where the page would come to rest: a flick counts, a finger that stopped halfway does not.
             let rest = x + velocity * 0.22
             let flick = velocity > 420 && x > 24
@@ -266,8 +308,8 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
         phase = .tracking
         progress = 0
         container.resized = { [weak self] in self?.clear() }
-        guard let item else { showLimit(in: container); return }
-        let page = makeIncoming(item, in: container)
+        guard let target else { return }
+        let page = makeIncoming(target, in: container)
         incoming = page
         if reduced {
             container.insertSubview(page, aboveSubview: web)
@@ -312,9 +354,9 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
 
     /// Runs the motion from where the finger left it, keeping its speed.
     private func settle(_ commit: Bool, velocity: CGFloat) {
-        guard let web, let container = web.superview as? WebPageContainer, let item else { clear(); return }
+        guard let web, let container = web.superview as? WebPageContainer, let target else { clear(); return }
         phase = .settling
-        if commit {
+        if commit, case .page = target {
             keepCurrent()
             if !reduced, let picture = web.snapshotView(afterScreenUpdates: false) {
                 // A still of the page moves on; the real one loads the other page out of sight.
@@ -326,7 +368,7 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
                 container.sendSubviewToBack(web)
                 update(progress)
             }
-            go(item)
+            take(target)
         }
         let distance = (commit ? 1 - progress : progress) * container.bounds.width
         let speed = distance > 1 ? min(30, max(-30, (commit ? velocity : -velocity) / distance)) : 0
@@ -336,22 +378,23 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
         motion.addCompletion { [weak self] _ in
             guard let self, self.phase == .settling else { return }
             self.animator = nil
-            if commit { self.cover(until: item) } else { self.clear() }
+            guard commit else { self.clear(); return }
+            if case .page(let item) = target { self.cover(until: item) } else { self.handOver(target) }
         }
         animator = motion
         motion.startAnimation()
     }
 
-    /// Back or Forward from a button: the same motion without a finger. False when it cannot run here.
-    func run(backward: Bool) -> Bool {
-        guard let web, let container = web.superview as? WebPageContainer, web.window != nil else { return false }
-        if phase != .idle { clear() }
-        guard let target = backward ? web.backForwardList.backItem : web.backForwardList.forwardItem else { return false }
-        direction = backward ? 1 : -1
-        item = target
-        begin(in: container)
-        settle(true, velocity: 0)
-        return true
+    /// The page is in another tab, whose pane takes this one's place.
+    private func handOver(_ target: PageStep) {
+        phase = .handing
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) { take(target) }
+        // This page may stay open in its tab: it is put back once it is out of sight.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
+            if let self, self.web != nil, self.phase == .handing { self.clear() }
+        }
     }
 
     // MARK: Uncovering the page
@@ -377,7 +420,7 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
     }
 
     /// Whether the page has content and has painted it (two frames later).
-    private static func drawn(_ web: WKWebView) async -> Bool {
+    static func drawn(_ web: WKWebView) async -> Bool {
         await withCheckedContinuation { continuation in
             var pending: CheckedContinuation<Bool, Never>? = continuation
             web.callAsyncJavaScript("""
@@ -412,8 +455,7 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
         animator?.stopAnimation(true); animator = nil
         reveal?.cancel(); reveal = nil
         for view in [incoming, outgoing, dim, shade] as [UIView?] { view?.removeFromSuperview(); view?.transform = .identity; view?.alpha = 1 }
-        incoming = nil; outgoing = nil; item = nil
-        limit?.removeFromSuperview(); limit = nil; limitReached = false
+        incoming = nil; outgoing = nil; target = nil
         progress = 0
         phase = .idle
         web?.transform = .identity
@@ -422,39 +464,16 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
 
     // MARK: Nothing further
 
-    private func showLimit(in container: UIView) {
-        guard let web else { return }
-        let badge = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        let y = max(90, min(pan.location(in: container).y - 22, container.bounds.height - 66))
-        badge.frame = CGRect(x: direction > 0 ? 10 : container.bounds.width - 54, y: y, width: 44, height: 44)
-        badge.layer.cornerRadius = 22
-        badge.clipsToBounds = true
-        badge.isUserInteractionEnabled = false
-        let icon = UIImageView(image: UIImage(systemName: direction > 0 ? "chevron.left.to.line" : "chevron.right.to.line"))
-        icon.tintColor = .secondaryLabel
-        icon.contentMode = .center
-        icon.frame = badge.bounds
-        badge.contentView.addSubview(icon)
-        badge.alpha = 0
-        container.insertSubview(badge, aboveSubview: web)
-        limit = badge
-    }
-
     /// The page resists, further the more it is pulled.
-    private func pull(_ x: CGFloat, in container: UIView) {
-        let give = 64 * (1 - 1 / (x / 150 + 1))
-        if !reduced { web?.transform = CGAffineTransform(translationX: direction * give, y: 0) }
-        let shown = min(1, x / 70)
-        limit?.alpha = shown
-        if !reduced { limit?.transform = CGAffineTransform(scaleX: 0.6 + 0.4 * shown, y: 0.6 + 0.4 * shown) }
-        if shown >= 1, !limitReached { limitReached = true; UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
+    private func pull(_ x: CGFloat) {
+        if !reduced { web?.transform = CGAffineTransform(translationX: direction * 64 * (1 - 1 / (x / 150 + 1)), y: 0) }
     }
 
-    private func releaseLimit() {
-        if limitReached { UIAccessibility.post(notification: .announcement, argument: direction > 0 ? "No previous page" : "No next page") }
+    private func letGo() {
+        UIAccessibility.post(notification: .announcement, argument: direction > 0 ? "No previous page" : "No next page")
         phase = .settling
         let motion = UIViewPropertyAnimator(duration: 0.4, timingParameters: UISpringTimingParameters(duration: 0.4, bounce: 0.12))
-        motion.addAnimations { [weak self] in self?.web?.transform = .identity; self?.limit?.alpha = 0 }
+        motion.addAnimations { [weak self] in self?.web?.transform = .identity }
         motion.addCompletion { [weak self] _ in self?.animator = nil; self?.clear() }
         animator = motion
         motion.startAnimation()

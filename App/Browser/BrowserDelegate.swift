@@ -4,18 +4,17 @@ import FileManagerCore
 
 /// One per web view: WebKit's navigation, UI, script-message and download delegate, plus the page's
 /// pull-to-refresh control and the gestures that focus the pane and collapse the bars.
-@MainActor final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIGestureRecognizerDelegate {
+@MainActor final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     weak var model: BrowserModel?
     let tab: UUID
     /// When the content process last ended (uptime), so a crash loop shows an error instead of reloading.
     var lastCrash: Double?
     private var paneGestures: [UIGestureRecognizer] = []
-    private var pagingObservation: NSKeyValueObservation?
     private var loadingObservation: NSKeyValueObservation?
     /// WebKit's "this page makes sound" (a private property, observed only where it exists).
     private static let soundKey = "_isPlayingAudio"
     private var observesSound = false
-    private var lastTranslation = 0.0
+    private var lastOffset: CGFloat = 0
     private var lastPageForward = 0.0
     private(set) var swipe: HistorySwipe?
     private weak var view: WKWebView?
@@ -32,17 +31,8 @@ import FileManagerCore
         self.view = view
         view.scrollView.alwaysBounceVertical = true
         installRefresh()
-        view.scrollView.panGestureRecognizer.addTarget(self, action: #selector(panned(_:)))
-        pagingObservation = view.scrollView.observe(\.contentOffset, options: [.old, .new]) { [weak self] scroll, change in
-            MainActor.assumeIsolated {
-                if let old = change.oldValue, let new = change.newValue {
-                    if (scroll.isDragging || scroll.isDecelerating), new.y > old.y { self?.pageForwardIfNeeded() }
-                    if scroll.isDecelerating, new.y < old.y, new.y + scroll.adjustedContentInset.top <= 2 {
-                        self?.settleChromeAtTop()
-                    }
-                }
-            }
-        }
+        // WebKit keeps its own delegate and passes the same calls on to this one.
+        view.scrollView.delegate = self
         let tap = UITapGestureRecognizer(target: self, action: #selector(focusedPane))
         tap.cancelsTouchesInView = false
         paneGestures = [tap]
@@ -53,7 +43,9 @@ import FileManagerCore
         let tab = tab
         let swipe = HistorySwipe(area: { [weak self] in self?.model?.preferences.swipeNavigation ?? .off },
                                  focus: { [weak self] in self?.focusedPane() },
-                                 go: { [weak self] item in self?.model?.go(to: item, in: tab) })
+                                 step: { [weak self] backward in self?.model?.step(tab, backward: backward) },
+                                 preview: { [weak self] step in self?.model?.preview(step) ?? ("", nil) },
+                                 take: { [weak self] step in self?.model?.take(step, in: tab) })
         swipe.attach(to: view)
         self.swipe = swipe
         loadingObservation = view.observe(\.isLoading, options: [.new]) { [weak self] web, _ in
@@ -65,12 +57,10 @@ import FileManagerCore
     }
 
     func detach(from view: WKWebView) {
-        pagingObservation?.invalidate()
-        pagingObservation = nil
         loadingObservation?.invalidate()
         loadingObservation = nil
         if observesSound { view.removeObserver(self, forKeyPath: Self.soundKey); observesSound = false }
-        view.scrollView.panGestureRecognizer.removeTarget(self, action: #selector(panned(_:)))
+        view.scrollView.delegate = nil
         for gesture in paneGestures { view.removeGestureRecognizer(gesture) }
         paneGestures.removeAll()
         swipe?.detach()
@@ -126,41 +116,30 @@ import FileManagerCore
 
     @objc private func focusedPane() { model?.focus(tab) }
 
-    @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        guard let scroll = view?.scrollView, let model else { return }
-        let translation = -pan.translation(in: view).y
-        switch pan.state {
-        case .began:
-            lastTranslation = translation
-            model.focus(tab)
-            model.beganScroll(tab, offset: scroll.contentOffset.y + scroll.adjustedContentInset.top)
-        case .changed:
-            let velocity = pan.velocity(in: view)
-            let delta = translation - lastTranslation
-            lastTranslation = translation
-            guard abs(velocity.y) > abs(velocity.x) else { return }
-            let inset = scroll.adjustedContentInset
-            let offset = scroll.contentOffset.y + inset.top
-            let viewport = scroll.bounds.height - inset.top - inset.bottom
-            model.scrolled(tab, offset: offset, contentHeight: scroll.contentSize.height,
-                           viewportHeight: viewport, delta: delta, velocity: -velocity.y, time: CACurrentMediaTime())
-            if delta > 0 { pageForwardIfNeeded(speed: -velocity.y) }
-        case .ended, .cancelled, .failed:
-            Design.Motion.run {
-                model.endedScroll(tab, cancelled: pan.state != .ended)
-                if pan.state == .ended, pan.velocity(in: view).y >= 0,
-                   scroll.contentOffset.y + scroll.adjustedContentInset.top <= 2 { settleChromeAtTop() }
-            }
-            if pan.state == .ended { pageForwardIfNeeded() }
-        default: break
-        }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { model?.focus(tab) }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard let model else { return }
+        let offset = scrollView.contentOffset.y, down = offset > lastOffset
+        lastOffset = offset
+        if followsBars { model.bars.moved(scrollView) }
+        if down, scrollView.isDragging || scrollView.isDecelerating { pageForwardIfNeeded(speed: -scrollView.panGestureRecognizer.velocity(in: scrollView).y) }
     }
 
-    private func settleChromeAtTop() {
-        guard let model, tab == model.selectedTab, model.barVisibility < 1 else { return }
-        Design.Motion.run {
-            model.resetBars()
-        }
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        guard followsBars, let model else { return }
+        if let better = model.bars.released(velocity: velocity.y * 1_000, target: targetContentOffset.pointee.y) { targetContentOffset.pointee.y = better }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { rested(scrollView) } }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { rested(scrollView) }
+
+    private func rested(_ scrollView: UIScrollView) { if followsBars { model?.bars.settle(scrollView) } }
+
+    /// The focused page moves the bars, unless they are set to stay or Reader covers the page.
+    private var followsBars: Bool {
+        guard let model else { return false }
+        return model.preferences.collapseBars && model.selectedTab == tab && model.readerArticles[tab] == nil
     }
 
     private func pageForwardIfNeeded(speed: CGFloat = 0, documentNearEnd: Bool = false) {

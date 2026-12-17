@@ -1,83 +1,7 @@
 import Combine
 import SwiftUI
-import UniformTypeIdentifiers
 import WebKit
 import FileManagerCore
-
-extension UTType {
-    static let browserTabOrder = UTType(exportedAs: "local.personal.filemanager.browser-tab")
-}
-
-struct BrowserTabDrag: Codable, Transferable {
-    let owner: UUID
-    let session: UUID
-    let tab: UUID
-    var fromAddress = false
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .browserTabOrder)
-    }
-}
-
-struct BrowserDragActions {
-    var update: (BrowserTabDrag, CGPoint) -> Void
-    var finish: (BrowserTabDrag, CGPoint) -> Void
-    var cancel: (BrowserTabDrag) -> Void
-}
-
-struct BrowserTabFramesKey: PreferenceKey {
-    static let defaultValue: [UUID: CGRect] = [:]
-
-    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, newer in newer })
-    }
-}
-
-/// The scroll view gets an ordinary pan on a quick swipe. A stationary touch can
-/// lift the tab, after which the long-press recognizer owns the drag until release.
-private struct BrowserDragTouch: UIViewRepresentable {
-    let item: BrowserTabDrag
-    let actions: BrowserDragActions
-    let origin: CGPoint
-    let select: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(surface: self) }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isAccessibilityElement = false
-        view.accessibilityElementsHidden = true
-        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
-        hold.minimumPressDuration = 0.24
-        hold.allowableMovement = 8
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap))
-        tap.require(toFail: hold)
-        view.addGestureRecognizer(hold)
-        view.addGestureRecognizer(tap)
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) { context.coordinator.surface = self }
-
-    @MainActor final class Coordinator: NSObject {
-        var surface: BrowserDragTouch
-
-        init(surface: BrowserDragTouch) { self.surface = surface }
-
-        @objc func tap() { surface.select() }
-
-        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
-            let local = gesture.location(in: gesture.view)
-            let point = CGPoint(x: local.x + surface.origin.x, y: local.y + surface.origin.y)
-            switch gesture.state {
-            case .began, .changed: surface.actions.update(surface.item, point)
-            case .ended: surface.actions.finish(surface.item, point)
-            case .cancelled, .failed: surface.actions.cancel(surface.item)
-            default: break
-            }
-        }
-    }
-}
 
 struct BrowserIcon: View {
     let symbol: String
@@ -126,44 +50,6 @@ struct BrowserPanelHeader<Controls: View>: View {
     }
 }
 
-/// Context menu items for one tab (strip chips, overview cards).
-struct BrowserTabActions: View {
-    let model: BrowserModel
-    let tab: BrowserTab
-
-    var body: some View {
-        let index = model.tabs.firstIndex { $0.id == tab.id } ?? 0
-        Button("Duplicate Tab", systemImage: "plus.square.on.square") { model.duplicateTab(tab.id) }
-            .disabled(model.tabs.count >= BrowserModel.tabLimit)
-        Menu("Move to Group", systemImage: "folder") {
-            ForEach(model.groups) { group in
-                Button { model.setGroup(group.id, for: tab.id) } label: {
-                    Label(group.name, systemImage: tab.group == group.id ? "checkmark" : "circle.fill")
-                }
-            }
-            if tab.group != nil { Button("Remove from Group", systemImage: "minus.circle") { model.setGroup(nil, for: tab.id) } }
-            Divider()
-            Button("New Group…", systemImage: "plus") { model.newGroup("Group \(model.groups.count + 1)", tint: BrowserTabGroup.Tint.allCases[model.groups.count % 10], tabs: [tab.id]) }
-                .disabled(model.groups.count >= BrowserTabGroup.maximum)
-        }
-        if model.mutedTabs.contains(tab.id) || model.audibleTabs.contains(tab.id) {
-            Button(model.mutedTabs.contains(tab.id) ? "Unmute Tab" : "Mute Tab", systemImage: model.mutedTabs.contains(tab.id) ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab.id) }
-        }
-        Divider()
-        Button("Close Tab", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) }
-        if index > 0 {
-            Button("Close Tabs to the Left", systemImage: "arrow.left.to.line", role: .destructive) { model.closeTabs(named: tab.id, scope: .left) }
-        }
-        if index + 1 < model.tabs.count {
-            Button("Close Tabs to the Right", systemImage: "arrow.right.to.line", role: .destructive) { model.closeTabs(named: tab.id, scope: .right) }
-        }
-        if model.tabs.count > 1 {
-            Button("Close Other Tabs", systemImage: "rectangle.on.rectangle.slash", role: .destructive) { model.closeTabs(named: tab.id, scope: .others) }
-        }
-        Button("Close All Tabs", systemImage: "xmark.square", role: .destructive) { model.closeTabs(named: tab.id, scope: .all) }
-    }
-}
-
 /// The session menu (profiles, Incognito).
 struct BrowserSessionMenu: View {
     @ObservedObject var model: BrowserModel
@@ -201,165 +87,35 @@ struct BrowserSessionMenu: View {
     }
 }
 
-struct BrowserTabStrip: View {
-    @ObservedObject var model: BrowserModel
-    var showOverview: () -> Void
-    var showGroup: (UUID) -> Void
-    var newGroup: () -> Void
-    var showFiles: (() -> Void)?
-    var lock: (() -> Void)?
-    var drag: BrowserDragActions
-    var dragTab: UUID?
-    var displacement: [UUID: CGFloat]
-    @Namespace private var selection
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if let showFiles {
-                Button(action: showFiles) { BrowserIcon(symbol: model.privateLibrary ? "lock.shield" : "folder") }
-                    .accessibilityLabel("Files").accessibilityIdentifier("browser.files")
-            }
-            ScrollViewReader { scroll in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 5) {
-                        ForEach(model.tabs) { tab in
-                            BrowserTabChip(model: model, tab: tab, drag: drag, dragging: dragTab == tab.id, selection: selection)
-                                .offset(x: displacement[tab.id] ?? 0)
-                                .id(tab.id)
-                                .arrives(scale: 0.6, anchor: .leading)
-                        }
-                    }
-                    .motion(value: model.tabs.map(\.id))
-                    .motion(value: model.visibleTabs)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 2).padding(.vertical, 3)
-                }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .accessibilityIdentifier("browser.tabStrip")
-                .onAppear { scroll.scrollTo(model.selectedTab, anchor: .center) }
-                .onChange(of: model.selectedTab) { _, id in
-                    Design.Motion.run { scroll.scrollTo(id, anchor: .center) }
-                }
-            }
-            NewTabMenu(model: model, newTab: { model.newTab() }, showGroup: showGroup, newGroup: newGroup) { BrowserIcon(symbol: "plus", accented: true) }
-                .accessibilityIdentifier("browser.newTab")
-            Button(action: showOverview) { BrowserIcon(symbol: "square.grid.2x2", count: model.tabs.count) }
-                .accessibilityLabel("Tab overview").accessibilityValue(model.tabs.count.formatted())
-                .accessibilityIdentifier("browser.tabs")
-            if let lock {
-                Button(action: lock) { BrowserIcon(symbol: "lock.fill") }
-                    .accessibilityLabel("Lock library").accessibilityIdentifier("browser.lock")
-            }
-        }
-        .buttonStyle(.press)
-        .padding(.horizontal, 6)
-    }
-}
-
-private struct BrowserTabChip: View {
-    @ObservedObject var model: BrowserModel
-    let tab: BrowserTab
-    let drag: BrowserDragActions
-    let dragging: Bool
-    let selection: Namespace.ID
-    @State private var hovering = false
-
-    private var selected: Bool { tab.id == model.selectedTab }
-    private var visible: Bool { model.visibleTabs.contains(tab.id) }
-    private var sounding: Bool { model.audibleTabs.contains(tab.id) || model.mutedTabs.contains(tab.id) }
-
-    var body: some View {
-        let tint = model.group(tab.group)?.tint.color
-        HStack(spacing: 0) {
-            Button { model.selectTab(tab.id) } label: {
-                HStack(spacing: 7) {
-                    if let split = model.split, visible {
-                        Image(systemName: split.leading == tab.id ? "arrow.left" : "arrow.right")
-                            .font(.system(size: 11, weight: selected ? .heavy : .regular))
-                            .foregroundStyle(selected ? Design.accent : Color.secondary)
-                            .accessibilityLabel(split.leading == tab.id ? "Left pane" : "Right pane")
-                    }
-                    ZStack {
-                        if model.loadingTabs.contains(tab.id) { ProgressView().controlSize(.mini).tint(Design.accent).arrives(scale: 0.5) }
-                        else { SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 16).arrives(scale: 0.5) }
-                    }
-                    .frame(width: 16, height: 16)
-                    .motion(Design.Motion.quick, value: model.loadingTabs.contains(tab.id))
-                    Text(tab.title).font(selected ? .subheadline.weight(.semibold) : .subheadline).lineLimit(1)
-                }
-                .padding(.leading, 12).padding(.trailing, visible || hovering || sounding ? 2 : 12)
-                .frame(minWidth: 96, maxWidth: 232, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel(tab.title)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("browser.tab")
-            .overlay {
-                GeometryReader { geometry in
-                    BrowserDragTouch(item: BrowserTabDrag(owner: model.tabDragToken, session: model.selectedSession, tab: tab.id),
-                                    actions: drag, origin: geometry.frame(in: .named("browserDrag")).origin,
-                                    select: { model.selectTab(tab.id) })
-                }
-                .accessibilityHidden(true)
-            }
-            if sounding {
-                let muted = model.mutedTabs.contains(tab.id)
-                Button { model.toggleMute(tab.id) } label: {
-                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 11, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace)).foregroundStyle(muted ? Color.secondary : Design.accent)
-                        .frame(width: 30, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel(muted ? "Unmute \(tab.title)" : "Mute \(tab.title)").accessibilityIdentifier("browser.tab.sound")
-                .arrives(scale: 0.5)
-            }
-            if visible || hovering {
-                Button { model.closeTab(tab.id) } label: {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
-                        .frame(width: 34, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("Close \(tab.title)").accessibilityIdentifier("browser.tab.close")
-                .arrives(scale: 0.5)
-            }
-        }
-        .buttonStyle(.press)
-        .background {
-            RoundedRectangle(cornerRadius: 12).fill(visible && !selected ? Design.panel.opacity(0.6) : Color(uiColor: .tertiarySystemFill))
-            if selected {
-                // One highlight that travels from tab to tab.
-                RoundedRectangle(cornerRadius: 12).fill(Design.panel)
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Design.accent.opacity(0.35), lineWidth: 1) }
-                    .matchedGeometryEffect(id: "selected", in: selection)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if let tint { Capsule().fill(tint).frame(height: 3).padding(.horizontal, 10).allowsHitTesting(false) }
-        }
-        .motion(Design.Motion.quick, value: tint)
-        .opacity(dragging ? 0.12 : 1)
-        .onHover { hovering = $0 }
-        .motion(Design.Motion.quick, value: hovering)
-        .motion(Design.Motion.quick, value: sounding)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: BrowserTabFramesKey.self, value: [tab.id: proxy.frame(in: .named("browserDrag"))])
-            }
-        }
-    }
-}
-
 /// Everything a pane's address bar needs from the browser view.
 struct BrowserBarContext {
     var focusedAddress: FocusState<UUID?>.Binding
+    /// The panel that shows, and the tab whose button it comes from.
+    var panel: BrowserPanelRequest?
     var present: (BrowserPanel) -> Void
+    var dismissPanel: () -> Void
+    var content: (BrowserPanel) -> AnyView
     var showOverview: () -> Void
-    var sitePopover: Binding<UUID?>
-    var drag: BrowserDragActions
+    var hold: (TabHold) -> Void
     var swipeTabs: (UUID, TabSwipePhase) -> Void
 }
 
-/// One pane's bar: back, forward, the address pill (site controls, host or field, Reader, reload),
-/// detected media and the page menu. In compact single-pane layouts a second row holds the rest.
+/// A panel that opens out of its own button, like the site controls.
+struct BrowserPanelPopover: ViewModifier {
+    let context: BrowserBarContext
+    let panel: BrowserPanel
+    let tab: UUID
+
+    func body(content: Content) -> some View {
+        content.popover(isPresented: Binding(get: { context.panel == BrowserPanelRequest(panel: panel, tab: tab) }, set: { if !$0 { context.dismissPanel() } }), arrowEdge: .top) {
+            context.content(panel).frame(minWidth: 380, idealWidth: 440, minHeight: 480, idealHeight: 640)
+        }
+    }
+}
+
+/// One pane's bar: back, forward when there is something ahead, the address pill (site controls, host or
+/// field, Reader, reload), downloads, detected media and the page menu. Beside another pane, and in a
+/// narrow window, the strip above holds the sessions (and, beside another pane, the downloads).
 struct BrowserPageBar: View {
     enum Style { case wide, compact, split }
     @ObservedObject var model: BrowserModel
@@ -380,22 +136,19 @@ struct BrowserPageBar: View {
     var body: some View {
         HStack(spacing: 2) {
             historyButton(backward: true)
-            if style == .wide { historyButton(backward: false) }
-            BrowserSessionMenu(model: model, compact: style != .wide, present: context.present)
+            ForwardSlot(shown: model.canGoForward(tab)) { historyButton(backward: false) }
+            if style == .wide { BrowserSessionMenu(model: model, compact: false, present: context.present) }
             addressPill.layoutPriority(1)
-            if tab == model.selectedTab, let center = model.downloads {
-                DownloadsButton(center: center) { context.present(.downloads) }
-                    .anchorPreference(key: BrowserPanelAnchors.self, value: .bounds) { [BrowserPanelAnchor(panel: .downloads, tab: tab): $0] }
+            if style != .split, let center = model.downloads {
+                DownloadsButton(center: center) { context.present(.downloads) }.modifier(BrowserPanelPopover(context: context, panel: .downloads, tab: tab))
             }
-            if style != .split { mediaButton }
+            mediaButton
             BrowserPageMenu(model: model, tab: tab, view: view, compact: style == .compact, context: context)
-                .anchorPreference(key: BrowserPanelAnchors.self, value: .bounds) {
-                    style == .split ? [BrowserPanelAnchor(panel: .media, tab: tab): $0] : [:]
-                }
         }
         .buttonStyle(.press)
         .padding(.horizontal, style == .compact ? 8 : 10).padding(.vertical, 4)
         .overlay(alignment: .bottomLeading) { LoadingLine(loading: view.loading, progress: view.progress) }
+        .motion(value: model.canGoForward(tab))
         .motion(Design.Motion.quick, value: focused)
         .zIndex(focused ? 2 : 0)
         .onAppear { entry = entryTab?.address == "about:blank" ? "" : (entryTab?.address ?? "") }
@@ -414,13 +167,9 @@ struct BrowserPageBar: View {
 
     private var addressPill: some View {
         HStack(spacing: 0) {
-            Button { model.focus(tab); context.sitePopover.wrappedValue = tab } label: { ShieldButtonLabel(model: model, tab: tab) }
+            Button { model.focus(tab); context.present(.site) } label: { ShieldButtonLabel(model: model, tab: tab) }
                 .accessibilityIdentifier("browser.siteControls")
-                .popover(isPresented: Binding(get: { context.sitePopover.wrappedValue == tab }, set: { if !$0 { context.sitePopover.wrappedValue = nil } }),
-                         arrowEdge: .top) {
-                    BrowserSitePanel(model: model, close: { context.sitePopover.wrappedValue = nil })
-                        .frame(minWidth: 380, idealWidth: 420, minHeight: 520, idealHeight: 640)
-                }
+                .modifier(BrowserPanelPopover(context: context, panel: .site, tab: tab))
             ZStack {
                 TextField("Search or enter address", text: $entry, selection: $selection)
                     .keyboardType(.webSearch).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -438,8 +187,8 @@ struct BrowserPageBar: View {
                 if !entry.isEmpty {
                     Button { entry = "" } label: { BrowserIcon(symbol: "xmark.circle.fill") }.accessibilityLabel("Clear address").arrives(scale: 0.6)
                 }
-            } else if style != .split {
-                if model.readerAvailable.contains(tab) || model.readerArticles[tab] != nil {
+            } else {
+                if style != .split, model.readerAvailable.contains(tab) || model.readerArticles[tab] != nil {
                     Button { model.toggleReader(tab) } label: {
                         BrowserIcon(symbol: model.readerArticles[tab] != nil ? "doc.plaintext.fill" : "doc.plaintext", accented: model.readerArticles[tab] != nil)
                     }
@@ -452,6 +201,10 @@ struct BrowserPageBar: View {
                 } label: { BrowserIcon(symbol: view.loading ? "xmark" : "arrow.clockwise") }
                     .accessibilityLabel(view.loading ? "Stop loading" : "Reload page")
                     .accessibilityIdentifier("browser.reload")
+                    .contextMenu {
+                        Button("Reload from the Website", systemImage: "arrow.clockwise.icloud") { model.reloadFromOrigin(tab) }
+                        BrowserModeButton(model: model, tab: tab)
+                    }
                     .disabled(!view.loading && model.pageURL(tab) == nil)
             }
         }
@@ -487,7 +240,7 @@ struct BrowserPageBar: View {
         .frame(maxWidth: .infinity, minHeight: 46)
         .contentShape(Rectangle())
         .onTapGesture(perform: editAddress)
-        .modifier(BrowserAddressDrag(model: model, tab: tab, actions: context.drag, edit: editAddress))
+        .modifier(BrowserAddressDrag(model: model, tab: tab, hold: context.hold, edit: editAddress))
         .gesture(DragGesture(minimumDistance: 14, coordinateSpace: .global).onChanged { value in
             let dx = value.translation.width, dy = value.translation.height
             if swipe == nil { swipe = abs(dx) > abs(dy) * 1.2 ? .sideways : .up }
@@ -617,12 +370,19 @@ struct BrowserPageBar: View {
         } label: { BrowserIcon(symbol: backward ? "chevron.left" : "chevron.right") }
         .accessibilityLabel(backward ? "Back" : "Forward")
         .accessibilityIdentifier(backward ? "browser.back" : "browser.forward")
-        .disabled(backward ? !(view.canGoBack || model.readerArticles[tab] != nil) : !view.canGoForward)
+        .disabled(backward ? !model.canGoBack(tab) : !model.canGoForward(tab))
         .contextMenu {
-            if let web = view.view {
-                let entries = backward ? Array(web.backForwardList.backList.reversed()) : web.backForwardList.forwardList
-                ForEach(Array(entries.prefix(18).enumerated()), id: \.offset) { _, item in
+            if let list = view.view?.backForwardList {
+                ForEach(Array((backward ? Array(list.backList.reversed()) : list.forwardList).prefix(18).enumerated()), id: \.offset) { _, item in
                     Button(item.title.flatMap { $0.isEmpty ? nil : $0 } ?? item.url.host ?? "Page") { model.go(to: item, in: tab) }
+                }
+            }
+            if backward, tab == model.selectedTab {
+                let origins = model.origins(of: tab)
+                if !origins.isEmpty {
+                    Section("Previous Tabs") {
+                        ForEach(origins) { origin in Button(origin.title, systemImage: "square.on.square") { model.goBack(toTab: origin.id) } }
+                    }
                 }
             }
             if !model.incognito {
@@ -637,7 +397,23 @@ struct BrowserPageBar: View {
         return Button { model.focus(tab); context.present(.media) } label: { BrowserIcon(symbol: "play.rectangle", count: count, accented: count > 0) }
             .accessibilityLabel("Detected Media").accessibilityValue("\(count) sources")
             .accessibilityIdentifier("browser.detectedMedia")
-            .anchorPreference(key: BrowserPanelAnchors.self, value: .bounds) { [BrowserPanelAnchor(panel: .media, tab: tab): $0] }
+            .modifier(BrowserPanelPopover(context: context, panel: .media, tab: tab))
+    }
+}
+
+/// Room for a button that comes and goes: the address makes way first, then the button appears in it;
+/// when it goes, the other way round.
+private struct ForwardSlot<Content: View>: View {
+    let shown: Bool
+    @ViewBuilder var content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        content
+            .scaleEffect(shown || reduceMotion ? 1 : 0.4).opacity(shown ? 1 : 0)
+            .animation(shown ? Design.Motion.quick.delay(0.18) : .easeOut(duration: 0.12), value: shown)
+            .frame(width: shown ? 46 : 0)
+            .allowsHitTesting(shown).accessibilityHidden(!shown)
     }
 }
 
@@ -678,7 +454,8 @@ struct LoadingLine: View {
     }
 }
 
-/// Live loading state of one web view for its bar (observed per pane, not by the whole browser).
+/// Live loading state of one web view for its bar (observed per pane, not by the whole browser). Where
+/// Back and Forward lead is the model's to say; their changes here only make the bar ask again.
 @MainActor final class WebPageState: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var progress = 1.0
@@ -713,77 +490,77 @@ struct BrowserPageMenu: View {
 
     var body: some View {
         Menu {
-            Button("Detected Media", systemImage: "play.rectangle") { model.focus(tab); context.present(.media) }
-            Button("Forward", systemImage: "chevron.forward") { model.goForward(tab) }.disabled(!view.canGoForward)
-            if model.pageURL(tab) != nil {
-                Button("Reload", systemImage: "arrow.clockwise") { model.reload(tab) }
-            }
             let url = model.pageURL(tab)
-            if compact {
-                if !model.incognito { Button("Open Incognito", systemImage: "eye.slash", action: model.enterIncognito) }
+            Section {
+                Button("Bookmarks", systemImage: "book") { context.present(.bookmarks) }
+                if url != nil, !model.incognito {
+                    let saved = model.bookmark(for: tab) != nil
+                    Button(saved ? "Edit Bookmark…" : "Add Bookmark…", systemImage: saved ? "bookmark.fill" : "bookmark") { model.focus(tab); context.present(.addBookmark) }
+                }
+                if !model.incognito { Button("History", systemImage: "clock") { context.present(.history) } }
             }
             if let url {
                 Section {
-                    if !model.incognito {
-                        Button(model.isBookmarked ? "Remove Bookmark" : "Add to Favorites", systemImage: model.isBookmarked ? "star.slash" : "star") {
-                            model.focus(tab); model.toggleBookmark()
-                        }
-                        Button("Add Bookmark…", systemImage: "bookmark") { model.focus(tab); context.present(.addBookmark) }
-                    }
                     ShareLink(item: url) { Label("Share Page", systemImage: "square.and.arrow.up") }
                     Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
-                }
-                Section {
-                    Button("Find on Page", systemImage: "magnifyingglass") { view.view?.findInteraction?.presentFindNavigator(showingReplace: false) }
-                    if model.readerAvailable.contains(tab) || model.readerArticles[tab] != nil {
-                        Button(model.readerArticles[tab] != nil ? "Close Reader" : "Show Reader", systemImage: "doc.plaintext") { model.toggleReader(tab) }
-                    }
-                    let options = model.options(for: tab)
-                    Button(options?.websiteMode == .desktop ? "Request Mobile Website" : "Request Desktop Website",
-                           systemImage: options?.websiteMode == .desktop ? "iphone" : "desktopcomputer") {
-                        model.setTabOptions(Self.flipped(model.tab(tab)?.options, current: options?.websiteMode ?? .desktop), tab: tab)
-                    }
-                    ControlGroup {
-                        Button { model.focus(tab); model.zoom(larger: false) } label: { Label("Smaller", systemImage: "minus.magnifyingglass") }
-                        Button { model.focus(tab); model.zoom(reset: true) } label: { Text("\(options?.zoom ?? 100)%") }
-                        Button { model.focus(tab); model.zoom(larger: true) } label: { Label("Larger", systemImage: "plus.magnifyingglass") }
-                    }
-                    Button("Hide Elements on Page", systemImage: "eye.slash") { model.focus(tab); model.startZapper() }
-                        .disabled(model.zapper != nil)
-                    Button("Images on Page…", systemImage: "photo.on.rectangle.angled") { model.focus(tab); context.present(.images) }
-                        .accessibilityIdentifier("browser.images")
-                    Menu("Video Speed", systemImage: "gauge.with.dots.needle.67percent") {
-                        Picker("Video Speed", selection: Binding(get: { model.pageSpeeds[tab] ?? 1 }, set: { model.setPageSpeed($0, tab: tab) })) {
-                            ForEach(BrowserModel.pageSpeedChoices, id: \.self) { Text($0 == 1 ? "Normal" : $0.formatted() + "×").tag($0) }
-                        }
-                    }
-                    Button(model.mutedTabs.contains(tab) ? "Unmute Tab" : "Mute Tab", systemImage: model.mutedTabs.contains(tab) ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab) }
+                    Button("Print…", systemImage: "printer") { model.printPage(tab) }
                     Menu("Save Page", systemImage: "square.and.arrow.down") {
                         ForEach(WebpageFormat.allCases, id: \.self) { format in
                             Button("Save as \(format.rawValue)") { model.focus(tab); context.present(.downloads); model.savePage(format) }
                         }
                     }
                 }
+                Section {
+                    Button("Find on Page", systemImage: "magnifyingglass") { view.view?.findInteraction?.presentFindNavigator(showingReplace: false) }
+                    if model.readerAvailable.contains(tab) || model.readerArticles[tab] != nil {
+                        Button(model.readerArticles[tab] != nil ? "Close Reader" : "Show Reader", systemImage: "doc.plaintext") { model.toggleReader(tab) }
+                    }
+                    BrowserModeButton(model: model, tab: tab)
+                    ControlGroup {
+                        Button { model.focus(tab); model.zoom(larger: false) } label: { Label("Smaller", systemImage: "minus.magnifyingglass") }
+                        Button { model.focus(tab); model.zoom(reset: true) } label: { Text("\(model.options(for: tab)?.zoom ?? 100)%") }
+                        Button { model.focus(tab); model.zoom(larger: true) } label: { Label("Larger", systemImage: "plus.magnifyingglass") }
+                    }
+                    Button("Hide Elements on Page", systemImage: "eye.slash") { model.focus(tab); model.startZapper() }
+                        .disabled(model.zapper != nil)
+                    Button("Images on Page…", systemImage: "photo.on.rectangle.angled") { model.focus(tab); context.present(.images) }
+                        .accessibilityIdentifier("browser.images")
+                    // Only for a video that is there to change.
+                    if model.playingTabs.contains(tab) {
+                        Menu("Video Speed", systemImage: "gauge.with.dots.needle.67percent") { VideoSpeedPicker(model: model, tab: tab) }
+                    }
+                    if model.mutedTabs.contains(tab) || model.audibleTabs.contains(tab) {
+                        Button(model.mutedTabs.contains(tab) ? "Unmute Tab" : "Mute Tab", systemImage: model.mutedTabs.contains(tab) ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab) }
+                    }
+                }
             }
             Section {
-                Button("Bookmarks", systemImage: "book") { context.present(.bookmarks) }
-                if !model.incognito { Button("History", systemImage: "clock") { context.present(.history) } }
-                Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward", action: model.reopenTab).disabled(!model.canReopenTab)
-                Button("Close Tab", systemImage: "xmark") { model.closeTab(tab) }
+                if model.canReopenTab { Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward", action: model.reopenTab) }
+                if compact, !model.incognito { Button("Open Incognito", systemImage: "eye.slash", action: model.enterIncognito) }
+                Button("Browser Settings", systemImage: "gearshape") { context.present(.settings) }.accessibilityIdentifier("browser.settings")
             }
-            Button("Browser Settings", systemImage: "gearshape") { context.present(.settings) }.accessibilityIdentifier("browser.settings")
         } label: { BrowserIcon(symbol: "ellipsis.circle") }
             .accessibilityLabel("Browser actions").accessibilityIdentifier("browser.actions")
     }
 
-    static func flipped(_ options: BrowserTabOptions?, current: BrowserWebsiteMode) -> BrowserTabOptions? {
-        var value = options ?? BrowserTabOptions()
-        value.websiteMode = current == .desktop ? .mobile : .desktop
-        return value.isEmpty ? nil : value
+}
+
+/// Switches this tab between a website's desktop and mobile version.
+private struct BrowserModeButton: View {
+    @ObservedObject var model: BrowserModel
+    let tab: UUID
+
+    var body: some View {
+        let desktop = model.options(for: tab)?.websiteMode == .desktop
+        Button(desktop ? "Request Mobile Website" : "Request Desktop Website", systemImage: desktop ? "iphone" : "desktopcomputer") {
+            var options = model.tab(tab)?.options ?? BrowserTabOptions()
+            options.websiteMode = desktop ? .mobile : .desktop
+            model.setTabOptions(options, tab: tab)
+        }
     }
 }
 
-/// The slim bar while reading: the host; tap for the full bars.
+/// The favorites under the address.
 struct BrowserFavoritesBar: View {
     @ObservedObject var model: BrowserModel
 
@@ -807,7 +584,7 @@ struct BrowserFavoritesBar: View {
                             Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false) }
                             Button("Open in Background", systemImage: "square.on.square.dashed") { model.openInNewTab(url, background: true) }
                             Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
-                            Button("Remove from Favorites", systemImage: "star.slash", role: .destructive) { model.deleteBookmark(item.id) }
+                            Button("Remove Favorite", systemImage: "star.slash", role: .destructive) { model.deleteBookmark(item.id) }
                         }
                     } else {
                         Menu {
@@ -831,17 +608,13 @@ struct BrowserFavoritesBar: View {
 private struct BrowserAddressDrag: ViewModifier {
     let model: BrowserModel
     let tab: UUID
-    let actions: BrowserDragActions
+    let hold: (TabHold) -> Void
     let edit: () -> Void
 
     func body(content: Content) -> some View {
         if model.visibleTabs.count > 1 {
             content.overlay {
-                GeometryReader { geometry in
-                    BrowserDragTouch(item: BrowserTabDrag(owner: model.tabDragToken, session: model.selectedSession,
-                                                          tab: tab, fromAddress: true),
-                                     actions: actions, origin: geometry.frame(in: .named("browserDrag")).origin, select: edit)
-                }
+                TabTouch(item: BrowserTabDrag(owner: model.tabDragToken, session: model.selectedSession, tab: tab, fromAddress: true), select: edit, hold: hold)
                 .accessibilityHidden(true)
             }
         } else {

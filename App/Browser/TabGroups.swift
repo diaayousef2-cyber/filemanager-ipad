@@ -1,40 +1,10 @@
 import SwiftUI
 import FileManagerCore
 
-/// The plus button: a tap opens a tab; holding it opens the tab groups.
-struct NewTabMenu<Content: View>: View {
-    @ObservedObject var model: BrowserModel
-    var newTab: () -> Void
-    var showGroup: (UUID) -> Void
-    var newGroup: () -> Void
-    @ViewBuilder var label: Content
-
-    var body: some View {
-        Menu {
-            Section("Tab Groups") {
-                ForEach(model.groups) { group in
-                    Button { showGroup(group.id) } label: {
-                        Label { Text("\(group.name) · \(model.tabs.count { $0.group == group.id })") } icon: { Image(uiImage: group.tint.dot) }
-                    }
-                }
-                Button("New Tab Group…", systemImage: "plus.square.on.square", action: newGroup)
-                    .disabled(model.groups.count >= BrowserTabGroup.maximum)
-            }
-            if let group = model.group(model.activeTab.group) {
-                Button("New Tab in “\(group.name)”", systemImage: "plus") { model.newTab(); model.setGroup(group.id, for: model.selectedTab) }
-            }
-            Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward", action: model.reopenTab).disabled(!model.canReopenTab)
-            if !model.incognito { Button("New Incognito Tab", systemImage: "eye.slash") { model.enterIncognito() } }
-        } label: { label } primaryAction: { newTab() }
-            .accessibilityLabel("New tab")
-            .accessibilityHint("Hold for tab groups")
-    }
-}
-
 extension BrowserTabGroup.Tint {
-    /// A colored dot that keeps its color in menus.
-    var dot: UIImage {
-        UIImage(systemName: "circle.fill")?.withTintColor(UIColor(color), renderingMode: .alwaysOriginal) ?? UIImage()
+    /// A colored dot that keeps its color in menus, with a check mark for the group a tab is in.
+    func dot(checked: Bool) -> UIImage {
+        UIImage(systemName: checked ? "checkmark.circle.fill" : "circle.fill")?.withTintColor(UIColor(color), renderingMode: .alwaysOriginal) ?? UIImage()
     }
 }
 

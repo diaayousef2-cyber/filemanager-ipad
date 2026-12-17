@@ -283,6 +283,7 @@ enum BrowserMediaScript {
         }
       }
       const observer = new MutationObserver(records => {
+        if (players.size) checkPlaying();
         let count=0;
         for (const mutation of records) {
           if (count>=128) { scheduleScan(); return; }
@@ -303,12 +304,43 @@ enum BrowserMediaScript {
       const attach=Element.prototype.attachShadow;
       if (attach) Element.prototype.attachShadow=function(...args) {
         const root=Reflect.apply(attach,this,args);
-        if (shadowRoots.size<32) { shadowRoots.add(root); observer.observe(root,observation); }
+        if (shadowRoots.size<32) { shadowRoots.add(root); observer.observe(root,observation); watchPlayers(root); }
         return root;
       };
-      for (const event of ['play','playing','loadedmetadata','loadstart','durationchange']) document.addEventListener(event,e=>{
-        inspectElement(e.target); scheduleScan();
-      },true);
+      // Which videos play: the browser offers their speed and controls only then.
+      const frame = Math.random().toString(36).slice(2,18), players = new Set();
+      let playing = false, current, loop = false;
+      function checkPlaying(gone=false) {
+        for (const video of players) if (gone || video.paused || video.ended || !video.isConnected) players.delete(video);
+        if (playing === players.size>0) return;
+        playing = !playing;
+        try { send.postMessage({items:[], playbackOnly:sentPlaybackOnly, frame, playing}); } catch (_) {}
+      }
+      function control(action, value) {
+        if (current && current.isConnected) {
+          if (action==='skip' && Number.isFinite(value)) current.currentTime = Math.max(0, Math.min(Number.isFinite(current.duration) ? current.duration : Infinity, current.currentTime+value));
+          else if (action==='loop') current.loop = loop = !!value;
+        }
+        for (let i=0;i<Math.min(48,window.frames.length);i++) window.frames[i].postMessage({__fmControl:[action,value]},'*');
+      }
+      // Events of a player in a shadow tree do not reach the document.
+      function watchPlayers(root) {
+        for (const event of ['play','playing','loadedmetadata','loadstart','durationchange']) root.addEventListener(event,e=>{
+          inspectElement(e.target); scheduleScan();
+        },true);
+        for (const event of ['play','loadeddata']) root.addEventListener(event,e=>{
+          if (speed && e.target instanceof HTMLMediaElement && e.target.playbackRate!==speed) e.target.playbackRate=speed;
+        },true);
+        root.addEventListener('playing',e=>{
+          if (!(e.target instanceof HTMLVideoElement)) return;
+          current = e.target;
+          if (loop) current.loop = true;
+          players.add(current); checkPlaying();
+        },true);
+        for (const event of ['pause','ended','emptied']) root.addEventListener(event,()=>checkPlaying(),true);
+      }
+      watchPlayers(document);
+      window.addEventListener('pagehide',()=>checkPlaying(true));
       document.addEventListener('DOMContentLoaded',scheduleScan,{once:true});
       window.addEventListener('pageshow',scheduleScan);
       // Video speed: applied here and in every frame below; the page's own speed control still works.
@@ -319,12 +351,10 @@ enum BrowserMediaScript {
         for (const root of [document, ...shadowRoots]) for (const media of root.querySelectorAll('video,audio')) media.playbackRate = value;
         for (let i=0;i<Math.min(48,window.frames.length);i++) window.frames[i].postMessage({__fmSpeed:value},'*');
       }
-      for (const event of ['play','loadeddata']) document.addEventListener(event,e=>{
-        if (speed && e.target instanceof HTMLMediaElement && e.target.playbackRate!==speed) e.target.playbackRate=speed;
-      },true);
       window.addEventListener('message',e=>{
         if (e.source===window.parent && e.data==='__fmScanMedia') scanNow(true);
         else if (e.source===window.parent && typeof e.data?.__fmSpeed==='number') setSpeed(e.data.__fmSpeed);
+        else if (e.source===window.parent && Array.isArray(e.data?.__fmControl)) control(...e.data.__fmControl);
         else if (speed && e.data==='__fmSpeed?' && e.source) e.source.postMessage({__fmSpeed:speed},'*');
       });
       if (window.parent!==window) window.parent.postMessage('__fmSpeed?','*');
@@ -446,6 +476,7 @@ enum BrowserMediaScript {
       window.__fmMediaTools = Object.freeze({
         scan:()=>scanNow(true),
         speed:setSpeed,
+        control,
         saveBlob:(url,name)=>{
           const blob=blobs.get(url);
           if(!blob || blob.source || !document.documentElement) return false;

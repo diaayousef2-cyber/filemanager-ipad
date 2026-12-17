@@ -355,6 +355,105 @@ import FileManagerCore
         browser.suspend()
     }
 
+    // MARK: Back and Forward across tabs
+
+    func testBackClosesTabsOpenedFromLinksAndForwardBringsThemBack() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controls = "http://127.0.0.1:8765/browser-controls/"
+        let first = browser.selectedTab
+        browser.navigate(controls + "first")
+        try await waitForTitle("First browser fixture", browser)
+        XCTAssertFalse(browser.canGoBack(first))
+        XCTAssertFalse(browser.canGoForward(first))
+
+        // First → (new tab) Second → Third in the same tab → (new tab) First again.
+        browser.openInNewTab(try XCTUnwrap(URL(string: controls + "second")), background: false)
+        let second = browser.selectedTab
+        try await waitForTitle("Second browser fixture", browser)
+        XCTAssertTrue(browser.canGoBack(second), "Back leads to the tab the link was on")
+        browser.navigate(controls + "third")
+        try await waitForTitle("Third browser fixture", browser)
+        browser.openInNewTab(try XCTUnwrap(URL(string: controls + "first")), background: false)
+        let third = browser.selectedTab
+        try await waitForTitle("First browser fixture", browser)
+        XCTAssertEqual(browser.tabs.map(\.id), [first, second, third])
+        XCTAssertEqual(browser.origins(of: third).map(\.id), [second, first])
+
+        browser.goBack()
+        XCTAssertEqual(browser.tabs.map(\.id), [first, second])
+        XCTAssertEqual(browser.selectedTab, second)
+        XCTAssertTrue(browser.canGoForward(second))
+        browser.goBack()
+        try await waitForTitle("Second browser fixture", browser)
+        XCTAssertEqual(browser.tabs.count, 2, "a tab's own pages come first")
+        browser.goBack()
+        XCTAssertEqual(browser.tabs.map(\.id), [first])
+        XCTAssertFalse(browser.canGoBack(first))
+
+        // And all the way forward again, each tab with its own pages.
+        browser.goForward()
+        XCTAssertEqual(browser.selectedTab, second)
+        try await waitForTitle("Second browser fixture", browser)
+        browser.goForward()
+        try await waitForTitle("Third browser fixture", browser)
+        XCTAssertEqual(browser.selectedTab, second)
+        browser.goForward()
+        XCTAssertEqual(browser.selectedTab, third)
+        XCTAssertEqual(browser.tabs.map(\.id), [first, second, third])
+        XCTAssertFalse(browser.canGoForward(third))
+        XCTAssertFalse(browser.canReopenTab, "a tab that is open again is no longer a closed one")
+
+        // Another page opened from here replaces what lay ahead.
+        browser.goBack()
+        browser.navigate(controls + "second")
+        try await waitForTitle("Second browser fixture", browser)
+        XCTAssertFalse(browser.canGoForward(second))
+        XCTAssertEqual(browser.recentlyClosedTabs.map(\.id), [third])
+
+        // Closing the tab in between joins its neighbours.
+        browser.openInNewTab(try XCTUnwrap(URL(string: controls + "third")), background: false)
+        let last = browser.selectedTab
+        browser.closeTab(second)
+        XCTAssertEqual(browser.selectedTab, last)
+        XCTAssertEqual(browser.origins(of: last).map(\.id), [first])
+        browser.suspend()
+        let restored = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: browser.shield)
+        XCTAssertEqual(restored.origins(of: last).map(\.id), [first], "the chain survives a relaunch")
+        browser.closeTab(last)
+        XCTAssertEqual(browser.selectedTab, first, "closing a tab shows the page it came from")
+    }
+
+    func testClosedTabsReturnInTheirPlacesWithTheirHistory() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controls = "http://127.0.0.1:8765/browser-controls/"
+        browser.navigate(controls + "first")
+        try await waitForTitle("First browser fixture", browser)
+        browser.navigate(controls + "second")
+        try await waitForTitle("Second browser fixture", browser)
+        for index in 0..<4 { browser.newTab(url: URL(string: base + "image?n=\(index)")) }
+        let order = browser.tabs.map(\.id), selected = browser.selectedTab
+        browser.closeTabs(named: order[2], scope: .others)
+        XCTAssertEqual(browser.closedBatch?.tabs.count, 4)
+        XCTAssertEqual(browser.recentlyClosedTabs.count, 4)
+        browser.undoClose()
+        XCTAssertEqual(browser.tabs.map(\.id), order)
+        XCTAssertEqual(browser.selectedTab, selected)
+        browser.closeTabs(named: order[2], scope: .all)
+        XCTAssertTrue(browser.usesStartPage)
+        browser.undoClose()
+        XCTAssertEqual(browser.tabs.map(\.id), order, "the empty tab that stood in is gone")
+        browser.closeTab(order[0])
+        browser.reopenTab()
+        XCTAssertEqual(browser.selectedTab, order[0])
+        XCTAssertEqual(browser.tabs.map(\.id), order)
+        _ = browser.currentView
+        try await waitForTitle("Second browser fixture", browser)
+        XCTAssertTrue(browser.canGoBack(order[0]), "a reopened tab keeps its pages")
+        browser.suspend()
+    }
+
     // MARK: Clearing data (B-86, F-108)
 
     func testClearBrowsingDataKeepsBookmarks() async throws {
@@ -363,8 +462,8 @@ import FileManagerCore
         let view = browser.currentView
         browser.navigate(base + "image")
         try await waitForTitle("Image page", browser)
-        browser.toggleBookmark()
-        XCTAssertTrue(browser.isBookmarked)
+        browser.addBookmark(title: "Image page", address: base + "image", in: BookmarkTree.favoritesID)
+        XCTAssertNotNil(browser.bookmark(for: browser.selectedTab))
         let cookie = try XCTUnwrap(HTTPCookie(properties: [.name: "clear_me", .value: "1", .path: "/", .domain: "127.0.0.1", .expires: Date().addingTimeInterval(3600)]))
         await view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
         XCTAssertFalse(browser.sessionEntries.isEmpty)
@@ -372,9 +471,9 @@ import FileManagerCore
         let cookies = await view.configuration.websiteDataStore.httpCookieStore.allCookies()
         XCTAssertFalse(cookies.contains { $0.name == "clear_me" })
         XCTAssertTrue(browser.sessionEntries.isEmpty)
-        XCTAssertTrue(browser.isBookmarked, "bookmarks are never cleared")
-        browser.toggleBookmark()
-        XCTAssertFalse(browser.isBookmarked)
+        let saved = try XCTUnwrap(browser.bookmark(for: browser.selectedTab), "bookmarks are never cleared")
+        browser.deleteBookmark(saved.id)
+        XCTAssertNil(browser.bookmark(for: browser.selectedTab))
         browser.suspend()
     }
 

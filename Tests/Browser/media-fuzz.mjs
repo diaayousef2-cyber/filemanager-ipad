@@ -126,5 +126,48 @@ for (const [radix, shouldDetect] of [[36, true], [93, false]]) {
   }
   dom.window.close();
 }
+// Which videos play: reported once per change, also when a playing video is taken out of the page or
+// lives in a shadow tree, and the controls reach the video that played last.
+{
+  const dom = new JSDOM('<!doctype html><body><video id="a"></video><video id="b"></video><audio id="c"></audio><div id="host"></div></body>', { url: 'https://page.example/watch', runScripts: 'outside-only' });
+  const { window } = dom, { document } = window;
+  const states = [];
+  window.webkit = { messageHandlers: { media: { postMessage: m => { if (typeof m.playing === 'boolean') states.push(m); } } } };
+  window.eval(source);
+  const shadow = document.getElementById('host').attachShadow({ mode: 'closed' });
+  shadow.innerHTML = '<video></video>';
+  const videos = [document.getElementById('a'), document.getElementById('b'), shadow.querySelector('video')];
+  const audio = document.getElementById('c');
+  for (const media of [...videos, audio]) Object.defineProperties(media, {
+    paused: { get() { return !this.going; } }, ended: { get() { return !!this.over; } }, duration: { value: 100 }, currentTime: { value: 50, writable: true }, playbackRate: { value: 1, writable: true },
+  });
+  const fire = (media, type) => media.dispatchEvent(new window.Event(type));
+  const expect = (value, what) => { if (value !== true) { failures++; console.error('Playing:', what, states.map(s => s.playing)); } };
+  audio.going = true; fire(audio, 'playing');
+  expect(states.length === 0, 'sound alone is no video');
+  const running = new Set();
+  for (let step = 0; step < 400; step++) {
+    const video = pick(videos);
+    switch (next() % 4) {
+      case 0: case 1: video.going = true; video.over = false; fire(video, 'playing'); running.add(video); break;
+      case 2: video.going = false; fire(video, 'pause'); running.delete(video); break;
+      default: video.over = true; fire(video, 'ended'); running.delete(video);
+    }
+    const now = running.size > 0;
+    expect((states.at(-1)?.playing ?? false) === now, 'state after step ' + step);
+  }
+  expect(states.every((s, i) => i === 0 || s.playing !== states[i - 1].playing), 'only changes are reported');
+  expect(new Set(states.map(s => s.frame)).size === 1 && states[0].frame.length > 3 && states[0].frame.length <= 40, 'one name for the frame');
+  for (const video of videos) { video.going = false; fire(video, 'pause'); }
+  videos[0].going = true; videos[0].over = false; fire(videos[0], 'playing');
+  window.__fmMediaTools.control('skip', 10); expect(videos[0].currentTime === 60 && videos[1].currentTime === 50, 'skips the one that plays');
+  window.__fmMediaTools.control('skip', 1000); expect(videos[0].currentTime === 100, 'not past the end');
+  window.__fmMediaTools.control('loop', 1); expect(videos[0].loop === true, 'repeats');
+  window.__fmMediaTools.speed(2); expect(videos[0].playbackRate === 2 && videos[2].playbackRate === 2, 'speed, in shadow trees too');
+  videos[0].remove();
+  await new Promise(r => setTimeout(r, 30));
+  expect(states.at(-1).playing === false, 'a video taken out of the page no longer plays');
+  window.close();
+}
 console.log(`media script fuzz: ${cases} pages, ${reports} reports (${manifests} manifests), ${failures} failures`);
 process.exit(failures ? 1 : 0);

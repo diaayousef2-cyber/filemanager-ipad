@@ -14,14 +14,19 @@ import FileManagerCore
     private static let largeLimit = DeviceBudget.highMemory ? 5 : 2
 
     /// The best picture at hand for showing a page at its full size.
-    func full(_ id: UUID) -> UIImage? { large.last { $0.id == id }?.image ?? images[id] }
+    func full(_ id: UUID) -> UIImage? { sharp(id) ?? images[id] }
+    /// Only a picture that can stand in for the page itself.
+    func sharp(_ id: UUID) -> UIImage? { large.last { $0.id == id }?.image }
+
+    func keep(_ picture: UIImage, for id: UUID) {
+        large.removeAll { $0.id == id }
+        large.append((id, picture))
+        if large.count > Self.largeLimit { large.removeFirst() }
+    }
 
     func store(_ image: UIImage, large picture: UIImage? = nil, for id: UUID) {
         remove(id)
-        if let picture {
-            large.append((id, picture))
-            if large.count > Self.largeLimit { large.removeFirst() }
-        }
+        if let picture { keep(picture, for: id) }
         let cost = Self.cost(image)
         guard cost <= Self.budget / 4 else { return }
         images[id] = image

@@ -426,12 +426,35 @@ extension BrowserModel {
 
     // MARK: Link and image actions
 
+    /// Loads the page again from the website, past every cache.
+    func reloadFromOrigin(_ id: UUID) {
+        guard let view = liveWebView(id), view.url != nil else { return }
+        userNavigations.insert(id)
+        markExpected(id, reload: true)
+        view.reloadFromOrigin()
+    }
+
+    func scrollToTop(_ id: UUID) {
+        guard let scroll = views[id]?.scrollView else { return }
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.contentInset.top), animated: true)
+    }
+
+    func printPage(_ id: UUID) {
+        guard let view = views[id], view.url != nil else { return }
+        let controller = UIPrintInteractionController()
+        let info = UIPrintInfo.printInfo()
+        info.jobName = tab(id)?.title ?? "Web Page"
+        info.outputType = .general
+        controller.printInfo = info
+        controller.printFormatter = view.viewPrintFormatter()
+        controller.present(from: CGRect(x: view.bounds.maxX - 60, y: 1, width: 1, height: 1), in: view, animated: true)
+    }
+
     func openInNewTab(_ url: URL, background: Bool) {
         guard Self.allowed(url) else { return }
         guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
-        let entry = BrowserTab(title: url.host ?? "New Tab", address: url.absoluteString, group: activeTab.group)
         let opener = selectedTab
-        insertTab(entry, after: opener, select: !background)
+        insertTab(BrowserTab(title: url.host ?? "New Tab", address: url.absoluteString, group: activeTab.group, opener: opener), after: opener, select: !background)
     }
 
     func downloadLinked(_ url: URL, page: URL?, tab: UUID) {
@@ -523,7 +546,7 @@ extension BrowserModel {
 
     // MARK: Bookmarks
 
-    var isBookmarked: Bool { currentPageURL.map { !bookmarks.bookmarks(address: $0.absoluteString).isEmpty } ?? false }
+    func bookmark(for tab: UUID) -> BrowserBookmark? { pageURL(tab).flatMap { bookmarks.bookmarks(address: $0.absoluteString).first } }
 
     @discardableResult
     private func editBookmarks<T>(_ change: (inout BookmarkTree) throws -> T) -> T? {
@@ -542,14 +565,6 @@ extension BrowserModel {
     @discardableResult
     func addBookmark(title: String, address: String, in folder: UUID?) -> UUID? {
         editBookmarks { try $0.add(title: title, address: address, in: folder) }
-    }
-
-    /// Adds the current page to Favorites, or removes it from everywhere when it is already bookmarked.
-    func toggleBookmark() {
-        guard !incognito, let url = currentPageURL else { return }
-        let existing = bookmarks.bookmarks(address: url.absoluteString)
-        if existing.isEmpty { addBookmark(title: activeTab.title, address: url.absoluteString, in: BookmarkTree.favoritesID) }
-        else { editBookmarks { tree in for item in existing { try tree.remove(item.id) } } }
     }
 
     @discardableResult

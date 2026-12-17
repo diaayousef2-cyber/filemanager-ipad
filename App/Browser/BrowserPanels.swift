@@ -55,7 +55,7 @@ struct BrowserStartPage: View {
                 if !model.recentlyClosedTabs.isEmpty {
                     section("Recently Closed") {
                         ForEach(model.recentlyClosedTabs.prefix(4)) { closed in
-                            row(closed.title, address: closed.address, symbol: "arrow.uturn.backward") { model.reopen(closed) }
+                            row(closed.tab.title, address: closed.tab.address, symbol: "arrow.uturn.backward") { model.reopen(closed) }
                         }
                     }
                 }
@@ -105,7 +105,7 @@ struct BrowserStartPage: View {
         .contextMenu {
             Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false) }
             Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
-            Button("Remove from Favorites", systemImage: "star.slash", role: .destructive) { model.deleteBookmark(item.id) }
+            Button("Remove Favorite", systemImage: "star.slash", role: .destructive) { model.deleteBookmark(item.id) }
         }
         .accessibilityLabel(item.title)
     }
@@ -260,7 +260,7 @@ struct BrowserSettingsPanel: View {
                 Section {
                     Toggle("Shrink bars while scrolling", isOn: preference(\.collapseBars)).accessibilityIdentifier("browser.collapseBars")
                     Toggle("Show favorites bar", isOn: preference(\.favoritesBar))
-                } header: { Text("Layout") } footer: { Text("Swipe the address sideways to change tabs, or up for the tab overview. Hold the plus button for tab groups.") }
+                } header: { Text("Layout") } footer: { Text("Swipe the address sideways to change tabs, or up for the tab overview. Hold the plus button for all tabs and groups, or a tab for its actions.") }
                 Section {
                     Toggle("Load next page while scrolling", isOn: preference(\.infinitePaging)).accessibilityIdentifier("browser.infinitePaging")
                     Toggle("Pull down to refresh", isOn: preference(\.pullToRefresh)).accessibilityIdentifier("browser.pullToRefresh")

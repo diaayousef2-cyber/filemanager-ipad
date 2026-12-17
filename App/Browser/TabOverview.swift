@@ -42,7 +42,6 @@ struct TabOverview: View {
         self.request = request
         self.page = page
         self.close = close
-        _filter = State(initialValue: request.group)
         if let picture = request.picture {
             _hero = State(initialValue: Hero(tab: request.tab, picture: picture, frame: page(request.tab), corner: 0))
         }
@@ -58,10 +57,9 @@ struct TabOverview: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !model.groups.isEmpty { groupBar.arrives(y: -16) }
+            groupBar
             grid
         }
-        .motion(value: model.groups.isEmpty)
         .opacity(shown ? 1 : 0)
         .background { Design.canvas.ignoresSafeArea().opacity(shown ? 1 : 0) }
         .overlay(alignment: .topLeading) { if let hero { heroView(hero) } }
@@ -156,9 +154,8 @@ struct TabOverview: View {
             Text(model.sessions[model.sessionIndex].name).font(.headline).lineLimit(1).padding(.leading, Design.Space.m)
                 .accessibilityAddTraits(.isHeader)
             searchField
-            NewTabMenu(model: model, newTab: openNew, showGroup: { show(group: $0) }, newGroup: { draft = TabGroupDraft(model) }) {
-                BrowserIcon(symbol: "plus", accented: true)
-            }
+            Button(action: openNew) { BrowserIcon(symbol: "plus", accented: true) }
+                .accessibilityLabel(model.group(filter).map { "New tab in \($0.name)" } ?? "New tab").disabled(model.tabs.count >= BrowserModel.tabLimit)
             .accessibilityIdentifier("overview.add")
             Menu {
                 Button("Group Tabs by Website", systemImage: "rectangle.3.group") { Design.Motion.run { model.groupTabsByWebsite() } }
@@ -223,6 +220,14 @@ struct TabOverview: View {
                         }
                         .arrives(scale: 0.7)
                 }
+                Button { draft = TabGroupDraft(model) } label: {
+                    Label("New Group", systemImage: "plus").font(.subheadline.weight(.semibold)).foregroundStyle(Design.accent)
+                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .overlay { Capsule().strokeBorder(Design.accent.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])) }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.pressCard).disabled(model.groups.count >= BrowserTabGroup.maximum)
+                .accessibilityIdentifier("overview.newGroup")
             }
             .padding(.horizontal, 20).padding(.top, Design.Space.m)
         }
@@ -256,7 +261,7 @@ struct TabOverview: View {
                 VStack(alignment: .leading, spacing: 18) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: sizeClass == .compact ? 150 : 210, maximum: 340), spacing: 16)], spacing: 18) {
                         ForEach(cards) { tab in
-                            TabCard(model: model, snapshots: snapshots, tab: tab, hidden: hero != nil && hero?.tab == tab.id, open: { open(tab.id) })
+                            TabCard(model: model, snapshots: snapshots, tab: tab, hidden: hero != nil && hero?.tab == tab.id, open: { open(tab.id) }, newGroup: { draft = TabGroupDraft(model, members: [tab.id]) })
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("browserDrag")) } action: { frames.cards[tab.id] = $0 }
                                 .id(tab.id)
                                 .arrives(scale: 0.8)
@@ -277,7 +282,7 @@ struct TabOverview: View {
 
     /// The same card as a tab's, so it lines up with the others at every width.
     private var newTabCard: some View {
-        NewTabMenu(model: model, newTab: openNew, showGroup: { show(group: $0) }, newGroup: { draft = TabGroupDraft(model) }) {
+        Button(action: openNew) {
             CardShell(fill: Design.accent.opacity(0.08)) { Color.clear } picture: { Color.clear }
                 .overlay {
                     VStack(spacing: 10) {
@@ -292,7 +297,7 @@ struct TabOverview: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
         }
-        .buttonStyle(.pressCard)
+        .buttonStyle(.pressCard).accessibilityLabel("New tab")
         .disabled(model.tabs.count >= BrowserModel.tabLimit)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("browserDrag")) } action: { frames.newTab = $0 }
         .accessibilityIdentifier("overview.newTab")
@@ -303,8 +308,9 @@ struct TabOverview: View {
     private var recentlyClosed: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recently Closed").font(.headline)
-            ForEach(model.recentlyClosedTabs.prefix(8)) { tab in
-                Button { leave(from: nil, to: nil) { model.reopen(tab) } } label: {
+            ForEach(model.recentlyClosedTabs.prefix(8)) { closed in
+                let tab = closed.tab
+                Button { leave(from: nil, to: nil) { model.reopen(closed) } } label: {
                     HStack(spacing: 10) {
                         SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 20)
                         VStack(alignment: .leading, spacing: 2) {
@@ -390,6 +396,7 @@ private struct TabCard: View {
     /// Its page is still on the way into the card.
     let hidden: Bool
     var open: () -> Void
+    var newGroup: () -> Void
     @State private var swipe: CGFloat = 0
     @State private var target = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -435,7 +442,7 @@ private struct TabCard: View {
             SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 18)
             Text(tab.title).font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
-            Menu { BrowserTabActions(model: model, tab: tab) } label: {
+            Menu { BrowserTabActions(model: model, tab: tab, newGroup: newGroup) } label: {
                 Image(systemName: "ellipsis").font(.system(size: 13, weight: .bold)).foregroundStyle(.secondary)
                     .frame(width: 36, height: 40).contentShape(Rectangle())
             }

@@ -12,7 +12,7 @@ import XCTest
 
         let reader = app.buttons["browser.reader"]
         XCTAssertTrue(reader.waitForExistence(timeout: 30), "Reader is offered on an article")
-        for id in ["browser.newTab", "browser.tabs", "browser.siteControls", "browser.actions", "browser.addressLabel"] {
+        for id in ["browser.newTab", "browser.siteControls", "browser.actions", "browser.addressLabel"] {
             let control = app.descendants(matching: .any)[id].firstMatch
             XCTAssertTrue(control.exists, id)
             XCTAssertGreaterThanOrEqual(control.frame.height, 44, id)
@@ -50,10 +50,11 @@ import XCTest
         XCTAssertTrue(reader.waitForExistence(timeout: 8), "swiping the address switches to the neighbouring tab")
 
         // The overview shows both tabs as cards.
-        app.buttons["browser.tabs"].tap()
+        XCTAssertFalse(app.buttons["browser.tabs"].exists)
+        app.buttons["browser.newTab"].press(forDuration: 0.8)
         let cards = app.buttons.matching(identifier: "overview.card")
-        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 8))
-        XCTAssertEqual(cards.count, 2)
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 8), "holding the plus button shows every tab at once")
+        XCTAssertEqual(cards.count, 2, "and opens none")
         attach("Tab overview", app: app)
         app.buttons["overview.done"].tap()
         XCTAssertTrue(reader.waitForExistence(timeout: 6))
@@ -187,7 +188,7 @@ import XCTest
         left.press(forDuration: 0.03, thenDragTo: middleLeft, withVelocity: .slow, thenHoldForDuration: 0.6)
         sleep(1)
         XCTAssertTrue(second.exists, "a swipe that stops halfway settles back on the current page")
-        XCTAssertFalse(app.buttons["browser.forward"].isEnabled)
+        XCTAssertFalse(app.buttons["browser.forward"].exists)
         left.press(forDuration: 0.03, thenDragTo: middleRight)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         right.press(forDuration: 0.03, thenDragTo: middleLeft)
@@ -196,7 +197,7 @@ import XCTest
         let near = window.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.46))
         left.press(forDuration: 0.01, thenDragTo: near, withVelocity: .fast, thenHoldForDuration: 0)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        // The buttons move the same way.
+        // The buttons lead to the same pages, without a movement.
         app.buttons["browser.forward"].tap()
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         app.buttons["browser.back"].tap()
@@ -204,19 +205,16 @@ import XCTest
         XCTAssertTrue(link.isHittable, "nothing stays over the page")
     }
 
-    /// Holding the plus button opens the tab groups; the new-tab card is as large as a tab's card.
-    func testTabGroupsFromThePlusButtonAndCardSizes() {
+    /// Holding the plus button opens the overview; the new-tab card is as large as a tab's card.
+    func testTabGroupsInTheOverviewAndCardSizes() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--browser-ui-fixture"]
-        app.launchEnvironment["FM_BROWSER_URL"] = "http://127.0.0.1:8765/browser-controls/first"
-        app.launch()
+        let app = launch("browser-controls/first")
         let add = app.buttons["browser.newTab"]
         XCTAssertTrue(add.waitForExistence(timeout: 25))
-        add.press(forDuration: 1)
-        let create = app.buttons["New Tab Group…"].firstMatch
+        add.press(forDuration: 0.8)
+        let create = app.buttons["overview.newGroup"]
         XCTAssertTrue(create.waitForExistence(timeout: 6))
-        attach("Plus button held", app: app)
+        attach("Overview without groups", app: app)
         create.tap()
         let name = app.textFields["group.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 6))
@@ -224,17 +222,13 @@ import XCTest
         name.typeText("Reading")
         attach("New tab group", app: app)
         app.buttons["group.save"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["browser.startPage"].waitForExistence(timeout: 8), "an empty group opens with a new tab")
-        XCTAssertEqual(app.buttons.matching(identifier: "browser.tab").count, 2)
-        add.press(forDuration: 1)
-        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reading")).firstMatch
-        XCTAssertTrue(group.waitForExistence(timeout: 6))
-        group.tap()
+        let groups = app.buttons.matching(identifier: "overview.group")
+        XCTAssertTrue(groups.element(boundBy: 1).waitForExistence(timeout: 8))
         let cards = app.buttons.matching(identifier: "overview.card")
-        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 8))
-        XCTAssertEqual(cards.count, 1, "only the group's tabs are shown")
-        XCTAssertFalse(app.buttons["overview.newGroup"].exists)
-        app.buttons.matching(identifier: "overview.group").firstMatch.tap()
+        XCTAssertTrue(cards.element(boundBy: 1).waitForExistence(timeout: 6), "an empty group opens with a new tab")
+        groups.element(boundBy: 1).tap()
+        XCTAssertTrue(cards.element(boundBy: 1).waitForNonExistence(timeout: 6), "only the group's tabs are shown")
+        groups.element(boundBy: 0).tap()
         XCTAssertTrue(cards.element(boundBy: 1).waitForExistence(timeout: 6))
         sleep(1)
         attach("Overview with a group", app: app)
@@ -244,8 +238,133 @@ import XCTest
         XCTAssertEqual(added.frame.height, cards.firstMatch.frame.height + 44, accuracy: 2)
         XCTAssertEqual(added.frame.width, cards.firstMatch.frame.width + 4, accuracy: 2)
         cards.firstMatch.tap()
-        XCTAssertTrue(app.buttons["browser.tabs"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.descendants(matching: .any)["browser.overview"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(add.isHittable)
+    }
+
+    /// A held tab shows its actions in place; moving it puts the list away and carries the tab.
+    func testHoldingATabShowsItsActionsAndMovingItPutsThemAway() {
+        continueAfterFailure = false
+        let app = launch("browser-controls/first")
+        let tabs = app.buttons.matching(identifier: "browser.tab")
+        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 25))
+        let add = app.buttons["browser.newTab"]
+        for _ in 0..<3 { add.tap() }
+        XCTAssertTrue(tabs.element(boundBy: 3).waitForExistence(timeout: 6))
+        let first = tabs.matching(NSPredicate(format: "label == %@", "First browser fixture")).firstMatch
+        let place = first.frame
+        first.press(forDuration: 1)
+        let right = app.buttons["Close All to the Right"]
+        XCTAssertTrue(right.waitForExistence(timeout: 5), "the list stays after the finger lifts")
+        XCTAssertFalse(app.buttons["Close All to the Left"].exists, "nothing lies to the left of the first tab")
+        for action in ["Close", "Close All Others", "Duplicate", "Copy Link", "Open Side by Side"] { XCTAssertTrue(app.buttons[action].exists, action) }
+        XCTAssertGreaterThan(right.frame.minY, place.maxY)
+        XCTAssertLessThan(right.frame.minX, place.maxX, "the list hangs below its tab")
+        attach("Held tab with its actions", app: app)
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.8)).tap()
+        XCTAssertTrue(right.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.frame.minX, place.minX, accuracy: 2)
+
+        // Held long enough for the list, then moved.
+        let start = first.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        start.press(forDuration: 1, thenDragTo: start.withOffset(CGVector(dx: place.width * 2, dy: 2)))
+        let moved = NSPredicate { _, _ in first.exists && first.frame.minX > place.maxX }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: moved, object: nil)], timeout: 6), .completed)
+        XCTAssertFalse(right.exists)
+
+        first.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Close All Others"].waitForExistence(timeout: 5))
+        app.buttons["Close All Others"].tap()
+        let undo = app.buttons["browser.undoClose"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4) || tabs.count == 1)
+        XCTAssertEqual(tabs.count, 1)
+    }
+
+    /// Tabs that do not fit wait in a pile at the ends; the open one is always in sight.
+    func testTabsStackAtTheEndsOfTheStrip() {
+        continueAfterFailure = false
+        let app = launch("browser-controls/first")
+        let add = app.buttons["browser.newTab"]
+        XCTAssertTrue(add.waitForExistence(timeout: 25))
+        for _ in 0..<13 { add.tap() }
+        let strip = app.scrollViews["browser.tabStrip"], tabs = app.buttons.matching(identifier: "browser.tab")
+        sleep(1)
+        attach("Tabs stacked at the left", app: app)
+        for tab in tabs.allElementsBoundByIndex {
+            XCTAssertGreaterThanOrEqual(tab.frame.minX, strip.frame.minX - 2)
+            XCTAssertLessThanOrEqual(tab.frame.maxX, strip.frame.maxX + 2)
+        }
+        let leading = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)), trailing = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        for _ in 0..<3 { leading.press(forDuration: 0.01, thenDragTo: trailing, withVelocity: .fast, thenHoldForDuration: 0) }
+        sleep(1)
+        let open = tabs.matching(NSPredicate(format: "isSelected == true")).firstMatch
+        XCTAssertTrue(open.exists)
+        XCTAssertTrue(open.isHittable, "the open tab stays in front of its pile")
+        attach("Tabs stacked at the right", app: app)
+    }
+
+    /// Back closes a tab that a link opened and returns to the page; Forward brings it back.
+    func testBackAndForwardAcrossTabs() {
+        continueAfterFailure = false
+        let app = launch("browser-controls/first")
+        let page = app.webViews.firstMatch, link = page.links["Open a new tab"]
+        let forward = app.buttons["browser.forward"], back = app.buttons["browser.back"]
+        XCTAssertTrue(link.waitForExistence(timeout: 25))
+        XCTAssertFalse(forward.exists, "no Forward button while nothing lies ahead")
+        let address = app.descendants(matching: .any)["browser.siteControls"].firstMatch
+        let edge = address.frame.minX
+        link.tap()
+        let tabs = app.buttons.matching(identifier: "browser.tab")
+        XCTAssertTrue(tabs.element(boundBy: 1).waitForExistence(timeout: 10))
+        XCTAssertTrue(back.isEnabled)
+        back.tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCTAssertEqual(tabs.count, 1)
+        XCTAssertTrue(forward.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(address.frame.minX, edge, "the address makes room for the button")
+        attach("Forward across tabs", app: app)
+        forward.tap()
+        XCTAssertTrue(tabs.element(boundBy: 1).waitForExistence(timeout: 8))
+        XCTAssertFalse(forward.exists)
+        // The same with a swipe from the edge.
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.46))
+            .press(forDuration: 0.03, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.46)))
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCTAssertTrue(link.isHittable)
+        XCTAssertEqual(tabs.count, 1)
+    }
+
+    /// The page menu adds a bookmark, then offers to edit it, with deletion inside.
+    func testBookmarkIsEditedAndDeletedFromThePageMenu() {
+        continueAfterFailure = false
+        let app = launch("browser-controls/first")
+        let menu = app.buttons["browser.actions"]
+        XCTAssertTrue(app.webViews.links["Second page"].waitForExistence(timeout: 25))
+        menu.tap()
+        let add = app.buttons["Add Bookmark…"]
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        XCTAssertLessThan(app.buttons["Bookmarks"].frame.minY, add.frame.minY)
+        for gone in ["Detected Media", "Reload", "Forward", "Close Tab", "Add to Favorites", "Remove Bookmark", "Video Speed"] { XCTAssertFalse(app.buttons[gone].exists, gone) }
+        attach("Page menu", app: app)
+        add.tap()
+        XCTAssertTrue(app.buttons["bookmark.save"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["bookmark.delete"].exists)
+        app.buttons["bookmark.save"].tap()
+        XCTAssertTrue(app.buttons["bookmark.save"].waitForNonExistence(timeout: 6))
+        menu.tap()
+        let edit = app.buttons["Edit Bookmark…"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 6))
+        edit.tap()
+        let delete = app.buttons["bookmark.delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 6))
+        if !delete.isHittable { app.swipeUp() }
+        attach("Edit bookmark", app: app)
+        delete.tap()
+        XCTAssertTrue(delete.waitForNonExistence(timeout: 6))
+        menu.tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
     }
 
     func testAutomaticPaginationLoadsTheNextPageAfterSwiping() {
@@ -266,6 +385,14 @@ import XCTest
         }
         XCTAssertTrue(next.exists)
         XCTAssertFalse(page.staticTexts["Continuation loaded at the bottom"].exists)
+    }
+
+    private func launch(_ path: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--browser-ui-fixture"]
+        app.launchEnvironment["FM_BROWSER_URL"] = "http://127.0.0.1:8765/" + path
+        app.launch()
+        return app
     }
 
     private func attach(_ name: String, app: XCUIApplication) {

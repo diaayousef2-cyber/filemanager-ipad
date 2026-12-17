@@ -842,9 +842,9 @@ struct ShieldBlockedPage: View {
             } description: {
                 Text("\(url.host ?? "This site") is on a filter list of scam, malware or ad sites. Opening it turns off request blocking for this domain; the other shields stay on.")
             } actions: {
-                Button("Go Back", systemImage: "chevron.left") { model.currentView.goBack() }
+                Button("Go Back", systemImage: "chevron.left") { model.goBack() }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(!model.currentView.canGoBack)
+                    .disabled(!model.canGoBack(model.selectedTab))
                 Button("Open Anyway", role: .destructive, action: model.openBlockedPage).controlSize(.large)
                     .accessibilityIdentifier("shield.openBlocked")
             }

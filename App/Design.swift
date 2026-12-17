@@ -160,6 +160,13 @@ extension View {
     func arrives(x: CGFloat = 0, y: CGFloat = 0, scale: CGFloat = 1, anchor: UnitPoint = .center) -> some View {
         transition(Arrival(offset: CGSize(width: x, height: y), scale: scale, anchor: anchor))
     }
+    /// Places something at a point of a space, growing out of `source` there. (An offset would not do:
+    /// it moves what is drawn, not the frame a transition scales around.)
+    func grows(at place: CGPoint, from source: CGPoint, in space: CGSize, scale: CGFloat = 0.8) -> some View {
+        padding(.leading, max(0, place.x)).padding(.top, max(0, place.y))
+            .frame(width: space.width, height: space.height, alignment: .topLeading)
+            .arrives(scale: scale, anchor: UnitPoint(x: source.x / max(1, space.width), y: source.y / max(1, space.height)))
+    }
 }
 
 /// Every tappable thing in the browser gives under the finger and springs back.

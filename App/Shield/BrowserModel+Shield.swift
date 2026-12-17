@@ -702,7 +702,7 @@ extension BrowserModel {
             return nil
         case .allow(let background):
             shieldTabs[id] = state
-            let tab = BrowserTab(title: target.host ?? "New Tab", address: target.absoluteString, options: activeTab.options)
+            let tab = BrowserTab(title: target.host ?? "New Tab", address: target.absoluteString, options: activeTab.options, group: activeTab.group, opener: id)
             auxiliaryTabs.insert(tab.id)
             var child = ShieldTabState()
             child.opener = id
@@ -720,7 +720,7 @@ extension BrowserModel {
         let state = shieldTabs[selectedTab]
         guard let url = (popup ?? state?.blocked.first)?.url, Self.allowed(url) else { return }
         shieldNotices[selectedTab] = nil
-        newTab(url: url)
+        openInNewTab(url, background: false)
     }
 
     var currentShieldTab: ShieldTabState? { shieldTabs[selectedTab] }

@@ -9,6 +9,8 @@ struct BrowserTab: Identifiable, Codable, Equatable {
     var address = "about:blank"
     var options: BrowserTabOptions?
     var group: UUID?
+    /// The tab this one was opened from; Back returns to it.
+    var opener: UUID?
 }
 
 struct BrowserSession: Identifiable, Codable {
@@ -94,8 +96,6 @@ private struct LibraryFile: Codable {
     @Published var readerArticles: [UUID: ReaderArticle] = [:]
     /// Tabs whose page looks like an article.
     @Published var readerAvailable: Set<UUID> = []
-    @Published private(set) var barVisibility = 1.0
-    var barsCollapsed: Bool { barVisibility == 0 }
     @Published var discovered: [UUID: [MediaLink]] = [:]
     @Published var playbackOnlyTabs: Set<UUID> = []
     /// Tabs whose player asked for a DRM key system, and which one.
@@ -108,6 +108,10 @@ private struct LibraryFile: Codable {
     /// Tabs loading a page, playing sound, and muted by hand.
     @Published var loadingTabs: Set<UUID> = []
     @Published var audibleTabs: Set<UUID> = []
+    /// Tabs with a video playing right now, and the frames it plays in.
+    @Published private(set) var playingTabs: Set<UUID> = []
+    private var playingFrames: [UUID: Set<String>] = [:]
+    @Published private(set) var loopingTabs: Set<UUID> = []
     @Published private(set) var mutedTabs: Set<UUID> = []
     /// Video speed chosen for a tab (missing: the page's own).
     @Published private(set) var pageSpeeds: [UUID: Double] = [:]
@@ -130,7 +134,15 @@ private struct LibraryFile: Codable {
     private var cookieObservers: [UUID: VaultCookieObserver] = [:]
     private var cookieRestorations: [UUID: Task<Void, Never>] = [:]
     private var storageScripts: [UUID: WKUserScript] = [:]
-    private var recentlyClosed: [UUID: [BrowserTab]] = [:]
+    @Published var recentlyClosed: [UUID: [ClosedTab]] = [:]
+    /// Tabs Forward brings back, by the tab they were opened from.
+    @Published var forwardTabs: [UUID: ForwardTab] = [:]
+    /// Several tabs just closed together, while they can be brought back with one tap.
+    @Published var closedBatch: ClosedBatch?
+    private var batchTimer: Task<Void, Never>?
+    /// The tab whose picture covers its page until the page is drawn.
+    @Published var landing: UUID?
+    var landingTimer: Task<Void, Never>?
     private var viewRecency: [UUID] = []
     private var interactionStates: [UUID: Any] = [:]
     private var interactionRecency: [UUID] = []
@@ -171,8 +183,7 @@ private struct LibraryFile: Codable {
     /// "Allow while visiting" grants: tab → `site|kind`.
     var visitGrants: [UUID: Set<String>] = [:]
     var bannerTimers: [UUID: Task<Void, Never>] = [:]
-    private var barScroll = BrowserBarScroll()
-    let pageCourse = PageCourse()
+    let bars = BrowserBars()
     let snapshots = BrowserSnapshotCache()
     let icons = SiteIconCache()
     private var lastRegularSession = UUID()
@@ -340,6 +351,10 @@ private struct LibraryFile: Codable {
         stores = [:]
         discovered = [:]
         prompts = [:]
+        recentlyClosed = [:]
+        forwardTabs = [:]
+        closedBatch = nil
+        landing = nil
     }
 
     private func cancelWebTransfers() {
@@ -397,6 +412,8 @@ private struct LibraryFile: Codable {
             if value.tabs[index].options?.isEmpty == true { value.tabs[index].options = nil }
         }
         let ids = Set(value.tabs.map(\.id))
+        let openers = BrowserTabChain.resolved(value.tabs.map(\.id), openers: Dictionary(uniqueKeysWithValues: value.tabs.compactMap { tab in tab.opener.map { (tab.id, $0) } }))
+        for index in value.tabs.indices { value.tabs[index].opener = openers[value.tabs[index].id] }
         if let split = value.split {
             if split.leading == split.trailing || !ids.contains(split.leading) || !ids.contains(split.trailing) { value.split = nil }
             else { value.split?.share = split.share.isFinite ? min(0.75, max(0.25, split.share)) : 0.5 }
@@ -424,8 +441,6 @@ private struct LibraryFile: Codable {
     var incognito: Bool { sessions[sessionIndex].incognito == true }
     var usesStartPage: Bool { showsStartPage(selectedTab) }
     func showsStartPage(_ id: UUID) -> Bool { tab(id)?.address == "about:blank" && !auxiliaryTabs.contains(id) }
-    var canReopenTab: Bool { !(recentlyClosed[selectedSession] ?? []).isEmpty }
-    var recentlyClosedTabs: [BrowserTab] { Array((recentlyClosed[selectedSession] ?? []).reversed()) }
     var currentPageURL: URL? { pageURL(selectedTab) }
     func pageURL(_ id: UUID) -> URL? { tab(id).flatMap { URL(string: $0.address) }.flatMap { Self.allowed($0) ? $0 : nil } }
     var tabOptions: BrowserTabOptions { activeTab.options ?? BrowserTabOptions() }
@@ -481,7 +496,6 @@ private struct LibraryFile: Codable {
     @discardableResult
     func placeTab(_ id: UUID, leading: Bool) -> Bool {
         guard tabs.contains(where: { $0.id == id }) else { return false }
-        pageCourse.replacing = false
         var session = sessions[sessionIndex]
         if let split {
             let target = leading ? split.leading : split.trailing
@@ -515,7 +529,6 @@ private struct LibraryFile: Codable {
     /// Back to one pane, keeping `keep` (default: the focused tab).
     func closeSplit(keeping keep: UUID? = nil) {
         guard sessions[sessionIndex].split != nil else { return }
-        pageCourse.replacing = false
         let keeping = keep ?? selectedTab
         var session = sessions[sessionIndex]
         session.split = nil
@@ -876,20 +889,6 @@ private struct LibraryFile: Codable {
         else if let url = pageURL(tab) { loadPage(url, in: tab) }
     }
 
-    func goBack(_ id: UUID? = nil) { step(id, backward: true) }
-    func goForward(_ id: UUID? = nil) { step(id, backward: false) }
-
-    private func step(_ id: UUID?, backward: Bool) {
-        let tab = id ?? selectedTab
-        if readerArticles[tab] != nil { readerArticles[tab] = nil; return }
-        guard let view = views[tab], backward ? view.canGoBack : view.canGoForward else { return }
-        userNavigations.insert(tab)
-        clearPageState(tab)
-        // With the page on screen it slides, as it does under a finger; that calls `go(to:in:)`.
-        if visibleTabs.contains(tab), delegates[tab]?.swipe?.run(backward: backward) == true { return }
-        if backward { view.goBack() } else { view.goForward() }
-    }
-
     func go(to item: WKBackForwardListItem, in id: UUID) {
         guard let view = views[id] else { return }
         userNavigations.insert(id)
@@ -944,11 +943,22 @@ private struct LibraryFile: Codable {
         return BrowserTab(title: address?.host ?? "New Tab", address: address?.absoluteString ?? "about:blank")
     }
 
+    /// Adds a tab, after `sibling` and the tabs already opened from the same page.
     func insertTab(_ tab: BrowserTab, after sibling: UUID? = nil, select: Bool = true) {
         guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
-        let offset = sibling.flatMap { id in tabs.firstIndex(where: { $0.id == id }).map { $0 + 1 } } ?? tabs.endIndex
-        sessions[sessionIndex].tabs.insert(tab, at: offset)
-        if select { selectTab(tab.id) } else if !incognito { save() }
+        var offset = sibling.flatMap { id in tabs.firstIndex(where: { $0.id == id }).map { $0 + 1 } } ?? tabs.endIndex
+        if let opener = tab.opener {
+            while offset < tabs.count, tabs[offset].opener == opener { offset += 1 }
+            // A link opened from a page replaces what Forward would have brought back.
+            if select { dropForward(of: opener) }
+        }
+        put(tab, at: offset)
+        if select { selectTab(tab.id) }
+    }
+
+    func put(_ tab: BrowserTab, at index: Int) {
+        sessions[sessionIndex].tabs.insert(tab, at: max(0, min(tabs.count, index)))
+        if !incognito { save() }
     }
 
     /// Opens a link in the other profile kind: a regular tab from Incognito never happens; from a regular
@@ -966,8 +976,6 @@ private struct LibraryFile: Codable {
         if visibleTabs.contains(id) { focus(id); return }
         captureNow(previous)
         views[previous]?.pauseAllMediaPlayback(completionHandler: nil)
-        pageCourse.forward = (tabs.firstIndex { $0.id == id } ?? 0) > (tabs.firstIndex { $0.id == previous } ?? 0)
-        pageCourse.replacing = split != nil
         // In a split, the focused pane shows the chosen tab.
         var session = sessions[sessionIndex]
         if var value = split {
@@ -975,6 +983,7 @@ private struct LibraryFile: Codable {
             session.split = value
         }
         session.selected = id
+        land(on: id)
         sessions[sessionIndex] = session
         resetBars()
         touch(id)
@@ -984,26 +993,10 @@ private struct LibraryFile: Codable {
     func duplicateTab(_ id: UUID) {
         guard var entry = tabs.first(where: { $0.id == id }) else { return }
         entry.id = UUID()
+        entry.opener = nil
+        if let history = pageHistory(id), tabs.count < Self.tabLimit { keepInteraction(history, for: entry.id) }
         insertTab(entry, after: id)
     }
-
-    func reopenTab() {
-        guard tabs.count < Self.tabLimit, var tab = recentlyClosed[selectedSession]?.popLast() else { return }
-        tab.id = UUID()
-        if let group = tab.group, !groups.contains(where: { $0.id == group }) { tab.group = nil }
-        insertTab(tab)
-    }
-
-    func reopen(_ closed: BrowserTab) {
-        guard var list = recentlyClosed[selectedSession], let index = list.lastIndex(where: { $0.id == closed.id }) else { return }
-        var tab = list.remove(at: index)
-        recentlyClosed[selectedSession] = list
-        tab.id = UUID()
-        if let group = tab.group, !groups.contains(where: { $0.id == group }) { tab.group = nil }
-        insertTab(tab)
-    }
-
-    func clearRecentlyClosed(_ session: UUID) { recentlyClosed[session] = nil }
 
     func closeTab(_ id: UUID) { closeTabs(named: id, scope: .this) }
 
@@ -1024,17 +1017,27 @@ private struct LibraryFile: Codable {
         close(tabs.filter { ids.contains($0.id) }, in: sessionIndex, remember: true)
     }
 
-    private func close(_ closing: [BrowserTab], in session: Int, remember: Bool) {
+    func closedTab(_ tab: BrowserTab, index: Int) -> ClosedTab { ClosedTab(tab: tab, index: index, history: pageHistory(tab.id)) }
+
+    /// `keepingForward`: Forward will bring the tab back, with what lies ahead of it.
+    func close(_ closing: [BrowserTab], in session: Int, remember: Bool, keepingForward: Bool = false) {
         guard !closing.isEmpty else { return }
         var group = sessions[session]
         let ids = Set(closing.map(\.id))
         let previous = group.tabs.firstIndex(where: { $0.id == group.selected }) ?? 0
         if remember {
-            let kept = (recentlyClosed[group.id] ?? []) + closing.filter { !auxiliaryTabs.contains($0.id) && $0.address != "about:blank" }
-            recentlyClosed[group.id] = Array(kept.suffix(24))
+            let kept = group.tabs.enumerated().filter { ids.contains($0.element.id) && $0.element.address != "about:blank" }.map { closedTab($0.element, index: $0.offset) }
+            if !kept.isEmpty { recentlyClosed[group.id] = Array(((recentlyClosed[group.id] ?? []) + kept).suffix(50)) }
+            if kept.count > 1 { offerUndo(ClosedBatch(tabs: kept.map(\.id), selected: group.selected.flatMap { ids.contains($0) ? $0 : nil })) }
         }
-        let removedBefore = group.tabs.prefix(previous).count { ids.contains($0.id) }
+        let order = group.tabs.map(\.id)
+        let openers = Dictionary(uniqueKeysWithValues: group.tabs.compactMap { tab in tab.opener.map { (tab.id, $0) } })
+        let shown = group.selected ?? order[previous]
         group.tabs.removeAll { ids.contains($0.id) }
+        // Tabs opened from a closed one go back to where that one came from.
+        for index in group.tabs.indices where group.tabs[index].opener.map(ids.contains) == true {
+            group.tabs[index].opener = BrowserTabChain.origin(of: group.tabs[index].id, openers: openers, open: Set(group.tabs.map(\.id)))
+        }
         if group.tabs.isEmpty { group.tabs = [newTabEntry(privateBrowsing: group.incognito == true)] }
         if let split = group.split, ids.contains(split.leading) || ids.contains(split.trailing) {
             group.split = nil
@@ -1042,17 +1045,25 @@ private struct LibraryFile: Codable {
             if let survivor = [split.leading, split.trailing].first(where: { !ids.contains($0) }) { group.selected = survivor }
         }
         if group.selected == nil || group.selected.map(ids.contains) == true {
-            group.selected = group.tabs[min(max(0, previous - removedBefore), group.tabs.count - 1)].id
+            group.selected = BrowserTabChain.successor(of: shown, closing: ids, order: order, openers: openers) ?? group.tabs[0].id
         }
-        if group.id == selectedSession {
-            // The neighbour that takes over comes from the side it lies on.
-            pageCourse.forward = removedBefore == 0 && previous < group.tabs.count
-            pageCourse.replacing = false
-        }
+        if group.id == selectedSession, let next = group.selected, ids.contains(shown) { land(on: next) }
         sessions[session] = group
-        for id in ids { forgetTab(id) }
+        for id in ids {
+            if !keepingForward { dropForward(of: id) }
+            forgetTab(id)
+        }
         if group.id == selectedSession { touch(selectedTab); resetBars() }
         if group.incognito != true { save() }
+    }
+
+    private func offerUndo(_ batch: ClosedBatch) {
+        closedBatch = batch
+        batchTimer?.cancel()
+        batchTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { self?.closedBatch = nil }
+        }
     }
 
     /// Everything kept in memory for a tab goes with it; open prompts are answered first.
@@ -1101,9 +1112,10 @@ private struct LibraryFile: Codable {
         return true
     }
 
-    /// The neighbouring tab in strip order (wrapping), for address-bar swipes.
-    func adjacentTab(_ id: UUID, forward: Bool) -> UUID? {
-        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
+    /// The neighbouring tab in strip order; `wrapping` goes round at the ends.
+    func adjacentTab(_ id: UUID, forward: Bool, wrapping: Bool = false) -> UUID? {
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }),
+              wrapping || tabs.indices.contains(index + (forward ? 1 : -1)) else { return nil }
         return tabs[(index + (forward ? 1 : -1) + tabs.count) % tabs.count].id
     }
 
@@ -1193,8 +1205,7 @@ private struct LibraryFile: Codable {
         guard id != selectedSession, let current = sessions.first(where: { $0.id == id }) else { return }
         captureNow(selectedTab)
         suspend()
-        pageCourse.forward = (sessions.firstIndex { $0.id == id } ?? 0) > sessionIndex
-        pageCourse.replacing = false
+        closedBatch = nil
         selectedSession = id
         if current.incognito != true { lastRegularSession = id; save() }
         resetBars()
@@ -1241,7 +1252,7 @@ private struct LibraryFile: Codable {
         if let observer = cookieObservers.removeValue(forKey: id) { stores[id]?.httpCookieStore.remove(observer) }
         cookieRestorations.removeValue(forKey: id)?.cancel()
         stores[id] = nil
-        recentlyClosed[id] = nil
+        clearRecentlyClosed(id)
         trustExceptions[id] = nil
         credentials = credentials.filter { !$0.key.hasPrefix(id.uuidString) }
         sessions.removeAll { $0.id == id }
@@ -1302,6 +1313,8 @@ private struct LibraryFile: Codable {
         visitGrants[tab] = visitGrants[tab]?.filter { $0.hasPrefix((siteKey(for: view.url) ?? "") + "|") }
         readerAvailable.remove(tab)
         if readerArticles[tab] != nil { readerArticles[tab] = nil }
+        checkForward(tab)
+        clearPlaying(tab)
         shieldCommitted(tab)
     }
 
@@ -1365,6 +1378,7 @@ private struct LibraryFile: Codable {
                 MainActor.assumeIsolated {
                     guard let self, let view, self.views[tab] === view, !view.isLoading,
                           let url = view.url, Self.allowed(url), let (session, index) = self.tabLocation(tab) else { return }
+                    self.checkForward(tab)
                     let old = self.sessions[session].tabs[index]
                     if old.address != url.absoluteString { self.finished(view, tab: tab) }
                     else {
@@ -1401,36 +1415,35 @@ private struct LibraryFile: Codable {
         views[tab]?.evaluateJavaScript("window.__fmMediaTools?.speed(\(speed))", completionHandler: nil)
     }
 
+    func notePlaying(_ playing: Bool, frame: String, tab: UUID) {
+        if playing {
+            guard playingFrames[tab, default: []].count < 64 else { return }
+            playingFrames[tab, default: []].insert(frame)
+        } else { playingFrames[tab]?.remove(frame) }
+        let now = playingFrames[tab]?.isEmpty == false
+        if now != playingTabs.contains(tab) { if now { playingTabs.insert(tab) } else { playingTabs.remove(tab) } }
+    }
+
+    func clearPlaying(_ tab: UUID) {
+        playingFrames[tab] = nil
+        if loopingTabs.contains(tab) { loopingTabs.remove(tab) }
+        if playingTabs.contains(tab) { playingTabs.remove(tab) }
+    }
+
+    func toggleLoop(_ tab: UUID) {
+        let on = !loopingTabs.contains(tab)
+        if on { loopingTabs.insert(tab) } else { loopingTabs.remove(tab) }
+        controlVideo("loop", value: on ? 1 : 0, tab: tab)
+    }
+
+    /// Skips or repeats the video that plays, in whichever frame it is.
+    func controlVideo(_ action: String, value: Double = 0, tab: UUID) {
+        views[tab]?.evaluateJavaScript("window.__fmMediaTools?.control('\(action)', \(value))", completionHandler: nil)
+    }
+
     // MARK: Bars
 
-    func beganScroll(_ tab: UUID, offset: Double) {
-        guard tab == selectedTab else { return }
-        barScroll.begin(offset: offset)
-    }
-
-    /// Only an actual pan drives chrome. Offset changes from layout and end-of-page bounce are ignored.
-    func scrolled(_ tab: UUID, offset: Double, contentHeight: Double, viewportHeight: Double, delta: Double, velocity: Double, time: Double) {
-        guard preferences.collapseBars, tab == selectedTab, readerArticles[tab] == nil else { return }
-        _ = barScroll.update(offset: offset, contentHeight: contentHeight, viewportHeight: viewportHeight,
-                             delta: delta, velocity: velocity, time: time)
-        let next = barScroll.visibility
-        guard barVisibility != next else { return }
-        let sustainedReveal = next == 1 && delta > 0
-        withAnimation(sustainedReveal ? Design.Motion.resolved(Design.Motion.move) : nil) {
-            barVisibility = next
-        }
-    }
-
-    func endedScroll(_ tab: UUID, cancelled: Bool) {
-        guard tab == selectedTab else { return }
-        barScroll.finish(cancelled: cancelled)
-        if barVisibility != barScroll.visibility { barVisibility = barScroll.visibility }
-    }
-
-    func resetBars() {
-        barScroll.reset()
-        if barVisibility != 1 { barVisibility = 1 }
-    }
+    func resetBars() { bars.reset() }
 
     // MARK: Residency and memory
 
@@ -1455,6 +1468,7 @@ private struct LibraryFile: Codable {
         snapshots.removeAll()
         icons.removeAll()
         HistoryPictures.removeAll()
+        for id in forwardTabs.keys { forwardTabs[id]?.picture = nil }
         for old in BrowserResidency.victims(recency: viewRecency, pinned: pinnedTabs, limit: 0) { unloadView(old, preserveHistory: true) }
     }
 
@@ -1463,17 +1477,25 @@ private struct LibraryFile: Codable {
         interactionRecency.removeAll { $0 == id }
     }
 
+    /// WebKit's back and forward list of a tab with its scroll positions, also while it is unloaded.
+    private func pageHistory(_ id: UUID) -> Any? {
+        guard let view = views[id] else { return interactionStates[id] }
+        return view.backForwardList.currentItem == nil ? nil : view.interactionState
+    }
+
+    func keepInteraction(_ state: Any, for id: UUID) {
+        discardInteraction(id)
+        interactionStates[id] = state
+        interactionRecency.append(id)
+        // Every tab of every session keeps its back and forward list (small), bounded overall.
+        if interactionRecency.count > 160, let oldest = interactionRecency.first { discardInteraction(oldest) }
+    }
+
     private func unloadView(_ id: UUID, preserveHistory: Bool = false) {
         pageObservations[id]?.cancel()
         pageObservations[id] = nil
+        if preserveHistory, let history = pageHistory(id) { keepInteraction(history, for: id) }
         if let view = views.removeValue(forKey: id) {
-            if preserveHistory, view.backForwardList.currentItem != nil, let state = view.interactionState {
-                discardInteraction(id)
-                interactionStates[id] = state
-                interactionRecency.append(id)
-                // Every tab of every session keeps its back and forward list (small), bounded overall.
-                if interactionRecency.count > 160, let oldest = interactionRecency.first { discardInteraction(oldest) }
-            }
             delegates[id]?.detach(from: view)
             view.navigationDelegate = nil
             view.uiDelegate = nil
@@ -1496,6 +1518,7 @@ private struct LibraryFile: Codable {
         if loadingTabs.contains(id) { loadingTabs.remove(id) }
         if audibleTabs.contains(id) { audibleTabs.remove(id) }
         clearMedia(in: id)
+        clearPlaying(id)
     }
 
     // MARK: Persistence

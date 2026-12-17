@@ -107,10 +107,10 @@ struct BrowserErrorPage: View {
                     if let host = failure.url?.host { Text(host).font(.headline).foregroundStyle(.secondary) }
                     Text(failure.advice).font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
                     HStack(spacing: 12) {
-                        if isInsecure || model.views[tab]?.canGoBack == true {
-                            Button("Go Back", systemImage: "chevron.left") { model.pageErrors[tab] = nil; model.goBack(tab) }
+                        if isInsecure || model.canGoBack(tab) {
+                            Button("Go Back", systemImage: "chevron.left") { model.goBack(tab) }
                                 .buttonStyle(.borderedProminent).controlSize(.large)
-                                .disabled(model.views[tab]?.canGoBack != true)
+                                .disabled(!model.canGoBack(tab))
                         }
                         if !isInsecure {
                             Button("Try Again", systemImage: "arrow.clockwise") { model.reload(tab) }

@@ -1,0 +1,169 @@
+import Foundation
+
+// How the browser's bars, tab strip and tab history behave (pure, host-checked). All lengths are points.
+
+/// The bars hang on the page. Near its top they move with it point for point; further down they leave
+/// with the finger and stay away, however slowly or often the page is scrolled back, until a flick
+/// towards the top brings them back. Only offsets count, so momentum and the finger feel the same.
+public struct BrowserBarScroll: Equatable, Sendable {
+    /// A flick towards the top of at least this speed (points a second) shows the bars.
+    public static let revealSpeed = 1_300.0
+    public private(set) var visibility = 1.0
+    /// How much of the bars stays over the page, apart from what the page's own top makes room for.
+    private var held = 1.0
+    private var last: Double?
+
+    public init() {}
+
+    /// The page stands `offset` below its rest at the top, and can go `range` further down.
+    public mutating func move(offset: Double, range: Double, height: Double, byFinger: Bool) {
+        guard offset.isFinite, range.isFinite, height.isFinite, height > 0 else { return }
+        guard range >= height * 1.5 else { held = 1; visibility = 1; last = nil; return }
+        // Past either end the page only stretches.
+        let place = min(range, max(0, offset))
+        let moved = place - (last ?? place)
+        last = place
+        if byFinger {
+            if moved > 0 { held = max(0, held - moved / height) }
+            // Bars that are still on their way out turn back with the finger.
+            else if held > 0 { held = min(1, held - moved / height) }
+        }
+        visibility = max(held, Self.room(place, height))
+    }
+
+    /// The finger lifts. `velocity` is negative towards the top. Returns a better place to come to rest
+    /// when the page would stop with the bars cut in half.
+    public mutating func release(velocity: Double, target: Double, height: Double) -> Double? {
+        guard velocity.isFinite, target.isFinite, height > 0 else { return nil }
+        if velocity <= -Self.revealSpeed { held = 1; visibility = 1; return nil }
+        guard held < 1, target > 0, target < height else { return nil }
+        return target < height / 2 ? 0 : height
+    }
+
+    /// The page stands still: the bars are either there or not. Returns where the page has to go for that.
+    public mutating func settle(offset: Double, height: Double) -> Double? {
+        guard offset.isFinite, height > 0, visibility > 0, visibility < 1 else { return nil }
+        if visibility >= 0.5 { held = 1; visibility = 1; return nil }
+        held = 0
+        visibility = Self.room(max(0, offset), height)
+        return visibility > 0 ? height : nil
+    }
+
+    public mutating func reset() { self = Self() }
+
+    private static func room(_ offset: Double, _ height: Double) -> Double { max(0, min(1, 1 - offset / height)) }
+}
+
+/// Tabs of one width in a strip. Those that do not fit wait in a small pile at either end; the selected
+/// one stops in front of its pile, so it can always be seen.
+public struct BrowserTabStripLayout: Equatable, Sendable {
+    public static let gap = 5.0
+    public static let widths = 150.0...240.0
+    /// How far each tab of a pile looks out from under the next, and how many do.
+    public static let peek = 6.0, depth = 3
+    public let count: Int
+    public let selected: Int?
+    public let viewport: Double
+    public let width: Double
+
+    public init(count: Int, selected: Int?, viewport: Double) {
+        self.count = max(0, count)
+        self.selected = selected.flatMap { (0..<max(0, count)).contains($0) ? $0 : nil }
+        self.viewport = viewport.isFinite ? max(0, viewport) : 0
+        let most = min(Self.widths.upperBound, max(72, self.viewport - Self.peek * Double(Self.depth) * 2))
+        let share = (self.viewport - Self.gap * Double(max(0, count - 1))) / Double(max(1, count))
+        width = min(most, max(min(Self.widths.lowerBound, most), share))
+    }
+
+    public var step: Double { width + Self.gap }
+    public var contentWidth: Double { count == 0 ? 0 : Double(count) * step - Self.gap }
+    public var furthest: Double { max(0, contentWidth - viewport) }
+
+    /// The leading edge of a tab in the strip, scrolled by `offset`.
+    public func place(_ index: Int, offset: Double) -> Double {
+        let low = leading(index)
+        return min(max(Double(index) * step - offset, low), max(low, viewport - width - trailing(index)))
+    }
+
+    private func leading(_ index: Int) -> Double {
+        guard let selected, index > selected else { return Self.peek * Double(min(index, Self.depth)) }
+        return Self.peek * Double(min(selected, Self.depth) + min(index - selected, Self.depth))
+    }
+
+    private func trailing(_ index: Int) -> Double {
+        let after = count - 1 - index
+        guard let selected, index < selected else { return Self.peek * Double(min(after, Self.depth)) }
+        return Self.peek * Double(min(count - 1 - selected, Self.depth) + min(selected - index, Self.depth))
+    }
+
+    /// Where a tab whose leading edge is held at `x` would be put down.
+    public func slot(at x: Double, offset: Double) -> Int {
+        guard count > 1, x.isFinite, offset.isFinite else { return 0 }
+        return max(0, min(count - 1, Int(((x + offset) / step).rounded())))
+    }
+
+    /// The tab in the middle of the strip: tabs nearer to it lie on top of those further away.
+    public func middle(offset: Double) -> Int { slot(at: viewport / 2 - width / 2, offset: max(0, min(furthest, offset.isFinite ? offset : 0))) }
+
+    /// The scroll position that puts a tab in the middle, as far as the strip goes.
+    public func centering(_ index: Int) -> Double { max(0, min(furthest, Double(index) * step - (viewport - width) / 2)) }
+}
+
+/// Tabs opened from links remember the tab they came from, so Back can return to it.
+public enum BrowserTabChain {
+    /// The nearest tab before `id` that is still open.
+    public static func origin<ID: Hashable>(of id: ID, openers: [ID: ID], open: Set<ID>) -> ID? {
+        var seen: Set<ID> = [id], current = id
+        while let next = openers[current], seen.insert(next).inserted {
+            if open.contains(next) { return next }
+            current = next
+        }
+        return nil
+    }
+
+    /// Every tab with the tab it came from: only open ones, and never in a circle.
+    public static func resolved<ID: Hashable>(_ order: [ID], openers: [ID: ID]) -> [ID: ID] {
+        let open = Set(order)
+        var result: [ID: ID] = [:]
+        for id in order {
+            guard let found = origin(of: id, openers: openers, open: open) else { continue }
+            var current: ID? = found
+            while let step = current, step != id { current = result[step] }
+            if current == nil { result[id] = found }
+        }
+        return result
+    }
+
+    /// The tab shown once `closing` are gone: the next one opened from the same page, else the page the
+    /// closed tab came from, else its neighbour.
+    public static func successor<ID: Hashable>(of selected: ID, closing: Set<ID>, order: [ID], openers: [ID: ID]) -> ID? {
+        guard closing.contains(selected) else { return selected }
+        guard let index = order.firstIndex(of: selected) else { return order.first { !closing.contains($0) } }
+        let next = order[(index + 1)...].first { !closing.contains($0) }
+        if let next, let opener = openers[selected], openers[next] == opener { return next }
+        let open = Set(order).subtracting(closing)
+        return origin(of: selected, openers: openers, open: open) ?? next ?? order[..<index].last { !closing.contains($0) }
+    }
+}
+
+/// The page a tab was closed from with Back: Forward brings the tab back only from there.
+/// WebKit makes new list entries when it restores a page, so the place in the list and the address count.
+public struct BrowserForwardMark: Equatable, Sendable {
+    public enum Place: Equatable, Sendable {
+        /// On the page itself; on one before it; or the page has been left for another.
+        case here, behind, gone
+    }
+    private let depth: Int
+    private let address: String
+
+    public init(depth: Int, url: URL?) { self.depth = depth; address = Self.key(url) }
+
+    public func place(depth now: Int, url: URL?, ahead: [URL]) -> Place {
+        if now == depth { return Self.key(url) == address ? .here : .gone }
+        let distance = depth - now - 1
+        return ahead.indices.contains(distance) && Self.key(ahead[distance]) == address ? .behind : .gone
+    }
+
+    /// Pages rewrite their query and fragment while they are open.
+    private static func key(_ url: URL?) -> String { url.map { ($0.host ?? "") + $0.path } ?? "" }
+}

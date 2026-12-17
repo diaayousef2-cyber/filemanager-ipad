@@ -8,7 +8,6 @@ import XCTest
         app.launch()
         let newTab = app.buttons["browser.newTab"]
         XCTAssertTrue(newTab.waitForExistence(timeout: 25))
-        XCTAssertLessThan(newTab.frame.maxX, app.buttons["browser.tabs"].frame.minX)
         for id in ["browser.newTab", "browser.downloads", "browser.detectedMedia", "browser.siteControls", "browser.actions"] {
             let control = app.buttons[id].firstMatch
             XCTAssertTrue(control.exists, id)
@@ -38,11 +37,11 @@ import XCTest
         XCTAssertTrue(mediaHeader.waitForNonExistence(timeout: 6))
         attach("Touch browser with detected media", app: app)
         newTab.tap()
-        app.buttons["browser.tabs"].tap()
+        newTab.press(forDuration: 0.8)
         let actions = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Actions for New Tab")).firstMatch
         XCTAssertTrue(actions.waitForExistence(timeout: 8))
         actions.tap()
-        let closeOthers = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Close Other Tabs")).firstMatch
+        let closeOthers = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Close All Others")).firstMatch
         XCTAssertTrue(closeOthers.waitForExistence(timeout: 6))
         closeOthers.tap()
         app.buttons["overview.done"].tap()

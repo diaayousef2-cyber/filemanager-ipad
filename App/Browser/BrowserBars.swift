@@ -1,0 +1,78 @@
+import Combine
+import SwiftUI
+import FileManagerCore
+
+/// How much of the browser's bars shows. Its own object, because it changes with every frame of a
+/// scroll: only the bars and the page's insets follow it, never the rest of the browser.
+@MainActor final class BrowserBars: ObservableObject {
+    @Published private(set) var visibility = 1.0
+    /// All bars above the page together.
+    var height = 0.0
+    private var rule = BrowserBarScroll()
+    private var pinned = false
+
+    /// Keeps the bars in place while something in them is in use.
+    func pin(_ value: Bool) {
+        guard pinned != value else { return }
+        pinned = value
+        show(animated: true)
+    }
+
+    func moved(_ scroll: UIScrollView) {
+        guard height > 0, !scroll.isZooming, !scroll.isZoomBouncing else { return }
+        let offset = scroll.contentOffset.y + height
+        let range = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height + height
+        rule.move(offset: offset, range: range, height: height, byFinger: scroll.isDragging || scroll.isDecelerating)
+        show(animated: false)
+    }
+
+    /// The finger lifts; `target` is where the page will come to rest. Returns a better place, if any.
+    func released(velocity: CGFloat, target: CGFloat) -> CGFloat? {
+        let better = rule.release(velocity: velocity, target: target + height, height: height)
+        show(animated: true)
+        return better.map { $0 - height }
+    }
+
+    /// The page stands still: whole bars or none.
+    func settle(_ scroll: UIScrollView) {
+        let place = rule.settle(offset: scroll.contentOffset.y + height, height: height)
+        if let place { scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: place - height), animated: true) }
+        else { show(animated: true) }
+    }
+
+    func reset() {
+        rule.reset()
+        show(animated: true)
+    }
+
+    private func show(animated: Bool) {
+        let value = pinned ? 1 : rule.visibility
+        guard visibility != value else { return }
+        if animated { Design.Motion.run { visibility = value } } else { visibility = value }
+    }
+}
+
+/// Room above a view for as much of the bars as shows.
+struct BrowserBarRoom: ViewModifier {
+    @ObservedObject var bars: BrowserBars
+    let height: CGFloat
+    func body(content: Content) -> some View { content.padding(.top, height * bars.visibility) }
+}
+
+/// The bars themselves: they slide out over the top edge as one piece.
+struct BrowserBarReveal<Content: View>: View {
+    @ObservedObject var bars: BrowserBars
+    /// How far they go when hidden.
+    let distance: CGFloat
+    var measured: (CGFloat) -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content.fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0) }
+            .offset(y: -distance * (1 - bars.visibility))
+            .opacity(bars.visibility > 0 ? 1 : 0)
+            .allowsHitTesting(bars.visibility > 0.95)
+            .accessibilityHidden(bars.visibility == 0)
+    }
+}

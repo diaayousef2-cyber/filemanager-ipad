@@ -15,6 +15,8 @@ enum BrowserChecks {
         settingsChecks(seed: seed &+ 3, cases: max(2_000, cases / 20))
         residencyFuzz(seed: seed &+ 4, cases: max(2_000, cases / 20))
         barScrollFuzz(seed: seed &+ 5, cases: max(2_000, cases / 20))
+        tabStripFuzz(seed: seed &+ 11, cases: max(4_000, cases / 10))
+        tabChainFuzz(seed: seed &+ 12, cases: max(4_000, cases / 10))
         dialogGateChecks()
         bookmarkFuzz(seed: seed &+ 6, cases: max(400, cases / 100))
         historyFuzz(seed: seed &+ 7, cases: max(400, cases / 100))
@@ -214,57 +216,156 @@ enum BrowserChecks {
         }
     }
 
-    static func barScrollFuzz(seed: UInt64, cases: Int) {
-        var bar = BrowserBarScroll()
-        for step in 0..<20 {
-            bar.update(offset: Double(step * 10), contentHeight: 5000, viewportHeight: 800, delta: 10, velocity: 200, time: Double(step) / 20)
-        }
-        check(bar.collapsed, "scrolling down collapses")
-        for step in 0..<20 {
-            bar.update(offset: Double(4200 - step), contentHeight: 5000, viewportHeight: 800, delta: -1, velocity: -50, time: Double(step) / 20)
-        }
-        check(bar.collapsed, "bottom and slow reverse movement keep the bars collapsed")
-        bar.update(offset: 4100, contentHeight: 5000, viewportHeight: 800, delta: -33, velocity: -600, time: 2)
-        check((0.30...0.33).contains(bar.visibility), "fast swipe partially reveals the bars")
-        bar.update(offset: 4133, contentHeight: 5000, viewportHeight: 800, delta: 33, velocity: 300, time: 2.1)
-        check(bar.collapsed, "reversing the swipe hides the bars again")
-        bar.finish(cancelled: false)
-        bar.begin(offset: 12)
-        bar.update(offset: 0, contentHeight: 5000, viewportHeight: 800, delta: -12, velocity: -120, time: 3)
-        let firstPull = bar.visibility
-        check(firstPull > 0 && firstPull < 0.1, "arriving at the top reveals only the small overshoot")
-        bar.update(offset: -7, contentHeight: 5000, viewportHeight: 800, delta: -30, velocity: -110, time: 3.1)
-        check(bar.visibility > firstPull && bar.visibility < 0.5, "a slow pull progressively reveals the bars")
-        bar.finish(cancelled: true)
-        check(bar.collapsed, "cancelling a pull restores the starting position")
-        bar.begin(offset: 0)
-        bar.update(offset: -1, contentHeight: 5000, viewportHeight: 800, delta: -2, velocity: -100, time: 3.3)
-        bar.finish(cancelled: false)
-        check(bar.visibility == 1, "releasing a deliberate top pull settles the bars open")
-        for step in 0...24 {
-            bar.update(offset: Double(160 + step * 44), contentHeight: 5000, viewportHeight: 800,
-                       delta: 44, velocity: 880, time: 4 + Double(step) / 20)
-            if (3..<20).contains(step) { check(bar.collapsed, "brief fast reading keeps the bars collapsed") }
-        }
-        check(bar.visibility == 1, "sustained fast scrolling shows the bars")
+    // MARK: Bars, tab strip and tab chain
 
-        var short = BrowserBarScroll()
-        short.update(offset: 200, contentHeight: 830, viewportHeight: 800, delta: 100, velocity: 880, time: 1)
-        check(short.visibility == 1, "short pages never collapse")
-        var random = Random(state: seed)
-        var fuzz = BrowserBarScroll(), offset = 0.0
-        for index in 0..<cases {
-            let delta = Double(random.int(-60...80))
-            offset = max(-50, min(6000, offset + delta))
-            let before = fuzz.visibility
-            let changed = fuzz.update(offset: offset, contentHeight: 6000, viewportHeight: 900,
-                                      delta: delta, velocity: delta * 20, time: Double(index) / 60)
-            check(changed == (before != fuzz.visibility), "change report")
-            check((0...1).contains(fuzz.visibility), "chrome stays within its layout bounds")
-            if offset <= 2 && delta < 0 { check(fuzz.visibility >= before, "a top pull only reveals the bars") }
-            if random.chance(10) { fuzz.finish(cancelled: random.chance(10)); check(fuzz.visibility == 0 || fuzz.visibility == 1, "ends at a natural stop") }
+    static func barScrollFuzz(seed: UInt64, cases: Int) {
+        let height = 100.0, range = 5_000.0
+        var bar = BrowserBarScroll()
+        func drag(_ from: Double, _ to: Double, step: Double = 4) {
+            var place = from
+            while place != to {
+                place = from < to ? min(to, place + step) : max(to, place - step)
+                bar.move(offset: place, range: range, height: height, byFinger: true)
+            }
         }
-        check(!fuzz.update(offset: .nan, contentHeight: 1, viewportHeight: 1, delta: 1, velocity: 1, time: 0), "NaN ignored")
+        bar.move(offset: 0, range: range, height: height, byFinger: true)
+        drag(0, 40)
+        check(abs(bar.visibility - 0.6) < 1e-9, "the bars leave with the page, point for point")
+        drag(40, 600)
+        check(bar.visibility == 0, "scrolling down hides them")
+        for _ in 0..<6 { drag(600, 460); drag(460, 600) }
+        drag(600, 101, step: 1)
+        check(bar.visibility == 0, "scrolling up slowly, far and often never shows them")
+        check(bar.release(velocity: -900, target: 1_200, height: height) == nil && bar.visibility == 0, "a gentle release neither")
+        drag(101, 70, step: 1)
+        check(abs(bar.visibility - 0.3) < 1e-9, "at the top they follow the finger at once")
+        drag(70, 0)
+        check(bar.visibility == 1, "and are there when the page is")
+        bar.move(offset: -80, range: range, height: height, byFinger: true)
+        bar.move(offset: 0, range: range, height: height, byFinger: true)
+        check(bar.visibility == 1, "the bounce at the top changes nothing")
+        drag(0, 900)
+        check(bar.release(velocity: -2_000, target: 100, height: height) == nil && bar.visibility == 1, "a flick shows them")
+        bar.move(offset: 860, range: range, height: height, byFinger: true)
+        check(bar.visibility == 1, "and they stay while the page runs on")
+        drag(860, 890)
+        check(abs(bar.visibility - 0.7) < 1e-9, "then leave with the next scroll down")
+        drag(890, 870)
+        check(abs(bar.visibility - 0.9) < 1e-9, "or turn back with the finger")
+        check(bar.settle(offset: 870, height: height) == nil && bar.visibility == 1, "never half shown at rest")
+        drag(870, 2_000)
+        bar.move(offset: 0, range: range, height: height, byFinger: false)
+        check(bar.visibility == 1, "a page that jumps to its top brings them")
+        bar.move(offset: 3_000, range: range, height: height, byFinger: false)
+        bar.move(offset: 3_000, range: range, height: height, byFinger: true)
+        check(bar.visibility == 1 || bar.visibility == 0, "a jump leaves nothing half done")
+        drag(3_000, range); bar.move(offset: range + 90, range: range, height: height, byFinger: true); bar.move(offset: range, range: range, height: height, byFinger: true)
+        check(bar.visibility == 0, "the bounce at the end does not show them")
+        bar.reset(); bar.move(offset: 0, range: range, height: height, byFinger: true); drag(0, 60)
+        check(bar.release(velocity: 0, target: 60, height: height) == height && bar.release(velocity: 0, target: 30, height: height) == 0, "comes to rest whole")
+        check(bar.settle(offset: 60, height: height) == height, "or is taken there")
+        bar.move(offset: 0, range: 120, height: height, byFinger: true); bar.move(offset: 110, range: 120, height: height, byFinger: true)
+        check(bar.visibility == 1, "short pages keep their bars")
+        bar.move(offset: .nan, range: range, height: height, byFinger: true)
+        check(bar.visibility == 1, "NaN ignored")
+
+        var random = Random(state: seed)
+        var fuzz = BrowserBarScroll(), place = 0.0
+        for _ in 0..<cases {
+            let before = fuzz.visibility, finger = random.chance(85)
+            let delta = Double(random.int(-90...90))
+            let previous = min(range, max(0, place))
+            place = max(-90, min(range + 90, place + delta))
+            fuzz.move(offset: place, range: range, height: height, byFinger: finger)
+            let now = min(range, max(0, place))
+            check((0...1).contains(fuzz.visibility), "within bounds")
+            check(fuzz.visibility >= 1 - now / height - 1e-9, "never a gap above the page")
+            if finger, before == 0, now < previous, now >= height { check(fuzz.visibility == 0, "only a flick shows hidden bars away from the top") }
+            if finger, now > previous { check(fuzz.visibility <= before + 1e-9, "scrolling down never shows more") }
+            if random.chance(12) {
+                let target = now + Double(random.int(-400...400)), speed = Double(random.int(-2_500...2_500))
+                if let better = fuzz.release(velocity: speed, target: target, height: height) { check(better == 0 || better == height, "rests at an edge") }
+                if speed <= -BrowserBarScroll.revealSpeed { check(fuzz.visibility == 1, "flick") }
+            }
+            if random.chance(12) {
+                if let target = fuzz.settle(offset: now, height: height) {
+                    place = target
+                    fuzz.move(offset: place, range: range, height: height, byFinger: false)
+                }
+                check(fuzz.visibility == 0 || fuzz.visibility == 1, "whole at rest")
+            }
+        }
+    }
+
+    static func tabStripFuzz(seed: UInt64, cases: Int) {
+        let few = BrowserTabStripLayout(count: 3, selected: 1, viewport: 1_000)
+        check(few.furthest == 0 && few.width == 240 && (0..<3).allSatisfy { few.place($0, offset: 0) == Double($0) * few.step }, "tabs that fit lie side by side")
+        let many = BrowserTabStripLayout(count: 20, selected: 10, viewport: 1_000)
+        check(many.place(0, offset: many.furthest) == 0 && many.place(1, offset: many.furthest) == 6, "a pile at the left")
+        check(many.place(19, offset: 0) == 1_000 - many.width && many.place(18, offset: 0) == 1_000 - many.width - 6, "and one at the right")
+        var random = Random(state: seed)
+        for _ in 0..<cases {
+            let count = random.int(1...40), selected = random.int(0...(count - 1))
+            let strip = BrowserTabStripLayout(count: count, selected: random.chance(5) ? nil : selected, viewport: Double(random.int(0...1_400)))
+            let offset = Double(random.int(-200...200)) + strip.furthest * Double(random.int(0...100)) / 100
+            let places = (0..<count).map { strip.place($0, offset: offset) }
+            check(strip.width > 0 && strip.width <= 240, "width")
+            check(zip(places, places.dropFirst()).allSatisfy { $0 <= $1 + 1e-9 }, "tabs keep their order")
+            if strip.viewport >= 120 { check(places.allSatisfy { $0 >= 0 && $0 + strip.width <= strip.viewport + 1e-6 }, "every tab stays within the strip") }
+            let settled = max(0, min(strip.furthest, offset)), middle = strip.middle(offset: settled)
+            check((0..<count).contains(middle), "middle")
+            if strip.viewport > 400 {
+                check(abs(strip.place(middle, offset: settled) + strip.width / 2 - strip.viewport / 2) < strip.viewport / 2, "the middle tab is in sight")
+                let slot = random.int(0...(count - 1)), shown = strip.centering(slot)
+                check((0...strip.furthest).contains(shown), "scroll position within the strip")
+                check(strip.slot(at: strip.place(slot, offset: shown), offset: shown) == slot, "a centred tab lies in its own slot")
+            }
+            check((0..<count).contains(strip.slot(at: Double(random.int(-900...2_500)), offset: offset)), "slot within the strip")
+        }
+    }
+
+    static func tabChainFuzz(seed: UInt64, cases: Int) {
+        check(BrowserTabChain.successor(of: 2, closing: [2], order: [1, 2, 3], openers: [2: 1]) == 1, "back to the page it came from")
+        check(BrowserTabChain.successor(of: 2, closing: [2], order: [1, 2, 3], openers: [2: 1, 3: 1]) == 3, "the next result first")
+        check(BrowserTabChain.successor(of: 2, closing: [2], order: [1, 2, 3], openers: [:]) == 3, "else the neighbour")
+        check(BrowserTabChain.successor(of: 3, closing: [3, 2], order: [1, 2, 3], openers: [3: 2, 2: 1]) == 1, "past closed ones")
+        var random = Random(state: seed)
+        for _ in 0..<cases {
+            let order = Array(Set((0..<random.int(1...12)).map { _ in random.int(0...20) })).shuffled(using: &random)
+            var openers: [Int: Int] = [:]
+            for _ in 0..<random.int(0...16) { openers[random.int(0...20)] = random.int(0...20) }
+            let resolved = BrowserTabChain.resolved(order, openers: openers)
+            let open = Set(order)
+            check(resolved.allSatisfy { open.contains($0.key) && open.contains($0.value) && $0.key != $0.value }, "only open tabs")
+            for id in order {
+                var current = id, steps = 0
+                while let next = resolved[current] { current = next; steps += 1; if steps > order.count { break } }
+                check(steps <= order.count, "no circles")
+            }
+            let closing = open.filter { _ in random.chance(40) }, selected = order[0]
+            let next = BrowserTabChain.successor(of: selected, closing: closing, order: order, openers: resolved)
+            check(next.map { open.contains($0) && !closing.contains($0) } ?? (closing.count == open.count), "an open tab takes over")
+            if !closing.contains(selected) { check(next == selected, "the open tab stays") }
+        }
+
+        // A tab's own pages as a list, walked at random, against the mark left on one of them.
+        func url(_ number: Int) -> URL { URL(string: "https://site.test/page\(number)?q=\(random.int(0...9))")! }
+        for _ in 0..<cases {
+            var pages = [url(0)], place = 0, made = 1
+            func walk() {
+                if random.chance(40) { pages = Array(pages.prefix(place + 1)) + [url(made)]; made += 1; place += 1 }
+                else { place = max(0, min(pages.count - 1, place + (random.chance(50) ? 1 : -1))) }
+            }
+            for _ in 0..<random.int(0...6) { walk() }
+            let mark = BrowserForwardMark(depth: place, url: pages[place]), marked = place, number = pages[place].path
+            for _ in 0..<8 {
+                walk()
+                let found = mark.place(depth: place, url: pages[place], ahead: Array(pages.dropFirst(place + 1)))
+                let expected: BrowserForwardMark.Place = place == marked && pages[place].path == number ? .here
+                    : place < marked && pages.indices.contains(marked) && pages[marked].path == number ? .behind : .gone
+                check(found == expected, "forward mark")
+            }
+        }
     }
 
     static func dialogGateChecks() {
