@@ -80,9 +80,12 @@ public struct BrowserTabStripLayout: Equatable, Sendable {
     public var furthest: Double { max(0, contentWidth - viewport) }
 
     /// The leading edge of a tab in the strip, scrolled by `offset`.
-    public func place(_ index: Int, offset: Double) -> Double {
+    public func place(_ index: Int, offset: Double) -> Double { place(index, at: Double(index) * step - offset) }
+
+    /// Where a tab shows that would lie at `x`: on its way past either end it joins the pile there.
+    public func place(_ index: Int, at x: Double) -> Double {
         let low = leading(index)
-        return min(max(Double(index) * step - offset, low), max(low, viewport - width - trailing(index)))
+        return min(max(x, low), max(low, viewport - width - trailing(index)))
     }
 
     private func leading(_ index: Int) -> Double {

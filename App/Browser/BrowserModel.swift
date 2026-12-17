@@ -1025,7 +1025,7 @@ private struct LibraryFile: Codable {
             if !keepingForward { dropForward(of: id) }
             forgetTab(id)
         }
-        if group.id == selectedSession { touch(selectedTab); resetBars() }
+        if group.id == selectedSession, ids.contains(shown) { touch(selectedTab); resetBars() }
         if group.incognito != true { save() }
     }
 
