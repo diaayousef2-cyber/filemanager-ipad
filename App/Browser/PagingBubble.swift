@@ -97,35 +97,37 @@ struct PagingBubble: View {
     var body: some View {
         GeometryReader { proxy in
             if let button = offers.buttons[tab] {
-                let rest = center(in: proxy.size)
-                let page: Int? = switch button { case .joined(let page, _): page; case .offer: nil }
-                PagingBubbleFace(page: page, dragging: dragging)
-                    .overlay {
-                        PagingBubbleTouch(site: model.pagingSite(tab),
-                                          tap: { if page == nil { model.allowPaging(tab) } else { model.openJoinedPage(tab) } },
-                                          choose: { choice in
-                                              switch choice {
-                                              case .hide: model.hidePaging(tab)
-                                              case .always: model.choosePaging(.automatic, for: tab)
-                                              case .never: model.choosePaging(.off, for: tab)
-                                              }
-                                          },
-                                          pan: { phase in pan(phase, size: proxy.size) })
-                    }
-                    .position(x: rest.x + drag.width, y: rest.y + drag.height)
-                    .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(page.map { "Open page \($0)" } ?? "Load next pages")
-                    .accessibilityHint(page == nil ? "Joins the next pages of this list while you scroll" : "Opens the last page that joined, on its own")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { if page == nil { model.allowPaging(tab) } else { model.openJoinedPage(tab) } }
-                    .accessibilityAction(named: "Hide") { model.hidePaging(tab) }
-                    .accessibilityAction(named: "Always load next pages on this website") { model.choosePaging(.automatic, for: tab) }
-                    .accessibilityAction(named: "Never load next pages on this website") { model.choosePaging(.off, for: tab) }
-                    .accessibilityIdentifier("browser.pagingBubble")
+                bubble(page: Self.page(of: button), size: proxy.size)
             }
         }
         .motion(Design.Motion.lift, value: offers.buttons[tab] != nil)
+    }
+
+    private static func page(of button: BrowserPagingButton) -> Int? {
+        switch button {
+        case .joined(let page, _): page
+        case .offer: nil
+        }
+    }
+
+    private func tap(_ page: Int?) { if page == nil { model.allowPaging(tab) } else { model.openJoinedPage(tab) } }
+
+    private func choose(_ choice: PagingBubbleTouch.Choice) {
+        switch choice {
+        case .hide: model.hidePaging(tab)
+        case .always: model.choosePaging(.automatic, for: tab)
+        case .never: model.choosePaging(.off, for: tab)
+        }
+    }
+
+    private func bubble(page: Int?, size: CGSize) -> some View {
+        let rest = center(in: size)
+        let touch = PagingBubbleTouch(site: model.pagingSite(tab), tap: { tap(page) }, choose: choose, pan: { phase in pan(phase, size: size) })
+        return PagingBubbleFace(page: page, dragging: dragging)
+            .overlay { touch }
+            .position(x: rest.x + drag.width, y: rest.y + drag.height)
+            .transition(.scale(scale: 0.4).combined(with: .opacity))
+            .modifier(PagingBubbleAccessibility(page: page, tap: { tap(page) }, choose: choose))
     }
 
     private func bounds(_ size: CGSize) -> (x: ClosedRange<CGFloat>, y: ClosedRange<CGFloat>) {
@@ -254,5 +256,25 @@ private struct PagingBubbleTouch: UIViewRepresentable {
             default: break
             }
         }
+    }
+}
+
+/// The overlay button for VoiceOver: what a tap does now, and the held button's choices as actions.
+private struct PagingBubbleAccessibility: ViewModifier {
+    let page: Int?
+    let tap: () -> Void
+    let choose: (PagingBubbleTouch.Choice) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(page.map { "Open page \($0)" } ?? "Load next pages")
+            .accessibilityHint(page == nil ? "Joins the next pages of this list while you scroll" : "Opens the last page that joined, on its own")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { tap() }
+            .accessibilityAction(named: "Hide") { choose(.hide) }
+            .accessibilityAction(named: "Always load next pages on this website") { choose(.always) }
+            .accessibilityAction(named: "Never load next pages on this website") { choose(.never) }
+            .accessibilityIdentifier("browser.pagingBubble")
     }
 }

@@ -38,9 +38,7 @@ struct BrowserView: View {
 
     var body: some View {
         GeometryReader { geometry in browser(geometry) }
-            .onChange(of: colorScheme, initial: true) { _, scheme in model.setSystemDark(scheme == .dark) }
-            .background { PageTranslationHost(translator: model.translator) }
-            .onChange(of: model.lastTabClosed) { _, _ in showFiles?() }
+            .modifier(BrowserSurroundings(model: model, colorScheme: colorScheme, showFiles: showFiles))
             .coordinateSpace(name: "browserDrag")
             .background(Design.canvas)
             .toolbar(embedded ? .automatic : .hidden, for: .navigationBar)
@@ -632,5 +630,20 @@ private struct BrowserKeyCommands: View {
             }
         }
         .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+/// What the browser keeps in step with outside its own layout: the iPad's dark mode, the translation
+/// sessions, and leaving for the files once the last tab is closed.
+private struct BrowserSurroundings: ViewModifier {
+    @ObservedObject var model: BrowserModel
+    let colorScheme: ColorScheme
+    let showFiles: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: colorScheme, initial: true) { _, scheme in model.setSystemDark(scheme == .dark) }
+            .background { PageTranslationHost(translator: model.translator) }
+            .onChange(of: model.lastTabClosed) { _, _ in showFiles?() }
     }
 }
