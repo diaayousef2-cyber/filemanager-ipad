@@ -44,6 +44,12 @@ struct BrowserSitePanel: View {
                 Text("Default (\(model.preferences.appearance.rawValue))").tag(BrowserAppearance?.none)
                 ForEach(BrowserAppearance.allCases) { Text($0.rawValue).tag(Optional($0)) }
             }.accessibilityIdentifier("browser.tabAppearance")
+            if !tabOnly {
+                let site = model.siteSettings(key, privately: privately)
+                BrowserAgentField(defaultName: model.preferences.agent.rawValue, choice: site?.agent, custom: site?.customAgent ?? "",
+                                  choose: { value in model.changeSite(key) { $0.agent = value; if value != .custom { $0.customAgent = nil } } },
+                                  useCustom: { text in model.changeSite(key) { $0.agent = .custom; $0.customAgent = text } })
+            }
             HStack {
                 LabeledContent("Page zoom", value: "\(resolved.zoom)%")
                 Spacer()
@@ -171,6 +177,7 @@ struct WebsiteSettingsList: View {
         }
         if let refresh = settings.pullToRefresh { parts.append(refresh ? "Pull to refresh" : "No pull to refresh") }
         if let passkeys = settings.passkeys { parts.append(passkeys ? "Passkeys offered" : "No passkeys") }
+        if let agent = settings.agent { parts.append("As " + (agent == .custom ? "custom browser" : agent.rawValue)) }
         return parts.joined(separator: " · ")
     }
 }

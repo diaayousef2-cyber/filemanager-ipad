@@ -17,6 +17,9 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     var pullToRefresh = true
     /// Let websites ask for passkeys. Off: they are told this browser has none, so they offer the password.
     var passkeys = false
+    /// The name the browser gives itself to websites, and the text of a custom one.
+    var agent = BrowserAgent.automatic
+    var customAgent = ""
     var swipeNavigation = BrowserSwipeArea.edges
     var favoritesBar = true
     var shortcuts = SearchShortcut.defaults
@@ -43,6 +46,8 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
         paging = value(.paging, defaults.paging)
         pullToRefresh = value(.pullToRefresh, defaults.pullToRefresh)
         passkeys = value(.passkeys, defaults.passkeys)
+        agent = value(.agent, defaults.agent)
+        customAgent = String(value(.customAgent, defaults.customAgent).prefix(512))
         swipeNavigation = value(.swipeNavigation, defaults.swipeNavigation)
         favoritesBar = value(.favoritesBar, defaults.favoritesBar)
         shortcuts = SearchShortcut.sanitized((try? values.decodeIfPresent([SearchShortcut].self, forKey: .shortcuts)) ?? defaults.shortcuts)
@@ -64,7 +69,8 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     }
 
     func resolved(tab: BrowserTabOptions?, site: BrowserSiteSettings?) -> BrowserResolvedOptions {
-        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance, paging: paging, pullToRefresh: pullToRefresh, passkeys: passkeys)
+        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance, paging: paging, pullToRefresh: pullToRefresh, passkeys: passkeys,
+                                agent: agent, customAgent: customAgent)
     }
 }
 

@@ -277,6 +277,9 @@ struct BrowserSettingsPanel: View {
                     Picker("Website version", selection: preference(\.websiteMode)) {
                         ForEach(BrowserWebsiteMode.allCases) { Text($0.rawValue).tag($0) }
                     }.accessibilityIdentifier("browser.defaultWebsiteMode")
+                    BrowserAgentField(defaultName: nil, choice: model.preferences.agent, custom: model.preferences.customAgent,
+                                      choose: { model.changePreference(\.agent, to: $0 ?? .automatic) },
+                                      useCustom: { text in model.changePreference(\.customAgent, to: text); model.changePreference(\.agent, to: .custom) })
                     Picker("Website appearance", selection: preference(\.appearance)) {
                         ForEach(BrowserAppearance.allCases) { Text($0.rawValue).tag($0) }
                     }

@@ -765,8 +765,8 @@ private struct LibraryFile: Codable {
     func configureNavigation(_ webView: WKWebView, tab: UUID, preferences webpage: WKWebpagePreferences, destination: URL) -> Bool {
         guard views[tab] === webView, let current = options(for: tab, destination: destination) else { return false }
         setNavigationPreferences(webpage, options: current, destination: destination)
-        // The mobile version names itself as Safari on iPad does; the desktop one comes from the configuration.
-        let agent = current.websiteMode == .mobile ? BrowserIdentity.mobileAgent : nil
+        // The chosen name; automatically, Safari on iPad for the mobile version and the configuration's for desktop.
+        let agent = BrowserIdentity.agent(for: current)
         if webView.customUserAgent != agent { webView.customUserAgent = agent }
         applyOptions(current, to: webView, tab: tab)
         prepareShield(webView, tab: tab, destination: destination)

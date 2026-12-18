@@ -24,6 +24,7 @@ extension BrowserModel {
             if let options = options(for: tab) {
                 facts["options"] = ["websiteMode": options.websiteMode.rawValue, "appearance": options.appearance.rawValue, "javaScript": options.allowJavaScript,
                                     "zoom": options.zoom, "paging": options.paging.rawValue, "pullToRefresh": options.pullToRefresh, "passkeys": options.passkeys,
+                                    "agent": options.agent.rawValue, "agentSent": BrowserIdentity.agent(for: options) as Any,
                                     "from": options.origins.mapValues { String(describing: $0) }] as [String: Any]
             }
             if let site = siteKey(for: views[tab]?.url ?? pageURL(tab)) { facts["site"] = site }

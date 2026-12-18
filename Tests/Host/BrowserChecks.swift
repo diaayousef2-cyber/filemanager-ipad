@@ -183,13 +183,23 @@ enum BrowserChecks {
             if random.chance(50) { site.paging = random.pick(BrowserPagingMode.allCases) }
             if random.chance(50) { site.pullToRefresh = random.chance(50) }
             if random.chance(50) { site.passkeys = random.chance(50) }
+            if random.chance(40) { site.agent = random.pick(BrowserAgent.allCases) }
+            if random.chance(40) { site.customAgent = random.pick(["", "  ", "Bot/1.0", "x\u{7}y", String(repeating: "a", count: 900)]) }
+            let agent = random.pick(BrowserAgent.allCases), custom = random.pick([nil, "", "Mine/2.0"] as [String?])
             let paging = random.pick(BrowserPagingMode.allCases), refresh = random.chance(50), passkeys = random.chance(50)
             var tab = BrowserTabOptions()
             if random.chance(40) { tab.websiteMode = random.pick(BrowserWebsiteMode.allCases) }
             if random.chance(40) { tab.zoom = random.int(-50...500) }
             if random.chance(40) { tab.appearance = random.pick(BrowserAppearance.allCases) }
             let value = BrowserResolvedOptions(tab: tab, site: site, websiteMode: defaultMode, appearance: defaultAppearance,
-                                               paging: paging, pullToRefresh: refresh, passkeys: passkeys)
+                                               paging: paging, pullToRefresh: refresh, passkeys: passkeys, agent: agent, customAgent: custom)
+            check(value.agent != .custom || (value.customAgent.map { !$0.isEmpty && $0.count <= 512 && $0.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value < 0x7F } } ?? false),
+                  "a custom name is always a clean line of text")
+            check(value.agent == .custom || value.customAgent == nil, "a custom name only with the custom choice")
+            let siteChoice = site.agent == .custom && BrowserAgent.cleanCustom(site.customAgent) == nil ? nil : site.agent
+            if let siteChoice, siteChoice != .custom { check(value.agent == siteChoice, "a website's name beats the browser's") }
+            if siteChoice == nil, agent != .custom { check(value.agent == agent, "the browser's name otherwise") }
+            check(site.normalized().agent != .custom || site.normalized().customAgent != nil, "no custom choice without a name is kept")
             check(value.passkeys == (site.passkeys ?? passkeys), "a website's passkey choice beats the browser's")
             check(value.paging == (site.paging ?? paging) && value.pullToRefresh == (site.pullToRefresh ?? refresh), "a website's scrolling choices beat the browser's")
             check(value.requiresReload(from: value) == false, "nothing changed")

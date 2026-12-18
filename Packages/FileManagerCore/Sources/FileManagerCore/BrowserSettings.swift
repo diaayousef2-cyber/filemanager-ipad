@@ -33,6 +33,38 @@ public enum BrowserPagingMode: String, Codable, CaseIterable, Identifiable, Send
     public var id: Self { self }
 }
 
+/// How the browser names itself to websites (its user agent). Automatic is Safari on this iPad, following
+/// the website version; the others name another browser, whatever the website version.
+public enum BrowserAgent: String, Codable, CaseIterable, Identifiable, Sendable {
+    case automatic = "Automatic (Safari)"
+    case safariMac = "Safari on Mac", safariPad = "Safari on iPad", safariPhone = "Safari on iPhone"
+    case chromeWindows = "Chrome on Windows", chromeMac = "Chrome on Mac", chromeAndroid = "Chrome on Android"
+    case edgeWindows = "Edge on Windows", firefoxWindows = "Firefox on Windows", firefoxMac = "Firefox on Mac"
+    case custom = "Custom"
+    public var id: Self { self }
+
+    /// Names of browsers that are not Safari, as current versions send them.
+    public var fixedName: String? {
+        let chrome = "144.0.0.0", firefox = "146.0"
+        switch self {
+        case .chromeWindows: return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/\(chrome) Safari/537.36"
+        case .chromeMac: return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/\(chrome) Safari/537.36"
+        case .chromeAndroid: return "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/\(chrome) Mobile Safari/537.36"
+        case .edgeWindows: return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/\(chrome) Safari/537.36 Edg/\(chrome)"
+        case .firefoxWindows: return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:\(firefox)) Gecko/20100101 Firefox/\(firefox)"
+        case .firefoxMac: return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:\(firefox)) Gecko/20100101 Firefox/\(firefox)"
+        case .automatic, .safariMac, .safariPad, .safariPhone, .custom: return nil
+        }
+    }
+
+    /// A custom name as it may be sent: one line of printable text, at most 512 characters; nil when empty.
+    public static func cleanCustom(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let line = String(text.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7F }.prefix(512).map(Character.init)).trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? nil : line
+    }
+}
+
 public enum BrowserAppearance: String, Codable, CaseIterable, Identifiable, Sendable {
     case system = "Match iPad", light = "Light", dark = "Dark"
     public var id: Self { self }
@@ -176,6 +208,9 @@ public struct BrowserSiteSettings: Codable, Equatable, Sendable {
     public var pullToRefresh: Bool?
     /// Let the website ask for a passkey (security keys and nearby devices only in this browser).
     public var passkeys: Bool?
+    /// The name the browser gives itself on this website, and the text of a custom one.
+    public var agent: BrowserAgent?
+    public var customAgent: String?
 
     public init() {}
 
@@ -189,6 +224,8 @@ public struct BrowserSiteSettings: Codable, Equatable, Sendable {
         if value.microphone == .ask { value.microphone = nil }
         if value.motion == .ask { value.motion = nil }
         if value.reader == false { value.reader = nil }
+        value.customAgent = value.agent == .custom ? BrowserAgent.cleanCustom(value.customAgent) : nil
+        if value.agent == .custom, value.customAgent == nil { value.agent = nil }
         return value
     }
 }
@@ -205,10 +242,14 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
     public let paging: BrowserPagingMode
     public let pullToRefresh: Bool
     public let passkeys: Bool
+    public let agent: BrowserAgent
+    /// The custom name, when `agent` is custom.
+    public let customAgent: String?
     public let origins: [String: BrowserSettingOrigin]
 
     public init(tab: BrowserTabOptions?, site: BrowserSiteSettings?, websiteMode defaultMode: BrowserWebsiteMode, appearance defaultAppearance: BrowserAppearance,
-                paging defaultPaging: BrowserPagingMode = .overlay, pullToRefresh defaultRefresh: Bool = true, passkeys defaultPasskeys: Bool = false) {
+                paging defaultPaging: BrowserPagingMode = .overlay, pullToRefresh defaultRefresh: Bool = true, passkeys defaultPasskeys: Bool = false,
+                agent defaultAgent: BrowserAgent = .automatic, customAgent defaultCustom: String? = nil) {
         var origins: [String: BrowserSettingOrigin] = [:]
         func pick<T>(_ name: String, _ tabValue: T?, _ siteValue: T?, _ fallback: T) -> T {
             if let tabValue { origins[name] = .tab; return tabValue }
@@ -223,19 +264,26 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
         paging = pick("paging", nil, site?.paging, defaultPaging)
         pullToRefresh = pick("pullToRefresh", nil, site?.pullToRefresh, defaultRefresh)
         passkeys = pick("passkeys", nil, site?.passkeys, defaultPasskeys)
+        // A website's custom name goes with its own choice; a custom choice without a name is automatic.
+        let siteAgent = site?.agent == .custom && BrowserAgent.cleanCustom(site?.customAgent) == nil ? nil : site?.agent
+        let chosen = pick("agent", nil, siteAgent, defaultAgent)
+        let custom = chosen == .custom ? BrowserAgent.cleanCustom(siteAgent == .custom ? site?.customAgent : defaultCustom) : nil
+        agent = chosen == .custom && custom == nil ? .automatic : chosen
+        customAgent = custom
         self.origins = origins
     }
 
     public func origin(_ field: String) -> BrowserSettingOrigin { origins[field] ?? .browser }
 
-    /// Website version, JavaScript and passkeys take effect only on a fresh load.
+    /// Website version, JavaScript, passkeys and the browser's name take effect only on a fresh load.
     public func requiresReload(from other: Self) -> Bool {
         websiteMode != other.websiteMode || allowJavaScript != other.allowJavaScript || passkeys != other.passkeys
+            || agent != other.agent || customAgent != other.customAgent
     }
 
     public static func == (left: Self, right: Self) -> Bool {
         left.websiteMode == right.websiteMode && left.appearance == right.appearance && left.allowJavaScript == right.allowJavaScript && left.zoom == right.zoom
-            && left.paging == right.paging && left.pullToRefresh == right.pullToRefresh && left.passkeys == right.passkeys
+            && left.paging == right.paging && left.pullToRefresh == right.pullToRefresh && left.passkeys == right.passkeys && left.agent == right.agent && left.customAgent == right.customAgent
     }
 }
 
