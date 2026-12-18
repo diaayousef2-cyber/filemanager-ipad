@@ -954,27 +954,44 @@ enum BrowserPagination {
       function fillGooglePictures(doc, base) {
         const filled = {embedded: 0, listed: 0};
         if (!googleSearch(base)) return filled;
+        const wanted = new Set([...doc.querySelectorAll('img[id^="dimg_"]')].map(img => img.id));
+        if (!wanted.size) return filled;
         const set = (id, value, kind) => {
+          if (!wanted.has(id) || !value) return;
           const img = doc.getElementById(id);
-          if (img?.localName === 'img' && value) { img.setAttribute('src', value); img.removeAttribute('data-deferred'); filled[kind]++; }
+          img.setAttribute('src', value); img.removeAttribute('data-deferred');
+          wanted.delete(id); filled[kind]++;
         };
-        const unescape = text => text.replace(/\\x([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\\\//g, '/');
+        const unescape = text => text
+          .replace(/\\x([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+          .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+          .replace(/\\\//g, '/');
+        const idsIn = text => [...text.matchAll(/['"](dimg_[\w-]{1,120})['"]/g)].map(match => match[1]);
         let seen = 0;
         for (const script of doc.scripts) {
-          if (++seen > 400) break;
+          if (++seen > 400 || !wanted.size) break;
           const text = script.textContent;
-          if (text.length > 4_000_000) continue;
-          for (const match of text.matchAll(/var s='(data:image\/[a-z]+;base64,[^']{1,800000})';var ii=\[([^\]]{1,4000})\]/g)) {
-            const picture = pictureData(unescape(match[1]));
-            for (const id of match[2].matchAll(/'([\w-]{1,80})'/g)) set(id[1], picture, 'embedded');
+          if (text.length > 4_000_000 || !text.includes('dimg_')) continue;
+          // Embedded pictures: a data: string, with the list of image ids it is for just after it (or, in
+          // some versions, just before it), however the script names or quotes them.
+          for (const match of text.matchAll(/(['"])(data:image\/(?:jpeg|png|gif|webp);base64,[A-Za-z0-9+\/=\\]{20,800000})\1/g)) {
+            const picture = pictureData(unescape(match[2]));
+            if (!picture) continue;
+            const end = match.index + match[0].length;
+            const after = /\[([^\[\]]{1,4000})\]/.exec(text.slice(end, end + 600));
+            let ids = after ? idsIn(after[1]) : [];
+            if (!ids.length) {
+              const before = [...text.slice(Math.max(0, match.index - 600), match.index).matchAll(/\[([^\[\]]{1,4000})\]/g)].pop();
+              ids = before ? idsIn(before[1]) : [];
+            }
+            for (const id of ids) set(id, picture, 'embedded');
           }
-          const list = /google\.ldi=(\{[^}]{1,200000}\})/.exec(text);
-          if (list) {
-            try {
-              for (const [id, address] of Object.entries(JSON.parse(list[1]))) set(id, typeof address === 'string' ? safeURL(address, base) : undefined, 'listed');
-            } catch (_) {}
+          // Pictures by address: an image id and its address, as in `google.ldi={"dimg_…":"https://…"}`.
+          for (const match of text.matchAll(/['"]?(dimg_[\w-]{1,120})['"]?\s*:\s*(['"])(https?:[^'"]{1,2000})\2/g)) {
+            set(match[1], safeURL(unescape(match[3]), base), 'listed');
           }
         }
+        filled.missing = wanted.size;
         return filled;
       }
       // What happened to the last pages fetched, for the paging report (kept small, never sent anywhere).
@@ -985,37 +1002,89 @@ enum BrowserPagination {
         if (diagnostics.length > 6) diagnostics.shift();
       }
       /** The fetched page's pictures before anything is done to them. */
+      /** The fetched page's pictures before anything is done to them, with the script text around the
+       *  first picture's id: enough to see how a new Google version carries its pictures. */
       function describe(doc) {
         const scripts = [...doc.scripts].slice(0, 400);
         const dimgs = [...doc.querySelectorAll('img[id^="dimg_"]')];
         const sources = [...doc.images].slice(0, 400).map(img => img.getAttribute('src') || '');
+        const around = (needle, size = 500) => {
+          if (!needle) return '';
+          for (const script of scripts) {
+            const text = script.textContent, at = text.indexOf(needle);
+            if (at >= 0) return clip(text.slice(Math.max(0, at - size / 2), at + size / 2).replace(/(data:image\/[a-z]+;base64,)[A-Za-z0-9+\/=\\]{40,}/g, '$1…'), size + 40);
+          }
+          return '';
+        };
         return {
           images: doc.images.length,
           dataImages: sources.filter(src => src.startsWith('data:')).length,
           googleImages: dimgs.length,
+          lazyImages: [...doc.images].filter(img => img.hasAttribute('data-src') || img.hasAttribute('data-srcset') || img.loading === 'lazy').length,
+          scripts: scripts.length,
           setSrcScripts: scripts.filter(script => script.textContent.includes('_setImagesSrc')).length,
           listScripts: scripts.filter(script => script.textContent.includes('google.ldi')).length,
           imageSample: dimgs.slice(0, 2).map(img => clip(img.outerHTML)),
           otherImageSample: [...doc.images].filter(img => !img.id.startsWith('dimg_')).slice(0, 2).map(img => clip(img.outerHTML, 200)),
-          scriptSample: clip(scripts.find(script => /_setImagesSrc|google\.ldi|dimg_/.test(script.textContent))?.textContent, 400),
+          aroundFirstImage: around(dimgs[0]?.id),
+          aroundEmbeddedPicture: around('data:image/jpeg'),
         };
       }
-      /** The paging report: the last fetches and how their copied pictures are doing now. */
-      globalThis.fmPagingReport = () => {
+      // Loads and scripts that failed on this page, for the page report.
+      const failedLoads = [], pageErrors = [];
+      const keep = (list, entry, size) => { list.push({at: new Date().toISOString(), ...entry}); if (list.length > size) list.shift(); };
+      addEventListener('error', event => {
+        const target = event.target;
+        if (target && target !== window && target.localName) {
+          keep(failedLoads, {tag: target.localName, address: clip(target.currentSrc || target.src || target.href, 200)}, 40);
+        } else if (event.message) {
+          keep(pageErrors, {message: clip(event.message, 200), source: clip(event.filename, 160), line: event.lineno}, 25);
+        }
+      }, true);
+      addEventListener('unhandledrejection', event => keep(pageErrors, {message: clip(event.reason?.message ?? event.reason, 200), kind: 'promise'}, 25));
+      /** Everything the page itself can tell about how it is doing, for the page report (Site Controls). */
+      globalThis.fmPageReport = () => {
+        sync();
+        const root = document.scrollingElement || document.documentElement;
         const copied = [...document.querySelectorAll('img[data-fm-joined]')];
         const look = img => {
           const box = img.getBoundingClientRect(), style = getComputedStyle(img);
           return {src: clip(img.getAttribute('src'), 80), waiting: clip(img.dataset.fmSrc, 80), complete: img.complete, width: img.naturalWidth,
                   box: [Math.round(box.width), Math.round(box.height), Math.round(box.top)], display: style.display, visibility: style.visibility, opacity: style.opacity};
         };
+        const images = [...document.images];
+        const navigation = performance.getEntriesByType?.('navigation')?.[0];
+        const resources = performance.getEntriesByType?.('resource') ?? [];
+        const kinds = {};
+        for (const entry of resources) kinds[entry.initiatorType || 'other'] = (kinds[entry.initiatorType || 'other'] ?? 0) + 1;
+        const time = value => Number.isFinite(value) ? Math.round(value) : null;
         return JSON.stringify({
-          page: location.href, agent: navigator.userAgent, observer: typeof IntersectionObserver, allowed, dismissed, joined, failures, next: next ?? null,
-          pictures: {copied: copied.length, waiting: copied.filter(img => img.dataset.fmSrc).length,
-                     loaded: copied.filter(img => img.complete && img.naturalWidth > 1).length,
-                     blank: copied.filter(img => img.complete && img.naturalWidth <= 1).length, loading: copied.filter(img => !img.complete).length,
-                     sample: copied.slice(0, 4).map(look)},
-          fetches: diagnostics,
-        }, null, 1);
+          page: {
+            address: location.href, title: clip(document.title, 200), language: document.documentElement.lang || null, direction: document.dir || null,
+            state: document.readyState, hidden: document.hidden, agent: navigator.userAgent, colorScheme: globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+            darkened: document.documentElement.hasAttribute('data-fm-dark-page'), viewport: [innerWidth, innerHeight, devicePixelRatio],
+            scroll: {top: Math.round(root.scrollTop), height: root.scrollHeight}, elements: document.getElementsByTagName('*').length,
+            frames: document.querySelectorAll('iframe').length, scripts: document.scripts.length, forms: document.forms.length,
+            videos: document.querySelectorAll('video').length, translated: !!globalThis.fmTranslate,
+          },
+          images: {total: images.length, loaded: images.filter(img => img.complete && img.naturalWidth > 1).length,
+                   broken: images.filter(img => img.complete && img.naturalWidth === 0 && img.getAttribute('src')).length,
+                   loading: images.filter(img => !img.complete).length},
+          timing: navigation ? {firstByte: time(navigation.responseStart), contentLoaded: time(navigation.domContentLoadedEventEnd), loaded: time(navigation.loadEventEnd),
+                                kind: navigation.type, transferred: navigation.transferSize ?? null} : null,
+          resources: {count: resources.length, kinds, slowest: [...resources].sort((a, b) => b.duration - a.duration).slice(0, 5)
+                        .map(entry => ({address: clip(entry.name, 160), ms: time(entry.duration), kind: entry.initiatorType}))},
+          failedLoads, pageErrors,
+          paging: {
+            observer: typeof IntersectionObserver, allowed, dismissed, joined, failures, next: next ?? null, resting: Math.max(0, Math.round(restUntil - performance.now())),
+            offer: globalThis.fmPagingOffer ? (allowed || dismissed ? null : !!(moreButton() || (next === undefined ? nextLink(document, current) : next))) : null,
+            pictures: {copied: copied.length, waiting: copied.filter(img => img.dataset.fmSrc).length,
+                       loaded: copied.filter(img => img.complete && img.naturalWidth > 1).length,
+                       blank: copied.filter(img => img.complete && img.naturalWidth <= 1).length, loading: copied.filter(img => !img.complete).length,
+                       sample: copied.slice(0, 4).map(look)},
+            fetches: diagnostics,
+          },
+        });
       };
       function copyInto(root, into, base) {
         let count = 0;

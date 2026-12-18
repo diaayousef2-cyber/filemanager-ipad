@@ -66,10 +66,7 @@ struct BrowserSitePanel: View {
             } else if !tabOnly, model.siteSettings(key, privately: privately).map({ !$0.isEmpty }) == true {
                 Button("Reset Website Settings", role: .destructive) { model.resetSite(key) }.frame(minHeight: 44)
             }
-            if !tabOnly {
-                Button("Copy Paging Report", systemImage: "stethoscope") { model.copyPagingReport(model.selectedTab) }
-                    .frame(minHeight: 44).accessibilityIdentifier("site.pagingReport")
-            }
+            if !tabOnly { PageReportButton(model: model, tab: model.selectedTab) }
         } header: {
             Text(tabOnly ? "This Tab" : key).textCase(nil)
         } footer: {

@@ -373,7 +373,7 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.equal(await window.fmNextPage(), true);
   const joined = messages.filter(value => value && 'joined' in value).map(value => value.joined);
   assert.deepEqual(joined, [2, 3], 'page numbers from the offset');
-  const report = JSON.parse(window.fmPagingReport());
+  const report = JSON.parse(window.fmPageReport()).paging;
   assert.equal(report.fetches.length, 2);
   assert.deepEqual([report.fetches[0].googleImages, report.fetches[0].setSrcScripts, report.fetches[0].listScripts, report.fetches[0].filled.embedded, report.fetches[0].filled.listed], [3, 2, 1, 2, 1]);
   assert.equal(report.pictures.copied, 6);
@@ -419,6 +419,36 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   release();
   assert.equal(await loading, true);
   assert.equal(messages.filter(value => value && 'joined' in value).length, 2);
+  window.close();
+}
+// Other ways Google's script versions carry the pictures: double quotes, ids before the picture, a call
+// with both, escaped addresses. Whatever the form, each id gets its picture.
+{
+  const jpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQ';
+  const card = n => `<div class="MjjYud"><a href="https://v${n}.test/"><img id="dimg_A-b_${n}" src="data:image/gif;base64,R0lGOD" data-deferred="1"><h3>Clip ${n}</h3></a></div>`;
+  const page = (from, start) => `<div id="rso"><div>${[0, 1, 2, 3, 4].map(i => card(from + i)).join('')}</div></div>
+    <a href="/search?q=x&tbm=vid&start=${start}&sa=N">Next</a>
+    <script>(function(){var s="${jpeg}\\u003d";var ii=["dimg_A-b_${from}"];_setImagesSrc(ii,s);})();</script>
+    <script>(function(){var ii=['dimg_A-b_${from + 1}'];var s='${jpeg}\\x3d';_setImagesSrc(ii,s);})();</script>
+    <script>_setImagesSrc(["dimg_A-b_${from + 2}"], '${jpeg}==');</script>
+    <script>google.ldi = {"dimg_A-b_${from + 3}": "https:\\/\\/encrypted-tbn0.gstatic.com\\/images?q\\u003dtbn:${from}"};</script>
+    <script>(function(){var m={'dimg_A-b_${from + 4}':'https://encrypted-tbn1.gstatic.com/images?q=${from}'};})();</script>`;
+  const dom = new JSDOM(page(1, 10), { url: 'https://www.google.com/search?q=x&tbm=vid', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
+  window.fetch = async address => {
+    const reply = new Response(page(6, 20), { headers: { 'Content-Type': 'text/html' } });
+    Object.defineProperty(reply, 'url', { value: address });
+    return reply;
+  };
+  window.eval(source);
+  assert.equal(await window.fmNextPage(), true);
+  const added = [...window.document.querySelectorAll('#rso img')].slice(5).map(img => img.getAttribute('src'));
+  assert.equal(added.filter(src => src.startsWith(jpeg)).length, 3, 'embedded in every form');
+  assert.deepEqual(added.slice(3).map(src => new URL(src).hostname), ['encrypted-tbn0.gstatic.com', 'encrypted-tbn1.gstatic.com'], 'addresses in every form');
+  const report = JSON.parse(window.fmPageReport()).paging;
+  assert.deepEqual([report.fetches[0].filled.embedded, report.fetches[0].filled.listed, report.fetches[0].filled.missing], [3, 2, 0]);
   window.close();
 }
 // A pager of bare numbers: the nearest later page. An article's previous and next posts are not a pager.
