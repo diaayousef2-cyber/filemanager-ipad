@@ -207,6 +207,8 @@ import FileManagerCore
             if let report = message.body as? [String: Any], let lower = report["lower"] as? Bool {
                 pageIsLow = lower
                 model?.pagingLower(tab, lower)
+            } else if let report = message.body as? [String: Any], let page = (report["joined"] as? NSNumber)?.intValue, let address = report["address"] as? String {
+                model?.pagingJoined(tab, page: page, address: address)
             } else { pageForwardIfNeeded(documentNearEnd: true) }
         default: break
         }

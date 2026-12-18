@@ -40,6 +40,7 @@ struct BrowserView: View {
         GeometryReader { geometry in browser(geometry) }
             .onChange(of: colorScheme, initial: true) { _, scheme in model.setSystemDark(scheme == .dark) }
             .background { PageTranslationHost(translator: model.translator) }
+            .onChange(of: model.lastTabClosed) { _, _ in showFiles?() }
             .coordinateSpace(name: "browserDrag")
             .background(Design.canvas)
             .toolbar(embedded ? .automatic : .hidden, for: .navigationBar)

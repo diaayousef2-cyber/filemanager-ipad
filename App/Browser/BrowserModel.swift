@@ -135,6 +135,8 @@ private struct LibraryFile: Codable {
     /// The tab whose picture covers its page until the page is drawn.
     @Published var landing: UUID?
     var landingTimer: Task<Void, Never>?
+    /// Counts the times the person closed a session's last tab; the browser view leaves on each.
+    @Published private(set) var lastTabClosed = 0
     /// Pages that were in the background while the app was away: woken when next shown.
     var asleep: Set<UUID> = []
     /// The iPad's dark mode, which pages set to match the iPad follow.
@@ -796,7 +798,7 @@ private struct LibraryFile: Codable {
         for id in tabs {
             guard let view = views[id], let current = options(for: id) else { continue }
             applyOptions(current, to: view, tab: id)
-            if current.paging != .overlay { pagingOffers.set(id, false) }
+            if current.paging == .off { pagingOffers.clear(id) } else if current.paging != .overlay { pagingOffers.offer(id, false) }
             if let before = previous[id], current.requiresReload(from: before), pageURL(id) != nil { reload(id) }
         }
     }
@@ -1025,7 +1027,11 @@ private struct LibraryFile: Codable {
         for index in group.tabs.indices where group.tabs[index].opener.map(ids.contains) == true {
             group.tabs[index].opener = BrowserTabChain.origin(of: group.tabs[index].id, openers: openers, open: Set(group.tabs.map(\.id)))
         }
-        if group.tabs.isEmpty { group.tabs = [newTabEntry(privateBrowsing: group.incognito == true)] }
+        if group.tabs.isEmpty {
+            group.tabs = [newTabEntry(privateBrowsing: group.incognito == true)]
+            // The person closed the last tab: the browser gives way to the files.
+            if remember { lastTabClosed &+= 1 }
+        }
         if let split = group.split, ids.contains(split.leading) || ids.contains(split.trailing) {
             group.split = nil
             // The surviving pane keeps the focus.
@@ -1296,7 +1302,7 @@ private struct LibraryFile: Codable {
     func committed(_ view: WKWebView, tab: UUID) {
         guard views[tab] === view else { return }
         userNavigations.remove(tab)
-        pagingOffers.set(tab, false)
+        pagingOffers.clear(tab)
         translator.pageChanged(tab)
         dialogGates[tab] = nil
         visitGrants[tab] = visitGrants[tab]?.filter { $0.hasPrefix((siteKey(for: view.url) ?? "") + "|") }
@@ -1506,7 +1512,7 @@ private struct LibraryFile: Codable {
         if pageErrors[id] != nil { pageErrors[id] = nil }
         userAgents[id] = nil
         readerArticles[id] = nil
-        pagingOffers.set(id, false)
+        pagingOffers.clear(id)
         if loadingTabs.contains(id) { loadingTabs.remove(id) }
         if audibleTabs.contains(id) { audibleTabs.remove(id) }
         clearMedia(in: id)

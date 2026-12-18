@@ -341,6 +341,43 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.equal(window.document.querySelectorAll('.card').length, 12);
   window.close();
 }
+// Google Videos: pictures come from inline scripts (embedded ones and a list of addresses); the joined
+// results show them. Each joined page reports its number for the browser's button.
+{
+  const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAP';
+  const jpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQ';
+  const card = n => `<div class="MjjYud"><a href="https://video${n}.test/"><img id="dimg_${n}" src="${pixel}" data-deferred="1"><h3>Video ${n}</h3></a></div>`;
+  const page = (from, start) => `<div id="rso"><div>${[0, 1, 2].map(i => card(from + i)).join('')}</div></div>
+    <a aria-label="More results" href="/search?q=cats&udm=7&start=${start}&sa=N">More results</a>
+    <script>(function(){var s='${jpeg}\\x3d';var ii=['dimg_${from}','dimg_${from + 1}'];_setImagesSrc(ii,s);})();</script>
+    <script>(function(){google.ldi={"dimg_${from + 2}":"https://encrypted-tbn0.gstatic.com/images?q\\u003dtbn:${from}"};})();</script>
+    <script>(function(){var s='data:image/svg+xml;base64,PHN2Zz4=';var ii=['dimg_${from}'];_setImagesSrc(ii,s);})();</script>`;
+  const dom = new JSDOM(page(1, 10), { url: 'https://www.google.com/search?q=cats&udm=7', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const messages = [];
+  window.webkit = { messageHandlers: { pagination: { postMessage: value => messages.push(value) } } };
+  window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
+  let start = 10;
+  window.fetch = async address => {
+    const reply = new Response(page(start + 1, start + 10), { headers: { 'Content-Type': 'text/html' } });
+    Object.defineProperty(reply, 'url', { value: address });
+    start += 10;
+    return reply;
+  };
+  window.eval(source);
+  assert.equal(await window.fmNextPage(), true);
+  const added = [...window.document.querySelectorAll('#rso img')].slice(3);
+  assert.deepEqual(added.map(img => img.getAttribute('src').slice(0, 23)), [jpeg.slice(0, 23), jpeg.slice(0, 23), 'https://encrypted-tbn0.']);
+  assert.ok(added.every(img => !img.getAttribute('src').startsWith('data:image/svg')), 'never an svg');
+  assert.equal(await window.fmNextPage(), true);
+  const joined = messages.filter(value => value && 'joined' in value).map(value => value.joined);
+  assert.deepEqual(joined, [2, 3], 'page numbers from the offset');
+  window.fmPagingHide();
+  assert.equal(await window.fmNextPage(), true);
+  assert.equal(messages.filter(value => value && 'joined' in value).length, 2, 'hidden: no more numbers');
+  window.close();
+}
 // A pager of bare numbers: the nearest later page. An article's previous and next posts are not a pager.
 {
   const pager = '<div class="links"><a href="/thread?id=5&page=3">3</a><a href="/thread?id=5&page=2">2</a><a href="/thread?id=5&page=9">9</a></div>';

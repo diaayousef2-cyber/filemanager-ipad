@@ -3,38 +3,65 @@ import UIKit
 import WebKit
 import FileManagerCore
 
-/// Tabs whose page offers its next page with the overlay button. Its own object: only the buttons
-/// follow it, never the rest of the browser.
-@MainActor final class BrowserPagingOffers: ObservableObject {
-    @Published private(set) var tabs: Set<UUID> = []
+/// What a page's overlay button shows: the offer to join the next pages, or, once pages have joined,
+/// the number of the last one (a tap opens it on its own). Its own object: only the buttons follow it.
+enum BrowserPagingButton: Equatable {
+    case offer
+    case joined(page: Int, address: URL)
+}
 
-    func set(_ tab: UUID, _ shown: Bool) {
-        guard tabs.contains(tab) != shown else { return }
-        if shown { tabs.insert(tab) } else { tabs.remove(tab) }
+@MainActor final class BrowserPagingOffers: ObservableObject {
+    @Published private(set) var buttons: [UUID: BrowserPagingButton] = [:]
+
+    /// The offer comes and goes with the page's lower tenth; a page number stays.
+    func offer(_ tab: UUID, _ shown: Bool) {
+        if shown { if buttons[tab] == nil { buttons[tab] = .offer } }
+        else if buttons[tab] == .offer { buttons[tab] = nil }
     }
+
+    func joined(_ tab: UUID, page: Int, address: URL) {
+        let button = BrowserPagingButton.joined(page: page, address: address)
+        if buttons[tab] != button { buttons[tab] = button }
+    }
+
+    func clear(_ tab: UUID) { if buttons[tab] != nil { buttons[tab] = nil } }
 }
 
 extension BrowserModel {
     /// The page is in its lower tenth (or left it). In the overlay mode, the button shows when the page
     /// has a next page and the button was neither pressed nor hidden on it.
     func pagingLower(_ tab: UUID, _ lower: Bool) {
-        guard lower, options(for: tab)?.paging == .overlay, let view = views[tab] else { pagingOffers.set(tab, false); return }
+        guard lower, options(for: tab)?.paging == .overlay, let view = views[tab] else { pagingOffers.offer(tab, false); return }
         view.callAsyncJavaScript("return globalThis.fmPagingOffer?.() ?? false", arguments: [:], in: nil, in: BrowserPagination.world) { [weak self, weak view] result in
             guard let self, let view, self.views[tab] === view, self.delegates[tab]?.pageIsLow == true else { return }
-            self.pagingOffers.set(tab, (try? result.get()) as? Bool == true && self.options(for: tab)?.paging == .overlay)
+            self.pagingOffers.offer(tab, (try? result.get()) as? Bool == true && self.options(for: tab)?.paging == .overlay)
         }
+    }
+
+    /// A page joined the list: the button shows its number from now on.
+    func pagingJoined(_ tab: UUID, page: Int, address: String) {
+        guard page > 0, page < 100_000, let url = URL(string: address), Self.allowed(url), options(for: tab)?.paging != .off else { return }
+        pagingOffers.joined(tab, page: page, address: url)
+    }
+
+    /// Opens the last joined page on its own, as an ordinary page; it offers its own next pages again.
+    func openJoinedPage(_ tab: UUID) {
+        guard case .joined(_, let address) = pagingOffers.buttons[tab] else { return }
+        pagingOffers.clear(tab)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        loadPage(address, in: tab)
     }
 
     /// The button was pressed: this page joins its next pages until it is loaded again.
     func allowPaging(_ tab: UUID) {
-        pagingOffers.set(tab, false)
+        pagingOffers.offer(tab, false)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         views[tab]?.callAsyncJavaScript("return (await globalThis.fmPagingAllow?.()) ?? false", arguments: [:], in: nil, in: BrowserPagination.world, completionHandler: nil)
     }
 
     /// No button on this page any more, until it is loaded again.
     func hidePaging(_ tab: UUID) {
-        pagingOffers.set(tab, false)
+        pagingOffers.clear(tab)
         views[tab]?.callAsyncJavaScript("globalThis.fmPagingHide?.()", arguments: [:], in: nil, in: BrowserPagination.world, completionHandler: nil)
     }
 
@@ -43,7 +70,7 @@ extension BrowserModel {
         guard let key = pagingSite(tab) else { return }
         changeSite(key, privately: incognitoSession(containing: tab)) { $0.paging = mode }
         if mode == .automatic {
-            pagingOffers.set(tab, false)
+            pagingOffers.offer(tab, false)
             views[tab]?.callAsyncJavaScript("return (await globalThis.fmNextPage?.()) ?? false", arguments: [:], in: nil, in: BrowserPagination.world, completionHandler: nil)
         } else { hidePaging(tab) }
     }
@@ -52,7 +79,8 @@ extension BrowserModel {
 }
 
 /// The overlay button: small, round and see-through, over the lower part of its page. A tap joins the
-/// next pages; held still it lists Hide, Always and Never; dragged it moves to either side.
+/// next pages; once they join it shows the last one's number, and a tap opens that page. Held still it
+/// lists Hide, Always and Never; dragged it moves to either side.
 struct PagingBubble: View {
     static let size: CGFloat = 46
     @ObservedObject var offers: BrowserPagingOffers
@@ -68,12 +96,13 @@ struct PagingBubble: View {
 
     var body: some View {
         GeometryReader { proxy in
-            if offers.tabs.contains(tab) {
+            if let button = offers.buttons[tab] {
                 let rest = center(in: proxy.size)
-                PagingBubbleFace(dragging: dragging)
+                let page: Int? = switch button { case .joined(let page, _): page; case .offer: nil }
+                PagingBubbleFace(page: page, dragging: dragging)
                     .overlay {
                         PagingBubbleTouch(site: model.pagingSite(tab),
-                                          tap: { model.allowPaging(tab) },
+                                          tap: { if page == nil { model.allowPaging(tab) } else { model.openJoinedPage(tab) } },
                                           choose: { choice in
                                               switch choice {
                                               case .hide: model.hidePaging(tab)
@@ -86,17 +115,17 @@ struct PagingBubble: View {
                     .position(x: rest.x + drag.width, y: rest.y + drag.height)
                     .transition(.scale(scale: 0.4).combined(with: .opacity))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Load next pages")
-                    .accessibilityHint("Joins the next pages of this list while you scroll")
+                    .accessibilityLabel(page.map { "Open page \($0)" } ?? "Load next pages")
+                    .accessibilityHint(page == nil ? "Joins the next pages of this list while you scroll" : "Opens the last page that joined, on its own")
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { model.allowPaging(tab) }
+                    .accessibilityAction { if page == nil { model.allowPaging(tab) } else { model.openJoinedPage(tab) } }
                     .accessibilityAction(named: "Hide") { model.hidePaging(tab) }
                     .accessibilityAction(named: "Always load next pages on this website") { model.choosePaging(.automatic, for: tab) }
                     .accessibilityAction(named: "Never load next pages on this website") { model.choosePaging(.off, for: tab) }
                     .accessibilityIdentifier("browser.pagingBubble")
             }
         }
-        .motion(Design.Motion.lift, value: offers.tabs.contains(tab))
+        .motion(Design.Motion.lift, value: offers.buttons[tab] != nil)
     }
 
     private func bounds(_ size: CGSize) -> (x: ClosedRange<CGFloat>, y: ClosedRange<CGFloat>) {
@@ -132,13 +161,25 @@ struct PagingBubble: View {
 }
 
 private struct PagingBubbleFace: View {
+    /// The last joined page's number, or nil for the offer.
+    let page: Int?
     let dragging: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: "arrow.down.to.line")
-            .font(.system(size: 17, weight: .semibold))
+        ZStack {
+            if let page {
+                Text(page, format: .number.grouping(.never))
+                    .font(.system(size: page < 100 ? 18 : page < 1_000 ? 15 : 12, weight: .bold, design: .rounded)).monospacedDigit()
+                    .minimumScaleFactor(0.6).lineLimit(1)
+                    .contentTransition(.numericText(value: Double(page)))
+            } else {
+                Image(systemName: "arrow.down.to.line").font(.system(size: 17, weight: .semibold))
+            }
+        }
             .foregroundStyle(Design.accent)
+            .padding(.horizontal, 6)
+            .motion(Design.Motion.quick, value: page)
             .frame(width: PagingBubble.size, height: PagingBubble.size)
             .background(.ultraThinMaterial.opacity(0.92), in: Circle())
             .overlay { Circle().strokeBorder(Color.primary.opacity(0.12)).allowsHitTesting(false) }

@@ -596,7 +596,7 @@ enum BrowserPagination {
       const skip = 'script, style, link, base, meta, form, iframe, object, embed, svg, math, template, noscript, nav, header, footer, button, dialog, [hidden], ' + pagers;
       const tags = new Set('a article aside bdi cite del ins kbd label mark q s sub sup u var aside b blockquote br caption code dd div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img li ol p picture pre section small source span strong table tbody td th thead time tr ul'.split(' '));
       const plain = new Set('alt aria-label class colspan datetime dir height lang role rowspan sizes title width'.split(' '));
-      let current = location.href, next, busy = false, failures = 0, allowed = false, dismissed = false, restUntil = 0;
+      let current = location.href, next, busy = false, failures = 0, allowed = false, dismissed = false, restUntil = 0, joined = 0;
       const guessed = new Set();
       let appended, imageGrid, scroller;
       let siteHeight = 0, siteScrolls = false, siteAsked = false;
@@ -693,6 +693,17 @@ enum BrowserPagination {
         for (const [name, value] of url.searchParams) if (pageNames.test(name) && /^\d{1,7}$/.test(value)) return true;
         return /(?:^|[\/_.-])(?:page|p|pg|seite|pagina|trang|strona|sida|part)[\/_.=-]?\d{1,4}\/?(?:\.(?:html?|php|aspx?))?$/i.test(url.pathname);
       };
+      /** The number of the page at an address, when the address says: `?page=4`, `/page/4`, Google's `start`. */
+      function pageNumber(raw) {
+        const url = new URL(raw);
+        for (const [name, value] of url.searchParams) if (pageOnly.test(name) && /^\d{1,6}$/.test(value)) return Number(value);
+        const path = /\/(?:page|p|seite|pagina)[\/-]?(\d{1,5})\/?$/i.exec(url.pathname);
+        if (path) return Number(path[1]);
+        if (googleSearch(raw) && !imageSearch(raw)) {
+          const start = Number(url.searchParams.get('start') ?? 0), per = Number(url.searchParams.get('num') ?? 10) || 10;
+          if (Number.isSafeInteger(start) && start >= 0) return Math.floor(start / per) + 1;
+        }
+      }
       /** The page after this one, from its own address: `?page=3` → `?page=4`, `/page/3/` → `/page/4/`. */
       function followingAddress(base) {
         const url = new URL(base);
@@ -913,6 +924,34 @@ enum BrowserPagination {
         const url = safeURL(address, base);
         return url ? url + (/^[\d.]+[wx]$/.test(size ?? '') ? ' ' + size : '') : '';
       }).filter(Boolean).join(', ');
+      /** A picture embedded in its address (jpeg, png, gif, webp only; never svg), within a size. */
+      const pictureData = value => /^data:image\/(?:jpeg|png|gif|webp);base64,[a-z0-9+\/=\s]+$/i.test(value ?? '') && value.length <= 600_000 ? value : undefined;
+      /** Google fills in its result pictures with inline scripts (embedded pictures, and a list of
+       *  addresses for the rest). Those scripts never run in a copy, so their pictures are put in place here. */
+      function fillGooglePictures(doc, base) {
+        if (!googleSearch(base)) return;
+        const set = (id, value) => {
+          const img = doc.getElementById(id);
+          if (img?.localName === 'img' && value) { img.setAttribute('src', value); img.removeAttribute('data-deferred'); }
+        };
+        const unescape = text => text.replace(/\\x([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\\\//g, '/');
+        let seen = 0;
+        for (const script of doc.scripts) {
+          if (++seen > 400) break;
+          const text = script.textContent;
+          if (text.length > 4_000_000) continue;
+          for (const match of text.matchAll(/var s='(data:image\/[a-z]+;base64,[^']{1,800000})';var ii=\[([^\]]{1,4000})\]/g)) {
+            const picture = pictureData(unescape(match[1]));
+            for (const id of match[2].matchAll(/'([\w-]{1,80})'/g)) set(id[1], picture);
+          }
+          const list = /google\.ldi=(\{[^}]{1,200000}\})/.exec(text);
+          if (list) {
+            try {
+              for (const [id, address] of Object.entries(JSON.parse(list[1]))) set(id, typeof address === 'string' ? safeURL(address, base) : undefined);
+            } catch (_) {}
+          }
+        }
+      }
       function copyInto(root, into, base) {
         let count = 0;
         function copy(node, into, depth) {
@@ -929,7 +968,7 @@ enum BrowserPagination {
                 const list = sources(value, base);
                 if (list) item.setAttribute('srcset', list);
               } else if (name === 'href' && tag === 'a' || name === 'src' && (tag === 'img' || tag === 'source')) {
-                const url = safeURL(value, base);
+                const url = safeURL(value, base) ?? (tag === 'img' ? pictureData(value) : undefined);
                 if (url) item.setAttribute(name, url);
               }
             }
@@ -1014,7 +1053,7 @@ enum BrowserPagination {
       /** A site that changed its address without loading: start over. */
       function sync() {
         if (current === location.href) return;
-        current = location.href; next = undefined; failures = 0; chunks.clear(); thumbnails.clear(); guessed.clear();
+        current = location.href; next = undefined; failures = 0; joined = 0; chunks.clear(); thumbnails.clear(); guessed.clear();
         appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteAsked = false; siteHeight = 0;
       }
       /** Whether the overlay button has something to load here. */
@@ -1064,6 +1103,7 @@ enum BrowserPagination {
             if (location.href !== current) return false;
             if (!html) { failures++; return false; }
             const doc = new DOMParser().parseFromString(html, 'text/html');
+            fillGooglePictures(doc, base);
             // A guessed address may only add entries to the page's own list.
             const guess = guessed.has(address);
             const result = images && appendImages(doc, base) ? 'added' : guess ? appendEntries(doc, base) : appendContent(doc, base);
@@ -1071,7 +1111,13 @@ enum BrowserPagination {
             if (!result) { failures++; return false; }
             chunks.add(safeURL(current, current, true)); chunks.add(address); chunks.add(base);
             next = nextLink(doc, base) ?? null;
-            if (result === 'added') { failures = 0; siteHeight = pageHeight(); return true; }
+            if (result === 'added') {
+              failures = 0; siteHeight = pageHeight(); joined++;
+              // The browser keeps a button with this page's number: it opens the page on its own.
+              const number = pageNumber(base) ?? (pageNumber(current) ?? 1) + joined;
+              if (!dismissed) globalThis.webkit?.messageHandlers.pagination?.postMessage({joined: number, address: base});
+              return true;
+            }
             address = next;
           }
           failures++;

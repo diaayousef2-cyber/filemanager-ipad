@@ -157,9 +157,9 @@ import XCTest
         app.buttons.matching(identifier: "browser.tab.close").firstMatch.tap()
         XCTAssertTrue(app.buttons["browser.newTab"].waitForExistence(timeout: 7))
         XCTAssertEqual(tabs.count, 1)
+        // Closing the last tab leaves the browser for the files.
         app.buttons.matching(identifier: "browser.tab.close").firstMatch.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["browser.startPage"].waitForExistence(timeout: 7))
-        XCTAssertEqual(tabs.count, 1)
+        XCTAssertTrue(app.buttons["browser.newTab"].waitForNonExistence(timeout: 7))
     }
 
     func testBackAndForwardFromTheWebPageEdges() {
@@ -412,7 +412,12 @@ import XCTest
         XCTAssertTrue(page.staticTexts["Continuation pending"].exists, "nothing joins before the button is pressed")
         bubble.tap()
         XCTAssertTrue(page.staticTexts["Continuation loaded at the bottom"].waitForExistence(timeout: 10))
-        XCTAssertTrue(bubble.waitForNonExistence(timeout: 4))
+        // The button stays with the joined page's number; a tap opens that page on its own.
+        let numbered = NSPredicate(format: "label == %@", "Open page 2")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: numbered, object: bubble)], timeout: 6), .completed)
+        bubble.tap()
+        XCTAssertTrue(page.staticTexts["First page result"].waitForNonExistence(timeout: 10), "page 2 opened on its own")
+        XCTAssertTrue(page.staticTexts["Next page result"].exists)
     }
 
     private func launch(_ path: String) -> XCUIApplication {

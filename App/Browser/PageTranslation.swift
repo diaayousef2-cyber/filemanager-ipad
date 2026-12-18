@@ -126,8 +126,8 @@ enum PageTranslationScript {
     /// The session belongs to one `run` alone and is used one batch at a time, never at once.
     private struct Unchecked<Value>: @unchecked Sendable { let value: Value }
 
-    private nonisolated static func translate(_ session: Unchecked<TranslationSession>, _ requests: [TranslationSession.Request]) async throws -> [TranslationSession.Response] {
-        try await session.value.translations(from: requests)
+    private nonisolated static func translate(_ session: Unchecked<TranslationSession>, _ requests: Unchecked<[TranslationSession.Request]>) async throws -> [TranslationSession.Response] {
+        try await session.value.translations(from: requests.value)
     }
 
     /// Runs while the session lives: every batch of its pair, visible tabs' text first as it was queued.
@@ -140,7 +140,7 @@ enum PageTranslationScript {
             guard tabs[batch.tab] == batch.pair else { continue }
             let requests = batch.items.map { TranslationSession.Request(sourceText: $0.1, clientIdentifier: String($0.0)) }
             do {
-                let responses = try await Self.translate(Unchecked(value: session), requests)
+                let responses = try await Self.translate(Unchecked(value: session), Unchecked(value: requests))
                 guard tabs[batch.tab] == batch.pair else { continue }
                 let pairs: [[Any]] = responses.compactMap { response in response.clientIdentifier.flatMap(Int.init).map { [$0, response.targetText] } }
                 apply(batch.tab, pairs)
