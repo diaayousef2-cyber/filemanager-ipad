@@ -15,6 +15,8 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     var collapseBars = true
     var paging = BrowserPagingMode.overlay
     var pullToRefresh = true
+    /// Let websites ask for passkeys. Off: they are told this browser has none, so they offer the password.
+    var passkeys = false
     var swipeNavigation = BrowserSwipeArea.edges
     var favoritesBar = true
     var shortcuts = SearchShortcut.defaults
@@ -40,6 +42,7 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
         collapseBars = value(.collapseBars, defaults.collapseBars)
         paging = value(.paging, defaults.paging)
         pullToRefresh = value(.pullToRefresh, defaults.pullToRefresh)
+        passkeys = value(.passkeys, defaults.passkeys)
         swipeNavigation = value(.swipeNavigation, defaults.swipeNavigation)
         favoritesBar = value(.favoritesBar, defaults.favoritesBar)
         shortcuts = SearchShortcut.sanitized((try? values.decodeIfPresent([SearchShortcut].self, forKey: .shortcuts)) ?? defaults.shortcuts)
@@ -61,7 +64,7 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     }
 
     func resolved(tab: BrowserTabOptions?, site: BrowserSiteSettings?) -> BrowserResolvedOptions {
-        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance, paging: paging, pullToRefresh: pullToRefresh)
+        BrowserResolvedOptions(tab: tab, site: site, websiteMode: websiteMode, appearance: appearance, paging: paging, pullToRefresh: pullToRefresh, passkeys: passkeys)
     }
 }
 

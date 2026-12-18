@@ -174,6 +174,8 @@ public struct BrowserSiteSettings: Codable, Equatable, Sendable {
     /// Load the next page while scrolling, and pull down to reload; nil follows the browser setting.
     public var paging: BrowserPagingMode?
     public var pullToRefresh: Bool?
+    /// Let the website ask for a passkey (security keys and nearby devices only in this browser).
+    public var passkeys: Bool?
 
     public init() {}
 
@@ -202,10 +204,11 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
     public let zoom: Int
     public let paging: BrowserPagingMode
     public let pullToRefresh: Bool
+    public let passkeys: Bool
     public let origins: [String: BrowserSettingOrigin]
 
     public init(tab: BrowserTabOptions?, site: BrowserSiteSettings?, websiteMode defaultMode: BrowserWebsiteMode, appearance defaultAppearance: BrowserAppearance,
-                paging defaultPaging: BrowserPagingMode = .overlay, pullToRefresh defaultRefresh: Bool = true) {
+                paging defaultPaging: BrowserPagingMode = .overlay, pullToRefresh defaultRefresh: Bool = true, passkeys defaultPasskeys: Bool = false) {
         var origins: [String: BrowserSettingOrigin] = [:]
         func pick<T>(_ name: String, _ tabValue: T?, _ siteValue: T?, _ fallback: T) -> T {
             if let tabValue { origins[name] = .tab; return tabValue }
@@ -219,19 +222,20 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
         zoom = BrowserZoom.clamp(pick("zoom", tab?.zoom, site?.zoom, 100))
         paging = pick("paging", nil, site?.paging, defaultPaging)
         pullToRefresh = pick("pullToRefresh", nil, site?.pullToRefresh, defaultRefresh)
+        passkeys = pick("passkeys", nil, site?.passkeys, defaultPasskeys)
         self.origins = origins
     }
 
     public func origin(_ field: String) -> BrowserSettingOrigin { origins[field] ?? .browser }
 
-    /// Website version and JavaScript take effect only on a fresh load.
+    /// Website version, JavaScript and passkeys take effect only on a fresh load.
     public func requiresReload(from other: Self) -> Bool {
-        websiteMode != other.websiteMode || allowJavaScript != other.allowJavaScript
+        websiteMode != other.websiteMode || allowJavaScript != other.allowJavaScript || passkeys != other.passkeys
     }
 
     public static func == (left: Self, right: Self) -> Bool {
         left.websiteMode == right.websiteMode && left.appearance == right.appearance && left.allowJavaScript == right.allowJavaScript && left.zoom == right.zoom
-            && left.paging == right.paging && left.pullToRefresh == right.pullToRefresh
+            && left.paging == right.paging && left.pullToRefresh == right.pullToRefresh && left.passkeys == right.passkeys
     }
 }
 

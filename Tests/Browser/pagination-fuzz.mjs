@@ -373,6 +373,11 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.equal(await window.fmNextPage(), true);
   const joined = messages.filter(value => value && 'joined' in value).map(value => value.joined);
   assert.deepEqual(joined, [2, 3], 'page numbers from the offset');
+  const report = JSON.parse(window.fmPagingReport());
+  assert.equal(report.fetches.length, 2);
+  assert.deepEqual([report.fetches[0].googleImages, report.fetches[0].setSrcScripts, report.fetches[0].listScripts, report.fetches[0].filled.embedded, report.fetches[0].filled.listed], [3, 2, 1, 2, 1]);
+  assert.equal(report.pictures.copied, 6);
+  assert.ok(report.fetches[0].imageSample[0].startsWith('<img'));
   window.fmPagingHide();
   assert.equal(await window.fmNextPage(), true);
   assert.equal(messages.filter(value => value && 'joined' in value).length, 2, 'hidden: no more numbers');

@@ -799,6 +799,7 @@ private struct LibraryFile: Codable {
             guard let view = views[id], let current = options(for: id) else { continue }
             applyOptions(current, to: view, tab: id)
             if current.paging == .off { pagingOffers.clear(id) } else if current.paging != .overlay { pagingOffers.offer(id, false) }
+            if let before = previous[id], before.passkeys != current.passkeys { installScripts(view.configuration.userContentController, tab: id) }
             if let before = previous[id], current.requiresReload(from: before), pageURL(id) != nil { reload(id) }
         }
     }

@@ -510,6 +510,7 @@ extension BrowserModel {
         controller.addUserScript(BrowserPagination.script)
         installVaultStorageScript(controller, tab: tab)
         let state = shieldTabs[tab] ?? ShieldTabState()
+        if options(for: tab, destination: state.page)?.passkeys == false { controller.addUserScript(PasskeyGuard.script) }
         let effective = state.page != nil ? state.effective : shieldEffective(tab: tab)
         let on = effective.shields
         let hiding = on && effective.cosmetic

@@ -79,6 +79,20 @@ extension BrowserModel {
     }
 
     func pagingSite(_ tab: UUID) -> String? { siteKey(for: views[tab]?.url ?? pageURL(tab)) }
+
+    /// Copies what the page's joined pages did (addresses, pictures found and filled, how they load now).
+    func copyPagingReport(_ tab: UUID) {
+        guard let view = views[tab] else { return }
+        view.callAsyncJavaScript("return globalThis.fmPagingReport?.() ?? null", arguments: [:], in: nil, in: BrowserPagination.world) { [weak self] result in
+            guard let self else { return }
+            if let report = (try? result.get()) as? String {
+                UIPasteboard.general.string = report
+                self.showBanner(tab, BrowserBanner(title: "Paging report copied. Paste it where you want to share it.", symbol: "stethoscope"))
+            } else {
+                self.showBanner(tab, BrowserBanner(title: "This page has no paging report yet.", symbol: "stethoscope"))
+            }
+        }
+    }
 }
 
 /// The overlay button: small, round and see-through, over the lower part of its page. A tap joins the
@@ -120,6 +134,7 @@ struct PagingBubble: View {
         case .hide: model.hidePaging(tab)
         case .always: model.choosePaging(.automatic, for: tab)
         case .never: model.choosePaging(.off, for: tab)
+        case .report: model.copyPagingReport(tab)
         }
     }
 
@@ -197,7 +212,7 @@ private struct PagingBubbleFace: View {
 /// The button's touches, in UIKit so a tap, a still hold (the system's menu) and a drag never mix:
 /// the drag starts only once the finger moves, and a moving finger never opens the menu.
 private struct PagingBubbleTouch: UIViewRepresentable {
-    enum Choice { case hide, always, never }
+    enum Choice { case hide, always, never, report }
     enum Pan { case moved(CGSize), ended(CGSize, speed: CGSize) }
     let site: String?
     let tap: () -> Void
@@ -238,13 +253,18 @@ private struct PagingBubbleTouch: UIViewRepresentable {
                 case .hide: ("Hide", "eye.slash")
                 case .always: ("Always Load Next Page", "arrow.down.to.line")
                 case .never: ("Never Load Next Page", "nosign")
+                case .report: ("Copy Paging Report", "stethoscope")
                 }
                 let action = UIAction(title: title, image: UIImage(systemName: symbol)) { _ in self?.surface.choose(choice) }
-                if choice != .hide, let site { action.subtitle = "On \(site) · Site Controls can change it" }
-                if choice == .hide { action.subtitle = "Until this page is loaded again" }
+                switch choice {
+                case .hide: action.subtitle = "Until this page is loaded again"
+                case .always, .never: if let site { action.subtitle = "On \(site) · Site Controls can change it" }
+                case .report: action.subtitle = "What the joined pages did, to paste and share"
+                }
                 return action
             }
-            button.menu = UIMenu(title: site ?? "", children: [choose(.hide), UIMenu(options: .displayInline, children: [choose(.always), choose(.never)])])
+            button.menu = UIMenu(title: site ?? "", children: [choose(.hide), UIMenu(options: .displayInline, children: [choose(.always), choose(.never)]),
+                                                               UIMenu(options: .displayInline, children: [choose(.report)])])
         }
 
         @objc func panned(_ gesture: UIPanGestureRecognizer) {

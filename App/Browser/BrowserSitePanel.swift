@@ -66,6 +66,10 @@ struct BrowserSitePanel: View {
             } else if !tabOnly, model.siteSettings(key, privately: privately).map({ !$0.isEmpty }) == true {
                 Button("Reset Website Settings", role: .destructive) { model.resetSite(key) }.frame(minHeight: 44)
             }
+            if !tabOnly {
+                Button("Copy Paging Report", systemImage: "stethoscope") { model.copyPagingReport(model.selectedTab) }
+                    .frame(minHeight: 44).accessibilityIdentifier("site.pagingReport")
+            }
         } header: {
             Text(tabOnly ? "This Tab" : key).textCase(nil)
         } footer: {
@@ -116,6 +120,7 @@ private struct SiteBehaviorToggles: View {
             ForEach(BrowserPagingMode.allCases) { Text($0.rawValue).tag(Optional($0)) }
         }.accessibilityIdentifier("site.paging")
         toggle("Pull down to refresh", \.pullToRefresh, standard: model.preferences.pullToRefresh).accessibilityIdentifier("site.pullToRefresh")
+        toggle("Offer passkey sign-in", \.passkeys, standard: model.preferences.passkeys).accessibilityIdentifier("site.passkeys")
     }
 
     private func toggle(_ title: String, _ path: WritableKeyPath<BrowserSiteSettings, Bool?>, standard: Bool) -> some View {
@@ -168,6 +173,7 @@ struct WebsiteSettingsList: View {
         case nil: break
         }
         if let refresh = settings.pullToRefresh { parts.append(refresh ? "Pull to refresh" : "No pull to refresh") }
+        if let passkeys = settings.passkeys { parts.append(passkeys ? "Passkeys offered" : "No passkeys") }
         return parts.joined(separator: " · ")
     }
 }

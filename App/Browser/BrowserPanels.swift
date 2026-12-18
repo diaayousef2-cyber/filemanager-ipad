@@ -266,11 +266,12 @@ struct BrowserSettingsPanel: View {
                         ForEach(BrowserPagingMode.allCases) { Text($0.rawValue).tag($0) }
                     }.accessibilityIdentifier("browser.paging")
                     Toggle("Pull down to refresh", isOn: preference(\.pullToRefresh)).accessibilityIdentifier("browser.pullToRefresh")
+                    Toggle("Offer passkey sign-in", isOn: preference(\.passkeys)).accessibilityIdentifier("browser.passkeys")
                     Picker("Swipe between pages", selection: preference(\.swipeNavigation)) {
                         ForEach(BrowserSwipeArea.allCases) { Text($0.rawValue).tag($0) }
                     }.accessibilityIdentifier("browser.swipeArea")
                 } header: { Text("Scrolling and Gestures") } footer: {
-                    Text("Lists split into pages (search results, forums, shops) can continue below while you scroll. With the overlay button, a round button offers it near the end of such a page: tap it for this page, or hold it to always or never do it on that website. A website can have its own choice in Site Controls (the shield beside the address).")
+                    Text("Lists split into pages (search results, forums, shops) can continue below while you scroll. With the overlay button, a round button offers it near the end of such a page: tap it for this page, or hold it to always or never do it on that website. A website can have its own choice in Site Controls (the shield beside the address). Passkeys saved on this iPad can’t be used here: iPadOS keeps them for Safari and browsers Apple approves. With passkey sign-in off, websites are told this browser has none, so Google and others ask for your password instead of a phone over Bluetooth.")
                 }
                 Section {
                     Picker("Website version", selection: preference(\.websiteMode)) {

@@ -831,6 +831,7 @@ enum BrowserPagination {
           const picture = document.createElement('img');
           picture.alt = label || 'Image result';
           picture.dataset.fmSrc = src;
+          picture.dataset.fmJoined = '1';
           picture.src = blank;
           picture.decoding = 'async';
           picture.style.cssText = 'width:100%;height:135px;object-fit:contain;border-radius:8px;background:rgba(127,127,127,.11)';
@@ -951,10 +952,11 @@ enum BrowserPagination {
       /** Google fills in its result pictures with inline scripts (embedded pictures, and a list of
        *  addresses for the rest). Those scripts never run in a copy, so their pictures are put in place here. */
       function fillGooglePictures(doc, base) {
-        if (!googleSearch(base)) return;
-        const set = (id, value) => {
+        const filled = {embedded: 0, listed: 0};
+        if (!googleSearch(base)) return filled;
+        const set = (id, value, kind) => {
           const img = doc.getElementById(id);
-          if (img?.localName === 'img' && value) { img.setAttribute('src', value); img.removeAttribute('data-deferred'); }
+          if (img?.localName === 'img' && value) { img.setAttribute('src', value); img.removeAttribute('data-deferred'); filled[kind]++; }
         };
         const unescape = text => text.replace(/\\x([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\\\//g, '/');
         let seen = 0;
@@ -964,16 +966,57 @@ enum BrowserPagination {
           if (text.length > 4_000_000) continue;
           for (const match of text.matchAll(/var s='(data:image\/[a-z]+;base64,[^']{1,800000})';var ii=\[([^\]]{1,4000})\]/g)) {
             const picture = pictureData(unescape(match[1]));
-            for (const id of match[2].matchAll(/'([\w-]{1,80})'/g)) set(id[1], picture);
+            for (const id of match[2].matchAll(/'([\w-]{1,80})'/g)) set(id[1], picture, 'embedded');
           }
           const list = /google\.ldi=(\{[^}]{1,200000}\})/.exec(text);
           if (list) {
             try {
-              for (const [id, address] of Object.entries(JSON.parse(list[1]))) set(id, typeof address === 'string' ? safeURL(address, base) : undefined);
+              for (const [id, address] of Object.entries(JSON.parse(list[1]))) set(id, typeof address === 'string' ? safeURL(address, base) : undefined, 'listed');
             } catch (_) {}
           }
         }
+        return filled;
       }
+      // What happened to the last pages fetched, for the paging report (kept small, never sent anywhere).
+      const diagnostics = [];
+      const clip = (text, size = 300) => String(text ?? '').slice(0, size);
+      function note(entry) {
+        diagnostics.push({at: new Date().toISOString(), ...entry});
+        if (diagnostics.length > 6) diagnostics.shift();
+      }
+      /** The fetched page's pictures before anything is done to them. */
+      function describe(doc) {
+        const scripts = [...doc.scripts].slice(0, 400);
+        const dimgs = [...doc.querySelectorAll('img[id^="dimg_"]')];
+        const sources = [...doc.images].slice(0, 400).map(img => img.getAttribute('src') || '');
+        return {
+          images: doc.images.length,
+          dataImages: sources.filter(src => src.startsWith('data:')).length,
+          googleImages: dimgs.length,
+          setSrcScripts: scripts.filter(script => script.textContent.includes('_setImagesSrc')).length,
+          listScripts: scripts.filter(script => script.textContent.includes('google.ldi')).length,
+          imageSample: dimgs.slice(0, 2).map(img => clip(img.outerHTML)),
+          otherImageSample: [...doc.images].filter(img => !img.id.startsWith('dimg_')).slice(0, 2).map(img => clip(img.outerHTML, 200)),
+          scriptSample: clip(scripts.find(script => /_setImagesSrc|google\.ldi|dimg_/.test(script.textContent))?.textContent, 400),
+        };
+      }
+      /** The paging report: the last fetches and how their copied pictures are doing now. */
+      globalThis.fmPagingReport = () => {
+        const copied = [...document.querySelectorAll('img[data-fm-joined]')];
+        const look = img => {
+          const box = img.getBoundingClientRect(), style = getComputedStyle(img);
+          return {src: clip(img.getAttribute('src'), 80), waiting: clip(img.dataset.fmSrc, 80), complete: img.complete, width: img.naturalWidth,
+                  box: [Math.round(box.width), Math.round(box.height), Math.round(box.top)], display: style.display, visibility: style.visibility, opacity: style.opacity};
+        };
+        return JSON.stringify({
+          page: location.href, agent: navigator.userAgent, observer: typeof IntersectionObserver, allowed, dismissed, joined, failures, next: next ?? null,
+          pictures: {copied: copied.length, waiting: copied.filter(img => img.dataset.fmSrc).length,
+                     loaded: copied.filter(img => img.complete && img.naturalWidth > 1).length,
+                     blank: copied.filter(img => img.complete && img.naturalWidth <= 1).length, loading: copied.filter(img => !img.complete).length,
+                     sample: copied.slice(0, 4).map(look)},
+          fetches: diagnostics,
+        }, null, 1);
+      };
       function copyInto(root, into, base) {
         let count = 0;
         function copy(node, into, depth) {
@@ -1006,6 +1049,7 @@ enum BrowserPagination {
               // Embedded pictures are here already; others wait until near the screen.
               const remote = item.getAttribute('src');
               if (remote && !remote.startsWith('data:')) { item.dataset.fmSrc = remote; item.setAttribute('src', blank); }
+              item.dataset.fmJoined = '1';
               const set = item.getAttribute('srcset');
               if (set) { item.dataset.fmSrcset = set; item.removeAttribute('srcset'); }
             }
@@ -1145,10 +1189,12 @@ enum BrowserPagination {
             if (location.href !== current) return false;
             if (!html) { failures++; return false; }
             const doc = new DOMParser().parseFromString(html, 'text/html');
-            fillGooglePictures(doc, base);
+            const before = describe(doc);
+            const filled = fillGooglePictures(doc, base);
             // A guessed address may only add entries to the page's own list.
             const guess = guessed.has(address);
             const result = images && appendImages(doc, base) ? 'added' : guess ? appendEntries(doc, base) : appendContent(doc, base);
+            note({address: clip(base, 200), bytes: html.length, way: images ? 'images' : guess ? 'guess' : 'list', result: result ?? 'nothing', ...before, filled});
             if (guess && result !== 'added') { failures = 2; return false; }
             if (!result) { failures++; return false; }
             chunks.add(safeURL(current, current, true)); chunks.add(address); chunks.add(base);
@@ -1164,7 +1210,7 @@ enum BrowserPagination {
           }
           failures++;
           return false;
-        } catch (_) { failures++; return false; }
+        } catch (error) { note({address: clip(address, 200), error: clip(error?.message ?? error, 200)}); failures++; return false; }
         finally { clearTimeout(timeout); busy = false; }
       };
       const positions = new WeakMap();

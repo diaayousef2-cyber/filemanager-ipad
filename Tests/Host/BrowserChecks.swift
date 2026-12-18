@@ -182,13 +182,15 @@ enum BrowserChecks {
             if random.chance(50) { site.allowJavaScript = random.chance(50) }
             if random.chance(50) { site.paging = random.pick(BrowserPagingMode.allCases) }
             if random.chance(50) { site.pullToRefresh = random.chance(50) }
-            let paging = random.pick(BrowserPagingMode.allCases), refresh = random.chance(50)
+            if random.chance(50) { site.passkeys = random.chance(50) }
+            let paging = random.pick(BrowserPagingMode.allCases), refresh = random.chance(50), passkeys = random.chance(50)
             var tab = BrowserTabOptions()
             if random.chance(40) { tab.websiteMode = random.pick(BrowserWebsiteMode.allCases) }
             if random.chance(40) { tab.zoom = random.int(-50...500) }
             if random.chance(40) { tab.appearance = random.pick(BrowserAppearance.allCases) }
             let value = BrowserResolvedOptions(tab: tab, site: site, websiteMode: defaultMode, appearance: defaultAppearance,
-                                               paging: paging, pullToRefresh: refresh)
+                                               paging: paging, pullToRefresh: refresh, passkeys: passkeys)
+            check(value.passkeys == (site.passkeys ?? passkeys), "a website's passkey choice beats the browser's")
             check(value.paging == (site.paging ?? paging) && value.pullToRefresh == (site.pullToRefresh ?? refresh), "a website's scrolling choices beat the browser's")
             check(value.requiresReload(from: value) == false, "nothing changed")
             if let data = try? JSONEncoder().encode(site) { check((try? JSONDecoder().decode(BrowserSiteSettings.self, from: data)) == site, "website settings survive saving") }
