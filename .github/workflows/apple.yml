@@ -27,7 +27,7 @@ jobs:
         run: python3 scripts/check.py --quick
   # Core package tests and the sideloadable IPA.
   ipa:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
