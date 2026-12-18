@@ -1,7 +1,7 @@
 import SwiftUI
 import FileManagerCore
 
-/// A new tab: search, favorites as large tiles, recently closed tabs and recent pages.
+/// A new tab: search, shortcuts to bookmarks, history and downloads, recently closed tabs and recent pages.
 struct BrowserStartPage: View {
     @ObservedObject var model: BrowserModel
     let tab: UUID
@@ -33,16 +33,6 @@ struct BrowserStartPage: View {
                     if !model.preferences.shortcuts.isEmpty {
                         Text("Shortcuts: " + model.preferences.shortcuts.prefix(5).map { "\($0.keyword) → \($0.name)" }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                }
-
-                if !model.incognito, !model.bookmarks.favorites.isEmpty {
-                    section("Favorites") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92, maximum: 120), spacing: 14)], spacing: 16) {
-                            ForEach(model.bookmarks.favorites) { item in
-                                if let address = item.address, let url = URL(string: address) { tile(item, url: url) }
-                            }
-                        }
                     }
                 }
 
@@ -87,27 +77,6 @@ struct BrowserStartPage: View {
             Text(title).font(.headline)
             content()
         }
-    }
-
-    private func tile(_ item: BrowserBookmark, url: URL) -> some View {
-        Button { model.loadPage(url, in: tab) } label: {
-            VStack(spacing: 8) {
-                SiteIcon(icons: model.icons, address: url.absoluteString, title: item.title, size: 52)
-                    .frame(width: 72, height: 72)
-                    .background(Design.panel, in: RoundedRectangle(cornerRadius: 18))
-                Text(item.title).font(.caption.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .top)
-            .contentShape(Rectangle())
-            .hoverEffect(.lift)
-        }
-        .buttonStyle(.pressCard)
-        .contextMenu {
-            Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false) }
-            Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
-            Button("Remove Favorite", systemImage: "star.slash", role: .destructive) { model.deleteBookmark(item.id) }
-        }
-        .accessibilityLabel(item.title)
     }
 
     private func shortcut(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -259,7 +228,6 @@ struct BrowserSettingsPanel: View {
                 }
                 Section {
                     Toggle("Shrink bars while scrolling", isOn: preference(\.collapseBars)).accessibilityIdentifier("browser.collapseBars")
-                    Toggle("Show favorites bar", isOn: preference(\.favoritesBar))
                 } header: { Text("Layout") } footer: { Text("Swipe the address sideways to change tabs, or up for the tab overview. Hold the plus button for all tabs and groups, or a tab for its actions.") }
                 Section {
                     Picker("Load next page", selection: preference(\.paging)) {

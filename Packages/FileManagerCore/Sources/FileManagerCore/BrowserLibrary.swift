@@ -18,7 +18,7 @@ public struct BrowserBookmark: Codable, Equatable, Identifiable, Sendable {
 }
 
 public enum BookmarkError: Error, Equatable, LocalizedError {
-    case full, tooDeep, cycle, missing, invalidAddress, protected, notFolder
+    case full, tooDeep, cycle, missing, invalidAddress, notFolder
     public var errorDescription: String? {
         switch self {
         case .full: "Bookmarks are full (\(BookmarkTree.maximumItems.formatted()) items, \(BookmarkTree.maximumFolders) folders). Remove some first."
@@ -26,16 +26,16 @@ public enum BookmarkError: Error, Equatable, LocalizedError {
         case .cycle: "A folder cannot be moved into itself."
         case .missing: "That bookmark no longer exists."
         case .invalidAddress: "Enter a valid HTTP or HTTPS address."
-        case .protected: "Favorites cannot be removed or moved."
         case .notFolder: "Choose a folder."
         }
     }
 }
 
 /// Bookmarks as one ordered list of items that name their parent folder; nil is the top level.
-/// Favorites is a fixed folder at the top level, shown on the start page and the favorites bar.
 public struct BookmarkTree: Codable, Equatable, Sendable {
-    public static let favoritesID = UUID(uuidString: "00000000-0000-4000-8000-00000000FA70")!
+    /// The Favorites folder of earlier versions: when a saved tree still has it, what it held moves to the
+    /// top level and the folder goes, so no bookmark is lost.
+    static let retiredFavoritesID = UUID(uuidString: "00000000-0000-4000-8000-00000000FA70")!
     public static let maximumItems = 5_000
     public static let maximumFolders = 500
     public static let maximumDepth = 8
@@ -43,9 +43,7 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
 
     public private(set) var items: [BrowserBookmark]
 
-    public init() {
-        items = [BrowserBookmark(id: Self.favoritesID, title: "Favorites", address: nil, parent: nil, date: Date(timeIntervalSince1970: 0))]
-    }
+    public init() { items = [] }
 
     /// Decoding repairs: bad addresses, duplicates, missing parents and cycles are dropped or re-rooted.
     public init(from decoder: Decoder) throws {
@@ -60,11 +58,11 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
 
     public init(repairing raw: [BrowserBookmark]) {
         self.init()
-        var seen: Set<UUID> = [Self.favoritesID]
+        var seen: Set<UUID> = [Self.retiredFavoritesID]
         var kept: [BrowserBookmark] = []
         var folders = 0
         for var item in raw.prefix(Self.maximumItems * 2) {
-            if item.id == Self.favoritesID { continue }
+            if item.id == Self.retiredFavoritesID { continue }
             guard seen.insert(item.id).inserted else { continue }
             item.title = Self.clean(item.title)
             if let address = item.address {
@@ -75,7 +73,7 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
             }
             kept.append(item)
         }
-        let folderIDs = Set(kept.filter(\.isFolder).map(\.id)).union([Self.favoritesID])
+        let folderIDs = Set(kept.filter(\.isFolder).map(\.id))
         for index in kept.indices where kept[index].parent.map({ !folderIDs.contains($0) }) == true { kept[index].parent = nil }
         // Break cycles and over-deep chains by moving the offending folder to the top level.
         var parents = Dictionary(uniqueKeysWithValues: kept.map { ($0.id, $0.parent) })
@@ -87,7 +85,7 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
                 cursor = parents[current] ?? nil
             }
         }
-        items += kept.prefix(Self.maximumItems - 1)
+        items = Array(kept.prefix(Self.maximumItems))
         // Children whose parent was cut by the item limit.
         let present = Set(items.map(\.id))
         for index in items.indices where items[index].parent.map({ !present.contains($0) }) == true { items[index].parent = nil }
@@ -105,8 +103,6 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
     public func item(_ id: UUID) -> BrowserBookmark? { items.first { $0.id == id } }
 
     public func children(of parent: UUID?) -> [BrowserBookmark] { items.filter { $0.parent == parent } }
-
-    public var favorites: [BrowserBookmark] { children(of: Self.favoritesID) }
 
     /// Bookmarks (not folders) whose address is `address`.
     public func bookmarks(address: String) -> [BrowserBookmark] { items.filter { $0.address == address } }
@@ -176,7 +172,6 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
     public mutating func update(_ id: UUID, title: String? = nil, address: String? = nil) throws {
         guard let index = items.firstIndex(where: { $0.id == id }) else { throw BookmarkError.missing }
         if let title {
-            guard id != Self.favoritesID else { throw BookmarkError.protected }
             let name = Self.clean(title)
             if !name.isEmpty { items[index].title = name }
         }
@@ -189,7 +184,6 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
 
     /// Moves an item into `parent` before the sibling at `index` (nil: at the end).
     public mutating func move(_ id: UUID, to parent: UUID?, at index: Int? = nil) throws {
-        guard id != Self.favoritesID else { throw BookmarkError.protected }
         guard let from = items.firstIndex(where: { $0.id == id }) else { throw BookmarkError.missing }
         try checkParent(parent)
         let moving = items[from]
@@ -200,33 +194,28 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
         }
         var item = items.remove(at: from)
         item.parent = parent
-        // Favorites stays the first top-level item.
-        let siblings = items.indices.filter { items[$0].parent == parent && items[$0].id != Self.favoritesID }
+        let siblings = items.indices.filter { items[$0].parent == parent }
         let position: Int
         if let index, index >= 0, index < siblings.count { position = siblings[index] }
         else { position = (siblings.last.map { $0 + 1 }) ?? items.endIndex }
         items.insert(item, at: position)
     }
 
-    /// The items a folder lists below its title; at the top level Favorites is left out (it is shown on its own).
-    public func listed(in parent: UUID?) -> [BrowserBookmark] { items.filter { $0.parent == parent && $0.id != Self.favoritesID } }
+    /// The items a folder lists, in order.
+    public func listed(in parent: UUID?) -> [BrowserBookmark] { children(of: parent) }
 
-    /// Reorders the items of one folder as `listed(in:)` shows them (List onMove offsets).
-    public mutating func moveChildren(of parent: UUID?, from offsets: IndexSet, to destination: Int) {
-        let positions = items.indices.filter { items[$0].parent == parent && items[$0].id != Self.favoritesID }
-        guard !offsets.isEmpty, offsets.allSatisfy({ positions.indices.contains($0) }), (0...positions.count).contains(destination) else { return }
-        var siblings = positions.map { items[$0] }
-        let moving = offsets.map { siblings[$0] }
-        let before = offsets.count { $0 < destination }
-        for offset in offsets.sorted(by: >) { siblings.remove(at: offset) }
-        siblings.insert(contentsOf: moving, at: destination - before)
-        for (slot, position) in positions.enumerated() { items[position] = siblings[slot] }
+    /// Puts an item where a drop between `parent`'s rows asks: before the row now at `index` of
+    /// `listed(in: parent)` (the end past the last). The item may be one of those rows already.
+    public mutating func place(_ id: UUID, in parent: UUID?, atListed index: Int) throws {
+        let rows = listed(in: parent).map(\.id)
+        var target = max(0, min(index, rows.count))
+        if let current = rows.firstIndex(of: id), current < target { target -= 1 }
+        try move(id, to: parent, at: target)
     }
 
     /// Removes an item and, for a folder, everything in it. Returns how many items left.
     @discardableResult
     public mutating func remove(_ id: UUID) throws -> Int {
-        guard id != Self.favoritesID else { throw BookmarkError.protected }
         guard item(id) != nil else { throw BookmarkError.missing }
         var doomed: Set<UUID> = [id], grew = true
         while grew {
@@ -253,7 +242,6 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
 
     /// Nil when the tree keeps every rule; otherwise what is wrong (for fuzzing).
     public func consistencyProblem() -> String? {
-        guard items.first?.id == Self.favoritesID, items.first?.isFolder == true, items.first?.parent == nil else { return "Favorites is not first" }
         guard Set(items.map(\.id)).count == items.count else { return "duplicate id" }
         guard items.count <= Self.maximumItems, folderCount <= Self.maximumFolders else { return "over the limits" }
         let folders = Set(items.filter(\.isFolder).map(\.id))

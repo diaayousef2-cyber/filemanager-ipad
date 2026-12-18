@@ -65,6 +65,9 @@ targets:
           - UTTypeIdentifier: local.personal.filemanager.browser-tab
             UTTypeDescription: File Manager tab order
             UTTypeConformsTo: [public.data]
+          - UTTypeIdentifier: local.personal.filemanager.bookmark
+            UTTypeDescription: File Manager bookmark
+            UTTypeConformsTo: [public.data]
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: local.personal.filemanager.backup
             UTTypeDescription: File Manager backup data

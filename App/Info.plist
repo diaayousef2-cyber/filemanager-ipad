@@ -104,6 +104,16 @@
 			<key>UTTypeIdentifier</key>
 			<string>local.personal.filemanager.browser-tab</string>
 		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>File Manager bookmark</string>
+			<key>UTTypeIdentifier</key>
+			<string>local.personal.filemanager.bookmark</string>
+		</dict>
 	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>

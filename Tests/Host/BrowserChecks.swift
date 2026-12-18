@@ -446,8 +446,26 @@ enum BrowserChecks {
 
     static func bookmarkFuzz(seed: UInt64, cases: Int) {
         var tree = BookmarkTree()
-        check(tree.consistencyProblem() == nil && tree.favorites.isEmpty, "empty tree")
-        check((try? tree.remove(BookmarkTree.favoritesID)) == nil && (try? tree.move(BookmarkTree.favoritesID, to: nil)) == nil, "favorites protected")
+        check(tree.consistencyProblem() == nil && tree.items.isEmpty, "an empty tree has nothing, not even a fixed folder")
+        // A tree saved with the old Favorites folder: what it held moves to the top level.
+        let retired = UUID(uuidString: "00000000-0000-4000-8000-00000000FA70")!
+        let old = BookmarkTree(repairing: [BrowserBookmark(id: retired, title: "Favorites", address: nil, parent: nil),
+                                           BrowserBookmark(title: "Kept", address: "https://kept.example/", parent: retired),
+                                           BrowserBookmark(title: "Top", address: "https://top.example/", parent: nil)])
+        check(old.items.map(\.title) == ["Kept", "Top"] && old.items.allSatisfy { $0.parent == nil }, "old favorites join the top level, none lost")
+        // Drops between rows: the place the person sees, also for an item moving down its own folder.
+        var rows = BookmarkTree()
+        let a = try! rows.add(title: "a", address: "https://a.example/", in: nil), b = try! rows.add(title: "b", address: "https://b.example/", in: nil)
+        let c = try! rows.add(title: "c", address: "https://c.example/", in: nil), box = try! rows.addFolder(title: "box", in: nil)
+        try! rows.place(a, in: nil, atListed: 3)
+        check(rows.listed(in: nil).map(\.id) == [b, c, a, box], "down its own list, before the row it was dropped on")
+        try! rows.place(a, in: nil, atListed: 0)
+        check(rows.listed(in: nil).map(\.id) == [a, b, c, box], "back up to the top")
+        try! rows.place(c, in: box, atListed: 0)
+        try! rows.place(b, in: box, atListed: 1)
+        check(rows.listed(in: box).map(\.id) == [c, b] && rows.listed(in: nil).map(\.id) == [a, box], "into a folder, at its place")
+        try! rows.place(b, in: nil, atListed: 99)
+        check(rows.listed(in: nil).map(\.id) == [a, box, b], "out to the end of the top level")
         let folder = try! tree.addFolder(title: "  Work\n", in: nil)
         check(tree.item(folder)?.title == "Work", "titles cleaned")
         let inner = try! tree.addFolder(title: "Inner", in: folder)
@@ -467,20 +485,21 @@ enum BrowserChecks {
                 switch random.int(0...7) {
                 case 0, 1: _ = try? value.add(title: random.pick(["a", "", "  b ", "日本"]), address: random.pick(["https://a.com/", "http://b.org/x", "ftp://no", "https://c.net/?q=1"]), in: random.pick(folders))
                 case 2: _ = try? value.addFolder(title: "f", in: random.pick(folders))
-                case 3: if let id = any.randomElement(using: &random) { _ = try? value.move(id, to: random.pick(folders), at: random.chance(50) ? random.int(-1...6) : nil) }
+                case 3:
+                    if let id = any.randomElement(using: &random) {
+                        if random.chance(50) { _ = try? value.move(id, to: random.pick(folders), at: random.chance(50) ? random.int(-1...6) : nil) }
+                        else {
+                            let parent = random.pick(folders), before = value.listed(in: parent).map(\.id), index = random.int(-2...before.count + 2)
+                            if (try? value.place(id, in: parent, atListed: index)) != nil {
+                                var expected = before.filter { $0 != id }
+                                let wanted = max(0, min(index, before.count)) - (before.firstIndex(of: id).map { $0 < max(0, min(index, before.count)) ? 1 : 0 } ?? 0)
+                                expected.insert(id, at: min(wanted, expected.count))
+                                check(value.listed(in: parent).map(\.id) == expected, "a drop lands where it was let go")
+                            }
+                        }
+                    }
                 case 4: if let id = any.randomElement(using: &random) { _ = try? value.remove(id) }
                 case 5: if let id = any.randomElement(using: &random) { try? value.update(id, title: "renamed", address: random.chance(50) ? "https://d.com/" : nil) }
-                case 6:
-                    let parent = random.pick(folders), count = value.listed(in: parent).count
-                    if count > 0 {
-                        let offsets = IndexSet((0..<random.int(1...2)).map { _ in random.int(0...count - 1) })
-                        let before = value.listed(in: parent).map(\.id)
-                        let destination = random.int(0...count)
-                        var expected = before.enumerated().filter { !offsets.contains($0.offset) }.map(\.element)
-                        expected.insert(contentsOf: offsets.map { before[$0] }, at: destination - offsets.count { $0 < destination })
-                        value.moveChildren(of: parent, from: offsets, to: destination)
-                        check(value.listed(in: parent).map(\.id) == expected, "reorder matches the List move rule")
-                    }
                 default:
                     let data = try! JSONEncoder().encode(value)
                     let decoded = try! JSONDecoder().decode(BookmarkTree.self, from: data)
@@ -493,7 +512,7 @@ enum BrowserChecks {
         for _ in 0..<cases {
             var raw: [BrowserBookmark] = []
             var ids = (0..<random.int(1...30)).map { _ in UUID() }
-            if random.chance(20) { ids.append(BookmarkTree.favoritesID) }
+            if random.chance(20) { ids.append(UUID(uuidString: "00000000-0000-4000-8000-00000000FA70")!) }
             for id in ids {
                 raw.append(BrowserBookmark(id: random.chance(10) ? ids[0] : id, title: "t", address: random.chance(40) ? nil : random.pick(["https://a.com/", "bad"]),
                                            parent: random.chance(70) ? ids.randomElement(using: &random) : nil))

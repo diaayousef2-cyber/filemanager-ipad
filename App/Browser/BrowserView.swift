@@ -102,14 +102,11 @@ struct BrowserView: View {
     }
 
     private func topBar(_ split: BrowserSplit?, style: BrowserPageBar.Style, inset: CGFloat) -> some View {
-        let favorites = style != .compact && model.preferences.favoritesBar && !model.incognito && !model.bookmarks.favorites.isEmpty
-        return BrowserBarReveal(bars: model.bars, distance: inset, measured: { topBarHeight = $0 }) {
+        BrowserBarReveal(bars: model.bars, distance: inset, measured: { topBarHeight = $0 }) {
             VStack(spacing: 0) {
                 BrowserTabStrip(model: model, lift: lift, style: style, context: context, showFiles: showFiles, lock: lock)
                 if split == nil { paneBar(model.selectedTab, style: style) }
-                if favorites { BrowserFavoritesBar(model: model).transition(.opacity) }
             }
-            .motion(value: favorites)
             .background(.bar)
         }
     }

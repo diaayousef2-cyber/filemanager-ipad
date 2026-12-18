@@ -571,7 +571,17 @@ extension BrowserModel {
     func newBookmarkFolder(_ title: String, in parent: UUID?) -> UUID? { editBookmarks { try $0.addFolder(title: title, in: parent) } }
     func updateBookmark(_ id: UUID, title: String?, address: String?) { editBookmarks { try $0.update(id, title: title, address: address) } }
     func moveBookmark(_ id: UUID, to parent: UUID?) { editBookmarks { try $0.move(id, to: parent) } }
-    func moveBookmarks(in parent: UUID?, from offsets: IndexSet, to destination: Int) { editBookmarks { $0.moveChildren(of: parent, from: offsets, to: destination) } }
+
+    /// A bookmark or folder dropped in the bookmarks: into `parent`, between its rows at `index` (nil: at the
+    /// end). Only this browser's own drags count; a folder dropped into itself is simply put back.
+    @discardableResult
+    func dropBookmark(_ drag: BookmarkDrag, in parent: UUID?, atListed index: Int?) -> Bool {
+        guard drag.owner == tabDragToken, bookmarks.item(drag.id) != nil, drag.id != parent,
+              !bookmarks.path(to: parent).contains(where: { $0.id == drag.id }) else { return false }
+        return editBookmarks { tree in
+            if let index { try tree.place(drag.id, in: parent, atListed: index) } else { try tree.move(drag.id, to: parent) }
+        } != nil
+    }
     func deleteBookmark(_ id: UUID) { editBookmarks { try $0.remove(id) } }
 
     // MARK: History and browsing data

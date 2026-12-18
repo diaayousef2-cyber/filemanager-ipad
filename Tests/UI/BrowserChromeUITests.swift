@@ -351,7 +351,7 @@ import XCTest
         XCTAssertTrue(add.waitForExistence(timeout: 6))
         XCTAssertEqual(add.label, "Add Bookmark…")
         XCTAssertLessThan(app.buttons["menu.bookmarks"].frame.minY, add.frame.minY)
-        for gone in ["Detected Media", "Reload", "Forward", "Close Tab", "Add to Favorites", "Remove Bookmark", "Video Speed"] { XCTAssertFalse(app.collectionViews.buttons[gone].exists, gone) }
+        for gone in ["Detected Media", "Reload", "Forward", "Close Tab", "Remove Bookmark", "Video Speed"] { XCTAssertFalse(app.collectionViews.buttons[gone].exists, gone) }
         attach("Page menu", app: app)
         add.tap()
         XCTAssertTrue(app.buttons["bookmark.save"].waitForExistence(timeout: 6))

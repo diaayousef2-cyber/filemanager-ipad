@@ -556,51 +556,6 @@ private struct BrowserModeButton: View {
     }
 }
 
-/// The favorites under the address.
-struct BrowserFavoritesBar: View {
-    @ObservedObject var model: BrowserModel
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 4) {
-                ForEach(model.bookmarks.favorites) { item in
-                    if let address = item.address, let url = URL(string: address) {
-                        Button { model.loadPage(url) } label: {
-                            HStack(spacing: 6) {
-                                SiteIcon(icons: model.icons, address: address, title: item.title, size: 15)
-                                Text(item.title).font(.footnote).lineLimit(1).frame(maxWidth: 160, alignment: .leading)
-                            }
-                            .padding(.horizontal, 10).frame(minHeight: 34)
-                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                            .contentShape(Capsule())
-                            .hoverEffect(.highlight)
-                        }
-                        .buttonStyle(.pressCard)
-                        .contextMenu {
-                            Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false) }
-                            Button("Open in Background", systemImage: "square.on.square.dashed") { model.openInNewTab(url, background: true) }
-                            Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
-                            Button("Remove Favorite", systemImage: "star.slash", role: .destructive) { model.deleteBookmark(item.id) }
-                        }
-                    } else {
-                        Menu {
-                            ForEach(model.bookmarks.children(of: item.id).filter { !$0.isFolder }) { child in
-                                Button(child.title) { if let url = child.address.flatMap(URL.init(string:)) { model.loadPage(url) } }
-                            }
-                        } label: {
-                            Label(item.title, systemImage: "folder").font(.footnote).padding(.horizontal, 10).frame(minHeight: 34)
-                                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 12).padding(.bottom, 4)
-        }
-        .scrollIndicators(.hidden)
-        .accessibilityIdentifier("browser.favoritesBar")
-    }
-}
-
 private struct BrowserAddressDrag: ViewModifier {
     let model: BrowserModel
     let tab: UUID

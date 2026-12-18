@@ -179,7 +179,7 @@ import FileManagerCore
         browser.suspend()
         XCTAssertEqual(try modified(history), historyDate, "a tab change does not rewrite history")
         XCTAssertEqual(try? modified(library), libraryDate, "nor the library")
-        browser.addBookmark(title: "Pic", address: base + "image", in: BookmarkTree.favoritesID)
+        browser.addBookmark(title: "Pic", address: base + "image", in: nil)
         let folder = try XCTUnwrap(browser.newBookmarkFolder("Reading", in: nil))
         browser.addBookmark(title: "Article", address: base + "article", in: folder)
         browser.changeSite("127.0.0.1", privately: false) { $0.zoom = 150 }
@@ -191,7 +191,7 @@ import FileManagerCore
 
         let restored = BrowserModel(snapshotURL: sessions, shield: browser.shield)
         XCTAssertEqual(restored.bookmarks, browser.bookmarks)
-        XCTAssertEqual(restored.bookmarks.favorites.map(\.title), ["Pic"])
+        XCTAssertEqual(restored.bookmarks.listed(in: nil).filter { !$0.isFolder }.map(\.title), ["Pic"])
         XCTAssertEqual(restored.bookmarks.children(of: folder).map(\.title), ["Article"])
         XCTAssertEqual(restored.siteSettings["127.0.0.1"]?.zoom, 150)
         XCTAssertEqual(restored.groups.map(\.id), [group])
@@ -436,7 +436,7 @@ import FileManagerCore
         let view = browser.currentView
         browser.navigate(base + "image")
         try await waitForTitle("Image page", browser)
-        browser.addBookmark(title: "Image page", address: base + "image", in: BookmarkTree.favoritesID)
+        browser.addBookmark(title: "Image page", address: base + "image", in: nil)
         XCTAssertNotNil(browser.bookmark(for: browser.selectedTab))
         let cookie = try XCTUnwrap(HTTPCookie(properties: [.name: "clear_me", .value: "1", .path: "/", .domain: "127.0.0.1", .expires: Date().addingTimeInterval(3600)]))
         await view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)

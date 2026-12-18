@@ -53,7 +53,7 @@ import FileManagerCore
     }
 }
 
-/// Website icons for tabs, favorites and suggestions: fetched once per host without cookies (never for
+/// Website icons for tabs, bookmarks and suggestions: fetched once per host without cookies (never for
 /// Incognito pages), shrunk to 64 px, kept in memory only.
 @MainActor final class SiteIconCache: ObservableObject {
     static let limit = 400

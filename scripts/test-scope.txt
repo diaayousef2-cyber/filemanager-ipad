@@ -1,2 +1,3 @@
 # Simulator tests run by CI for the next build (target/class[/test]); empty runs every test.
-none
+FileManagerTests/BrowserPlatformTests
+FileManagerUITests/BrowserChromeUITests/testBookmarkIsEditedAndDeletedFromThePageMenu

@@ -21,7 +21,6 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     var agent = BrowserAgent.automatic
     var customAgent = ""
     var swipeNavigation = BrowserSwipeArea.edges
-    var favoritesBar = true
     var shortcuts = SearchShortcut.defaults
     var historyRetention = BrowserHistoryRetention.forever
     var reader = ReaderStyle()
@@ -49,7 +48,6 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
         agent = value(.agent, defaults.agent)
         customAgent = String(value(.customAgent, defaults.customAgent).prefix(512))
         swipeNavigation = value(.swipeNavigation, defaults.swipeNavigation)
-        favoritesBar = value(.favoritesBar, defaults.favoritesBar)
         shortcuts = SearchShortcut.sanitized((try? values.decodeIfPresent([SearchShortcut].self, forKey: .shortcuts)) ?? defaults.shortcuts)
         historyRetention = value(.historyRetention, defaults.historyRetention)
         reader = value(.reader, defaults.reader)
