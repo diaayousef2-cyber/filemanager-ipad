@@ -255,15 +255,23 @@ extension BrowserModel {
     /// Whether the page's content process answers a trivial question in time.
     private static func answers(_ view: WKWebView?, within limit: Duration) async -> Bool {
         guard let view else { return false }
-        return await withTaskGroup(of: Bool.self) { group in
-            group.addTask { @MainActor in
-                ((try? await view.callAsyncJavaScript("return 1", arguments: [:], in: nil, contentWorld: .defaultClient)) as? NSNumber)?.intValue == 1
+        let answer = Answer()
+        return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            answer.done = done
+            view.callAsyncJavaScript("return 1", arguments: [:], in: nil, in: .defaultClient) { result in
+                answer.finish(((try? result.get()) as? NSNumber)?.intValue == 1)
             }
-            group.addTask { try? await Task.sleep(for: limit); return false }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                answer.finish(false)
+            }
         }
+    }
+
+    /// The first of the page's answer and the deadline.
+    @MainActor private final class Answer {
+        var done: CheckedContinuation<Bool, Never>?
+        func finish(_ value: Bool) { done?.resume(returning: value); done = nil }
     }
 
     /// Taking the web view out of its window and putting it back makes WebKit commit a new picture.
