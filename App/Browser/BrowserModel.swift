@@ -575,6 +575,7 @@ private struct LibraryFile: Codable {
 
     func makeWebView(for tab: BrowserTab, configuration config: WKWebViewConfiguration) -> WKWebView {
         ensureShield()
+        config.applicationNameForUserAgent = BrowserIdentity.desktopName
         let options = options(for: tab)
         let nativePreferences = WKPreferences()
         // Every window.open reaches the shield, which decides (and counts) instead of WebKit's gesture check.
@@ -764,6 +765,9 @@ private struct LibraryFile: Codable {
     func configureNavigation(_ webView: WKWebView, tab: UUID, preferences webpage: WKWebpagePreferences, destination: URL) -> Bool {
         guard views[tab] === webView, let current = options(for: tab, destination: destination) else { return false }
         setNavigationPreferences(webpage, options: current, destination: destination)
+        // The mobile version names itself as Safari on iPad does; the desktop one comes from the configuration.
+        let agent = current.websiteMode == .mobile ? BrowserIdentity.mobileAgent : nil
+        if webView.customUserAgent != agent { webView.customUserAgent = agent }
         applyOptions(current, to: webView, tab: tab)
         prepareShield(webView, tab: tab, destination: destination)
         return true

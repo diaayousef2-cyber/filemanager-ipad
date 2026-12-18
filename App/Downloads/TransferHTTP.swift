@@ -184,7 +184,7 @@ final class TransferHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     private let queue: OperationQueue
     private var pending: [Int: Pending] = [:]
     private var session: URLSession!
-    static let defaultAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    static let defaultAgent = BrowserIdentity.desktopAgent
     static let languages: String = {
         let codes = Locale.preferredLanguages.prefix(4)
         return codes.enumerated().map { index, code in index == 0 ? code : "\(code);q=\(String(format: "%.1f", 1 - Double(index) * 0.1))" }.joined(separator: ",")
