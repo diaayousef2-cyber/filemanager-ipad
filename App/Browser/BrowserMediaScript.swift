@@ -591,12 +591,12 @@ enum BrowserPagination {
         }
         return [];
       };
-      const isNext = /^(next(?: page| results)?|older (?:entries|posts)|suivant(?:e)?|page suivante|siguiente|página siguiente|próxim[ao]|weiter|nächste seite|следующая|التالية|التالي|下一[页頁]|次へ|次のページ|다음|[›»→])$/iu;
+      const isNext = /^(next(?: page| results)?|older (?:entries|posts)|suivant(?:e)?|page suivante|siguiente|página siguiente|próxim[ao]|weiter|nächste seite|следующая|التالية|التالي|التالى|الصفحة التالية|الصفحه التاليه|下一[页頁]|次へ|次のページ|다음|[›»→])$/iu;
       const isMore = /^(?:(?:show|load|see|view) more(?: results| images| posts| items)?|more results|voir plus|afficher plus|cargar más|ver más|mostrar mais|mehr laden|показать ещё|عرض المزيد|加载更多|もっと見る|더 보기)$/iu;
       const skip = 'script, style, link, base, meta, form, iframe, object, embed, svg, math, template, noscript, nav, header, footer, button, dialog, [hidden], ' + pagers;
       const tags = new Set('a article aside bdi cite del ins kbd label mark q s sub sup u var aside b blockquote br caption code dd div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img li ol p picture pre section small source span strong table tbody td th thead time tr ul'.split(' '));
       const plain = new Set('alt aria-label class colspan datetime dir height lang role rowspan sizes title width'.split(' '));
-      let current = location.href, next, busy = false, failures = 0, allowed = false, dismissed = false;
+      let current = location.href, next, busy = false, failures = 0, allowed = false, dismissed = false, restUntil = 0;
       const guessed = new Set();
       let appended, imageGrid, scroller;
       let siteHeight = 0, siteScrolls = false, siteAsked = false;
@@ -611,22 +611,25 @@ enum BrowserPagination {
           return url.href;
         } catch (_) {}
       };
-      function imageSearch(raw) {
+      /** A Google search of any kind (web, images, news…), in any language or country. */
+      function googleSearch(raw) {
         const url = new URL(raw);
-        return /^(?:www\.)?google\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2})$/i.test(url.hostname) &&
-          url.pathname === '/search' && (url.searchParams.get('udm') === '2' || url.searchParams.get('tbm') === 'isch');
+        return /^(?:www\.)?google\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2})$/i.test(url.hostname) && url.pathname === '/search' && !!url.searchParams.get('q');
       }
-      function imageNextLink(doc, base) {
+      const imageSearch = raw => googleSearch(raw) && (new URL(raw).searchParams.get('udm') === '2' || new URL(raw).searchParams.get('tbm') === 'isch');
+      /** Google's next page, whatever its labels say: the same search (and kind) at the nearest later offset. */
+      function searchNextLink(doc, base) {
         const from = new URL(base);
         const start = Number(from.searchParams.get('start') ?? 0);
-        if (!imageSearch(base) || !Number.isSafeInteger(start)) return;
+        if (!googleSearch(base) || !Number.isSafeInteger(start)) return;
+        const kind = url => (url.searchParams.get('udm') ?? '') + '|' + (url.searchParams.get('tbm') ?? '');
         let next, index = Infinity;
         for (const link of doc.querySelectorAll('a[href*="start="]')) {
           const address = safeURL(link.getAttribute('href'), base, true);
-          if (!address || chunks.has(address) || !imageSearch(address)) continue;
+          if (!address || chunks.has(address) || !googleSearch(address)) continue;
           const url = new URL(address);
           const offset = Number(url.searchParams.get('start'));
-          if (url.searchParams.get('q') !== from.searchParams.get('q') || !Number.isSafeInteger(offset) || offset <= start || offset >= index) continue;
+          if (url.searchParams.get('q') !== from.searchParams.get('q') || kind(url) !== kind(from) || !Number.isSafeInteger(offset) || offset <= start || offset >= index) continue;
           next = {link, address};
           index = offset;
         }
@@ -708,8 +711,8 @@ enum BrowserPagination {
         return !!pager && [...pager.querySelectorAll('a, span, strong, li, button')].some(item => /^\d{1,5}$/.test(item.textContent.trim()));
       };
       function nextLink(doc, base) {
-        const images = imageNextLink(doc, base);
-        if (images) return images.address;
+        const search = searchNextLink(doc, base);
+        if (search) return search.address;
         function usable(link, trusted = false) {
           if (link.closest('[hidden], [aria-disabled="true"], .disabled')) return;
           const url = safeURL(link.getAttribute('href'), base, true);
@@ -723,7 +726,12 @@ enum BrowserPagination {
         }
         for (const link of doc.querySelectorAll('a[aria-label], a[title], a[data-next-page], a.next, a.next-page, a#pnnext, a[id*="next" i], a[class*="next" i], .pagination a, .pager a, .nav-links a, .wp-pagenavi a, [data-pagination] a, nav a')) {
           const label = (link.getAttribute('aria-label') || link.title || link.textContent || '').trim().replace(/\s+/g, ' ');
-          if (!link.matches('.next, .next-page, [data-next-page]') && !isNext.test(label) && !isNext.test(label.replace(/\s+[›»→>]+$/u, ''))) continue;
+          // Right-to-left pages point forward with ‹ « ← (and back with › » →).
+          const rtl = (doc.documentElement?.dir || doc.body?.dir || '').toLowerCase() === 'rtl';
+          const named = !link.matches('.next, .next-page, [data-next-page]');
+          if (rtl && named && /^[›»→>]+$/u.test(label)) continue;
+          const bare = label.replace(rtl ? /^[‹«←<]+\s*|\s*[‹«←<]+$/gu : /\s+[›»→>]+$/u, '');
+          if (named && !isNext.test(label) && !isNext.test(bare) && !(rtl && /^[‹«←]+$/u.test(label))) continue;
           const address = usable(link);
           if (address) return address;
         }
@@ -784,7 +792,7 @@ enum BrowserPagination {
         }
       }
       function appendImages(doc, base) {
-        const cursor = imageNextLink(document, current)?.link;
+        const cursor = searchNextLink(document, current)?.link;
         if (!cursor && !imageGrid?.isConnected) return false;
         function thumbnail(img, address) {
           const src = safeURL(img.getAttribute('data-src') || img.getAttribute('src'), address);
@@ -839,7 +847,7 @@ enum BrowserPagination {
           before.before(imageGrid);
         }
         imageGrid.append(results);
-        const following = imageNextLink(doc, base);
+        const following = searchNextLink(doc, base);
         if (cursor && following) cursor.href = following.address;
         else if (cursor) cursor.remove();
         return true;
@@ -889,8 +897,14 @@ enum BrowserPagination {
         }
         return best;
       }
+      /** An entry's own address: its link with the most text (a thread's title, not its author's avatar). */
       const identity = (item, base) => {
-        const link = item.matches('a[href]') ? item : item.querySelector('a[href]');
+        let link, length = -1, seen = 0;
+        for (const candidate of item.matches('a[href]') ? [item] : item.querySelectorAll('a[href]')) {
+          if (++seen > 24) break;
+          const size = candidate.textContent.trim().length;
+          if (size > length) { length = size; link = candidate; }
+        }
         const href = link && safeURL(link.getAttribute('href'), base);
         return href || item.textContent.trim().replace(/\s+/g, ' ').slice(0, 300);
       };
@@ -1017,12 +1031,12 @@ enum BrowserPagination {
       globalThis.fmNextPage = async (consent = false) => {
         if (busy || document.hidden || (consent && !allowed)) return false;
         sync();
-        if (failures >= 2) return false;
+        if (failures >= 2 || performance.now() < restUntil) return false;
         const more = moreButton();
         if (more) { const [button, height] = more; clicked.set(button, height); button.click(); return true; }
         let address = next === undefined ? nextLink(document, current) : next;
         if (!address) return false;
-        const images = imageSearch(address) && (imageSearch(current) || !!imageNextLink(document, current));
+        const images = imageSearch(address) && (imageSearch(current) || !!searchNextLink(document, current));
         if (!images && !getRegion(document)[1]) return false;
         busy = true;
         const controller = new AbortController();
@@ -1035,6 +1049,13 @@ enum BrowserPagination {
             clearTimeout(timeout);
             timeout = setTimeout(() => controller.abort(), 8000);
             const response = await fetch(address, {credentials: 'same-origin', mode: 'same-origin', signal: controller.signal});
+            // Too many requests: wait as long as the site asks (3–60 s), then go on where it stopped.
+            if (response.status === 429 || response.status === 503) {
+              const asked = Number(response.headers.get('Retry-After'));
+              restUntil = performance.now() + 1000 * Math.min(60, Math.max(3, Number.isFinite(asked) && asked > 0 ? asked : 5));
+              next = address;
+              return false;
+            }
             const base = safeURL(response.url, current, true);
             if (!response.ok || !base || base === safeURL(current, current, true) || chunks.has(base) || !/^(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('Content-Type') || '')) {
               failures++; return false;

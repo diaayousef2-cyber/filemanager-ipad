@@ -12,3 +12,4 @@ fi
 node Tests/Browser/reader-fuzz.mjs "${1:-0x5eed2026}" "${2:-600}"
 node Tests/Browser/media-fuzz.mjs "${1:-0x5eed2026}" "${3:-300}"
 node Tests/Browser/pagination-fuzz.mjs "${1:-0x5eed2026}" "${4:-300}"
+node Tests/Browser/translation-fuzz.mjs "${1:-0x5eed2026}" "${5:-300}"

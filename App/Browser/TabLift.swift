@@ -420,6 +420,8 @@ struct BrowserTabActions: View {
         if model.pageURL(tab.id) != nil {
             row("Reload", "arrow.clockwise") { model.reload(tab.id) }
             row("Copy Link", "link") { UIPasteboard.general.url = model.pageURL(tab.id) }
+            let translated = model.translator.translating(tab.id)
+            row(translated ? "Show Original" : "Translate Page", "translate") { model.toggleTranslation(tab.id) }
         }
         row("Duplicate", "plus.square.on.square") { model.duplicateTab(tab.id) }
             .disabled(count >= BrowserModel.tabLimit)

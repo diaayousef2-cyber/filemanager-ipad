@@ -34,9 +34,12 @@ struct BrowserView: View {
     /// The pane whose address is being edited.
     @State private var focusedAddress: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geometry in browser(geometry) }
+            .onChange(of: colorScheme, initial: true) { _, scheme in model.setSystemDark(scheme == .dark) }
+            .background { PageTranslationHost(translator: model.translator) }
             .coordinateSpace(name: "browserDrag")
             .background(Design.canvas)
             .toolbar(embedded ? .automatic : .hidden, for: .navigationBar)

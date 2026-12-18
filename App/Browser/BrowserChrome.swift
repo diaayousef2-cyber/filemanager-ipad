@@ -521,6 +521,8 @@ struct BrowserPageMenu: View {
                     }
                     Button("Hide Elements on Page", systemImage: "eye.slash") { model.focus(tab); model.startZapper() }
                         .disabled(model.zapper != nil)
+                    Button(model.translator.translating(tab) ? "Show Original" : "Translate Page", systemImage: "translate") { model.toggleTranslation(tab) }
+                        .accessibilityIdentifier("browser.translate")
                     Button("Images on Page…", systemImage: "photo.on.rectangle.angled") { model.focus(tab); context.present(.images) }
                         .accessibilityIdentifier("browser.images")
                     if model.mutedTabs.contains(tab) || model.audibleTabs.contains(tab) {

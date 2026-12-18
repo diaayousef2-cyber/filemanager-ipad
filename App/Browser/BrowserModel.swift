@@ -135,6 +135,10 @@ private struct LibraryFile: Codable {
     /// The tab whose picture covers its page until the page is drawn.
     @Published var landing: UUID?
     var landingTimer: Task<Void, Never>?
+    /// Pages that were in the background while the app was away: woken when next shown.
+    var asleep: Set<UUID> = []
+    /// The iPad's dark mode, which pages set to match the iPad follow.
+    private(set) var systemDark = UITraitCollection.current.userInterfaceStyle == .dark
     private var viewRecency: [UUID] = []
     private var interactionStates: [UUID: Any] = [:]
     private var interactionRecency: [UUID] = []
@@ -177,6 +181,7 @@ private struct LibraryFile: Codable {
     var bannerTimers: [UUID: Task<Void, Never>] = [:]
     let bars = BrowserBars()
     let pagingOffers = BrowserPagingOffers()
+    let translator = PageTranslator()
     let snapshots = BrowserSnapshotCache()
     let icons = SiteIconCache()
     private var lastRegularSession = UUID()
@@ -593,6 +598,7 @@ private struct LibraryFile: Codable {
         }
         config.userContentController.add(delegate, contentWorld: ShieldScripts.world, name: "shield")
         config.userContentController.add(delegate, contentWorld: BrowserPagination.world, name: "pagination")
+        config.userContentController.add(delegate, contentWorld: PageTranslationScript.world, name: "translation")
         // A new view (first load, or after eviction cleared its frames) starts with its page's scriptlets,
         // so a restored page is protected before its first navigation decision.
         if shieldTabs[tab.id]?.frameRules.isEmpty != false, let url = URL(string: tab.address), Self.allowed(url), let host = url.host.map(PublicSuffixList.normalize) {
@@ -761,16 +767,23 @@ private struct LibraryFile: Codable {
         return true
     }
 
+    /// The iPad is in dark mode (as the app sees it). Pages that match the iPad ask websites for that
+    /// explicitly rather than inheriting it, so a page never misses it.
+    func setSystemDark(_ dark: Bool) {
+        guard systemDark != dark else { return }
+        systemDark = dark
+        for (id, view) in views { if let current = options(for: id) { applyOptions(current, to: view, tab: id) } }
+    }
+
     private func applyOptions(_ options: BrowserResolvedOptions, to view: WKWebView, tab: UUID) {
         let style: UIUserInterfaceStyle = switch options.appearance {
-        case .system: .unspecified
+        case .system: systemDark ? .dark : .light
         case .light: .light
         case .dark: .dark
         }
         if view.overrideUserInterfaceStyle != style {
             view.overrideUserInterfaceStyle = style
-            view.underPageBackgroundColor = style == .unspecified ? .systemBackground :
-                UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            view.underPageBackgroundColor = UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
         }
         let zoom = CGFloat(options.zoom) / 100
         if view.pageZoom != zoom { view.pageZoom = zoom }
@@ -1284,6 +1297,7 @@ private struct LibraryFile: Codable {
         guard views[tab] === view else { return }
         userNavigations.remove(tab)
         pagingOffers.set(tab, false)
+        translator.pageChanged(tab)
         dialogGates[tab] = nil
         visitGrants[tab] = visitGrants[tab]?.filter { $0.hasPrefix((siteKey(for: view.url) ?? "") + "|") }
         readerAvailable.remove(tab)
@@ -1314,6 +1328,7 @@ private struct LibraryFile: Codable {
     func finished(_ view: WKWebView, tab: UUID) {
         guard views[tab] === view else { return }
         shieldFinished(tab)
+        translationPageFinished(tab)
         if let speed = pageSpeeds[tab] { setPageSpeed(speed, tab: tab) }
         guard let (session, index) = tabLocation(tab), let url = view.url,
               Self.allowed(url) || url.absoluteString == "about:blank" else { return }
@@ -1479,6 +1494,7 @@ private struct LibraryFile: Codable {
             if privateLibrary { view.configuration.userContentController.removeScriptMessageHandler(forName: "vaultStorage", contentWorld: VaultBrowserWebsiteData.world) }
             view.configuration.userContentController.removeScriptMessageHandler(forName: "shield", contentWorld: ShieldScripts.world)
             view.configuration.userContentController.removeScriptMessageHandler(forName: "pagination", contentWorld: BrowserPagination.world)
+            view.configuration.userContentController.removeScriptMessageHandler(forName: "translation", contentWorld: PageTranslationScript.world)
         }
         resolvePrompts(of: id)
         delegates[id] = nil

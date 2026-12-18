@@ -246,7 +246,8 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   };
   window.eval(source);
   assert.equal(await window.fmNextPage(), true);
-  assert.deepEqual(requested, ['https://www.google.com/search?q=cats&sca_esv=1&ei=x10&start=10&sa=N&ved=y'.replace('sca_esv=1', 'sca_esv=10')]);
+  assert.equal(requested.length, 1);
+  assert.equal(new URL(requested[0]).searchParams.get('start'), '10', 'the next offset, whichever link names it');
   assert.equal(window.document.querySelectorAll('#rso h3').length, 20, 'the next results join the list');
   window.close();
 }
@@ -275,6 +276,69 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.equal(await window.fmNextPage(), true);
   assert.deepEqual(requested, [link(10)]);
   assert.equal(window.document.querySelectorAll('#rso h3').length, 20);
+  window.close();
+}
+// XenForo: each thread starts with its author's avatar link; threads by the same authors still join.
+{
+  const thread = (n, author) => `<div class="structItem structItem--thread js-inlineModContainer js-threadListItem-${n}"><a href="/members/u.${author}/">@</a><div><a href="/threads/topic-${n}.${n}/">Thread title number ${n}</a></div></div>`;
+  const list = (from, authors) => `<div class="structItemContainer-group js-threadList">${authors.map((a, i) => thread(from + i, a)).join('')}</div>`;
+  const page = (from, next) => `<main>${list(from, [1, 2, 3, 1, 2, 3])}</main><div class="pageNav"><a class="pageNav-jump pageNav-jump--next" href="${next}">التالي</a></div>`;
+  const { window, results } = await browse(page(1, '/f/page-2'), { '/f/page-2': page(7, '/f/page-3') }, { start: '/f/' });
+  assert.deepEqual(results, [true]);
+  assert.equal(window.document.querySelectorAll('.structItem').length, 12, 'all six new threads join, whoever wrote them');
+  window.close();
+}
+// Arabic Google without the usual id or English labels, results nested a level deeper; RTL arrows.
+{
+  const item = n => `<div class="MjjYud"><a href="https://site${n}.test/"><h3>نتيجة ${n}</h3></a></div>`;
+  const items = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => item(from + i)).join('');
+  const page = (from, start) => `<div id="rso"><div class="MjjYud"></div><div>${items(from, from + 9)}</div></div>
+    <a aria-label="الصفحة التالية" href="/search?q=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7&hl=ar&start=${start}&sa=N&sstk=z">›</a>`;
+  const dom = new JSDOM(`<html dir="rtl" lang="ar"><body>${page(1, 10)}</body></html>`, { url: 'https://www.google.jo/search?q=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7&hl=ar&sei=x', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const requested = [];
+  window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
+  window.fetch = async address => {
+    requested.push(new URL(address).searchParams.get('start'));
+    const reply = new Response(page(11, 20), { headers: { 'Content-Type': 'text/html' } });
+    Object.defineProperty(reply, 'url', { value: address });
+    return reply;
+  };
+  window.eval(source);
+  assert.equal(await window.fmNextPage(), true);
+  assert.deepEqual(requested, ['10']);
+  assert.equal(window.document.querySelectorAll('#rso h3').length, 20);
+  window.close();
+  for (const [label, follows] of [['‹', true], ['›', false], ['التالي «', true]]) {
+    const rtl = await browse(`<html dir="rtl"><body><main>${cards(1, 4)}</main><nav><a href="/list?page=2">${label}</a></nav></body></html>`, { '/list?page=2': `<main>${cards(5, 8)}</main>` });
+    assert.equal(rtl.requested.length > 0, follows, label);
+    rtl.window.close();
+  }
+}
+// "Too many requests": nothing is lost; the same page loads once the site's wait is over.
+{
+  let calls = 0;
+  const dom = new JSDOM(shop(1, 6, '/list?page=2'), { url: 'https://fixture.example/list', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  window.TextDecoder = TextDecoder;
+  window.fmPagingPatience = 0;
+  let now = 0;
+  window.performance.now = () => now;
+  window.fetch = async address => {
+    calls++;
+    const busy = calls === 1;
+    const reply = new Response(busy ? '' : shop(7, 12), { status: busy ? 429 : 200, headers: busy ? { 'Retry-After': '4' } : { 'Content-Type': 'text/html' } });
+    Object.defineProperty(reply, 'url', { value: address });
+    return reply;
+  };
+  window.eval(source);
+  assert.equal(await window.fmNextPage(), false);
+  assert.equal(await window.fmNextPage(), false, 'it waits as asked');
+  assert.equal(calls, 1);
+  now = 4_100;
+  assert.equal(await window.fmNextPage(), true, 'then the same page joins');
+  assert.equal(window.document.querySelectorAll('.card').length, 12);
   window.close();
 }
 // A pager of bare numbers: the nearest later page. An article's previous and next posts are not a pager.

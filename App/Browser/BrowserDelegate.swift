@@ -201,6 +201,7 @@ import FileManagerCore
         case "shield": model?.receiveShield(message, tab: tab)
         case "vaultStorage": model?.receiveVaultStorage(message, tab: tab)
         case "media": model?.receiveMedia(message, tab: tab)
+        case "translation": if message.webView === view { model?.receiveTranslation(message, tab: tab) }
         case "pagination":
             guard message.frameInfo.isMainFrame, message.webView === view else { return }
             if let report = message.body as? [String: Any], let lower = report["lower"] as? Bool {

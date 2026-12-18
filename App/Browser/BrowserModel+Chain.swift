@@ -192,6 +192,8 @@ extension BrowserModel {
 
     /// Shows a tab's last picture over its page until the page is drawn, so a change of tabs never blinks.
     func land(on id: UUID) {
+        // A page left in the background while the app was away is woken instead.
+        if asleep.remove(id) != nil, views[id] != nil { wake(id); return }
         landingTimer?.cancel()
         guard browsingAvailable, snapshots.sharp(id) != nil, !showsStartPage(id), readerArticles[id] == nil else { landing = nil; return }
         let resident = views[id] != nil
@@ -210,5 +212,67 @@ extension BrowserModel {
             guard !Task.isCancelled, let self, self.landing == id else { return }
             if resident { self.landing = nil } else { withAnimation(Design.Motion.fade) { self.landing = nil } }
         }
+    }
+
+    // MARK: Back from the background
+
+    /// The app is back after a trip to the background. iPadOS may have suspended the pages' content
+    /// processes or ended them; a page can then stay black until something makes WebKit draw it again.
+    /// The visible pages are woken now, the others when they are next shown.
+    func returnedFromBackground() {
+        guard browsingAvailable else { return }
+        let visible = Set(visibleTabs)
+        asleep = Set(views.keys).subtracting(visible)
+        for id in visible where views[id] != nil { wake(id) }
+    }
+
+    /// Covers the page with its last picture, asks it to answer, then has WebKit draw it afresh (or
+    /// reloads it when it no longer answers) before uncovering it.
+    func wake(_ id: UUID) {
+        guard let view = views[id] else { return }
+        let covered = id == selectedTab && snapshots.sharp(id) != nil && !showsStartPage(id) && readerArticles[id] == nil
+        if covered { landingTimer?.cancel(); landing = id }
+        let waking = Task { [weak self, weak view] in
+            let alive = await Self.answers(view, within: .seconds(2))
+            guard let self, let view, self.views[id] === view, !Task.isCancelled else { return }
+            if alive {
+                Self.redraw(view)
+                try? await Task.sleep(for: .milliseconds(180))
+            } else if self.pageURL(id) != nil {
+                self.reload(id)
+                let deadline = ContinuousClock.now + .seconds(3)
+                while !Task.isCancelled, ContinuousClock.now < deadline, view.isLoading || view.estimatedProgress < 0.5 {
+                    try? await Task.sleep(for: .milliseconds(80))
+                }
+            }
+            guard !Task.isCancelled, covered, self.landing == id else { return }
+            withAnimation(Design.Motion.fade) { self.landing = nil }
+        }
+        // Only the cover belongs to the tab change in progress; the other pane wakes on its own.
+        if covered { landingTimer = waking }
+    }
+
+    /// Whether the page's content process answers a trivial question in time.
+    private static func answers(_ view: WKWebView?, within limit: Duration) async -> Bool {
+        guard let view else { return false }
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask { @MainActor in
+                ((try? await view.callAsyncJavaScript("return 1", arguments: [:], in: nil, contentWorld: .defaultClient)) as? NSNumber)?.intValue == 1
+            }
+            group.addTask { try? await Task.sleep(for: limit); return false }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// Taking the web view out of its window and putting it back makes WebKit commit a new picture.
+    private static func redraw(_ view: WKWebView) {
+        guard let container = view.superview, let index = container.subviews.firstIndex(of: view) else { return }
+        let frame = view.frame
+        view.removeFromSuperview()
+        container.insertSubview(view, at: index)
+        view.frame = frame
+        view.setNeedsLayout()
     }
 }
