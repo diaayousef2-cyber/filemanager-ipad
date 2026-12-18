@@ -29,7 +29,7 @@ final class WebPageContainer: UIView {
     }
 
     /// The web view keeps its size while the bars come and go. The page learns how much room they take at
-    /// most, and, with every frame, where they end now, so what a page pins to its top stays in sight.
+    /// most, and where they end once they are whole or gone, so what a page pins to its top stays in sight.
     func follow(_ bars: BrowserBars, inset: CGFloat) {
         guard let web, following == nil || self.inset != inset else { return }
         self.inset = inset
@@ -39,7 +39,10 @@ final class WebPageContainer: UIView {
         scroll.contentInset.top = inset
         if atTop { scroll.contentOffset.y = -inset }
         following = bars.$visibility.sink { [weak web] visibility in
-            let visible = (inset * visibility * 2).rounded() / 2
+            // Only once the bars are whole or gone: each change makes WebKit lay out what the page pins,
+            // which on a long page, frame after frame, made the page and the bars stutter.
+            guard visibility <= 0.001 || visibility >= 0.999 else { return }
+            let visible = visibility >= 0.999 ? inset : 0
             guard let web, web.obscuredContentInsets.top != visible else { return }
             web.obscuredContentInsets = UIEdgeInsets(top: visible, left: 0, bottom: 0, right: 0)
             web.scrollView.verticalScrollIndicatorInsets.top = visible

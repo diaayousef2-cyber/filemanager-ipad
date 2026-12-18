@@ -8,6 +8,9 @@ import Foundation
 public struct BrowserBarScroll: Equatable, Sendable {
     /// A flick towards the top of at least this speed (points a second) shows the bars.
     public static let revealSpeed = 1_300.0
+    /// A move of more than this many bar heights between two frames is the page jumping (WebKit
+    /// restoring or moving it as content changes), never a finger: it leaves the bars as they are.
+    public static let jump = 3.0
     public private(set) var visibility = 1.0
     /// How much of the bars stays over the page, apart from what the page's own top makes room for.
     private var held = 1.0
@@ -23,7 +26,7 @@ public struct BrowserBarScroll: Equatable, Sendable {
         let place = min(range, max(0, offset))
         let moved = place - (last ?? place)
         last = place
-        if byFinger {
+        if byFinger, abs(moved) <= height * Self.jump {
             if moved > 0 { held = max(0, held - moved / height) }
             // Bars that are still on their way out turn back with the finger.
             else if held > 0 { held = min(1, held - moved / height) }

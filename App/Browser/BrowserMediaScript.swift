@@ -829,9 +829,9 @@ enum BrowserPagination {
           card.href = href;
           card.style.cssText = 'display:grid;gap:5px;align-content:start;min-width:0;color:inherit;text-decoration:none';
           const picture = document.createElement('img');
-          picture.src = src;
           picture.alt = label || 'Image result';
-          picture.loading = 'lazy';
+          picture.dataset.fmSrc = src;
+          picture.src = blank;
           picture.decoding = 'async';
           picture.style.cssText = 'width:100%;height:135px;object-fit:contain;border-radius:8px;background:rgba(127,127,127,.11)';
           card.append(picture);
@@ -857,7 +857,9 @@ enum BrowserPagination {
           }
           before.before(imageGrid);
         }
+        const cards = [...results.children];
         imageGrid.append(results);
+        for (const card of cards) watchPictures(card);
         const following = searchNextLink(doc, base);
         if (cursor && following) cursor.href = following.address;
         else if (cursor) cursor.remove();
@@ -924,6 +926,26 @@ enum BrowserPagination {
         const url = safeURL(address, base);
         return url ? url + (/^[\d.]+[wx]$/.test(size ?? '') ? ' ' + size : '') : '';
       }).filter(Boolean).join(', ');
+      // Copied pictures load as they come near the screen. Not with loading="lazy": in some layouts
+      // (Google's results) such a picture never starts, even in sight.
+      let nearScreen;
+      const reveal = picture => {
+        if (picture.dataset.fmSrcset) picture.setAttribute('srcset', picture.dataset.fmSrcset);
+        if (picture.dataset.fmSrc) picture.setAttribute('src', picture.dataset.fmSrc);
+        delete picture.dataset.fmSrcset; delete picture.dataset.fmSrc;
+      };
+      function showWhenNear(img) {
+        if (typeof IntersectionObserver !== 'function') { reveal(img); return; }
+        nearScreen ??= new IntersectionObserver(entries => {
+          for (const entry of entries) if (entry.isIntersecting) { nearScreen.unobserve(entry.target); reveal(entry.target); }
+        }, {rootMargin: '1200px 0px'});
+        nearScreen.observe(img);
+      }
+      /** Copied pictures wait under `data-fm-src`; once on the page they load when near the screen. */
+      function watchPictures(root) {
+        for (const img of root.querySelectorAll?.('img[data-fm-src], img[data-fm-srcset]') ?? []) showWhenNear(img);
+      }
+      const blank = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
       /** A picture embedded in its address (jpeg, png, gif, webp only; never svg), within a size. */
       const pictureData = value => /^data:image\/(?:jpeg|png|gif|webp);base64,[a-z0-9+\/=\s]+$/i.test(value ?? '') && value.length <= 600_000 ? value : undefined;
       /** Google fills in its result pictures with inline scripts (embedded pictures, and a list of
@@ -980,8 +1002,12 @@ enum BrowserPagination {
               if (lazySet) { const list = sources(lazySet, base); if (list) item.setAttribute('srcset', list); }
               item.className = [...item.classList].filter(name => !/lazy|placeholder|skeleton|loading|blur/i.test(name)).join(' ');
               item.style.opacity = '1';
-              item.loading = 'lazy';
               item.decoding = 'async';
+              // Embedded pictures are here already; others wait until near the screen.
+              const remote = item.getAttribute('src');
+              if (remote && !remote.startsWith('data:')) { item.dataset.fmSrc = remote; item.setAttribute('src', blank); }
+              const set = item.getAttribute('srcset');
+              if (set) { item.dataset.fmSrcset = set; item.removeAttribute('srcset'); }
             }
             into.append(item);
           }
@@ -1009,7 +1035,9 @@ enum BrowserPagination {
           copyInto(item, fragment, base);
         }
         if (!fragment.childElementCount) return 'known';
+        const added = [...fragment.children];
         here.items[here.items.length - 1].after(fragment);
+        for (const entry of added) watchPictures(entry);
         return 'added';
       }
       function appendContent(doc, base) {
@@ -1034,6 +1062,7 @@ enum BrowserPagination {
           else destination.append(section);
         }
         appended = section;
+        watchPictures(section);
         return 'added';
       }
       const pageHeight = () => (scroller?.deref() ?? document.scrollingElement ?? document.documentElement).scrollHeight;
@@ -1064,7 +1093,20 @@ enum BrowserPagination {
         const address = next === undefined ? nextLink(document, current) : next;
         return !!address && (imageSearch(address) || !!getRegion(document)[1]);
       };
-      globalThis.fmPagingAllow = () => { allowed = true; dismissed = false; return globalThis.fmNextPage(true); };
+      /** The page about to join, for the button to show its number before it arrives. */
+      function announce() {
+        if (moreButton()) return;
+        const address = next === undefined ? nextLink(document, current) : next;
+        if (!address) return;
+        const number = pageNumber(address) ?? (pageNumber(current) ?? 1) + joined + 1;
+        globalThis.webkit?.messageHandlers.pagination?.postMessage({joined: number, address});
+      }
+      globalThis.fmPagingAllow = () => {
+        allowed = true; dismissed = false;
+        sync();
+        if (!busy && failures < 2) announce();
+        return globalThis.fmNextPage(true);
+      };
       globalThis.fmPagingHide = () => { dismissed = true; };
       /** With `consent`, only once the overlay button was pressed on this page. */
       globalThis.fmNextPage = async (consent = false) => {

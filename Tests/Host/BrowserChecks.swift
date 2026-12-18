@@ -269,6 +269,15 @@ enum BrowserChecks {
         check(bar.visibility == 1, "short pages keep their bars")
         bar.move(offset: .nan, range: range, height: height, byFinger: true)
         check(bar.visibility == 1, "NaN ignored")
+        // Deep in a page, while the finger scrolls down slowly, the page jumps (content changes): the
+        // bars stay away instead of flickering.
+        bar.reset(); bar.move(offset: 0, range: range, height: height, byFinger: true); drag(0, 2_000)
+        for start in stride(from: 2_000.0, to: 2_400, by: 40) {
+            drag(start, start + 40, step: 2)
+            bar.move(offset: start - 360, range: range, height: height, byFinger: true)
+            bar.move(offset: start + 40, range: range, height: height, byFinger: true)
+            check(bar.visibility == 0, "a jump back and forth never brings the bars at \(start)")
+        }
 
         var random = Random(state: seed)
         var fuzz = BrowserBarScroll(), place = 0.0

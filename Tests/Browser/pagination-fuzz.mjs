@@ -378,6 +378,44 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.equal(messages.filter(value => value && 'joined' in value).length, 2, 'hidden: no more numbers');
   window.close();
 }
+// Copied pictures wait until near the screen (never loading="lazy", which never starts in some layouts);
+// embedded ones are there at once.
+{
+  const observed = [];
+  let fire;
+  const shop2 = (from, to, next) => shop(from, to, next).replace('src="/blank.gif" data-src', 'data-src');
+  const { window, document } = await browse(shop2(1, 4, '/list?page=2'), { '/list?page=2': shop2(5, 8) + `<div class="grid"></div>` }, {
+    setup: window => {
+      window.IntersectionObserver = class { constructor(callback) { fire = callback; } observe(target) { observed.push(target); } unobserve() {} };
+    },
+  });
+  const added = [...document.querySelectorAll('.grid img')].slice(4);
+  assert.equal(added.length, 4);
+  assert.ok(added.every(img => !img.hasAttribute('loading')), 'no loading="lazy"');
+  assert.ok(added.every(img => img.getAttribute('src').startsWith('data:image/gif') && img.dataset.fmSrc), 'waiting for the screen');
+  assert.equal(observed.length, 4);
+  fire(observed.map(target => ({ target, isIntersecting: true })));
+  assert.equal(added[0].getAttribute('src'), 'https://fixture.example/img/5.jpg');
+  assert.equal(added[0].dataset.fmSrc, undefined);
+  window.close();
+}
+// Pressing the button names the page being fetched at once, before it arrives.
+{
+  const messages = [];
+  let release;
+  const { window } = await browse(shop(1, 6, '/list?page=2'), {}, {
+    calls: 0,
+    setup: window => { window.webkit = { messageHandlers: { pagination: { postMessage: value => messages.push(value) } } }; },
+  });
+  window.fetch = address => new Promise(done => { release = () => { const reply = new Response(shop(7, 12), { headers: { 'Content-Type': 'text/html' } }); Object.defineProperty(reply, 'url', { value: address }); done(reply); }; });
+  const loading = window.fmPagingAllow();
+  assert.deepEqual(JSON.parse(JSON.stringify(messages.filter(value => value && 'joined' in value))), [{ joined: 2, address: 'https://fixture.example/list?page=2' }], 'named before it arrives');
+  await new Promise(done => setTimeout(done, 0));
+  release();
+  assert.equal(await loading, true);
+  assert.equal(messages.filter(value => value && 'joined' in value).length, 2);
+  window.close();
+}
 // A pager of bare numbers: the nearest later page. An article's previous and next posts are not a pager.
 {
   const pager = '<div class="links"><a href="/thread?id=5&page=3">3</a><a href="/thread?id=5&page=2">2</a><a href="/thread?id=5&page=9">9</a></div>';
