@@ -267,6 +267,9 @@ import FileManagerCore
         let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
         // The fixture's frame n is a flat colour with red 80 + 3·n (56 frames: 4.7 s at 12 fps).
         let video = root.appendingPathComponent("Numbered.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 56)
+        // The colours as the decoder gives them back (encoding shifts them a little): frame by frame.
+        let reference = try await decodedReds(video)
+        XCTAssertEqual(reference.count, 56)
         let playback = PlaybackController(file: OpenFile(entry: entry("Numbered.mp4"), url: video), state: paused(), vault: unusedVault(root))
         defer { playback.stop() }
         var repeating = false
@@ -280,18 +283,18 @@ import FileManagerCore
         try await waitUntil(3, "back at A") { (playback.playerSeconds ?? 9) < (playback.loop?.end ?? 0) - 0.3 }
         for _ in 0..<12 {
             try await Task.sleep(for: .milliseconds(170))
-            try await assertShownFrame(playback, label: "A–B loop")
+            try await assertShownFrame(playback, reference: reference, label: "A–B loop")
         }
         playback.clearLoop(); repeating = true; playback.syncLoop(); playback.pause()
         for target in [3.2, 4.1, 0.6, 3.7] {
             playback.go(to: target)
             try await waitUntil(3, "seek to \(target)") { abs((playback.playerSeconds ?? -9) - target) < 0.05 }
-            try await assertShownFrame(playback, label: "repeating, paused at \(target)")
+            try await assertShownFrame(playback, reference: reference, label: "repeating, paused at \(target)")
         }
     }
 
     /// The frame shown now against the frame the player's place is in (two frames of slack).
-    private func assertShownFrame(_ playback: PlaybackController, label: String) async throws {
+    private func assertShownFrame(_ playback: PlaybackController, reference: [Int], label: String) async throws {
         let player = try XCTUnwrap(playback.player), item = try XCTUnwrap(player.currentItem)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         item.add(output); defer { item.remove(output) }
@@ -310,8 +313,28 @@ import FileManagerCore
         CVPixelBufferLockBaseAddress(frame, .readOnly); defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
         let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(frame)).assumingMemoryBound(to: UInt8.self)
         let row = CVPixelBufferGetBytesPerRow(frame), middle = CVPixelBufferGetHeight(frame) / 2 * row + CVPixelBufferGetWidth(frame) / 2 * 4
-        let shown = Int(((Double(base[middle + 2]) - 80) / 3).rounded()), expected = Int(media * 12)
+        let red = Int(base[middle + 2])
+        let shown = reference.indices.min { abs(reference[$0] - red) < abs(reference[$1] - red) } ?? -1, expected = Int(media * 12)
         XCTAssertLessThanOrEqual(abs(shown - expected), 2, "\(label): shows frame \(shown), the clock says \(expected)")
+    }
+
+    /// Every frame's red, decoded from the file itself.
+    private func decodedReds(_ url: URL) async throws -> [Int] {
+        let asset = AVURLAsset(url: url)
+        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(output); XCTAssertTrue(reader.startReading())
+        var reds: [Int] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard let frame = CMSampleBufferGetImageBuffer(sample) else { continue }
+            CVPixelBufferLockBaseAddress(frame, .readOnly)
+            if let base = CVPixelBufferGetBaseAddress(frame)?.assumingMemoryBound(to: UInt8.self) {
+                reds.append(Int(base[CVPixelBufferGetHeight(frame) / 2 * CVPixelBufferGetBytesPerRow(frame) + CVPixelBufferGetWidth(frame) / 2 * 4 + 2]))
+            }
+            CVPixelBufferUnlockBaseAddress(frame, .readOnly)
+        }
+        return reds
     }
 
     /// A two-second clip that repeats plays at once (its loop's timeline is short enough to open
