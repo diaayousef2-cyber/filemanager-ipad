@@ -13,6 +13,44 @@ final class DownloadPlaylistTests: XCTestCase {
         let deleted = try await store.relocate(from: "Documents/Work", to: nil)
         XCTAssertEqual(deleted?.first?.entries.count, 2)
         let loaded = try await store.load(); XCTAssertEqual(loaded.first?.entries, deleted?.first?.entries)
+        // A move nothing refers to writes nothing.
+        let unrelated = try await store.relocate(from: "Downloads", to: "Documents/Downloads")
+        XCTAssertNil(unrelated)
+    }
+    func testPictureGroupsFollowMovesDropDeletedFilesAndRoundTrip() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PublicPictureGroupStore(url: root.appendingPathComponent("Groups.json"))
+        var loop = PictureGroupPlayback(); loop.loop = ABLoop(start: 2, end: 5); loop.seconds = 3
+        let a = PictureGroupMember(source: PlaylistReference(path: "Projects/a.mp4"), name: "a.mp4", kind: "video", placement: .docked(.leading), playback: loop,
+                                   queue: [PlaylistReference(path: "Projects/a.mp4"), PlaylistReference(path: "Projects/b.mp4")])
+        let b = PictureGroupMember(source: PlaylistReference(path: "Pictures/b.mp4"), name: "b.mp4", kind: "video", minimized: true)
+        let group = PictureGroup(name: "Evening", created: Date(timeIntervalSince1970: 1_700_000_000), members: [a, b], cover: .frame(member: b.id, seconds: 4), synced: [a.id, b.id])
+        try await store.save([group])
+        XCTAssertEqual(try await store.load(), [group])
+        let moved = try await store.relocate(from: "Projects", to: "Documents/Work")
+        XCTAssertEqual(moved?.first?.members[0].source.path, "Documents/Work/a.mp4")
+        XCTAssertEqual(moved?.first?.members[0].queue.map(\.path), ["Documents/Work/a.mp4", "Documents/Work/b.mp4"])
+        XCTAssertEqual(moved?.first?.members[0].playback.loop, ABLoop(start: 2, end: 5))
+        let deleted = try await store.relocate(from: "Pictures/b.mp4", to: nil)
+        XCTAssertEqual(deleted?.first?.members.map(\.id), [a.id])
+        XCTAssertEqual(deleted?.first?.cover, .mosaic, "a cover of a removed picture falls back")
+        XCTAssertEqual(deleted?.first?.synced, [], "one picture left syncs with nothing")
+        let none = try await store.relocate(from: "Downloads", to: nil)
+        XCTAssertNil(none)
+        let gone = try await store.relocate(from: "Documents", to: nil)
+        XCTAssertEqual(gone, [], "a group without pictures goes")
+        XCTAssertThrowsError(try PictureGroups.validate([PictureGroup(name: " ", members: [a])], privateMode: false))
+        XCTAssertThrowsError(try PictureGroups.validate([group], privateMode: true), "public references in the private library")
+        var state = StageState()
+        let ids = [UUID(), UUID()]
+        let opened = state.openGroup(PictureGroups.windows(group, ids: ids), docks: group.docks, replacing: false)
+        XCTAssertEqual(opened.opened, Set(ids))
+        XCTAssertEqual(state.window(ids[0])?.mode, .shown(.docked(.leading)))
+        XCTAssertEqual(state.window(ids[1])?.mode, .minimized(.floating))
+        let again = state.openGroup(PictureGroups.windows(group, ids: [UUID(), UUID()]), docks: group.docks, replacing: true)
+        XCTAssertEqual(Set(again.removed), Set(ids), "replacing closes the pictures there")
+        XCTAssertEqual(state.windows.count, 2)
     }
     func testRangeBoundariesAndSeededFuzz() throws {
         XCTAssertEqual(DownloadPolicy.connections(Int.min), 1); XCTAssertEqual(DownloadPolicy.connections(Int.max), 32)

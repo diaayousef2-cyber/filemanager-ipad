@@ -281,7 +281,16 @@ private struct VideoCanvas: View {
     var body: some View {
         ZStack {
             Color.black
-            if let vlc = playback.vlc { VLCCanvas(player: vlc, fill: item.fill) }
+            if playback.vlc != nil {
+                // Both slots always exist (a seamless loop's spare draws in the hidden one); only
+                // the front one shows, so trading places moves nothing.
+                ZStack {
+                    ForEach(0..<2, id: \.self) { slot in
+                        VLCSlotView(playback: playback, slot: slot, fill: item.fill).opacity(playback.vlcFront == slot ? 1 : 0)
+                    }
+                }
+                .transaction { $0.animation = nil }
+            }
             else if let player = playback.player { PlayerSurface(player: player, controller: playback, fill: item.fill) }
             else if playback.error == nil { ProgressView().tint(.white) }
         }.onChange(of: playback.edits) { _, _ in playback.applyEdits() }
@@ -440,8 +449,9 @@ struct PictureChrome: View {
                 HStack(spacing: 2) {
                     if let playback = item.playback {
                         icon(playback.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", "Sound " + item.name, id: "picture.sound") { playback.toggleSound() }
-                        if !compact { PictureTimeline(playback: playback, clock: playback.clock, keep: { live.showPictureControls(window.id) }) }
-                        else { Spacer(minLength: 0) }
+                        // Small pictures keep the timeline too (without the time).
+                        PictureTimeline(playback: playback, clock: playback.clock, showsTime: !compact,
+                                        hold: { live.holdPictureControls(window.id) }, release: { live.showPictureControls(window.id) })
                     } else { Spacer(minLength: 0) }
                     menu
                     // Room for the resize grip.
@@ -496,11 +506,11 @@ struct PictureChrome: View {
                     }
                 }
                 let floating = stage.state.windows.filter(\.mode.floating).count, onScreen = stage.state.windows.filter { $0.mode.placement != nil && !$0.mode.minimized && !$0.mode.expanded }.count
-                if floating > 1 || onScreen > 1 {
-                    Section("All Pictures") {
-                        if floating > 1 { Button("Arrange", systemImage: "square.grid.2x2") { stage.arrange(in: safe) } }
-                        if onScreen > 1 { Button("Minimize All", systemImage: "rectangle.stack") { stage.minimizeAll() } }
-                    }
+                Section("All Pictures") {
+                    if floating > 1 { Button("Arrange", systemImage: "square.grid.2x2") { stage.arrange(in: safe) } }
+                    if onScreen > 1 { Button("Minimize All", systemImage: "rectangle.stack") { stage.minimizeAll() } }
+                    // Saved under the next free name; renamed in Picture Groups.
+                    Button(stage.pictureCount > 1 ? "Save All as a Group" : "Save as a Group", systemImage: "rectangle.on.rectangle.angled") { model.saveCurrentPictures(name: "") }
                 }
                 if item.playback != nil {
                     Section("Sound") {
@@ -695,10 +705,11 @@ struct PictureChrome: View {
         let id = window.id
         start = nil; detached = false
         if previewed != .none { previewed = .none; stage.preview.state = nil }
-        let distance = max(1, hypot(settled.midX - released.midX, settled.midY - released.midY))
-        // The spring starts at the finger's speed (as a fraction of the way to go, per second).
-        let motion = Animation.interpolatingSpring(mass: 1, stiffness: 190, damping: 26, initialVelocity: min(12, speed / distance))
+        let distance = hypot(settled.midX - released.midX, settled.midY - released.midY)
         let landing = StageLive.Drag(id: id, frame: settled.cgRect)
+        guard distance > 0.5, speed > 60 else { stage.float(id, frame: settled.normalized(in: safe)); live.drag = nil; return }
+        // It leaves at the finger's speed and slows smoothly (stopped sooner where an edge holds it).
+        let motion = Animation(CoastAnimation(tau: min(StageSnap.coast, max(0.06, distance / speed))))
         withAnimation(motion) { live.drag = landing } completion: {
             // Grabbed again on the way, the new gesture owns the picture.
             guard live.drag == landing else { return }
@@ -711,6 +722,17 @@ struct PictureChrome: View {
         defer { start = nil; withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.drag = nil } }
         guard let frame = live.drag?.frame, live.drag?.id == window.id else { return }
         stage.float(window.id, frame: StageRect(frame).normalized(in: safe))
+    }
+}
+
+/// A throw's glide: it starts at the finger's speed and slows exponentially (as a scrolled list
+/// does), landing exactly on its target after `tau` × 4.5.
+struct CoastAnimation: CustomAnimation {
+    let tau: Double
+    private var span: Double { tau * 4.5 }
+    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+        guard time < span, tau > 0 else { return nil }
+        return value.scaled(by: (1 - exp(-time / tau)) / (1 - exp(-span / tau)))
     }
 }
 
@@ -731,13 +753,16 @@ private struct ProgressLine: View {
 private struct PictureTimeline: View {
     @ObservedObject var playback: PlaybackController
     @ObservedObject var clock: PlaybackClock
-    let keep: () -> Void
+    var showsTime = true
+    /// The controls stay while a finger is on the timeline, and hide again a while after it lifts.
+    let hold: () -> Void
+    let release: () -> Void
     var body: some View {
         HStack(spacing: 6) {
             PrecisionTimeline(seconds: clock.seconds, duration: playback.duration, compact: true,
-                              began: { playback.beginScrub(); keep() }, changed: { playback.scrub(to: $0, rate: $1); keep() }, ended: playback.endScrub)
+                              began: { playback.beginScrub(); hold() }, changed: { playback.scrub(to: $0, rate: $1) }, ended: { playback.endScrub(); release() })
                 .frame(height: 30)
-            Text(PlayerTime.text(clock.seconds)).font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(.white.opacity(0.9)).fixedSize()
+            if showsTime { Text(PlayerTime.text(clock.seconds)).font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(.white.opacity(0.9)).fixedSize() }
         }
     }
 }

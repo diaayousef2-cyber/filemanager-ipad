@@ -2,8 +2,8 @@ import SwiftUI
 import AVFoundation
 import FileManagerCore
 
-/// One clip of a multi-clip edit: a range of a source video at a speed.
-struct ClipSpec: Sendable {
+/// One clip of a Clip Studio project: a range of a source video at a speed.
+struct ClipSpec: @unchecked Sendable {
     let asset: AVURLAsset
     let start: Double
     let end: Double
@@ -11,78 +11,165 @@ struct ClipSpec: Sendable {
     let muted: Bool
 }
 
-extension VideoRendering {
-    /// Joins clips one after another (each trimmed and re-timed), fits every clip into the
-    /// first clip's frame, and lays an optional soundtrack (looped) under the whole edit.
-    static func sequence(_ clips: [ClipSpec], soundtrack: AVURLAsset?, maxSide: Double) async throws -> (AVMutableComposition, AVVideoComposition) {
-        guard !clips.isEmpty, clips.count <= 100 else { throw FMError.unsupported("Add between 1 and 100 clips.") }
-        let composition = AVMutableComposition()
-        guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
-              let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw FMError.invalidData }
-        var cursor = CMTime.zero
-        var segments: [(range: CMTimeRange, transform: CGAffineTransform, upright: CGSize)] = []
-        var hasAudio = false
-        for clip in clips {
-            guard clip.start.isFinite, clip.end.isFinite, clip.end - clip.start >= 0.05, (0.25...2).contains(clip.speed),
-                  let source = try await clip.asset.loadTracks(withMediaType: .video).first else { throw FMError.unsupported("Every clip needs a video track Apple's editor supports.") }
-            let range = CMTimeRange(start: CMTime(seconds: clip.start, preferredTimescale: 600), end: CMTime(seconds: clip.end, preferredTimescale: 600))
-            try video.insertTimeRange(range, of: source, at: cursor)
-            if soundtrack == nil, !clip.muted, let sound = try await clip.asset.loadTracks(withMediaType: .audio).first {
-                try audio.insertTimeRange(range, of: sound, at: cursor); hasAudio = true
-            }
-            var length = range.duration
-            if clip.speed != 1 {
-                let scaled = CMTimeMultiplyByFloat64(range.duration, multiplier: 1 / clip.speed)
-                composition.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: scaled)
-                length = scaled
-            }
-            let natural = try await source.load(.naturalSize), transform = try await source.load(.preferredTransform)
-            let upright = CGRect(origin: .zero, size: natural).applying(transform).standardized
-            segments.append((CMTimeRange(start: cursor, duration: length), transform.concatenating(CGAffineTransform(translationX: -upright.minX, y: -upright.minY)), upright.size))
-            cursor = cursor + length
-        }
-        if let soundtrack, let sound = try await soundtrack.loadTracks(withMediaType: .audio).first {
-            let length = try await soundtrack.load(.duration)
-            var at = CMTime.zero
-            while at < cursor, length.seconds > 0.1 {
-                let piece = CMTimeMinimum(length, cursor - at)
-                try audio.insertTimeRange(CMTimeRange(start: .zero, duration: piece), of: sound, at: at)
-                at = at + piece
-            }
-            hasAudio = true
-        }
-        if !hasAudio { composition.removeTrack(audio) }
-        let first = segments[0].upright
-        let render = outputSize(upright: first, edits: VideoEdits(), maxSide: maxSide)
-        let instructions = segments.map { segment -> AVVideoCompositionInstruction in
-            let scale = min(render.width / max(1, segment.upright.width), render.height / max(1, segment.upright.height))
-            let fitted = segment.transform.concatenating(CGAffineTransform(scaleX: scale, y: scale))
-                .concatenating(CGAffineTransform(translationX: (render.width - segment.upright.width * scale) / 2, y: (render.height - segment.upright.height * scale) / 2))
-            var layer = AVVideoCompositionLayerInstruction.Configuration(trackID: video.trackID)
-            layer.setTransform(fitted, at: segment.range.start)
-            return AVVideoCompositionInstruction(configuration: .init(backgroundColor: CGColor(gray: 0, alpha: 1), layerInstructions: [AVVideoCompositionLayerInstruction(configuration: layer)], timeRange: segment.range))
-        }
-        let configuration = AVVideoComposition.Configuration(frameDuration: CMTime(value: 1, timescale: 30), instructions: instructions, renderSize: render)
-        return (composition, AVVideoComposition(configuration: configuration))
+/// The shape of a Clip Studio result.
+enum ClipShape: String, CaseIterable, Codable {
+    case first, wide, tall, square, classic
+    var title: String {
+        switch self { case .first: return "Like the First Clip"; case .wide: return "Wide 16:9"; case .tall: return "Tall 9:16"; case .square: return "Square 1:1"; case .classic: return "Classic 4:3" }
+    }
+    var aspect: Double? {
+        switch self { case .first: return nil; case .wide: return 16.0 / 9; case .tall: return 9.0 / 16; case .square: return 1; case .classic: return 4.0 / 3 }
     }
 }
 
-enum ClipPreset: String, CaseIterable, Identifiable {
-    case hd = "1080p · H.264", uhd = "4K · HEVC", hevc = "Best quality · HEVC (keeps HDR)", prores = "ProRes 422", audio = "Audio only · M4A"
-    var id: String { rawValue }
-    var preset: String {
-        switch self {
-        case .hd: return AVAssetExportPreset1920x1080
-        case .uhd: return AVAssetExportPresetHEVC3840x2160
-        case .hevc: return AVAssetExportPresetHEVCHighestQuality
-        case .prores: return AVAssetExportPresetAppleProRes422LPCM
-        case .audio: return AVAssetExportPresetAppleM4A
+/// How clips are put together: the shape, fit or fill, transitions, fades and the sound mix.
+struct ClipStyle: Equatable, Codable {
+    var shape = ClipShape.first
+    /// Fill the frame (cropping) instead of fitting inside it (with bars).
+    var fill = false
+    /// Seconds of cross-fade between clips; 0 cuts.
+    var transition = 0.0
+    var fadeIn = false
+    var fadeOut = false
+    /// The clips' own sound under a soundtrack (otherwise the soundtrack replaces it).
+    var keepClipSound = false
+    var clipVolume: Float = 1
+    var musicVolume: Float = 1
+}
+
+extension VideoRendering {
+    /// Joins clips one after another (each trimmed and re-timed) on two alternating tracks, so
+    /// neighbours can cross-fade; every clip is fitted (or cropped) into the chosen shape; an optional
+    /// soundtrack loops under the whole edit. Returns the composition, its picture and its sound mix.
+    static func sequence(_ clips: [ClipSpec], soundtrack: AVURLAsset?, style: ClipStyle, maxSide: Double) async throws -> (AVMutableComposition, AVVideoComposition, AVAudioMix?) {
+        guard !clips.isEmpty, clips.count <= 100 else { throw FMError.unsupported("Add between 1 and 100 clips.") }
+        let composition = AVMutableComposition()
+        func track(_ type: AVMediaType) throws -> AVMutableCompositionTrack {
+            guard let track = composition.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw FMError.invalidData }
+            return track
         }
+        let videos = [try track(.video), try track(.video)], sounds = [try track(.audio), try track(.audio)]
+        struct Placed { var range: CMTimeRange; var lane: Int; var transform: CGAffineTransform; var upright: CGSize; var fadeIn: CMTime; var sound: Bool }
+        var placed: [Placed] = []
+        var cursor = CMTime.zero
+        var fps = 24.0
+        for (index, clip) in clips.enumerated() {
+            guard clip.start.isFinite, clip.end.isFinite, clip.end - clip.start >= 0.05, (0.25...4).contains(clip.speed),
+                  let source = try await clip.asset.loadTracks(withMediaType: .video).first else { throw FMError.unsupported("Every clip needs a video track Apple's editor supports.") }
+            let range = CMTimeRange(start: CMTime(seconds: clip.start, preferredTimescale: 600), end: CMTime(seconds: clip.end, preferredTimescale: 600))
+            let length = clip.speed == 1 ? range.duration : CMTimeMultiplyByFloat64(range.duration, multiplier: 1 / clip.speed)
+            // A cross-fade takes at most half of either clip.
+            var overlap = CMTime.zero
+            if index > 0, style.transition > 0, let previous = placed.last {
+                overlap = CMTimeMinimum(CMTime(seconds: style.transition, preferredTimescale: 600), CMTimeMinimum(CMTimeMultiplyByFloat64(previous.range.duration, multiplier: 0.5), CMTimeMultiplyByFloat64(length, multiplier: 0.5)))
+            }
+            let start = cursor - overlap, lane = index % 2
+            try videos[lane].insertTimeRange(range, of: source, at: start)
+            if clip.speed != 1 { videos[lane].scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: length) }
+            var sound = false
+            if !clip.muted, soundtrack == nil || style.keepClipSound, let audio = try await clip.asset.loadTracks(withMediaType: .audio).first {
+                try sounds[lane].insertTimeRange(range, of: audio, at: start)
+                if clip.speed != 1 { sounds[lane].scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: length) }
+                sound = true
+            }
+            let natural = try await source.load(.naturalSize), transform = try await source.load(.preferredTransform)
+            let rate = Double(try await source.load(.nominalFrameRate))
+            if rate.isFinite, rate > fps { fps = min(60, rate) }
+            let upright = CGRect(origin: .zero, size: natural).applying(transform).standardized
+            placed.append(Placed(range: CMTimeRange(start: start, duration: length), lane: lane,
+                                 transform: transform.concatenating(CGAffineTransform(translationX: -upright.minX, y: -upright.minY)), upright: upright.size, fadeIn: overlap, sound: sound))
+            cursor = start + length
+        }
+        let total = cursor
+        var mixes: [AVMutableAudioMixInputParameters] = []
+        if let soundtrack, let music = try await soundtrack.loadTracks(withMediaType: .audio).first {
+            let track = try track(.audio)
+            let length = try await soundtrack.load(.duration)
+            var at = CMTime.zero
+            while at < total, length.seconds > 0.1 {
+                let piece = CMTimeMinimum(length, total - at)
+                try track.insertTimeRange(CMTimeRange(start: .zero, duration: piece), of: music, at: at)
+                at = at + piece
+            }
+            let mix = AVMutableAudioMixInputParameters(track: track)
+            mix.setVolume(style.musicVolume, at: .zero)
+            if style.fadeOut { fade(mix, from: style.musicVolume, to: 0, ending: total, seconds: 2) }
+            if style.fadeIn { mix.setVolumeRamp(fromStartVolume: 0, toEndVolume: style.musicVolume, timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: min(1.5, total.seconds / 4), preferredTimescale: 600))) }
+            mixes.append(mix)
+        }
+        // The clips' own sound: cross-fades follow the pictures; fades at the ends.
+        for lane in 0..<2 where placed.contains(where: { $0.lane == lane && $0.sound }) {
+            let mix = AVMutableAudioMixInputParameters(track: sounds[lane])
+            mix.setVolume(style.clipVolume, at: .zero)
+            for (index, clip) in placed.enumerated() where clip.lane == lane && clip.sound {
+                let out = index + 1 < placed.count ? placed[index + 1].fadeIn : .zero
+                if clip.fadeIn > .zero { mix.setVolumeRamp(fromStartVolume: 0, toEndVolume: style.clipVolume, timeRange: CMTimeRange(start: clip.range.start, duration: clip.fadeIn)) }
+                else if index == 0, style.fadeIn { mix.setVolumeRamp(fromStartVolume: 0, toEndVolume: style.clipVolume, timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: min(0.8, clip.range.duration.seconds / 3), preferredTimescale: 600))) }
+                if out > .zero { mix.setVolumeRamp(fromStartVolume: style.clipVolume, toEndVolume: 0, timeRange: CMTimeRange(start: clip.range.end - out, duration: out)) }
+                else if index == placed.count - 1, style.fadeOut { fade(mix, from: style.clipVolume, to: 0, ending: clip.range.end, seconds: min(1, clip.range.duration.seconds / 3)) }
+            }
+            mixes.append(mix)
+        }
+        for track in videos + sounds where track.segments.isEmpty { composition.removeTrack(track) }
+
+        // The frame: the chosen shape, at most `maxSide` and never larger than the first clip.
+        let first = placed[0].upright
+        let render: CGSize = {
+            guard let aspect = style.shape.aspect else { return outputSize(upright: first, edits: VideoEdits(), maxSide: maxSide) }
+            let long = min(maxSide, max(first.width, first.height))
+            let size = ExportPlanning.size(width: aspect >= 1 ? long : long * aspect, height: aspect >= 1 ? long / aspect : long, maxSide: maxSide)
+            return CGSize(width: size.width, height: size.height)
+        }()
+        func fitted(_ clip: Placed) -> CGAffineTransform {
+            let sx = render.width / max(1, clip.upright.width), sy = render.height / max(1, clip.upright.height)
+            let scale = style.fill ? max(sx, sy) : min(sx, sy)
+            return clip.transform.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(translationX: (render.width - clip.upright.width * scale) / 2, y: (render.height - clip.upright.height * scale) / 2))
+        }
+        func layer(_ clip: Placed, at time: CMTime) -> AVMutableVideoCompositionLayerInstruction {
+            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videos[clip.lane])
+            layer.setTransform(fitted(clip), at: time)
+            return layer
+        }
+        var instructions: [AVMutableVideoCompositionInstruction] = []
+        func add(_ range: CMTimeRange, _ layers: [AVMutableVideoCompositionLayerInstruction]) {
+            guard range.duration > .zero else { return }
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = range; instruction.layerInstructions = layers; instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
+            instructions.append(instruction)
+        }
+        for (index, clip) in placed.enumerated() {
+            let out = index + 1 < placed.count ? placed[index + 1].fadeIn : .zero
+            let solo = CMTimeRange(start: clip.range.start + clip.fadeIn, end: clip.range.end - out)
+            let alone = layer(clip, at: solo.start)
+            if index == 0, style.fadeIn {
+                alone.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1, timeRange: CMTimeRange(start: solo.start, duration: CMTime(seconds: min(0.8, solo.duration.seconds / 2), preferredTimescale: 600)))
+            }
+            if index == placed.count - 1, style.fadeOut {
+                let length = CMTime(seconds: min(1, solo.duration.seconds / 2), preferredTimescale: 600)
+                alone.setOpacityRamp(fromStartOpacity: 1, toEndOpacity: 0, timeRange: CMTimeRange(start: solo.end - length, duration: length))
+            }
+            add(solo, [alone])
+            if out > .zero {
+                // The outgoing clip fades away over the incoming one.
+                let range = CMTimeRange(start: clip.range.end - out, duration: out)
+                let leaving = layer(clip, at: range.start)
+                leaving.setOpacityRamp(fromStartOpacity: 1, toEndOpacity: 0, timeRange: range)
+                add(range, [leaving, layer(placed[index + 1], at: range.start)])
+            }
+        }
+        let video = AVMutableVideoComposition()
+        video.renderSize = render
+        video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps.rounded()))
+        video.instructions = instructions
+        let audioMix: AVMutableAudioMix? = mixes.isEmpty ? nil : { let mix = AVMutableAudioMix(); mix.inputParameters = mixes; return mix }()
+        return (composition, video, audioMix)
     }
-    var fileType: AVFileType { self == .prores ? .mov : (self == .audio ? .m4a : .mp4) }
-    var ext: String { self == .prores ? "mov" : (self == .audio ? "m4a" : "mp4") }
-    var maxSide: Double { self == .hd ? 1920 : 3840 }
-    var note: String? { self == .prores ? "ProRes files are very large: about 1 GB per minute of 4K." : nil }
+
+    private static func fade(_ mix: AVMutableAudioMixInputParameters, from: Float, to: Float, ending: CMTime, seconds: Double) {
+        let length = CMTime(seconds: max(0.1, min(seconds, ending.seconds)), preferredTimescale: 600)
+        mix.setVolumeRamp(fromStartVolume: from, toEndVolume: to, timeRange: CMTimeRange(start: ending - length, duration: length))
+    }
 }
 
 @MainActor final class ClipProject: ObservableObject {
@@ -100,11 +187,15 @@ enum ClipPreset: String, CaseIterable, Identifiable {
     }
     @Published var clips: [Clip] = []
     @Published private(set) var soundtrack: (entry: ExplorerEntry, asset: AVURLAsset)?
+    @Published var style = ClipStyle() { didSet { if style != oldValue { schedule() } } }
     @Published private(set) var player: AVPlayer?
     @Published private(set) var building = false
     @Published private(set) var playing = false
+    @Published var looping = true
     @Published var problem: String?
-    @Published var presets: [ClipPreset] = []
+    /// The result's frame size at full quality and frame rate, for the export estimate.
+    @Published private(set) var renderSize = CGSize.zero
+    @Published private(set) var frameRate = 30.0
     let clock = PlaybackClock()
     let privateLibrary: Bool
     private weak var model: AppModel?
@@ -113,18 +204,23 @@ enum ClipPreset: String, CaseIterable, Identifiable {
     private var rebuild: Task<Void, Never>?
     private var observer: Any?
     private var stopped = false
-    var total: Double { clips.reduce(0) { $0 + $1.length } }
+    /// The result's length: clips back to back, less the cross-fades.
+    @Published private(set) var total = 0.0
 
     init(model: AppModel, privateLibrary: Bool) { self.model = model; self.privateLibrary = privateLibrary }
 
+    private func asset(for entry: ExplorerEntry) async throws -> AVURLAsset? {
+        guard let model else { return nil }
+        let file = try await model.open(entry)
+        if let url = file.url { return AVURLAsset(url: url) }
+        if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: entry.name); loaders.append(loader); readers.append(reader); return loader.asset }
+        return nil
+    }
+
     func add(_ entry: ExplorerEntry) async {
-        guard let model, entry.kind == .video, (entry.vaultID != nil) == privateLibrary, clips.count < 100, !stopped else { return }
+        guard entry.kind == .video, (entry.vaultID != nil) == privateLibrary, clips.count < 100, !stopped else { return }
         do {
-            let file = try await model.open(entry)
-            let asset: AVURLAsset
-            if let url = file.url { asset = AVURLAsset(url: url) }
-            else if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: entry.name); loaders.append(loader); readers.append(reader); asset = loader.asset }
-            else { return }
+            guard let asset = try await asset(for: entry) else { return }
             guard try await asset.load(.isPlayable), !(try await asset.loadTracks(withMediaType: .video)).isEmpty else {
                 throw FMError.unsupported("“\(entry.name)” uses a format Apple's editor cannot cut. Play it with VLC instead.")
             }
@@ -134,55 +230,80 @@ enum ClipPreset: String, CaseIterable, Identifiable {
             clips.append(clip); schedule()
             clip.thumbnails = await Self.thumbnails(asset, duration: duration)
             if let index = clips.firstIndex(where: { $0.id == clip.id }) { clips[index].thumbnails = clip.thumbnails }
-            if presets.isEmpty { await refreshPresets() }
         } catch { problem = error.localizedDescription }
     }
 
     func setSoundtrack(_ entry: ExplorerEntry?) async {
-        guard let model else { return }
         guard let entry else { soundtrack = nil; schedule(); return }
         do {
-            let file = try await model.open(entry)
-            let asset: AVURLAsset
-            if let url = file.url { asset = AVURLAsset(url: url) }
-            else if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: entry.name); loaders.append(loader); readers.append(reader); asset = loader.asset }
-            else { return }
+            guard let asset = try await asset(for: entry) else { return }
             soundtrack = (entry, asset); schedule()
         } catch { problem = error.localizedDescription }
     }
 
-    /// Splits the clip under the playhead into two at the playhead.
-    func splitAtPlayhead() {
+    /// The clip under the playhead and the source time there.
+    private func clipAtPlayhead() -> (index: Int, at: Double)? {
         var offset = 0.0
         for (index, clip) in clips.enumerated() {
+            let overlap = index > 0 ? min(style.transition, clips[index - 1].length / 2, clip.length / 2) : 0
+            offset -= overlap
             if clock.seconds < offset + clip.length || index == clips.count - 1 {
-                let at = clip.start + (clock.seconds - offset) * clip.speed
-                guard at - clip.start >= 0.1, clip.end - at >= 0.1 else { return }
-                var second = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: at, end: clip.end)
-                second.speed = clip.speed; second.muted = clip.muted; second.thumbnails = clip.thumbnails
-                clips[index].end = at
-                clips.insert(second, at: index + 1); schedule(); return
+                return (index, min(clip.end, max(clip.start, clip.start + (clock.seconds - offset) * clip.speed)))
             }
             offset += clip.length
         }
+        return nil
     }
+
+    /// Splits the clip under the playhead into two at the playhead.
+    func splitAtPlayhead() {
+        guard let (index, at) = clipAtPlayhead() else { return }
+        let clip = clips[index]
+        guard at - clip.start >= 0.1, clip.end - at >= 0.1 else { return }
+        var second = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: at, end: clip.end)
+        second.speed = clip.speed; second.muted = clip.muted; second.thumbnails = clip.thumbnails
+        clips[index].end = at
+        clips.insert(second, at: index + 1); schedule()
+    }
+
+    /// Sets the clip's In (or Out) to the playhead.
+    func trimAtPlayhead(start: Bool) {
+        guard let (index, at) = clipAtPlayhead() else { return }
+        if start { clips[index].start = min(at, clips[index].end - 0.1) } else { clips[index].end = max(at, clips[index].start + 0.1) }
+        schedule()
+    }
+
+    func duplicate(_ id: UUID) {
+        guard let index = clips.firstIndex(where: { $0.id == id }), clips.count < 100 else { return }
+        let clip = clips[index]
+        var copy = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: clip.start, end: clip.end)
+        copy.speed = clip.speed; copy.muted = clip.muted; copy.thumbnails = clip.thumbnails
+        clips.insert(copy, at: index + 1); schedule()
+    }
+
+    private var specs: [ClipSpec] { clips.map { ClipSpec(asset: $0.asset, start: $0.start, end: $0.end, speed: $0.speed, muted: $0.muted) } }
 
     func schedule() {
         rebuild?.cancel()
-        guard !clips.isEmpty else { player?.replaceCurrentItem(with: nil); return }
+        guard !clips.isEmpty else { player?.replaceCurrentItem(with: nil); total = 0; return }
         building = true
-        let specs = clips.map { ClipSpec(asset: $0.asset, start: $0.start, end: $0.end, speed: $0.speed, muted: $0.muted) }
-        let music = soundtrack?.asset
+        let specs = self.specs, music = soundtrack?.asset, style = self.style
         rebuild = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(200))
             guard let self, !Task.isCancelled, !self.stopped else { return }
             do {
-                let (composition, video) = try await VideoRendering.sequence(specs, soundtrack: music, maxSide: 1280)
+                // The preview is smaller (quicker); the export uses the full size.
+                let (composition, video, mix) = try await VideoRendering.sequence(specs, soundtrack: music, style: style, maxSide: 1280)
+                let full = try await VideoRendering.sequence(specs, soundtrack: nil, style: style, maxSide: ExportPlanning.maxVideoSide).1
                 try Task.checkCancellation()
-                let item = AVPlayerItem(asset: composition); item.videoComposition = video; item.audioTimePitchAlgorithm = .spectral
+                let item = AVPlayerItem(asset: composition); item.videoComposition = video; item.audioMix = mix; item.audioTimePitchAlgorithm = .spectral
+                let length = try await composition.load(.duration).seconds
                 let keep = self.clock.seconds
+                self.total = length.isFinite ? length : 0
+                self.renderSize = full.renderSize; self.frameRate = 1 / max(0.001, full.frameDuration.seconds)
                 if let player = self.player { player.replaceCurrentItem(with: item) } else { let player = AVPlayer(playerItem: item); self.player = player; self.observe(player) }
                 await self.player?.seek(to: CMTime(seconds: min(keep, self.total), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                if self.playing { self.player?.play() }
                 self.problem = nil
             } catch is CancellationError {} catch { self.problem = error.localizedDescription }
             if !Task.isCancelled { self.building = false }
@@ -194,7 +315,9 @@ enum ClipPreset: String, CaseIterable, Identifiable {
             MainActor.assumeIsolated {
                 guard let self, time.seconds.isFinite else { return }
                 self.clock.seconds = time.seconds
-                if self.playing, time.seconds >= self.total - 0.05 { self.playing = false; player.pause() }
+                if self.playing, time.seconds >= self.total - 0.05 {
+                    if self.looping { self.seek(0); player.play() } else { self.playing = false; player.pause() }
+                }
             }
         }
     }
@@ -209,24 +332,13 @@ enum ClipPreset: String, CaseIterable, Identifiable {
         player?.seek(to: CMTime(seconds: clock.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    func refreshPresets() async {
-        guard let first = clips.first else { return }
-        var available: [ClipPreset] = []
-        for preset in ClipPreset.allCases where await AVAssetExportSession.compatibility(ofExportPreset: preset.preset, with: first.asset, outputFileType: preset.fileType) {
-            available.append(preset)
-        }
-        presets = available
-    }
-
-    /// Renders the edit into a protected temporary file the caller publishes and removes.
-    func export(_ preset: ClipPreset, to url: URL) async throws {
-        let specs = clips.map { ClipSpec(asset: $0.asset, start: $0.start, end: $0.end, speed: $0.speed, muted: $0.muted) }
-        let (composition, video) = try await VideoRendering.sequence(specs, soundtrack: soundtrack?.asset, maxSide: preset.maxSide)
-        if preset == .audio, composition.tracks(withMediaType: .audio).isEmpty { throw FMError.unsupported("Every clip is muted. Turn on a clip's sound or add a soundtrack to export audio.") }
-        guard let session = AVAssetExportSession(asset: composition, presetName: preset.preset) else { throw FMError.unsupported("This export format is not available on this iPad.") }
-        if preset != .audio { session.videoComposition = video }
-        session.metadata = []; session.shouldOptimizeForNetworkUse = preset != .prores
-        try await session.export(to: url, as: preset.fileType)
+    /// The export of the whole project with `choice`.
+    func job(_ choice: ExportChoice) async throws -> MediaEncoder.Job {
+        let side = choice.format == .gif ? choice.gif.maxSide : (choice.video.maxSide ?? ExportPlanning.maxVideoSide)
+        let (composition, video, mix) = try await VideoRendering.sequence(specs, soundtrack: soundtrack?.asset, style: style, maxSide: side)
+        let silent = composition.tracks(withMediaType: .audio).isEmpty
+        if choice.format == .audio, silent { throw FMError.unsupported("Every clip is muted. Turn on a clip's sound or add a soundtrack to export audio.") }
+        return MediaEncoder.Job(asset: composition, videoComposition: video, audioMix: mix, format: choice.format, video: choice.video, gif: choice.gif, silent: silent || choice.format == .gif)
     }
 
     func stop() {
@@ -240,6 +352,7 @@ enum ClipPreset: String, CaseIterable, Identifiable {
 
     private static func thumbnails(_ asset: AVURLAsset, duration: Double) async -> [UIImage] {
         let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 160, height: 160)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600); generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
         var images: [UIImage] = []
         for index in 0..<6 {
             if let image = try? await generator.image(at: CMTime(seconds: duration * (Double(index) + 0.5) / 6, preferredTimescale: 600)).image { images.append(UIImage(cgImage: image)) }
@@ -248,21 +361,26 @@ enum ClipPreset: String, CaseIterable, Identifiable {
     }
 }
 
-/// Several clips of the same library joined into one new video.
+/// Clip Studio: joins clips of the same library into a new video, GIF or sound file. Trim, split,
+/// speed and mute each clip; cross-fade between them, fade in and out, pick the shape; lay a
+/// soundtrack under it; export with the compression you choose.
 struct ClipEditorView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var project: ClipProject
-    let first: ExplorerEntry
+    /// The clips it opens with, in order.
+    let initial: [ExplorerEntry]
     @State private var choosing = false
     @State private var choosingMusic = false
-    @State private var exporting: ClipPreset?
+    @State private var exporting = false
+    @State private var progress = 0.0
     @State private var exportJob: FileJob?
     @State private var result: String?
+    @State private var choice = ExportChoice.remembered
 
-    init(model: AppModel, first: ExplorerEntry) {
-        self.first = first
-        _project = StateObject(wrappedValue: ClipProject(model: model, privateLibrary: first.vaultID != nil))
+    init(model: AppModel, clips: [ExplorerEntry]) {
+        initial = clips
+        _project = StateObject(wrappedValue: ClipProject(model: model, privateLibrary: clips.first?.vaultID != nil))
     }
 
     var body: some View {
@@ -273,60 +391,92 @@ struct ClipEditorView: View {
                         Color.black
                         if let player = project.player { PlayerSurface(player: player) }
                         if project.building { ProgressView().tint(.white) }
-                    }.frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 14)).listRowInsets(EdgeInsets())
+                    }.frame(height: 280).clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous)).listRowInsets(EdgeInsets())
                     ClipTransport(project: project, clock: project.clock)
                     if let problem = project.problem { Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
                 }
                 Section {
-                    ForEach($project.clips) { $clip in ClipRow(clip: $clip) { project.schedule() } }
-                        .onMove { project.clips.move(fromOffsets: $0, toOffset: $1); project.schedule() }
-                        .onDelete { project.clips.remove(atOffsets: $0); project.schedule() }
+                    ForEach($project.clips) { $clip in
+                        ClipRow(clip: $clip) { project.schedule() }
+                            .contextMenu {
+                                Button("Duplicate", systemImage: "plus.square.on.square") { project.duplicate(clip.id) }
+                                Button("Remove", systemImage: "trash", role: .destructive) { project.clips.removeAll { $0.id == clip.id }; project.schedule() }
+                            }
+                    }
+                    .onMove { project.clips.move(fromOffsets: $0, toOffset: $1); project.schedule() }
+                    .onDelete { project.clips.remove(atOffsets: $0); project.schedule() }
                     Button("Add Clip", systemImage: "plus") { choosing = true }.disabled(project.clips.count >= 100)
                 } header: { Text("Clips · \(project.clips.count) · " + PlayerTime.text(project.total)) } footer: {
-                    Text("Drag to reorder. Every clip is fitted into the first clip's frame. Nothing changes the originals: export saves a new file beside the first clip.")
+                    Text("Drag to reorder; touch and hold a clip to duplicate it. Nothing changes the originals: export saves a new file beside the first clip.")
+                }
+                Section("Look") {
+                    Picker("Shape", selection: $project.style.shape) { ForEach(ClipShape.allCases, id: \.self) { Text($0.title).tag($0) } }
+                    Picker("Clips", selection: $project.style.fill) { Text("Fit (bars)").tag(false); Text("Fill (crop)").tag(true) }.pickerStyle(.segmented)
+                    Picker("Between clips", selection: $project.style.transition) {
+                        Text("Cut").tag(0.0)
+                        ForEach([0.25, 0.5, 1.0, 1.5, 2.0], id: \.self) { Text("Cross-fade " + $0.formatted() + " s").tag($0) }
+                    }
+                    Toggle("Fade in from black", isOn: $project.style.fadeIn)
+                    Toggle("Fade out to black", isOn: $project.style.fadeOut)
                 }
                 Section("Sound") {
-                    Button { choosingMusic = true } label: { LabeledContent("Soundtrack", value: project.soundtrack?.entry.name ?? "Clips' own sound") }
-                    if project.soundtrack != nil { Button("Use the clips' own sound", role: .destructive) { Task { await project.setSoundtrack(nil) } } }
-                }
-                Section("Export") {
-                    ForEach(project.presets) { preset in
-                        Button { export(preset) } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label(preset.rawValue, systemImage: preset == .audio ? "waveform" : "film")
-                                if let note = preset.note { Text(note).font(.caption).foregroundStyle(.secondary) }
-                            }
-                        }.disabled(exporting != nil || project.clips.isEmpty || project.building)
+                    Button { choosingMusic = true } label: { LabeledContent("Soundtrack", value: project.soundtrack?.entry.name ?? "None") }
+                    if project.soundtrack != nil {
+                        Toggle("Keep the clips' sound", isOn: $project.style.keepClipSound)
+                        volume("Soundtrack volume", $project.style.musicVolume)
+                        Button("Remove the soundtrack", role: .destructive) { Task { await project.setSoundtrack(nil) } }
                     }
-                    if exporting != nil { HStack { ProgressView(); Text("Exporting…"); Spacer(); Button("Cancel") { exportJob?.cancel() } } }
+                    if project.soundtrack == nil || project.style.keepClipSound { volume("Clips' volume", $project.style.clipVolume) }
+                }
+                ExportOptionsSection(choice: $choice, duration: project.total, sourceSize: project.renderSize, sourceFPS: project.frameRate,
+                                     hasSound: project.soundtrack != nil || project.clips.contains { !$0.muted })
+                Section {
+                    if exporting {
+                        ProgressView(value: progress > 0 ? progress : nil)
+                        Button("Cancel export", role: .cancel) { exportJob?.cancel() }
+                    } else {
+                        Button("Save New \(choice.format.ext.uppercased())", systemImage: "square.and.arrow.down", action: export)
+                            .disabled(project.clips.isEmpty || project.building)
+                    }
                 }
             }
-            .navigationTitle("Combine Clips").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Clip Studio").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) { EditButton() }
             }
             .sheet(isPresented: $choosing) { ClipPicker(kind: .video) { entry in Task { await project.add(entry) } } }
             .sheet(isPresented: $choosingMusic) { ClipPicker(kind: .audio) { entry in Task { await project.setSoundtrack(entry) } } }
-            .alert("Combine Clips", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) { Button("OK") { result = nil } } message: { Text(result ?? "") }
+            .alert("Clip Studio", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) { Button("OK") { result = nil } } message: { Text(result ?? "") }
         }
-        .task { await project.add(first) }
-        .onDisappear { project.stop() }
+        .task { for entry in initial { await project.add(entry) } }
+        .onDisappear { project.stop(); exportJob?.cancel() }
     }
 
-    private func export(_ preset: ClipPreset) {
+    private func volume(_ title: String, _ value: Binding<Float>) -> some View {
+        HStack {
+            Text(title)
+            Slider(value: value, in: 0...1) { _ in }
+            Text(value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
+        }
+    }
+
+    private func export() {
         guard let source = project.clips.first?.entry else { return }
-        exporting = preset
-        exportJob = model.run("Combining clips", symbol: "film.stack", onError: { result = $0.localizedDescription; exporting = nil }) {
-            defer { exporting = nil }
+        let choice = self.choice
+        exporting = true; progress = 0
+        exportJob = model.run("Clip Studio export", symbol: "film.stack", onError: { result = $0.localizedDescription; exporting = false }) {
+            defer { exporting = false }
             let directory = try StagingArea.freshURL()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
             defer { try? FileManager.default.removeItem(at: directory) }
-            let pending = directory.appendingPathComponent("Output." + preset.ext)
-            try await project.export(preset, to: pending)
+            let pending = directory.appendingPathComponent("Output." + choice.format.ext)
+            let job = try await project.job(choice)
+            try await MediaEncoder.export(job, to: pending) { fraction in Task { @MainActor in progress = fraction } }
+            let size = (try? pending.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
             let stem = String((source.name as NSString).deletingPathExtension.prefix(160))
-            try await model.saveGeneratedFile(pending, name: (stem.isEmpty ? "Clips" : stem) + "-combined." + preset.ext, source: source)
-            result = "Saved a new file beside “\(source.name)”."
+            try await model.saveGeneratedFile(pending, name: (stem.isEmpty ? "Clips" : stem) + (choice.format == .gif ? "-clips." : "-combined.") + choice.format.ext, source: source)
+            result = "Saved a new \(choice.format.ext.uppercased())" + (size.map { " (\($0))" } ?? "") + " beside “\(source.name)”."
         }
     }
 }
@@ -335,12 +485,21 @@ private struct ClipTransport: View {
     @ObservedObject var project: ClipProject
     @ObservedObject var clock: PlaybackClock
     var body: some View {
-        HStack(spacing: 12) {
-            Button(action: project.toggle) { Image(systemName: project.playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44) }.buttonStyle(.plain).foregroundStyle(Design.accent)
-                .accessibilityLabel(project.playing ? "Pause" : "Play")
-            PrecisionTimeline(seconds: clock.seconds, duration: project.total, began: { if project.playing { project.toggle() } }, changed: { time, _ in project.seek(time) }, ended: {}).frame(height: 40)
-            Text(PlayerTime.text(clock.seconds)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Button("Split", systemImage: "scissors", action: project.splitAtPlayhead).buttonStyle(.bordered).disabled(project.clips.isEmpty)
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Button(action: project.toggle) { Image(systemName: project.playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44) }.buttonStyle(.plain).foregroundStyle(Design.accent)
+                    .accessibilityLabel(project.playing ? "Pause" : "Play")
+                PrecisionTimeline(seconds: clock.seconds, duration: project.total, began: { if project.playing { project.toggle() } }, changed: { time, _ in project.seek(time) }, ended: {}).frame(height: 40)
+                Text(PlayerTime.text(clock.seconds)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("In", systemImage: "arrow.right.to.line") { project.trimAtPlayhead(start: true) }.disabled(project.clips.isEmpty)
+                Button("Split", systemImage: "scissors", action: project.splitAtPlayhead).disabled(project.clips.isEmpty)
+                Button("Out", systemImage: "arrow.left.to.line") { project.trimAtPlayhead(start: false) }.disabled(project.clips.isEmpty)
+                Spacer()
+                Toggle(isOn: $project.looping) { Label("Loop preview", systemImage: "repeat") }.toggleStyle(.button)
+            }
+            .buttonStyle(.bordered).font(.subheadline)
         }
     }
 }
@@ -354,10 +513,10 @@ private struct ClipRow: View {
                 ForEach(Array(clip.thumbnails.enumerated()), id: \.offset) { _, image in Image(uiImage: image).resizable().scaledToFill().frame(width: 52, height: 34).clipped() }
             }.clipShape(RoundedRectangle(cornerRadius: 6)).frame(height: 34)
             HStack { Text(clip.entry.name).font(.subheadline.weight(.semibold)).lineLimit(1); Spacer(); Text(PlayerTime.text(clip.length)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-            HStack { Text("In").font(.caption); Slider(value: $clip.start, in: 0...max(0.01, clip.end - 0.1)) { _ in changed() } }
-            HStack { Text("Out").font(.caption); Slider(value: $clip.end, in: min(clip.duration, clip.start + 0.1)...max(0.11, clip.duration)) { _ in changed() } }
+            HStack { Text("In").font(.caption).frame(width: 28, alignment: .leading); Slider(value: $clip.start, in: 0...max(0.01, clip.end - 0.1)) { _ in changed() }; Text(PlayerTime.text(clip.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            HStack { Text("Out").font(.caption).frame(width: 28, alignment: .leading); Slider(value: $clip.end, in: min(clip.duration, clip.start + 0.1)...max(0.11, clip.duration)) { _ in changed() }; Text(PlayerTime.text(clip.end)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
             HStack {
-                Picker("Speed", selection: $clip.speed) { ForEach([0.25, 0.5, 1, 1.5, 2], id: \.self) { Text("\($0.formatted())×").tag($0) } }.pickerStyle(.segmented)
+                Picker("Speed", selection: $clip.speed) { ForEach([0.25, 0.5, 1, 1.5, 2, 3, 4], id: \.self) { Text("\($0.formatted())×").tag($0) } }.pickerStyle(.segmented)
                 Toggle("Mute", isOn: $clip.muted).fixedSize()
             }
             .onChange(of: clip.speed) { _, _ in changed() }
@@ -366,7 +525,7 @@ private struct ClipRow: View {
     }
 }
 
-/// Videos (or audio) of the open library to add to a multi-clip edit.
+/// Videos (or audio) of the open library to add to a Clip Studio project.
 private struct ClipPicker: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss

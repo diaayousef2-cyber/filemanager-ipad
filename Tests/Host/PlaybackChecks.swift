@@ -411,3 +411,59 @@ enum FrameChecks {
         }
     }
 }
+
+/// Export planning (ExportPlanning.swift): sizes, bit rates, frame rates, GIF frame times and the
+/// estimates, under fuzzing.
+enum ExportChecks {
+    static func run(seed: UInt64, cases: Int) {
+        let hd = ExportPlanning.size(width: 3840, height: 2160, maxSide: 1920)
+        check(hd.width == 1920 && hd.height == 1080, "4K to 1080p \(hd)")
+        let odd = ExportPlanning.size(width: 1081, height: 721, maxSide: nil)
+        check(odd.width == 1080 && odd.height == 720, "even sides, never upscaled \(odd)")
+        check(ExportPlanning.size(width: 640, height: 360, maxSide: 1920) == (640, 360), "no upscale")
+        check(ExportPlanning.frameRate(source: 59.94, chosen: 30) == 30 && ExportPlanning.frameRate(source: 24, chosen: 60) == 24 && ExportPlanning.frameRate(source: 120, chosen: nil) == 60, "frame rates")
+        var settings = VideoExportSettings(); settings.codec = .h264; settings.quality = .high
+        let h264 = ExportPlanning.videoBitrate(width: 1920, height: 1080, fps: 30, settings: settings)
+        settings.codec = .hevc
+        let hevc = ExportPlanning.videoBitrate(width: 1920, height: 1080, fps: 30, settings: settings)
+        check(h264 > 6_000_000 && h264 < 9_000_000 && hevc < h264, "1080p30 rates \(h264) \(hevc)")
+        settings.quality = .tiny
+        check(ExportPlanning.videoBitrate(width: 1920, height: 1080, fps: 30, settings: settings) < hevc, "smaller quality, fewer bits")
+        settings.customMbps = 5
+        check(ExportPlanning.videoBitrate(width: 1920, height: 1080, fps: 30, settings: settings) == 5_000_000, "custom rate")
+        var gif = GIFExportSettings(); gif.frameRate = 10; gif.speed = 1
+        check(ExportPlanning.gifTimes(duration: 2, settings: gif).count == 20, "2 s at 10 fps")
+        gif.speed = 2
+        check(ExportPlanning.gifTimes(duration: 2, settings: gif).count == 10, "twice as fast, half the frames")
+        gif.speed = 1; gif.boomerang = true
+        let boomerang = ExportPlanning.gifTimes(duration: 2, settings: gif)
+        check(boomerang.count == 38 && boomerang[19] > boomerang[20] && boomerang.last == boomerang[1], "boomerang goes back without repeating its ends")
+        check(ExportPlanning.gifDelay(settings: gif) == 0.1, "10 fps delay")
+        var random = Random(state: seed)
+        func number() -> Double {
+            switch random.int(0...9) { case 0: return .nan; case 1: return .infinity; case 2: return -Double(random.int(0...100)); default: return Double(random.int(0...100_000)) / 10 }
+        }
+        for _ in 0..<cases {
+            let size = ExportPlanning.size(width: number(), height: number(), maxSide: random.chance(30) ? nil : number())
+            check(size.width >= 2 && size.height >= 2 && size.width % 2 == 0 && size.height % 2 == 0 && size.width <= 3840 && size.height <= 3840, "size bounds \(size)")
+            var video = VideoExportSettings()
+            video.codec = random.pick(VideoCodecChoice.allCases); video.quality = random.pick(VideoQuality.allCases)
+            if random.chance(20) { video.customMbps = number() }
+            let rate = ExportPlanning.videoBitrate(width: random.int(-10...8000), height: random.int(-10...8000), fps: number(), settings: video)
+            check(rate >= 100_000 && rate <= 200_000_000, "bit rate bounds \(rate)")
+            check(ExportPlanning.videoBytes(duration: number(), videoBitrate: rate, audioKbps: random.int(-10...400)) >= 0, "bytes not negative")
+            let fps = ExportPlanning.frameRate(source: number(), chosen: random.chance(30) ? nil : number())
+            check(fps >= 1 && fps <= 60, "fps bounds \(fps)")
+            var settings = GIFExportSettings()
+            settings.frameRate = number(); settings.speed = number(); settings.boomerang = random.chance(50)
+            let duration = number()
+            let times = ExportPlanning.gifTimes(duration: duration, settings: settings)
+            check(times.count <= ExportPlanning.gifFrameLimit, "frame limit")
+            check(times.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= max(0, duration) }, "times inside the media")
+            if duration.isFinite, duration > 0 { check(!times.isEmpty, "a GIF of something has a frame") }
+            let delay = ExportPlanning.gifDelay(settings: settings)
+            check(delay >= 0.02 && delay <= 1, "delay bounds \(delay)")
+        }
+        print("EXPORT_PLANNING_FUZZ cases=\(cases)")
+    }
+}

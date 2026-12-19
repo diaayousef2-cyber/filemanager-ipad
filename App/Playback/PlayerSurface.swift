@@ -35,16 +35,24 @@ struct PlayerSurface: UIViewRepresentable {
     }
 }
 
-struct VLCCanvas: UIViewRepresentable {
-    let player: VLCMediaPlayer
+/// One of a VLC controller's two picture slots: its view stays put while the player in it changes
+/// (a seamless loop's spare takes the slot of the player that ended).
+struct VLCSlotView: UIViewRepresentable {
+    @ObservedObject var playback: PlaybackController
+    let slot: Int
     var fill = false
     func makeUIView(context: Context) -> UIView {
-        let view = UIView(); view.backgroundColor = .black; view.isUserInteractionEnabled = false
-        player.drawable = view; player.videoFitMode = fill ? .larger : .smaller
+        let view = UIView(); view.backgroundColor = .clear; view.isUserInteractionEnabled = false
+        playback.attach(view: view, slot: slot)
+        configure(view)
         return view
     }
     func updateUIView(_ view: UIView, context: Context) {
-        if player.drawable as? UIView !== view { player.drawable = view }
+        playback.attach(view: view, slot: slot)
+        configure(view)
+    }
+    private func configure(_ view: UIView) {
+        guard let player = playback.vlcSlots[slot] else { return }
         let mode: VLCMediaPlayer.VideoFitMode = fill ? .larger : .smaller
         if player.videoFitMode != mode { player.videoFitMode = mode }
     }

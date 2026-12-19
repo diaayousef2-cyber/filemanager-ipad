@@ -22,7 +22,9 @@ final class TwoFingerGesture: UIGestureRecognizer {
     private var spread: CGFloat = 1
     private var time: TimeInterval = 0
 
-    private var reference: UIView? { space() ?? view }
+    var reference: UIView? { space() ?? view }
+    /// A point measured by this gesture (in its space) in `other`'s coordinates now.
+    func convert(_ point: CGPoint, to other: UIView) -> CGPoint { reference.map { other.convert(point, from: $0) } ?? point }
     private func measure() -> (CGPoint, CGFloat) {
         let a = fingers[0].location(in: reference), b = fingers[1].location(in: reference)
         return (CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), max(1, hypot(a.x - b.x, a.y - b.y)))
@@ -116,6 +118,9 @@ struct MediaInteractionSurface: UIViewRepresentable {
         let view = UIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true
         let coordinator = context.coordinator
         let two = TwoFingerGesture(target: coordinator, action: #selector(Coordinator.two(_:)))
+        // Measured in the stage, which never moves: a pulled player shrinks and follows the
+        // fingers, and measuring in its own (moving, scaled) view would run ahead of them.
+        two.space = { [weak view] in view.flatMap { StageTouchSpace.space(of: $0) } }
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.pan(_:))); pan.maximumNumberOfTouches = 1
         coordinator.panRecognizer = pan
         let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tap(_:)))
@@ -145,6 +150,8 @@ struct MediaInteractionSurface: UIViewRepresentable {
         private enum TwoMode { case zoom, pull }
         private var twoMode = TwoMode.zoom
         private var twoViewport = MediaViewport()
+        /// Where a two-finger pull began, in the player's own points (taken before it moves).
+        private var twoPullStart = CGPoint.zero
         init(_ parent: MediaInteractionSurface) { self.parent = parent }
         private var actions: SurfaceActions { parent.actions }
 
@@ -157,6 +164,7 @@ struct MediaInteractionSurface: UIViewRepresentable {
                 twoViewport = parent.viewport
                 let down = sender.translation.height > abs(sender.translation.width) && abs(sender.scale - 1) < 0.03
                 twoMode = twoViewport.zoom <= 1.01 && down && actions.pull != nil ? .pull : .zoom
+                twoPullStart = sender.convert(sender.start, to: view)
                 if twoMode == .pull { actions.pull?(.began, motion(sender)) } else { follow(sender, in: view) }
             case .changed:
                 if twoMode == .pull { actions.pull?(.changed, motion(sender)) } else { follow(sender, in: view) }
@@ -171,7 +179,7 @@ struct MediaInteractionSurface: UIViewRepresentable {
         }
 
         private func motion(_ sender: TwoFingerGesture) -> PullMotion {
-            PullMotion(translation: sender.translation, start: sender.start, velocity: sender.velocity, fingers: 2)
+            PullMotion(translation: sender.translation, start: twoPullStart, velocity: sender.velocity, fingers: 2)
         }
 
         /// The zoom times the fingers' spread; the spot that was under them follows them. What the
@@ -179,13 +187,14 @@ struct MediaInteractionSurface: UIViewRepresentable {
         private func follow(_ sender: TwoFingerGesture, in view: UIView) {
             let width = Double(view.bounds.width), height = Double(view.bounds.height), source = parent.contentSize()
             let start = MediaGeometry.viewport(twoViewport, sourceWidth: Double(source.width), sourceHeight: Double(source.height), width: width, height: height)
+            let began = sender.convert(sender.start, to: view), now = sender.convert(sender.point, to: view)
             // The picture point under the fingers, measured unzoomed from the middle.
-            let ux = (Double(sender.start.x) - width / 2 - start.x * width) / start.zoom
-            let uy = (Double(sender.start.y) - height / 2 - start.y * height) / start.zoom
+            let ux = (Double(began.x) - width / 2 - start.x * width) / start.zoom
+            let uy = (Double(began.y) - height / 2 - start.y * height) / start.zoom
             var wanted = MediaViewport()
             wanted.zoom = start.zoom * Double(sender.scale)
-            wanted.x = (Double(sender.point.x) - width / 2 - wanted.zoom * ux) / width
-            wanted.y = (Double(sender.point.y) - height / 2 - wanted.zoom * uy) / height
+            wanted.x = (Double(now.x) - width / 2 - wanted.zoom * ux) / width
+            wanted.y = (Double(now.y) - height / 2 - wanted.zoom * uy) / height
             let allowed = bounded(wanted, view: view)
             parent.viewport = allowed
             parent.stretch = MediaGeometry.stretch(wanted: wanted, allowed: allowed, width: width, height: height)
@@ -193,8 +202,11 @@ struct MediaInteractionSurface: UIViewRepresentable {
 
         @objc func pan(_ sender: UIPanGestureRecognizer) {
             guard let view = sender.view, view.bounds.width > 0, view.bounds.height > 0 else { return }
-            let translation = sender.translation(in: view)
-            let velocity = sender.velocity(in: view)
+            // A pull moves and shrinks this very view: it is measured in the stage, which stays put,
+            // so the player follows the finger one to one instead of running ahead of it.
+            let space: UIView = mode == .pull || mode == .none ? (StageTouchSpace.space(of: view) ?? view) : view
+            let translation = sender.translation(in: space)
+            let velocity = sender.velocity(in: space)
             switch sender.state {
             case .began:
                 // The direction so far, or the speed when the finger has hardly moved yet.

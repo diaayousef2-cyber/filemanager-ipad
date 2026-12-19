@@ -67,8 +67,11 @@ import FileManagerCore
         let loader = EncryptedAssetLoader(reader: reader, name: "fixture.mp4")
         let playable = try await loader.asset.load(.isPlayable); XCTAssertTrue(playable)
         var edits = VideoEdits(); edits.trimStart = 0.25; edits.trimEnd = 1.25; edits.cropWidth = 0.5; edits.quarterTurns = 1; edits.contrast = 1.2; edits.speed = 0.5
-        let data = try await VideoRendering.gif(asset: loader.asset, edits: edits, width: 320, fps: 5, progress: { _ in })
-        let gif = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        var choice = ExportChoice(); choice.format = .gif
+        choice.gif.maxSide = 320; choice.gif.frameRate = 5; choice.gif.compression = .best
+        let gifURL = root.appendingPathComponent("edited.gif")
+        try await MediaEncoder.export(try await VideoRendering.editedJob(asset: loader.asset, edits: edits, choice: choice), to: gifURL) { _ in }
+        let gif = try XCTUnwrap(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
         XCTAssertEqual(CGImageSourceGetCount(gif), 10)
         let firstFrame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gif, 0, nil))
         XCTAssertEqual(firstFrame.width, 24); XCTAssertEqual(firstFrame.height, 64)
@@ -79,7 +82,8 @@ import FileManagerCore
         }
         XCTAssertGreaterThan(pixel[0], 65); XCTAssertGreaterThan(pixel[1], 15); XCTAssertEqual(pixel[3], 255)
         let output = root.appendingPathComponent("edited.mp4")
-        try await VideoRendering.export(asset: loader.asset, edits: edits, format: .h264, maxSide: 1280, to: output)
+        choice.format = .video; choice.video.codec = .h264; choice.video.maxSide = 1280; choice.video.quality = .small
+        try await MediaEncoder.export(try await VideoRendering.editedJob(asset: loader.asset, edits: edits, choice: choice), to: output) { _ in }
         let asset = AVURLAsset(url: output), duration = try await asset.load(.duration).seconds
         XCTAssertEqual(duration, 2, accuracy: 0.15)
         let tracks = try await asset.loadTracks(withMediaType: .video)

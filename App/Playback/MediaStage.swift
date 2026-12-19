@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import Combine
 import FileManagerCore
 
 struct MediaItemSnapshot: Codable {
@@ -200,6 +201,11 @@ enum SleepTimer: Hashable {
             Design.Motion.run(Design.Motion.fade) { self.pictureControls = nil }
         }
     }
+    /// Keeps a picture's controls up (a finger is on its timeline) until `showPictureControls`.
+    func holdPictureControls(_ id: UUID) {
+        pictureTask?.cancel()
+        if pictureControls != id { pictureControls = id }
+    }
     func togglePictureControls(_ id: UUID) {
         if pictureControls == id { pictureTask?.cancel(); Design.Motion.run(Design.Motion.fade) { pictureControls = nil } } else { showPictureControls(id) }
     }
@@ -235,6 +241,10 @@ enum SleepTimer: Hashable {
     @Published private(set) var sleepDeadline: Date?
     /// Windows that play, pause, seek and change speed together, keeping their offsets.
     @Published private(set) var synced: Set<UUID> = []
+    /// Width ÷ height of every window's media, for the layout. Published when a size becomes known
+    /// (the next item of a queue may have another shape), so the window takes the new shape at once.
+    @Published private(set) var aspects: [UUID: Double] = [:]
+    private var shapeWatches: [UUID: AnyCancellable] = [:]
     /// The app shows through while the full-screen player is pulled down.
     @Published var revealing = false
     let live = StageLive()
@@ -268,8 +278,6 @@ enum SleepTimer: Hashable {
     var fullItem: MediaItem? { (state.expanded ?? state.main).flatMap { items[$0.id] } }
     var isEmpty: Bool { items.isEmpty }
     func item(_ id: UUID) -> MediaItem? { items[id] }
-    /// Width ÷ height of every window's media, for the layout.
-    var aspects: [UUID: Double] { items.compactMapValues(\.aspect) }
 
     // MARK: Opening and closing
 
@@ -406,6 +414,75 @@ enum SleepTimer: Hashable {
         if !items.isEmpty { startTicker(); if state.covering { live.showControls() } }
     }
 
+    // MARK: Picture groups
+
+    /// Pictures on the stage (every window but the main player), back to front.
+    var pictureCount: Int { state.windows.filter { $0.mode != .main }.count }
+
+    /// The pictures on the stage as members of a group: each file, where its window is and how it
+    /// plays. Files in Recently Deleted are left out.
+    func groupMembers() -> (members: [PictureGroupMember], synced: [UUID]) {
+        var members: [PictureGroupMember] = [], synced: [UUID] = []
+        for window in state.windows where window.mode != .main {
+            guard let item = items[window.id], !item.file.entry.inTrash, let reference = Self.reference(item.file.entry) else { continue }
+            let snapshot = item.playback?.stateSnapshot()
+            var playback = PictureGroupPlayback()
+            if let snapshot {
+                playback.seconds = snapshot.seconds; playback.rate = Double(snapshot.rate); playback.repeatMode = snapshot.repeatMode
+                playback.shuffle = snapshot.shuffle; playback.playNext = snapshot.playNext; playback.usingVLC = snapshot.usingVLC
+                playback.playing = snapshot.wasPlaying || item.resumeWhenShown; playback.loop = snapshot.loop; playback.edits = snapshot.edits
+            } else { playback.playing = !item.imagePaused || item.resumeWhenShown }
+            let queue = item.queue.count > 1 ? item.queue.prefix(PictureGroups.queueLimit).compactMap(Self.reference) : []
+            let member = PictureGroupMember(source: reference, name: item.name, kind: item.kind.rawValue, placement: window.mode.placement ?? .floating,
+                                            minimized: window.mode.minimized, frame: window.frame, opacity: window.opacity, passThrough: window.passThrough,
+                                            fill: item.fill, viewport: item.viewport.bounded, playback: playback, queue: queue, playlistID: item.playlistID)
+            members.append(member)
+            if self.synced.contains(window.id) { synced.append(member.id) }
+        }
+        return (members, synced.count > 1 ? synced : [])
+    }
+
+    static func reference(_ entry: ExplorerEntry) -> PlaylistReference? {
+        if let id = entry.vaultID { return PlaylistReference(item: id) }
+        return entry.publicPath.map { PlaylistReference(path: $0) }
+    }
+
+    /// Opens a group's pictures, each where it was and playing as it was. `files` holds the
+    /// members whose file opened (the stage owns their readers from here on) and each one's queue.
+    /// Replacing, the pictures on the stage close first. On the shelf, every picture waits there.
+    func openGroup(_ group: PictureGroup, files: [UUID: (file: OpenFile, queue: [ExplorerEntry])], replacing: Bool, shelf: Bool) {
+        let members = group.members.filter { files[$0.id] != nil }
+        guard !members.isEmpty, app != nil else { files.values.forEach { revoke($0.file) }; return }
+        var opened: [UUID: MediaItem] = [:], ids: [UUID] = []
+        for member in members {
+            guard let (file, queue) = files[member.id] else { continue }
+            var playback = PreviewWorkspace()
+            playback.seconds = member.playback.seconds; playback.rate = Float(member.playback.rate); playback.edits = member.playback.edits
+            playback.repeatMode = member.playback.repeatMode; playback.shuffle = member.playback.shuffle; playback.playNext = member.playback.playNext
+            playback.usingVLC = member.playback.usingVLC; playback.loop = member.playback.loop
+            // Hidden pictures wait paused and play once they are shown.
+            let hidden = shelf || member.minimized
+            playback.wasPlaying = member.playback.playing && !hidden
+            let item = MediaItem(file: file, state: playback, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: member.playlistID)
+            item.viewport = member.viewport.bounded; item.fill = member.fill
+            item.imagePaused = !member.playback.playing || hidden
+            item.resumeWhenShown = hidden && member.playback.playing
+            opened[member.id] = item; ids.append(item.id)
+            items[item.id] = item
+        }
+        var group = group; group.members = members
+        var windows = PictureGroups.windows(group, ids: ids)
+        if shelf { windows = windows.map { var window = $0; if case let .shown(place) = window.mode { window.mode = .minimized(place) }; return window } }
+        var removed: [UUID] = []
+        if preview.state != nil { preview.state = nil }
+        apply { state in removed = state.openGroup(windows, docks: group.docks, replacing: replacing).removed }
+        for id in removed { if let item = items.removeValue(forKey: id) { teardown(item) } }
+        for item in opened.values { connect(item); item.playback?.setCovered(covers(item)); item.start() }
+        let syncedIDs = group.synced.compactMap { opened[$0]?.id }
+        if syncedIDs.count > 1 { for id in syncedIDs { synced.insert(id) }; setSync(syncedIDs[0], true) }
+        startTicker()
+    }
+
     /// Closes windows showing any of `entries` (deleted, moved or renamed files).
     func close(showing entries: Set<String>) {
         for item in Array(items.values) where entries.contains(item.file.entry.id) { close(item.id) }
@@ -414,6 +491,7 @@ enum SleepTimer: Hashable {
     private func teardown(_ item: MediaItem) {
         if prepared?.window == item.id { dropPrepared() }
         synced.remove(item.id); offsets[item.id] = nil; replacing.remove(item.id)
+        if items[item.id] == nil { shapeWatches[item.id] = nil; aspects[item.id] = nil }
         item.stop(); revoke(item.file)
         if musicItem == nil { stopMusic() }
     }
@@ -438,6 +516,8 @@ enum SleepTimer: Hashable {
             item.resumeWhenShown = false
         }
         if after.isEmpty || next.minimized.isEmpty { live.shelfOpen = false }
+        // Full screen or a picture: whether an item loops itself may have changed.
+        for item in items.values { item.playback?.syncLoop() }
         // A finger's frame left over for a window that is gone or no longer afloat.
         if let drag = live.drag, next.window(drag.id)?.mode.placement == nil { live.drag = nil }
     }
@@ -649,6 +729,8 @@ enum SleepTimer: Hashable {
 
     private func nextState(after playback: PlaybackController?, mode: PlaybackRepeat, shuffle: Bool, play: Bool) -> PreviewWorkspace {
         var state = playback?.stateSnapshot() ?? PreviewWorkspace(); state.seconds = 0; state.wasPlaying = play; state.repeatMode = mode; state.shuffle = shuffle
+        // An A–B loop belongs to the file it was set on.
+        state.loop = nil
         let muted = state.edits.muted; state.edits = VideoEdits(); state.edits.muted = muted
         return state
     }
@@ -692,7 +774,26 @@ enum SleepTimer: Hashable {
         prepared.item.stop(); revoke(prepared.item.file)
     }
 
+    /// Follows the shape of a window's media: its own size once known, from the video or the photo.
+    private func watchShape(_ item: MediaItem) {
+        let id = item.id
+        let sizes: AnyPublisher<CGSize, Never> = item.playback.map { $0.$videoSize.eraseToAnyPublisher() } ?? item.$imageSize.eraseToAnyPublisher()
+        shapeWatches[id] = sizes.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self, weak item] _ in
+            MainActor.assumeIsolated {
+                guard let self, let item, self.items[id] === item else { return }
+                self.updateAspect(id, item.aspect)
+            }
+        }
+        updateAspect(id, item.aspect)
+    }
+    private func updateAspect(_ id: UUID, _ value: Double?) {
+        guard let value else { return }
+        if let known = aspects[id], abs(known - value) < 0.0005 { return }
+        aspects[id] = value
+    }
+
     private func connect(_ item: MediaItem) {
+        watchShape(item)
         guard let playback = item.playback else { return }
         playback.setGlobalMute(MediaSession.shared.globalMute)
         playback.loopsItself = { [weak self, weak item] in

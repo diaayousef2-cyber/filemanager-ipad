@@ -101,6 +101,7 @@ struct CommandPalette: View {
             Command(id: "extensions", title: m.showExtensions ? "Hide File Extensions" : "Show File Extensions", symbol: "textformat") { m.showExtensions.toggle() },
             Command(id: "select", title: "Select Items", symbol: "checkmark.circle") { m.selecting = true },
             Command(id: "playlists", title: "Playlists", symbol: "music.note.list") { m.playlistLibrary = true },
+            Command(id: "pictureGroups", title: "Picture Groups", symbol: "rectangle.on.rectangle.angled") { m.pictureGroupsShown = true },
             Command(id: "refresh", title: "Refresh", symbol: "arrow.clockwise") { Task { await m.refresh() } },
         ]
         if m.destination.explorer { list.append(Command(id: "search", title: "Search", symbol: "magnifyingglass", detail: "⌘F") { m.searchFocusRequest += 1 }) }

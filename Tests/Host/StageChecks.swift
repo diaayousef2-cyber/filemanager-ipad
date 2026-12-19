@@ -8,6 +8,72 @@ enum StageChecks {
         examples()
         stateFuzz(seed: seed, cases: max(200, cases / 10))
         geometryFuzz(seed: seed &+ 1, cases: cases)
+        groupFuzz(seed: seed &+ 2, cases: max(500, cases / 20))
+    }
+
+    /// Picture groups: random groups opened on random stages (adding or replacing) keep the stage
+    /// valid, and any chain of moves and deletions leaves only valid, non-empty groups whose covers
+    /// and syncs name their own members.
+    static func groupFuzz(seed: UInt64, cases: Int) {
+        var random = Random(state: seed)
+        let paths = ["Projects/a.mp4", "Projects/Nested/b.mov", "Pictures/c.png", "Downloads/d.mp3", "Projects-2/e.mp4", "f.gif"]
+        let folders = ["Projects", "Projects/Nested", "Pictures", "Downloads", "Projects-2", "Archive", "f.gif"]
+        for run in 0..<cases {
+            var groups: [PictureGroup] = []
+            for _ in 0..<random.int(1...4) {
+                var members: [PictureGroupMember] = []
+                for _ in 0..<random.int(1...6) {
+                    let placement: StagePlacement = random.chance(50) ? .floating : .docked(random.pick(StageDockSide.allCases))
+                    var playback = PictureGroupPlayback()
+                    playback.seconds = Double(random.int(0...600)); playback.rate = random.pick([0.5, 1, 2])
+                    if random.chance(30) { playback.loop = ABLoop(start: 1, end: random.chance(50) ? 3 : nil) }
+                    let path = random.pick(paths)
+                    members.append(PictureGroupMember(source: PlaylistReference(path: path), name: (path as NSString).lastPathComponent, kind: random.pick(["video", "audio", "image"]),
+                                                      placement: placement, minimized: random.chance(25), frame: randomRect(&random), opacity: Double(random.int(0...150)) / 100,
+                                                      playback: playback, queue: (0..<random.int(0...3)).map { _ in PlaylistReference(path: random.pick(paths)) }))
+                }
+                let cover: PictureGroupCover = random.chance(30) ? .mosaic : (random.chance(50) ? .frame(member: random.pick(members).id, seconds: 2) : .live(member: random.pick(members).id))
+                groups.append(PictureGroups.sanitized(PictureGroup(name: "G\(groups.count)", members: members, cover: cover, synced: random.chance(50) ? members.prefix(2).map(\.id) : [])))
+            }
+            check((try? PictureGroups.validate(groups, privateMode: false)) != nil, "generated groups are valid (run \(run))")
+            // Opening on a random stage.
+            var state = StageState()
+            for n in 0..<random.int(0...5) {
+                if random.chance(20) { state.openMain(UUID()) } else { state.openPicture(UUID()) }
+                if n % 2 == 0, let last = state.windows.last, last.mode != .main { state.dock(last.id, side: random.pick(StageDockSide.allCases)) }
+            }
+            let group = random.pick(groups), replacing = random.chance(50)
+            let before = state.windows.count, ids = group.members.map { _ in UUID() }
+            let result = state.openGroup(PictureGroups.windows(group, ids: ids), docks: group.docks, replacing: replacing)
+            check(result.opened == Set(ids), "every member opens (run \(run))")
+            check(state.windows.count == before - result.removed.count + ids.count, "nothing else changes (run \(run))")
+            if replacing { check(state.windows.filter { $0.mode != .main && !ids.contains($0.id) }.isEmpty, "replacing leaves only the group's pictures (run \(run))") }
+            for (member, id) in zip(group.members, ids) {
+                check(state.window(id)?.mode.minimized == member.minimized && state.window(id)?.mode.placement == member.placement, "each where it was (run \(run))")
+            }
+            invariants(state, "group run \(run)")
+            // Moves and deletions.
+            for _ in 0..<random.int(1...5) {
+                let source = random.pick(folders + paths), destination: String? = random.chance(40) ? nil : random.pick(["Documents", "Documents/Moved", "Archive/Old"])
+                // Nothing moves into itself.
+                if let destination, destination.hasPrefix(source + "/") { continue }
+                guard let next = PictureGroups.relocated(groups, from: source, to: destination) else {
+                    let touched = groups.contains { $0.members.contains { member in ([member.source] + member.queue).contains { $0.path == source || $0.path?.hasPrefix(source + "/") == true } } }
+                    check(!touched, "nil only when nothing referred to it (run \(run))")
+                    continue
+                }
+                groups = next
+                check((try? PictureGroups.validate(groups, privateMode: false)) != nil, "relocated groups stay valid (run \(run))")
+                for group in groups {
+                    check(!group.members.isEmpty, "no empty group (run \(run))")
+                    let ids = Set(group.members.map(\.id))
+                    if let member = group.cover.member { check(ids.contains(member), "cover names a member (run \(run))") }
+                    check(group.synced.allSatisfy(ids.contains) && group.synced.count != 1, "syncs name members (run \(run))")
+                    for member in group.members { check(member.source.path.map { $0 != source && !$0.hasPrefix(source + "/") } ?? false, "nothing points at the old place (run \(run))") }
+                }
+            }
+        }
+        print("STAGE_GROUP_FUZZ cases=\(cases)")
     }
 
     static func id(_ n: Int) -> UUID { UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", n))! }
@@ -59,7 +125,8 @@ enum StageChecks {
         layoutState.openPicture(id(5))
         let before = StageLayout.make(layoutState, bounds: bounds)
         let over = before.frames[id(3)] ?? .zero
-        check(StageLayout.target(x: over.midX, y: over.midY, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) == .dock(.leading, 0), "a floating picture over a docked one takes its place")
+        check(StageLayout.target(x: over.midX, y: over.midY, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) == nil, "a floating picture over a docked one floats over it")
+        check(StageLayout.target(x: 5, y: over.midY, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) != nil, "at that side's edge it docks")
         check(StageLayout.target(x: over.midX, y: over.midY, dragging: id(4), state: layoutState, layout: before, bounds: bounds, edge: 36) == .swap(id(3)), "a docked one swaps")
         check(StageLayout.target(x: 990, y: 400, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) != nil, "the edge zone docks")
         check(StageLayout.target(x: 550, y: 400, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) == nil, "nowhere in the middle")
@@ -128,8 +195,15 @@ enum StageChecks {
         check(StageSnap.dockZone(x: 10, y: 400, bounds: bounds, edge: 40) == .leading, "leading zone")
         check(StageSnap.dockZone(x: 500, y: 790, bounds: bounds, edge: 40) == .bottom, "bottom zone")
         check(StageSnap.dockZone(x: 500, y: 400, bounds: bounds, edge: 40) == nil, "no zone in the middle")
-        check(StageSnap.thrownAway(StageRect(x: 800, y: 300, width: 180, height: 100), velocityX: 4000, velocityY: 0, bounds: bounds), "throw away")
-        check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 900, velocityY: 0, bounds: bounds), "slow move stays")
+        check(StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 400, velocityY: 3000, bounds: bounds), "a quick flick down puts it away")
+        check(!StageSnap.thrownAway(StageRect(x: 800, y: 300, width: 180, height: 100), velocityX: 6000, velocityY: 0, bounds: bounds), "a throw to the side never puts it away")
+        check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 0, velocityY: -6000, bounds: bounds), "nor a throw up")
+        check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 0, velocityY: 1200, bounds: bounds), "a slow one down stays")
+        check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 3000, velocityY: 3000, bounds: bounds), "a diagonal one stays")
+        let coasted = StageSnap.release(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 1000, velocityY: 0, bounds: bounds, keep: 60)
+        check(abs(coasted.x - (300 + 1000 * StageSnap.coast)) < 0.001 && coasted.y == 300, "a throw carries on at the finger's speed \(coasted)")
+        let still = StageSnap.release(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 30, velocityY: 0, bounds: bounds, keep: 60)
+        check(still.x == 300, "lifted in place it stays")
         let resized = StageSnap.resize(StageRect(x: 100, y: 100, width: 320, height: 180), corner: .bottomTrailing, dx: 160, dy: 0, aspect: 16.0 / 9, bounds: bounds, minimum: 120)
         check(abs(resized.width - 480) < 0.001 && abs(resized.height - 270) < 0.001 && resized.x == 100 && resized.y == 100, "corner resize \(resized)")
         let fromTop = StageSnap.resize(StageRect(x: 300, y: 300, width: 320, height: 180), corner: .topLeading, dx: -160, dy: 0, aspect: 16.0 / 9, bounds: bounds, minimum: 120)

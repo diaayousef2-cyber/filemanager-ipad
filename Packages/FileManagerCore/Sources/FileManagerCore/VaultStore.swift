@@ -748,6 +748,36 @@ public actor VaultStore {
         try MediaPlaylist.validate(lists, privateMode: true); return lists
     }
 
+    // MARK: Picture groups
+
+    static let pictureGroupsDomain = Data("FileManager/picture-groups/v1".utf8)
+    /// Saved picture groups, sealed with the library key. Members refer to items by identity, so
+    /// they follow moves; items gone from the library are left out when a group opens.
+    public func pictureGroups() throws -> [PictureGroup] {
+        let s = try current()
+        let url = s.directory.appendingPathComponent("groups.dat")
+        guard fm.fileExists(atPath: url.path) else { return [] }
+        return try Self.decodePictureGroups(at: url, key: s.master)
+    }
+    public func savePictureGroups(_ groups: [PictureGroup]) throws {
+        let s = try current()
+        try PictureGroups.validate(groups, privateMode: true)
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .secondsSince1970
+        let data = try encoder.encode(groups)
+        guard data.count <= PictureGroups.storageLimit else { throw FMError.tooLarge }
+        try KeyDerivation.seal(data, key: s.master, aad: Self.pictureGroupsDomain)
+            .write(to: s.directory.appendingPathComponent("groups.dat"), options: [.atomic, .completeFileProtection])
+    }
+    static func decodePictureGroups(at url: URL, key: SymmetricKey) throws -> [PictureGroup] {
+        let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard flags.isRegularFile == true, flags.isSymbolicLink != true else { throw FMError.invalidData }
+        let sealed = try BoundedIO.read(url, limit: PictureGroups.storageLimit + 28)
+        let data = try KeyDerivation.open(sealed, key: key, aad: pictureGroupsDomain)
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
+        let groups = try decoder.decode([PictureGroup].self, from: data)
+        try PictureGroups.validate(groups, privateMode: true); return groups
+    }
+
     // MARK: Resume positions
 
     /// Where long videos and audio were left, sealed with the library key. Missing or
@@ -1193,7 +1223,7 @@ public actor VaultStore {
         let total = libraries.reduce(Int64(0)) { sum, library in library.items.reduce(sum) { $0 + ($1.folder ? 0 : $1.size) } }
         var done: Int64 = 0, damaged: [String] = []
         for library in libraries {
-            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "resume.dat", "order.dat"] + VaultBrowserPart.allCases.map(\.filename) {
+            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "groups.dat", "resume.dat", "order.dat"] + VaultBrowserPart.allCases.map(\.filename) {
                 let source = library.source.appendingPathComponent(name)
                 guard fm.fileExists(atPath: source.path) else { continue }
                 try fm.copyItem(at: source, to: library.target.appendingPathComponent(name))
@@ -1285,6 +1315,11 @@ public actor VaultStore {
             if fm.fileExists(atPath: playlists.path), let lists = try? Self.decodePlaylists(at: playlists, key: master) {
                 let sealed = try KeyDerivation.seal(JSONEncoder().encode(lists), key: master, aad: Data("FileManager/playlists/v1".utf8))
                 try sealed.write(to: target.appendingPathComponent("playlists.dat"), options: [.withoutOverwriting, .completeFileProtection])
+            }
+            // Picture groups are verified the same way; damaged ones are left out.
+            let groups = directory.appendingPathComponent("groups.dat")
+            if fm.fileExists(atPath: groups.path), (try? Self.decodePictureGroups(at: groups, key: master)) != nil {
+                try fm.copyItem(at: groups, to: target.appendingPathComponent("groups.dat"))
             }
             // Resume positions are verified like playlists; damaged ones are simply left out.
             let resume = directory.appendingPathComponent("resume.dat")

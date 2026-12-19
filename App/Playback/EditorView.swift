@@ -215,11 +215,7 @@ struct EditorView: View {
     @State private var edits: VideoEdits
     @State private var compare = false
     @State private var split = 0.5
-    @State private var output: VideoOutput
-    @State private var resolution = 1920.0
-    @State private var gifWidth = 640.0
-    @State private var gifFPS = 10
-    @State private var gifLoops = 0
+    @State private var choice: ExportChoice
     @State private var exporting = false
     @State private var progress = 0.0
     @State private var exportID = UUID()
@@ -231,7 +227,9 @@ struct EditorView: View {
         self.playback = playback; self.file = file
         _preview = StateObject(wrappedValue: EditorPreview(playback: playback))
         _edits = State(initialValue: playback.edits)
-        _output = State(initialValue: file.entry.kind == .audio ? .audio : .h264)
+        var choice = ExportChoice.remembered
+        if file.entry.kind == .audio { choice.format = .audio }
+        _choice = State(initialValue: choice)
     }
 
     var body: some View {
@@ -299,20 +297,16 @@ struct EditorView: View {
     }
 
     private var exportSection: some View {
-        Section("Export") {
-            Picker("Format", selection: $output) { ForEach(file.entry.kind == .audio ? [.audio] : VideoOutput.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-            if output == .gif {
-                Picker("Maximum dimension", selection: $gifWidth) { ForEach([320.0, 480, 640, 960], id: \.self) { Text("\(Int($0)) px").tag($0) } }
-                Picker("Frame rate", selection: $gifFPS) { ForEach([5, 10, 15], id: \.self) { Text("\($0) fps").tag($0) } }
-                Picker("Repeats", selection: $gifLoops) { Text("Forever").tag(0); Text("Once").tag(1); Text("3 times").tag(3) }
-                let length = EditTimeMap(edits: edits, duration: playback.duration)?.duration ?? 0
-                let aspect = playback.videoSize.height > 0 ? playback.videoSize.width * edits.cropWidth / (playback.videoSize.height * edits.cropHeight) : 16.0 / 9
-                LabeledContent("Estimated size", value: length > 20 ? "Choose 20 s or less" : "about " + ByteCountFormatter.string(fromByteCount: VideoRendering.gifEstimate(duration: length, width: gifWidth, aspect: edits.quarterTurns % 2 == 0 ? aspect : 1 / aspect, fps: gifFPS), countStyle: .file))
-            } else if output != .audio {
-                Picker("Maximum dimension", selection: $resolution) { ForEach([1280.0, 1920, 3840], id: \.self) { Text("\(Int($0)) px").tag($0) } }
+        let length = EditTimeMap(edits: edits, duration: playback.duration)?.duration ?? 0
+        let upright = playback.videoSize
+        let output = upright.width > 0 ? VideoRendering.outputSize(upright: upright, edits: edits, maxSide: ExportPlanning.maxVideoSide) : .zero
+        return Group {
+            ExportOptionsSection(choice: $choice, formats: file.entry.kind == .audio ? [.audio] : ExportFormat.allCases, duration: length,
+                                 sourceSize: output, sourceFPS: playback.fps, hasSound: !edits.muted)
+            Section {
+                if exporting { ProgressView(value: progress > 0 ? progress : nil); Button("Cancel export", role: .cancel) { exportJob?.cancel() } }
+                else { Button("Save New \(choice.format.ext.uppercased())", systemImage: "square.and.arrow.down", action: export).disabled(playback.duration <= 0 || preview.source == nil) }
             }
-            if exporting { ProgressView(value: progress > 0 ? progress : nil); Button("Cancel export", role: .cancel) { exportJob?.cancel() } }
-            else { Button("Save New \(output.ext.uppercased())", systemImage: "square.and.arrow.down", action: export).disabled(playback.duration <= 0 || preview.source == nil) }
         }
     }
 
@@ -328,24 +322,20 @@ struct EditorView: View {
 
     private func export() {
         guard let asset = preview.source else { return }
-        let edits = self.edits, format = output, maxSide = resolution, width = gifWidth, fps = gifFPS, loops = gifLoops, duration = playback.duration
-        let name = generatedName(suffix: "-edited", ext: format.ext)
+        let edits = self.edits, choice = self.choice
+        let name = generatedName(suffix: choice.format == .gif ? "-gif" : "-edited", ext: choice.format.ext)
         let job = UUID(); exportID = job; exporting = true; progress = 0; result = nil
         exportJob = model.run("Exporting “" + name + "”", symbol: "film", onError: { problem = $0.localizedDescription; if exportID == job { exporting = false } }) {
             defer { if exportID == job { exporting = false } }
-            try edits.validate(duration: duration)
-            if format == .gif {
-                let data = try await VideoRendering.gif(asset: asset, edits: edits, width: width, fps: fps, loops: loops) { fraction in Task { @MainActor in if exportID == job && exporting { progress = fraction } } }
-                try await model.saveGeneratedData(data, name: name, source: file.entry)
-            } else {
-                let directory = try StagingArea.freshURL()
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-                defer { try? FileManager.default.removeItem(at: directory) }
-                let pending = directory.appendingPathComponent("Output." + format.ext)
-                try await VideoRendering.export(asset: asset, edits: edits, format: format, maxSide: maxSide, to: pending)
-                try await model.saveGeneratedFile(pending, name: name, source: file.entry)
-            }
-            result = file.entry.vaultID == nil ? "Saved a new file beside the original." : "Saved a new file beside the original in your private library."
+            let directory = try StagingArea.freshURL()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let pending = directory.appendingPathComponent("Output." + choice.format.ext)
+            let work = try await VideoRendering.editedJob(asset: asset, edits: edits, choice: choice)
+            try await MediaEncoder.export(work, to: pending) { fraction in Task { @MainActor in if exportID == job && exporting { progress = fraction } } }
+            let size = (try? pending.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map { " (" + ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) + ")" } ?? ""
+            try await model.saveGeneratedFile(pending, name: name, source: file.entry)
+            result = (file.entry.vaultID == nil ? "Saved a new file beside the original" : "Saved a new file beside the original in your private library") + size + "."
         }
     }
 

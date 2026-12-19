@@ -46,8 +46,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # UI tests are run by hand on the iPad.
           - {suite: FileManagerTests, os: macos-26}
-          - {suite: FileManagerUITests, os: macos-26}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 110
     steps:

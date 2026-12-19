@@ -321,6 +321,7 @@ extension AppModel {
         if let token { playlistGeneration = token }
         let next = try await publicPlaylists.relocate(from: source, to: destination)
         if let next, let token, !inVault, token == playlistGeneration { playlists = next; loadingPlaylists = false }
+        await relocatePictureGroups(from: source, to: destination)
     }
 
     // MARK: Recently Deleted

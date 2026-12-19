@@ -131,6 +131,7 @@ struct ExplorerView: View {
                 ViewOptionsMenu()
                 Button("Select") { model.selecting = true }.disabled(model.visible.isEmpty).accessibilityIdentifier("explorer.select")
                 PlaylistToolbarButton()
+                PictureGroupsToolbarButton()
                 if model.inVault {
                     Button(action: model.lock) { Image(systemName: "lock.fill") }.accessibilityLabel("Lock library").accessibilityIdentifier("library.lock")
                 }

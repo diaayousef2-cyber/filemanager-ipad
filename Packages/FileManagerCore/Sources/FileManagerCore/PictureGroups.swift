@@ -1,0 +1,223 @@
+import Foundation
+
+// Picture groups: the pictures on screen saved under a name, to be opened again together later,
+// each where it was and playing as it was. Pure, so every rule is checked on the host.
+
+/// How one picture of a group plays.
+public struct PictureGroupPlayback: Codable, Equatable, Sendable {
+    public var seconds = 0.0
+    public var rate = 1.0
+    public var repeatMode = PlaybackRepeat.one
+    public var shuffle = false
+    public var playNext = false
+    public var usingVLC = false
+    /// Was playing when saved (photos: the slideshow or GIF ran).
+    public var playing = true
+    public var loop: ABLoop?
+    public var edits = VideoEdits()
+    public init() {}
+}
+
+/// One picture of a group: what it shows, where, and how it plays.
+public struct PictureGroupMember: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    /// The file: a public path or a private item (which keeps its identity when moved).
+    public var source: PlaylistReference
+    /// The file's name when saved, shown while the group is listed.
+    public var name: String
+    /// `FileKind` raw value: video, audio or image.
+    public var kind: String
+    public var placement: StagePlacement
+    public var minimized: Bool
+    /// The floating frame as fractions of the stage (kept while docked or minimized).
+    public var frame: StageRect
+    public var opacity: Double
+    public var passThrough: Bool
+    public var fill: Bool
+    public var viewport: MediaViewport
+    public var playback: PictureGroupPlayback
+    /// What the picture plays through after this file (its folder or playlist), the file included.
+    public var queue: [PlaylistReference]
+    public var playlistID: UUID?
+    public init(id: UUID = UUID(), source: PlaylistReference, name: String, kind: String, placement: StagePlacement = .floating, minimized: Bool = false,
+                frame: StageRect = StageState.defaultFrame, opacity: Double = 1, passThrough: Bool = false, fill: Bool = false,
+                viewport: MediaViewport = MediaViewport(), playback: PictureGroupPlayback = PictureGroupPlayback(), queue: [PlaylistReference] = [], playlistID: UUID? = nil) {
+        self.id = id; self.source = source; self.name = name; self.kind = kind; self.placement = placement; self.minimized = minimized
+        self.frame = frame; self.opacity = opacity; self.passThrough = passThrough; self.fill = fill; self.viewport = viewport
+        self.playback = playback; self.queue = queue; self.playlistID = playlistID
+    }
+}
+
+/// The group's picture in the list.
+public enum PictureGroupCover: Codable, Equatable, Sendable {
+    /// Up to four of its pictures side by side.
+    case mosaic
+    /// One frame of one picture.
+    case frame(member: UUID, seconds: Double)
+    /// One picture playing, silent, while the list is open.
+    case live(member: UUID)
+
+    public var member: UUID? {
+        switch self { case .mosaic: return nil; case let .frame(member, _), let .live(member): return member }
+    }
+}
+
+public struct PictureGroup: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var created: Date
+    /// Back to front, as the windows were.
+    public var members: [PictureGroupMember]
+    public var docks: StageDockSizes
+    public var cover: PictureGroupCover
+    /// Members that play, pause and seek together.
+    public var synced: [UUID]
+    public init(id: UUID = UUID(), name: String, created: Date = Date(), members: [PictureGroupMember], docks: StageDockSizes = StageDockSizes(), cover: PictureGroupCover = .mosaic, synced: [UUID] = []) {
+        self.id = id; self.name = name; self.created = created; self.members = members; self.docks = docks; self.cover = cover; self.synced = synced
+    }
+
+    /// Pictures that show on the stage when opened (not on the shelf).
+    public var shownCount: Int { members.filter { !$0.minimized }.count }
+}
+
+public enum PictureGroups {
+    public static let groupLimit = 1_000
+    public static let memberLimit = 64
+    public static let queueLimit = 1_000
+    public static let nameLimit = 256
+    public static let storageLimit = 16 * 1_048_576
+
+    /// A name for a new group: "Group 3" after the highest number used.
+    public static func suggestedName(_ groups: [PictureGroup]) -> String {
+        let used = groups.compactMap { group -> Int? in
+            guard group.name.hasPrefix("Group ") else { return nil }
+            return Int(group.name.dropFirst(6))
+        }
+        return "Group \((used.max() ?? 0) + 1)"
+    }
+
+    /// Checks decoded or about-to-be-saved groups: sizes, finite numbers, known kinds, one kind of
+    /// reference per library (private items or valid public paths), covers and syncs that name a
+    /// member.
+    public static func validate(_ groups: [PictureGroup], privateMode: Bool) throws {
+        guard groups.count <= groupLimit, Set(groups.map(\.id)).count == groups.count else { throw FMError.tooLarge }
+        func reference(_ value: PlaylistReference) throws {
+            if privateMode { guard value.item != nil, value.path == nil else { throw FMError.invalidData } }
+            else { guard value.item == nil, let path = value.path else { throw FMError.invalidData }; try PathPolicy.validate(path) }
+        }
+        for group in groups {
+            let name = group.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, group.name.utf8.count <= nameLimit, !group.members.isEmpty, group.members.count <= memberLimit,
+                  Set(group.members.map(\.id)).count == group.members.count else { throw FMError.invalidData }
+            for side in StageDockSide.allCases { guard group.docks[side].isFinite else { throw FMError.invalidData } }
+            let ids = Set(group.members.map(\.id))
+            if let member = group.cover.member { guard ids.contains(member) else { throw FMError.invalidData } }
+            if case let .frame(_, seconds) = group.cover { guard seconds.isFinite, seconds >= 0 else { throw FMError.invalidData } }
+            guard group.synced.count <= memberLimit, group.synced.allSatisfy(ids.contains) else { throw FMError.invalidData }
+            for member in group.members {
+                try reference(member.source)
+                guard ["video", "audio", "image"].contains(member.kind), member.name.utf8.count <= 1024, member.queue.count <= queueLimit,
+                      member.frame.finite, member.opacity.isFinite, member.viewport.zoom.isFinite, member.viewport.x.isFinite, member.viewport.y.isFinite else { throw FMError.invalidData }
+                for entry in member.queue { try reference(entry) }
+                let playback = member.playback
+                guard playback.seconds.isFinite, playback.seconds >= 0, playback.rate.isFinite, (0.25...3).contains(playback.rate) else { throw FMError.invalidData }
+                if let loop = playback.loop {
+                    guard loop.start.isFinite, loop.start >= 0, loop.end.map({ $0.isFinite && $0 >= 0 }) ?? true else { throw FMError.invalidData }
+                }
+            }
+        }
+    }
+
+    /// Bounds a group's numbers to what the stage accepts (frames on the stage, opacity, zoom).
+    public static func sanitized(_ group: PictureGroup) -> PictureGroup {
+        var result = group
+        for index in result.members.indices {
+            result.members[index].frame = StageState.sanitized(result.members[index].frame)
+            result.members[index].opacity = MediaGeometry.bound(result.members[index].opacity, StageState.opacityRange, fallback: 1)
+            result.members[index].viewport = result.members[index].viewport.bounded
+            result.members[index].playback.rate = MediaGeometry.bound(result.members[index].playback.rate, 0.25...3, fallback: 1)
+        }
+        return result
+    }
+
+    /// Follows a public move or rename: references to `source` or below it move to `destination`;
+    /// with no destination (deleted) they go, and members left without their file leave the group.
+    /// Returns nil when nothing referred to `source` (nothing to save).
+    public static func relocated(_ groups: [PictureGroup], from source: String, to destination: String?) -> [PictureGroup]? {
+        guard !source.isEmpty, source != destination else { return nil }
+        func moved(_ reference: PlaylistReference) -> PlaylistReference?? {
+            guard let path = reference.path, path == source || path.hasPrefix(source + "/") else { return .none }
+            return .some(destination.map { PlaylistReference(path: $0 + String(path.dropFirst(source.count))) })
+        }
+        var changed = false
+        var result: [PictureGroup] = []
+        for var group in groups {
+            var members: [PictureGroupMember] = []
+            for var member in group.members {
+                if let next = moved(member.source) {
+                    changed = true
+                    guard let next else { continue }
+                    member.source = next
+                    if let path = next.path { member.name = String((path as NSString).lastPathComponent.prefix(255)) }
+                }
+                let queue = member.queue.compactMap { entry -> PlaylistReference? in
+                    guard let next = moved(entry) else { return entry }
+                    changed = true
+                    return next
+                }
+                member.queue = queue
+                members.append(member)
+            }
+            group.members = members
+            if let kept = pruned(group, keeping: Set(members.map(\.id))) { result.append(kept) } else { changed = true }
+        }
+        return changed ? result : nil
+    }
+
+    /// The group with only the members in `kept`: its cover and syncs follow; nil when none is left.
+    public static func pruned(_ group: PictureGroup, keeping kept: Set<UUID>) -> PictureGroup? {
+        var result = group
+        result.members = group.members.filter { kept.contains($0.id) }
+        guard !result.members.isEmpty else { return nil }
+        if let member = result.cover.member, !kept.contains(member) { result.cover = .mosaic }
+        result.synced = result.synced.filter(kept.contains)
+        if result.synced.count < 2 { result.synced = [] }
+        return result
+    }
+
+    /// The stage windows for a group's members, under fresh window identifiers (`ids`, one per
+    /// member in order): back to front, floating at their frames, docked in their order,
+    /// minimized ones on the shelf remembering their place.
+    public static func windows(_ group: PictureGroup, ids: [UUID]) -> [StageWindow] {
+        zip(group.members, ids).map { member, id in
+            var window = StageWindow(id: id, mode: member.minimized ? .minimized(member.placement) : .shown(member.placement), frame: StageState.sanitized(member.frame))
+            window.opacity = MediaGeometry.bound(member.opacity, StageState.opacityRange, fallback: 1)
+            window.passThrough = member.passThrough
+            return window
+        }
+    }
+}
+
+extension StageState {
+    /// Opens a group's windows. Replacing, every picture on the stage leaves first (the caller
+    /// closes `removed`); adding, they join the pictures there. The group's dock sizes apply to
+    /// sides it docks on that had no pictures (all of them when replacing). Returns the windows
+    /// that opened and those removed.
+    public mutating func openGroup(_ windows: [StageWindow], docks: StageDockSizes, replacing: Bool) -> (opened: Set<UUID>, removed: [UUID]) {
+        var removed: [UUID] = []
+        if replacing {
+            removed = self.windows.filter { $0.mode != .main }.map(\.id)
+            _ = take(Set(removed))
+        }
+        var sides = Set<StageDockSide>()
+        for window in windows { if case let .docked(side)? = window.mode.placement { sides.insert(side) } }
+        for side in sides where docked(side).isEmpty && !minimized.contains(where: { $0.mode.placement == .docked(side) }) { setDock(side, size: docks[side]) }
+        let opened = adopt(windows.map { window in
+            var window = window
+            // A group never opens full screen or as the main player.
+            if window.mode == .main || window.mode.expanded { window.mode = .shown(window.mode.placement ?? .floating) }
+            return window
+        })
+        return (opened, removed)
+    }
+}

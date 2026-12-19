@@ -124,14 +124,15 @@ extension UIResponder {
     /// The media file both fingers of a spread landed on.
     private var spreadEntry: ExplorerEntry?
 
-    /// The video, audio, photo or GIF under both fingers of a pinch, if they share one.
-    private func mediaUnder(_ gesture: UIPinchGestureRecognizer) -> ExplorerEntry? {
-        guard gesture.numberOfTouches == 2,
-              let first = collectionView.indexPathForItem(at: gesture.location(ofTouch: 0, in: collectionView)),
-              first == collectionView.indexPathForItem(at: gesture.location(ofTouch: 1, in: collectionView)),
-              let entry = entry(at: first), MediaStage.supported(entry) else { return nil }
-        return entry
+    /// The video, audio, photo or GIF under both fingers where they went down, if they share one:
+    /// noted the moment the second finger lands, before any gesture of the list moves.
+    fileprivate func noteFingers(_ points: [CGPoint]) {
+        guard points.count == 2, !collectionView.isEditing, !model.selecting,
+              let first = collectionView.indexPathForItem(at: points[0]), first == collectionView.indexPathForItem(at: points[1]),
+              let entry = entry(at: first), MediaStage.supported(entry), !entry.inTrash else { spreadEntry = nil; return }
+        spreadEntry = entry
     }
+    fileprivate func fingersLifted() { spreadEntry = nil }
     private static let rootHeaderKind = "explorer.rootHeader"
     private static let rootFooterKind = "explorer.rootFooter"
 
@@ -168,6 +169,9 @@ extension UIResponder {
         }, for: .valueChanged)
         view.refreshControl = refresh
         view.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+        // Watches where two fingers land without taking part (both on one media file: a spread
+        // opens it as a looping picture, and the list neither resizes nor starts selecting).
+        view.addGestureRecognizer(FingerWatcher(coordinator: self))
         collectionView = view
         configureDataSource()
         return view
@@ -443,7 +447,7 @@ extension UIResponder {
         guard painting, let entry = entry(at: indexPath) else { return }
         model.selection.remove(entry.id)
     }
-    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool { true }
+    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool { spreadEntry == nil }
     func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
         painting = true
         collectionView.isEditing = true
@@ -567,8 +571,8 @@ extension UIResponder {
     // MARK: Pinch
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
-        // Two fingers spread on one media file open it as a picture that plays it over and over.
-        if gesture.state == .began { spreadEntry = mediaUnder(gesture) }
+        // Two fingers spread on one media file open it as a picture that plays it over and over;
+        // pinched in on it, nothing happens (the tiles keep their size).
         if let entry = spreadEntry {
             if gesture.state == .changed, gesture.scale > 1.18 {
                 spreadEntry = nil; pinchBase = nil
@@ -577,7 +581,7 @@ extension UIResponder {
                 let center = space.map { (point: gesture.location(in: $0), size: $0.bounds.size) }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 model.openLoopingPicture(entry, center: center)
-            } else if gesture.state != .changed { spreadEntry = nil }
+            } else if [.ended, .cancelled, .failed].contains(gesture.state) { spreadEntry = nil }
             return
         }
         guard state.layout == .grid else { return }
@@ -591,4 +595,31 @@ extension UIResponder {
         default: pinchBase = nil
         }
     }
+}
+
+/// Sees two fingers land on the explorer and tells the coordinator where, without ever recognizing:
+/// every other gesture runs as before.
+private final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private weak var coordinator: ExplorerCoordinator?
+    private var touches: [UITouch] = []
+    init(coordinator: ExplorerCoordinator) {
+        self.coordinator = coordinator
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false; delaysTouchesBegan = false; delaysTouchesEnded = false
+        delegate = self
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        self.touches.append(contentsOf: touches)
+        guard let view, self.touches.count == 2 else { return }
+        coordinator?.noteFingers(self.touches.map { $0.location(in: view) })
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { super.touchesEnded(touches, with: event); lift(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { super.touchesCancelled(touches, with: event); lift(touches) }
+    private func lift(_ ended: Set<UITouch>) {
+        touches.removeAll { ended.contains($0) }
+        if touches.isEmpty { state = .failed; coordinator?.fingersLifted() }
+    }
+    override func reset() { super.reset(); touches = [] }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 }

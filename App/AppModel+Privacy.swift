@@ -68,6 +68,7 @@ extension AppModel {
         if clipboard?.vault == false { clipboard = nil }
         _ = try? await vault.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
         await loadPlaylists()
+        forgetPictureGroups()
         await ResumeCenter.shared.openPrivate(vault: vault)
         guard token == epoch else { throw FMError.locked }
         await downloads.openPrivate()
@@ -161,6 +162,7 @@ extension AppModel {
         closingBrowser?.beginVaultLock()
         privateBrowser = nil
         playlistGeneration = UUID(); playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false
+        forgetPictureGroups()
         destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
         if clipboard?.vault == true { clipboard = nil }
         searchEverywhere = false; search = ""; searchTokens = []; notice = nil; forgetHistory()

@@ -109,7 +109,7 @@ final class PrecisionSlider: UISlider {
         guard duration > 0 else { return false }
         let point = touch.location(in: self)
         startY = point.y; lastX = point.x; lastRate = 1
-        position = Double(value) * duration; feedback.prepare(); began?()
+        position = Double(value) * duration; feedback.prepare(); scrubbing = true; began?()
         let thumb = thumbRect(forBounds: bounds, trackRect: trackRect(forBounds: bounds), value: value)
         if abs(point.x - thumb.midX) > 28 {
             let track = trackRect(forBounds: bounds)
@@ -125,8 +125,20 @@ final class PrecisionSlider: UISlider {
         if rate != lastRate { feedback.selectionChanged(); lastRate = rate }
         value = Float(position / duration); changed?(position, rate); return true
     }
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { ended?(); setNeedsLayout() }
-    override func cancelTracking(with event: UIEvent?) { ended?(); setNeedsLayout() }
+    /// True between `began` and `ended`: every scrub that begins also ends, exactly once.
+    private var scrubbing = false
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { finishScrub() }
+    override func cancelTracking(with event: UIEvent?) { finishScrub() }
+    /// Taken off screen under the finger (the controls hid, the picture went away): UIKit may never
+    /// end the tracking, and a scrub left open would stop the timeline following the player.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { finishScrub() }
+    }
+    private func finishScrub() {
+        guard scrubbing else { return }
+        scrubbing = false; ended?(); setNeedsLayout()
+    }
 
     override func accessibilityIncrement() { accessibleSeek(10) }
     override func accessibilityDecrement() { accessibleSeek(-10) }

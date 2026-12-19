@@ -10,7 +10,7 @@ extension PlaybackController {
     static let subtitleExtensions: Set<String> = ["srt", "vtt", "webvtt", "ass", "ssa"]
 
     func loadTracks() {
-        guard let player, let item = player.currentItem, let asset else { return }
+        guard player != nil, let item = currentItem, let asset else { return }
         let legible = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
         let relay = LegibleRelay(owner: self)
         legible.setDelegate(relay, queue: .main)
@@ -88,7 +88,7 @@ extension PlaybackController {
     }
 
     func teardownTracks() {
-        if let legible, let item = player?.currentItem { item.remove(legible) }
+        if let legible, let item = currentItem, item.outputs.contains(legible) { item.remove(legible) }
         legible = nil; legibleRelay = nil; subtitleTask?.cancel(); subtitleTask = nil
     }
 
@@ -101,11 +101,13 @@ extension PlaybackController {
         if let vlc {
             if id.hasPrefix("vlc:"), let index = Int(id.dropFirst(4)), index < vlc.textTracks.count { vlc.textTracks[index].isSelectedExclusively = true }
             else { vlc.deselectAllTextTracks() }
-        } else if let item = player?.currentItem, let asset {
+        } else if let item = currentItem, let asset {
             Task {
                 guard let group = try? await asset.loadMediaSelectionGroup(for: .legible) else { return }
-                if id.hasPrefix("embedded:"), let index = Int(id.dropFirst(9)), index < group.options.count { item.select(group.options[index], in: group) }
-                else { item.select(nil, in: group) }
+                let option = id.hasPrefix("embedded:") ? Int(id.dropFirst(9)).flatMap { $0 < group.options.count ? group.options[$0] : nil } : nil
+                // Every pass of a loop shows the same subtitles.
+                self.selections[.legible] = (group, option)
+                (self.currentItem ?? item).select(option, in: group)
             }
         }
         if id.hasPrefix("external:") { loadExternal(String(id.dropFirst(9))) }
@@ -115,12 +117,21 @@ extension PlaybackController {
         guard !stopped, id.hasPrefix("audio:"), let index = Int(id.dropFirst(6)) else { return }
         audioChoice = id
         if let vlc { if index < vlc.audioTracks.count { vlc.audioTracks[index].isSelectedExclusively = true } }
-        else if let item = player?.currentItem, let asset {
+        else if let item = currentItem, let asset {
             Task {
                 guard let group = try? await asset.loadMediaSelectionGroup(for: .audible), index < group.options.count else { return }
-                item.select(group.options[index], in: group)
+                self.selections[.audible] = (group, group.options[index])
+                (self.currentItem ?? item).select(group.options[index], in: group)
             }
         }
+    }
+
+    /// A seamless VLC loop's new player takes the tracks and subtitle timing chosen on the last one.
+    func applyVLCChoices(_ player: VLCMediaPlayer) {
+        if audioChoice.hasPrefix("audio:"), let index = Int(audioChoice.dropFirst(6)), index < player.audioTracks.count { player.audioTracks[index].isSelectedExclusively = true }
+        if subtitleChoice.hasPrefix("vlc:"), let index = Int(subtitleChoice.dropFirst(4)), index < player.textTracks.count { player.textTracks[index].isSelectedExclusively = true }
+        else if subtitleChoice == "off" || subtitleChoice.hasPrefix("external:") { player.deselectAllTextTracks() }
+        if subtitleDelay != 0 { player.currentVideoSubTitleDelay = Int(subtitleDelay * 1_000_000) }
     }
 
     /// External subtitles shift with the delay; VLC applies it to its own tracks too.

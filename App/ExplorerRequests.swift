@@ -8,12 +8,15 @@ enum ExplorerSheet: Identifiable {
     /// Move to…, Copy to… or Extract to…: a folder picker.
     case destination(DestinationRequest)
     case batchRename([ExplorerEntry])
+    /// Clip Studio with these videos: join, GIF, compress.
+    case clipStudio([ExplorerEntry])
     var id: String {
         switch self {
         case .info(let items): return "info:" + items.map(\.id).joined(separator: "|")
         case .share(let urls): return "share:" + urls.map(\.path).joined(separator: "|")
         case .destination(let request): return "destination:" + request.id.uuidString
         case .batchRename(let items): return "rename:" + items.map(\.id).joined(separator: "|")
+        case .clipStudio(let items): return "clips:" + items.map(\.id).joined(separator: "|")
         }
     }
 }

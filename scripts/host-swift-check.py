@@ -82,12 +82,12 @@ VAULT_FILES = [
     "BrowserMediaKind.swift", "TimeText.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaPlaylist.swift", "VaultKeys.swift", "InventoryCodec.swift",
     "Inventory.swift", "FileSniffer.swift", "CryptoSupport.swift", "CryptoFile.swift", "StagingArea.swift", "BoundedIO.swift",
     "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "TransferSpool.swift", "MediaBytes.swift",
-    "BackgroundWork.swift", "Checksum.swift",
+    "BackgroundWork.swift", "Checksum.swift", "MediaStagePolicy.swift", "PictureGroups.swift",
 ]
 # Pure files that need nothing beyond Foundation.
 PURE_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Inventory.swift", "FileSniffer.swift",
               "ShieldRegex.swift", "PublicSuffix.swift", "ShieldFilters.swift", "ShieldPolicy.swift", "ShieldRules.swift",
-              "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaStagePolicy.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
+              "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "MediaPlaylist.swift", "ExportPlanning.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
               "RenamePlanner.swift", "HTTPPolicy.swift", "BrowserSettings.swift", "BrowserInterface.swift", "BrowserInput.swift", "BrowserLibrary.swift"]
 
 

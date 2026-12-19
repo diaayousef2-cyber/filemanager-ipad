@@ -193,6 +193,7 @@ final class AppModel: ObservableObject {
     let documents: URL
     let publicStore: PublicStore
     let publicPlaylists: PublicPlaylistStore
+    let publicPictureGroups: PublicPictureGroupStore
     let vault: VaultStore
     let browser: BrowserModel
     /// Every download (A10): public ones, and the private library's while it is open.
@@ -235,6 +236,15 @@ final class AppModel: ObservableObject {
     @Published var loadingPlaylists = true
     @Published var playlistLibrary = false
     @Published var playlistCandidate: ExplorerEntry?
+    /// Saved picture groups of the open library, read the first time they are needed.
+    @Published var pictureGroups: [PictureGroup] = []
+    @Published var pictureGroupsState = PictureGroupsState.unread
+    @Published var pictureGroupsShown = false
+    var pictureGroupGeneration = UUID()
+    /// Saves run one after another, so an older list never overwrites a newer one.
+    var pictureGroupSave: Task<Void, Never>?
+    /// Files of group members found this session (their names and kinds for covers).
+    var pictureGroupEntries: [PlaylistReference: ExplorerEntry] = [:]
     @Published var muteAllMedia = false {
         didSet { UserDefaults.standard.set(muteAllMedia, forKey: "muteAllMedia"); MediaSession.shared.globalMute = muteAllMedia; browser.setGlobalMute(muteAllMedia); privateBrowser?.setGlobalMute(muteAllMedia) }
     }
@@ -374,6 +384,7 @@ final class AppModel: ObservableObject {
         publicStore = PublicStore(root: documents.appendingPathComponent("Library", isDirectory: true),
                                   trash: documents.appendingPathComponent("System Resources/Trash", isDirectory: true))
         publicPlaylists = PublicPlaylistStore(url: documents.appendingPathComponent("System Resources/Public Playlists.json"))
+        publicPictureGroups = PublicPictureGroupStore(url: documents.appendingPathComponent("System Resources/Picture Groups.json"))
         folderOrder = FolderOrderStore(publicURL: documents.appendingPathComponent("System Resources/Folder Order.json"))
         vault = VaultStore(root: documents.appendingPathComponent("System Resources/Index", isDirectory: true), keys: keys ?? KeychainDeviceKeyStore())
         downloads = DownloadCenter(documents: documents, publicStore: publicStore, vault: vault)

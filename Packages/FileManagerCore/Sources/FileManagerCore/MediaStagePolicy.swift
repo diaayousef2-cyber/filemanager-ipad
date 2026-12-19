@@ -538,16 +538,18 @@ public struct StageLayout: Equatable, Sendable {
         }
     }
 
-    /// Where a picture dragged to (`x`, `y`) would land: on another docked picture (`swap` when the
-    /// dragged one is docked too, else its place), else at the edge zone of a side, between the
-    /// docked pictures nearest the finger. `layout` is the stage's layout before the drag.
+    /// Where a picture dragged to (`x`, `y`) would land. A docked picture swaps with another docked
+    /// picture under the finger (or keeps its own place). Any other picture docks only at the edge
+    /// zone of a side, between the docked pictures nearest the finger: over a docked picture it
+    /// simply floats over it. `layout` is the stage's layout before the drag.
     public static func target(x: Double, y: Double, dragging id: UUID, state: StageState, layout: StageLayout, bounds: StageRect, edge: Double) -> StageDockTarget? {
         guard x.isFinite, y.isFinite else { return nil }
         let draggedDock = state.window(id)?.mode.dock
-        for window in state.windows where window.id != id {
-            guard let side = window.mode.dock, let frame = layout.frames[window.id], frame.contains(x: x, y: y) else { continue }
-            if draggedDock != nil { return .swap(window.id) }
-            return .dock(side, state.docked(side).firstIndex { $0.id == window.id } ?? 0)
+        if draggedDock != nil {
+            for window in state.windows where window.id != id {
+                guard window.mode.dock != nil, let frame = layout.frames[window.id], frame.contains(x: x, y: y) else { continue }
+                return .swap(window.id)
+            }
         }
         if let side = draggedDock, let own = layout.frames[id], own.contains(x: x, y: y) {
             return .dock(side, state.docked(side).firstIndex { $0.id == id } ?? 0)
@@ -601,15 +603,19 @@ public struct StageLayout: Equatable, Sendable {
 public enum StageSnap {
     public enum Corner: CaseIterable, Sendable { case topLeading, topTrailing, bottomLeading, bottomTrailing }
 
-    /// A hard throw toward an edge that would carry most of the picture off the stage puts it away.
+    /// Points a second a downward flick needs to put a picture away.
+    public static let putAwaySpeed = 2200.0
+
+    /// Only a quick flick down puts a picture away (to the shelf): mostly downward and at least
+    /// `putAwaySpeed`. Throws to the sides or up, and slow ones, just carry the picture on.
     public static func thrownAway(_ frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect) -> Bool {
         guard frame.finite, bounds.finite, velocityX.isFinite, velocityY.isFinite, frame.width > 0, frame.height > 0 else { return false }
-        guard (velocityX * velocityX + velocityY * velocityY).squareRoot() > 3000 else { return false }
-        let x = frame.x + velocityX * 0.2, y = frame.y + velocityY * 0.2
-        let visibleX = max(0, min(x + frame.width, bounds.maxX) - max(x, bounds.minX)) / frame.width
-        let visibleY = max(0, min(y + frame.height, bounds.maxY) - max(y, bounds.minY)) / frame.height
-        return visibleX < 0.25 || visibleY < 0.25
+        return velocityY >= putAwaySpeed && velocityY >= 1.6 * abs(velocityX)
     }
+
+    /// How long a thrown picture keeps going (seconds): it travels its speed times this, slowing
+    /// smoothly the way a scrolled list does.
+    public static let coast = 0.32
 
     /// The dock whose edge zone holds the finger: the nearest edge within `edge` points.
     public static func dockZone(x: Double, y: Double, bounds: StageRect, edge: Double) -> StageDockSide? {
@@ -651,15 +657,16 @@ public enum StageSnap {
         return StageRect(x: x, y: y, width: frame.width, height: frame.height)
     }
 
-    /// Where a released picture comes to rest: a throw travels on for a moment, and enough of it
-    /// stays on the stage to pull it back.
+    /// Where a released picture comes to rest: a throw carries on the way it went at the finger's
+    /// speed and slows to a stop (`coast`), and enough of it stays on the stage to pull it back.
     public static func release(_ frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect, keep: Double) -> StageRect {
         guard frame.finite, bounds.finite else { return frame.finite ? frame : .zero }
         let vx = MediaGeometry.bound(velocityX, -8000...8000, fallback: 0), vy = MediaGeometry.bound(velocityY, -8000...8000, fallback: 0)
-        // It coasts on a little the way it was thrown (as a scroll view slows), never more than 300 points.
-        var dx = vx * 0.08, dy = vy * 0.08
-        let distance = (dx * dx + dy * dy).squareRoot()
-        if distance > 300 { dx *= 300 / distance; dy *= 300 / distance }
+        // Speeds under 60 points a second are a finger lifted in place.
+        guard (vx * vx + vy * vy).squareRoot() >= 60 else { return keepVisible(frame, bounds, keep: keep) }
+        var dx = vx * coast, dy = vy * coast
+        let distance = (dx * dx + dy * dy).squareRoot(), limit = 2 * max(bounds.width, bounds.height)
+        if distance > limit { dx *= limit / distance; dy *= limit / distance }
         var projected = frame
         projected.x += dx; projected.y += dy
         return keepVisible(projected, bounds, keep: keep)

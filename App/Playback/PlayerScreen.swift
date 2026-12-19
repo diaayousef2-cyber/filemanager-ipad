@@ -104,7 +104,7 @@ struct PlayerScreen: View {
         } message: { if let playback { Text("0 to \(max(0, playback.frameCount - 1).formatted()) at \(playback.fps.formatted(.number.precision(.fractionLength(0...3)))) fps") } }
         .sheet(isPresented: $range) { if let playback { FrameRangeSheet(playback: playback, entry: item.file.entry) } }
         .sheet(isPresented: $tools) { if let playback { EditorView(playback: playback, file: item.file) } }
-        .sheet(isPresented: $combining) { ClipEditorView(model: model, first: item.file.entry).environmentObject(model) }
+        .sheet(isPresented: $combining) { ClipEditorView(model: model, clips: [item.file.entry]).environmentObject(model) }
         .alert("Player", isPresented: Binding(get: { !tools && (playback?.error != nil || message != nil) }, set: { if !$0 { playback?.error = nil; message = nil } })) {
             if let playback, !playback.usingVLC, playback.error != nil { Button("Try VLC", action: playback.switchDecoder) }
             Button("OK") { playback?.error = nil; message = nil }
@@ -350,7 +350,7 @@ struct PlayerScreen: View {
                 if let playback {
                     Button(item.kind == .audio ? "Audio Tools…" : "Edit Video…", systemImage: "slider.horizontal.3") { playback.pause(); tools = true }
                     if item.kind == .video, !playback.usingVLC, !playback.streamed {
-                        Button("Combine with Other Clips…", systemImage: "film.stack") { playback.pause(); combining = true }
+                        Button("Clip Studio: Join, GIF, Compress…", systemImage: "film.stack") { playback.pause(); combining = true }
                     }
                     if !playback.usingVLC { Button("Play with VLC (More Formats)", systemImage: "arrow.triangle.2.circlepath", action: playback.switchDecoder) }
                     else if playback.applePlayable { Button("Play with Apple Decoder", systemImage: "arrow.triangle.2.circlepath", action: playback.switchToApple) }

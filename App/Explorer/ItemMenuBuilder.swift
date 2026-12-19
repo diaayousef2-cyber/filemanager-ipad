@@ -49,6 +49,11 @@ import FileManagerCore
             media.append(action("Add to Playlist", "text.badge.plus") { model.playlistCandidate = entry })
             if entry.kind == .video { media.append(action("Choose Preview…", "film.stack") { model.segmentCandidate = entry }) }
         }
+        // Several videos join; one becomes a GIF or a smaller copy.
+        let videos = targets.filter { $0.kind == .video }
+        if !videos.isEmpty, videos.count == targets.count, videos.count <= 100 {
+            media.append(action(videos.count > 1 ? "Join in Clip Studio…" : "Make GIF or Smaller Copy…", "film.stack") { model.sheet = .clipStudio(videos) })
+        }
 
         var share: [UIMenuElement] = [action("Share…", "square.and.arrow.up") { model.share(targets) }]
         if targets.contains(where: { $0.kind == .image }) {

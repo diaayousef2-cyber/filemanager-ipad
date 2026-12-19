@@ -12,9 +12,12 @@ public final class EncryptedInputStream: InputStream, @unchecked Sendable {
     public override var streamStatus: Stream.Status { mutex.lock(); defer { mutex.unlock() }; return state }
     public override var streamError: Error? { mutex.lock(); defer { mutex.unlock() }; return failure }
     public override var hasBytesAvailable: Bool { mutex.lock(); defer { mutex.unlock() }; return state == .open && position < reader.size }
+    /// VLC closes the stream at the end of the media and opens it again to play it once more
+    /// (repeat): a closed stream reopens from its start.
     public override func open() {
         mutex.lock(); defer { mutex.unlock() }
-        guard state == .notOpen else { return }
+        guard state == .notOpen || state == .closed || state == .atEnd else { return }
+        position = 0; failure = nil
         do { _ = try reader.read(offset: 0, count: 0); state = .open }
         catch { failure = error; state = .error }
     }

@@ -84,10 +84,17 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 1) }, 0)
         XCTAssertEqual(stream.streamStatus, .atEnd)
         XCTAssertTrue(stream.setProperty(NSNumber(value: 0), forKey: .fileCurrentOffsetKey))
+        // VLC closes the stream at the end and opens it again to repeat: it starts over.
+        XCTAssertTrue(stream.setProperty(NSNumber(value: 100), forKey: .fileCurrentOffsetKey))
+        stream.close(); XCTAssertEqual(stream.streamStatus, .closed)
+        stream.open(); XCTAssertEqual(stream.streamStatus, .open)
+        let again = buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 16) }
+        XCTAssertEqual(Data(buffer.prefix(again)), plain.prefix(16))
         reader.revoke()
         XCTAssertEqual(buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 1) }, -1)
         XCTAssertEqual(stream.streamStatus, .error); XCTAssertNotNil(stream.streamError)
-        stream.close(); stream.open(); XCTAssertEqual(stream.streamStatus, .closed)
+        // A revoked reader never opens again.
+        stream.close(); stream.open(); XCTAssertEqual(stream.streamStatus, .error)
     }
     func testVaultPortableRestoreAndRecursiveDeletion() async throws {
         let root = scratch.appendingPathComponent("old"), restoredRoot = scratch.appendingPathComponent("new")

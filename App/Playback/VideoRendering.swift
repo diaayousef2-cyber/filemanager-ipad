@@ -4,11 +4,6 @@ import ImageIO
 import UniformTypeIdentifiers
 import FileManagerCore
 
-enum VideoOutput: String, CaseIterable {
-    case h264 = "MP4 · H.264", hevc = "MP4 · HEVC", gif = "Animated GIF", audio = "Audio · M4A"
-    var ext: String { switch self { case .h264, .hevc: return "mp4"; case .gif: return "gif"; case .audio: return "m4a" } }
-}
-
 enum VideoRendering {
     static let context = CIContext(options: [.cacheIntermediates: false])
 
@@ -72,47 +67,27 @@ enum VideoRendering {
         return composition
     }
 
-    static func export(asset: AVAsset, edits: VideoEdits, format: VideoOutput, maxSide: Double, to output: URL) async throws {
-        if format == .audio && edits.muted { throw FMError.unsupported("Enable sound before exporting audio.") }
-        let composition = try await trimmed(asset: asset, edits: edits, audioOnly: format == .audio)
-        let preset = format == .audio ? AVAssetExportPresetAppleM4A : (format == .hevc ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality)
-        guard let export = AVAssetExportSession(asset: composition, presetName: preset) else { throw FMError.unsupported("The selected export format is unavailable for this file.") }
-        if format != .audio { export.videoComposition = try await self.composition(asset: composition, edits: edits, maxSide: maxSide) }
-        export.metadata = []; export.shouldOptimizeForNetworkUse = true
-        try Task.checkCancellation()
-        try await export.export(to: output, as: format == .audio ? .m4a : .mp4)
-        try Task.checkCancellation()
+    /// The same composition at another frame rate (an export's choice).
+    static func retimed(_ base: AVVideoComposition, fps: Double) -> AVVideoComposition {
+        let duration = CMTime(value: 1, timescale: CMTimeScale(max(1, min(240, fps.rounded()))))
+        guard duration != base.frameDuration else { return base }
+        return AVVideoComposition(configuration: AVVideoComposition.Configuration(
+            colorPrimaries: base.colorPrimaries, colorTransferFunction: base.colorTransferFunction, colorYCbCrMatrix: base.colorYCbCrMatrix,
+            customVideoCompositorClass: base.customVideoCompositorClass, frameDuration: duration, instructions: base.instructions,
+            renderScale: base.renderScale, renderSize: base.renderSize, sourceTrackIDForFrameTiming: base.sourceTrackIDForFrameTiming))
     }
 
-    /// Rough size of a GIF before making it (GIF compresses video frames to about a third
-    /// of a byte per pixel).
-    static func gifEstimate(duration: Double, width: Double, aspect: Double, fps: Int) -> Int64 {
-        guard duration.isFinite, duration > 0, width > 0, aspect.isFinite, aspect > 0 else { return 0 }
-        let height = width / aspect
-        return Int64(duration * Double(fps) * width * height * 0.35)
-    }
-
-    static func gif(asset: AVAsset, edits: VideoEdits, width: Double, fps: Int, loops: Int = 0, progress: @escaping @Sendable (Double) -> Void) async throws -> Data {
-        let composition = try await trimmed(asset: asset, edits: edits)
-        let duration = try await composition.load(.duration).seconds
-        guard duration.isFinite, duration > 0, duration <= 20, (5...15).contains(fps), (240...960).contains(width), (0...100).contains(loops) else { throw FMError.unsupported("GIF exports support a selection of up to 20 seconds, 5–15 fps, and up to 960 pixels.") }
-        let count = max(1, Int(ceil(duration * Double(fps))))
-        let generator = AVAssetImageGenerator(asset: composition)
-        generator.videoComposition = try await self.composition(asset: composition, edits: edits, maxSide: width)
-        generator.maximumSize = CGSize(width: width, height: width); generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
-        defer { generator.cancelAllCGImageGeneration() }
-        let buffer = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(buffer, UTType.gif.identifier as CFString, count, nil) else { throw FMError.invalidData }
-        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: loops]] as CFDictionary)
-        for frame in 0..<count {
-            try Task.checkCancellation()
-            let image = try await generator.image(at: CMTime(seconds: Double(frame) / Double(fps), preferredTimescale: 600)).image
-            CGImageDestinationAddImage(destination, image, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1 / Double(fps)]] as CFDictionary)
-            guard buffer.length <= 96 * 1_048_576 else { throw FMError.tooLarge }
-            progress(Double(frame + 1) / Double(count))
+    /// An export of one file with the editor's changes: cut, re-timed, and (video and GIF) rotated,
+    /// cropped, colored and sized for the chosen output.
+    static func editedJob(asset: AVAsset, edits: VideoEdits, choice: ExportChoice) async throws -> MediaEncoder.Job {
+        let duration = try await asset.load(.duration).seconds; try edits.validate(duration: duration)
+        if choice.format == .audio, edits.muted { throw FMError.unsupported("Turn the sound back on before exporting audio.") }
+        let composition = try await trimmed(asset: asset, edits: edits, audioOnly: choice.format == .audio)
+        var job = MediaEncoder.Job(asset: composition, format: choice.format, video: choice.video, gif: choice.gif, silent: edits.muted || choice.format == .gif)
+        if choice.format != .audio {
+            let side = choice.format == .gif ? choice.gif.maxSide : (choice.video.maxSide ?? ExportPlanning.maxVideoSide)
+            job.videoComposition = try await self.composition(asset: composition, edits: edits, maxSide: side)
         }
-        guard CGImageDestinationFinalize(destination), buffer.length <= 96 * 1_048_576 else { throw FMError.tooLarge }
-        return buffer as Data
+        return job
     }
 }

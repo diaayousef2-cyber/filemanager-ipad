@@ -12,6 +12,8 @@ struct PreviewWorkspace: Codable {
     var playNext = true
     var usingVLC = false
     var wasPlaying = true
+    /// The A–B loop (picture groups and sealed private windows keep it).
+    var loop: ABLoop?
 
     static let defaultRepeatKey = "defaultRepeat", defaultPlayNextKey = "defaultPlayNext", defaultShuffleKey = "defaultShuffle"
     /// A newly opened item's playback: the defaults chosen in Settings → Media.
