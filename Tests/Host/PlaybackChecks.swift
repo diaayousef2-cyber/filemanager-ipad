@@ -283,8 +283,10 @@ enum PlaybackChecks {
                 if let loop, let end = loop.end { check(end - loop.start >= ABLoop.minimumLength && loop.start >= 0 && end <= length, "loop ordered"); check(loop.jump(at: end) == loop.start && loop.jump(at: loop.start) == nil, "loop jump") }
             }
             // Swipe seek stays inside the media.
-            let target = SwipeSeek.target(origin: Double(random.int(0...10_000)), translation: Double(random.int(-5_000...5_000)), width: Double(random.int(1...3_000)), duration: length)
-            check(target >= 0 && target <= length, "swipe bounds")
+            let rate = SwipeSeek.rate(height: Double(random.int(-100...200)) / 100)
+            check(rate >= 0.03 && rate <= 1, "swipe rate bounds")
+            let target = SwipeSeek.moved(Double(random.int(-100...10_000)), by: Double(random.int(-5_000...5_000)), width: Double(random.int(0...3_000)), duration: length, rate: rate)
+            check(target >= 0 && target <= max(0, length), "swipe bounds")
         }
         var taps = TapSeekAccumulator()
         check(taps.tap(direction: 1, at: 0) == 10 && taps.total == 10, "first tap")
@@ -293,6 +295,9 @@ enum PlaybackChecks {
         check(taps.tap(direction: -1, at: 2) == -10 && taps.total == -10, "a pause restarts")
         check(taps.active(at: 2.5) && !taps.active(at: 3), "window")
         check(SwipeSeek.span(duration: 60) == 60 && SwipeSeek.span(duration: 7200) == 600 && SwipeSeek.span(duration: 600) == 90, "swipe span")
+        check(SwipeSeek.rate(height: 0.1) == 1 && SwipeSeek.rate(height: 1) == 0.03 && SwipeSeek.rate(height: 0.6) < SwipeSeek.rate(height: 0.4), "higher swipes seek slower")
+        check(SwipeSeek.moved(30, by: 100, width: 1000, duration: 7200, rate: 0.5) == 60 && SwipeSeek.moved(10, by: -1000, width: 1000, duration: 60, rate: 1) == 0, "swipe moves the target")
+        check(SwipeSeek.moved(10, by: .nan, width: 1000, duration: 60, rate: 1) == 10 && SwipeSeek.moved(.nan, by: 1, width: 1, duration: 60, rate: 1) == 0, "swipe ignores bad input")
     }
 
     static func resumeChecks(seed: UInt64, cases: Int) {

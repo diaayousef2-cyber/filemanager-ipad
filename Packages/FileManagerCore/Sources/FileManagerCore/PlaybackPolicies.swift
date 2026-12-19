@@ -76,9 +76,17 @@ public enum SwipeSeek {
         guard duration.isFinite, duration > 0 else { return 0 }
         return duration <= 90 ? duration : min(600, max(90, duration * 0.1))
     }
-    public static func target(origin: Double, translation: Double, width: Double, duration: Double) -> Double {
-        guard origin.isFinite, translation.isFinite, width.isFinite, width > 0, duration.isFinite, duration > 0 else { return origin.isFinite ? max(0, origin) : 0 }
-        return min(duration, max(0, origin + translation / width * span(duration: duration)))
+    /// Seek speed for a finger `height` up the video (0 at the bottom, 1 at the top): full speed in
+    /// the lowest fifth, slowing smoothly to 3 % at the top. The timeline itself stays fastest.
+    public static func rate(height: Double) -> Double {
+        guard height.isFinite else { return 1 }
+        let h = min(1, max(0, (height - 0.2) / 0.8))
+        return max(0.03, (1 - h) * (1 - h))
+    }
+    /// The swipe's target moved by `delta` points at `rate` of the full speed, kept in the media.
+    public static func moved(_ target: Double, by delta: Double, width: Double, duration: Double, rate: Double) -> Double {
+        guard target.isFinite, delta.isFinite, width.isFinite, width > 0, duration.isFinite, duration > 0, rate.isFinite else { return target.isFinite ? min(max(0, target), max(0, duration.isFinite ? duration : 0)) : 0 }
+        return min(duration, max(0, target + delta / width * span(duration: duration) * min(1, max(0, rate))))
     }
 }
 

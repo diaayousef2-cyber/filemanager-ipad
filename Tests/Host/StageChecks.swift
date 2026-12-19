@@ -1,5 +1,5 @@
 // The media stage (MediaStagePolicy.swift): the window state machine under random operation
-// sequences, layout of docks and floating pictures, snapping, throwing, resizing and decoding.
+// sequences, layout of docks and floating pictures, throwing, resizing, pinching and arranging.
 import Foundation
 import Core
 
@@ -8,7 +8,6 @@ enum StageChecks {
         examples()
         stateFuzz(seed: seed, cases: max(200, cases / 10))
         geometryFuzz(seed: seed &+ 1, cases: cases)
-        decodeFuzz(seed: seed &+ 2, cases: max(200, cases / 20))
     }
 
     static func id(_ n: Int) -> UUID { UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", n))! }
@@ -21,10 +20,9 @@ enum StageChecks {
         check(state.toPicture(id(2)), "main becomes a picture")
         check(state.main == nil && state.window(id(2))?.mode == .shown(.floating), "picture floats")
         for n in 3...7 { check(state.openPicture(id(n)), "picture \(n) opens") }
-        check(state.pictureCount == 6 && !state.openPicture(id(8)), "six pictures at most")
+        check(state.pictureCount == 6, "six pictures")
         state.openMain(id(9))
         check(state.main?.id == id(9) && state.pictureCount == 6, "a main opens beside six pictures")
-        check(!state.toPicture(id(9)), "a seventh picture is refused")
         check(state.dock(id(3), side: .leading) && state.dock(id(4), side: .leading), "docking")
         check(state.minimize(id(5)), "minimize")
         check(state.expand(id(6)), "expand")
@@ -53,11 +51,40 @@ enum StageChecks {
         layoutState.reorder(id(3), to: 0)
         check(StageLayout.make(layoutState, bounds: bounds).frames[id(3)]?.y == 0, "reordered dock")
 
-        // Snapping to a stage edge and to a neighbour.
-        let snapped = StageSnap.snap(StageRect(x: 9, y: 300, width: 200, height: 100), bounds: bounds, others: [StageRect(x: 400, y: 0, width: 100, height: 100)], threshold: 12)
-        check(snapped.frame.x == 0 && snapped.guides.contains(StageGuideCheck.vertical(0)), "edge snap \(snapped.frame)")
-        let neighbour = StageSnap.snap(StageRect(x: 505, y: 30, width: 200, height: 100), bounds: bounds, others: [StageRect(x: 400, y: 0, width: 100, height: 100)], threshold: 12)
-        check(neighbour.frame.x == 500, "neighbour snap \(neighbour.frame)")
+        // No limit on pictures; four share a side; pushing the divider away puts the dock away.
+        var many = StageState()
+        for n in 1...30 { check(many.openPicture(id(n)), "picture \(n) of many") }
+        for n in 1...4 { check(many.dock(id(n), side: .leading), "four share a side") }
+        check(!many.dock(id(5), side: .leading) && many.window(id(5))?.mode == .shown(.floating), "a fifth stays afloat")
+        check(many.dock(id(5), side: .trailing), "another side has room")
+        check(many.minimizeDock(.leading) && many.docked(.leading).isEmpty && many.minimized.count == 4, "the dock goes to the shelf")
+        check(many.restore(id(2)) && many.window(id(2))?.mode == .shown(.docked(.leading)), "back to its dock")
+        // Arranging tiles the floating pictures without overlap.
+        var tiled = StageState()
+        for n in 1...7 { tiled.openPicture(id(n)) }
+        tiled.dock(id(7), side: .trailing)
+        var tileAspects: [UUID: Double] = [:]
+        for n in 1...6 { tileAspects[id(n)] = 16.0 / 9 }
+        check(tiled.arrange(size: bounds, aspects: tileAspects), "arranged")
+        let tiles = (1...6).compactMap { tiled.window(id($0))?.frame }
+        for (a, first) in tiles.enumerated() {
+            check(first.x >= 0 && first.y >= 0 && first.maxX <= 1.000001 && first.maxY <= 1.000001, "tile inside \(first)")
+            check(abs(first.width * 1000 / (first.height * 800) - 16.0 / 9) < 0.001, "tile keeps the shape")
+            for second in tiles[(a + 1)...] { check(first.maxX <= second.x + 0.000001 || second.maxX <= first.x + 0.000001 || first.maxY <= second.y + 0.000001 || second.maxY <= first.y + 0.000001, "tiles apart") }
+        }
+        check(tiled.window(id(7))?.mode == .shown(.docked(.trailing)), "docked pictures stay")
+        check(tiled.minimizeAll() && tiled.minimized.count == 7 && tiled.window(id(7))?.mode == .minimized(.docked(.trailing)), "all to the shelf")
+        let twoDocks = StageLayout.make(many, bounds: bounds)
+        check(twoDocks.frames[id(2)]?.height == 800 && twoDocks.content.width < 1000, "one picture fills its dock")
+
+        // Floating pictures may hang off an edge, never entirely.
+        let off = StageSnap.keepVisible(StageRect(x: -900, y: 900, width: 300, height: 200), bounds, keep: 60)
+        check(off.maxX == 60 && off.y == 740 && off.width == 300, "kept on the stage \(off)")
+        check(StageSnap.keepVisible(StageRect(x: 800, y: -50, width: 300, height: 200), bounds, keep: 60).x == 800, "hangs off the trailing edge")
+        let pinched = StageSnap.pinch(StageRect(x: 100, y: 100, width: 320, height: 180), by: 2, dx: 50, dy: 20, aspect: 16.0 / 9, area: bounds, minimum: 120, keep: 60)
+        check(abs(pinched.width - 640) < 0.001 && abs(pinched.midX - 310) < 0.001 && abs(pinched.midY - 210) < 0.001, "pinch scales and moves \(pinched)")
+        let grown = StageSnap.resizeFree(StageRect(x: 800, y: 600, width: 160, height: 90), corner: .bottomTrailing, dx: 320, dy: 0, aspect: 16.0 / 9, area: bounds, minimum: 120, keep: 60)
+        check(abs(grown.width - 480) < 0.001 && grown.x == 800 && grown.y == 600, "a corner picture still grows \(grown)")
         check(StageSnap.dockZone(x: 10, y: 400, bounds: bounds, edge: 40) == .leading, "leading zone")
         check(StageSnap.dockZone(x: 500, y: 790, bounds: bounds, edge: 40) == .bottom, "bottom zone")
         check(StageSnap.dockZone(x: 500, y: 400, bounds: bounds, edge: 40) == nil, "no zone in the middle")
@@ -69,15 +96,14 @@ enum StageChecks {
         check(abs(fromTop.maxX - 620) < 0.001 && abs(fromTop.maxY - 480) < 0.001, "opposite corner fixed \(fromTop)")
     }
 
-    enum StageGuideCheck { static func vertical(_ x: Double) -> StageSnap.Guide { StageSnap.Guide(vertical: true, position: x) } }
-
     static func invariants(_ state: StageState, _ context: String) {
         check(state.windows.filter { $0.mode == .main }.count <= 1, "one main: " + context)
         check(state.windows.filter { $0.mode.expanded }.count <= 1, "one full-screen picture: " + context)
-        check(state.pictureCount <= StageState.pictureLimit, "picture limit: " + context)
+        for side in StageDockSide.allCases { check(state.docked(side).count <= StageState.dockLimit, "dock limit: " + context) }
         check(Set(state.windows.map(\.id)).count == state.windows.count, "unique windows: " + context)
         for window in state.windows {
-            check(window.frame.finite && window.frame.x >= 0 && window.frame.y >= 0 && window.frame.maxX <= 1.000001 && window.frame.maxY <= 1.000001, "frame inside: " + context)
+            let keep = StageState.visibleFraction - 0.000001
+            check(window.frame.finite && window.frame.maxX >= keep && window.frame.x <= 1 - keep && window.frame.y >= 0 && window.frame.y <= 1 - keep, "frame on the stage: " + context)
             check(StageState.opacityRange.contains(window.opacity), "opacity: " + context)
             if window.parked { check(window.mode.minimized && state.expanded != nil, "parked only behind a full-screen picture: " + context) }
             if window.mode == .main { check(!window.passThrough, "main takes touches: " + context) }
@@ -124,19 +150,21 @@ enum StageChecks {
                 case 13: state.setDock(random.pick(StageDockSide.allCases), size: randomRect(&random).width)
                 case 14: state.reorder(known, to: random.int(-2...8))
                 case 16 where random.chance(30):
-                    var other = StageState(); other.openMain(id(random.int(41...45))); other.openPicture(id(random.int(46...50))); other.openPicture(fresh)
-                    if random.chance(50) { other.expand(id(random.int(46...50))) }
-                    let before = state.pictureCount
-                    let adopted = state.adopt(other.windows)
-                    check(adopted.allSatisfy { state.window($0) != nil }, "adopted windows exist")
-                    check(state.pictureCount >= min(before, StageState.pictureLimit), "adopting keeps open pictures")
+                    let before = state.windows.map(\.id)
+                    if random.chance(50) {
+                        var aspects: [UUID: Double] = [:]
+                        for window in state.windows where random.chance(70) { aspects[window.id] = random.chance(10) ? .nan : Double(random.int(1...400)) / 100 }
+                        state.arrange(size: StageRect(x: 0, y: 0, width: Double(random.int(1...3000)), height: Double(random.int(1...3000))), aspects: aspects)
+                    } else {
+                        state.minimizeAll()
+                        check(!state.windows.contains { if case .shown = $0.mode { return true }; return false }, "nothing left on screen")
+                    }
+                    check(state.windows.map(\.id) == before, "arranging and putting away keep every window in its order")
                 case 15:
-                    // A round trip through JSON changes nothing.
-                    if let data = try? JSONEncoder().encode(state), let decoded = try? JSONDecoder().decode(StageState.self, from: data) { check(decoded == state, "codable round trip") }
-                    else { check(false, "state encodes") }
-                default:
-                    let kept = Set(state.windows.map(\.id))
-                    check(state.sanitized(keeping: kept) == state, "a valid state survives sanitizing (run \(run) step \(step))")
+                    let side = random.pick(StageDockSide.allCases), members = state.docked(side).map(\.id)
+                    state.minimizeDock(side)
+                    check(state.docked(side).isEmpty && members.allSatisfy { state.window($0)?.mode == .minimized(.docked(side)) }, "the dock goes to the shelf")
+                default: break
                 }
                 ids = state.windows.map(\.id) + (random.chance(20) ? [fresh] : [])
                 invariants(state, "run \(run) step \(step)")
@@ -165,7 +193,8 @@ enum StageChecks {
             case .expanded: check(frame == bounds, "full screen fills the stage: " + context)
             case .shown(.floating):
                 guard let frame else { check(false, "floating laid out: " + context); continue }
-                check(inside(frame) && frame.width > 0 && frame.height > 0, "floating inside \(frame) in \(width)x\(height): " + context)
+                check(frame.finite && frame.width > 0 && frame.height > 0 && frame.minY >= -tolerance && frame.maxX > 0 && frame.minX < width && frame.minY < height,
+                      "floating on the stage \(frame) in \(width)x\(height): " + context)
             case let .shown(.docked(side)):
                 guard let frame, let dock = layout.docks[side] else { check(false, "docked laid out: " + context); continue }
                 check(frame.minX >= dock.minX - tolerance && frame.maxX <= dock.maxX + tolerance && frame.minY >= dock.minY - tolerance && frame.maxY <= dock.maxY + tolerance, "docked inside its dock: " + context)
@@ -184,22 +213,19 @@ enum StageChecks {
                 let rect = randomRect(&random)
                 return StageRect(x: rect.x * 3000 - 300, y: rect.y * 3000 - 300, width: rect.width * 2000, height: rect.height * 2000)
             }
-            let frame = points(), others = (0..<random.int(0...6)).map { _ in points() }
-            let threshold = Double(random.int(0...40))
-            let snapped = StageSnap.snap(frame, bounds: bounds, others: others, threshold: threshold)
+            let frame = points()
+            let keep = Double(random.int(0...120))
+            func visible(_ rect: StageRect) -> Bool {
+                let needX = min(keep, rect.width, bounds.width) - 0.001, needY = min(keep, rect.height, bounds.height) - 0.001
+                return rect.finite && min(rect.maxX, bounds.maxX) - max(rect.minX, bounds.minX) >= needX && min(rect.maxY, bounds.maxY) - max(rect.minY, bounds.minY) >= needY && rect.minY >= bounds.minY - 0.001
+            }
             if frame.finite {
-                let fits = frame.width <= bounds.width && frame.height <= bounds.height
-                check(snapped.frame.finite, "snap finite")
-                if fits {
-                    check(snapped.frame.minX >= bounds.minX - 0.001 && snapped.frame.maxX <= bounds.maxX + 0.001 && snapped.frame.minY >= bounds.minY - 0.001 && snapped.frame.maxY <= bounds.maxY + 0.001, "snap inside")
-                    check(snapped.frame.width == frame.width && snapped.frame.height == frame.height, "snap keeps the size")
-                    let clamped = StageSnap.inside(frame, bounds)
-                    check(abs(snapped.frame.x - clamped.x) <= threshold + 0.001 && abs(snapped.frame.y - clamped.y) <= threshold + 0.001, "snap moves at most the threshold")
-                }
+                let kept = StageSnap.keepVisible(frame, bounds, keep: keep)
+                check(visible(kept) && kept.width == frame.width && kept.height == frame.height, "kept visible \(kept) \(bounds)")
             }
             let vx = Double(random.int(-9000...9000)), vy = random.chance(5) ? .nan : Double(random.int(-9000...9000))
-            let settled = StageSnap.settle(frame, velocityX: vx, velocityY: vy, bounds: bounds, others: others)
-            if frame.finite { check(settled.finite, "settle finite") }
+            let released = StageSnap.release(frame, velocityX: vx, velocityY: vy, bounds: bounds, keep: keep)
+            if frame.finite { check(visible(released), "release keeps it on the stage") }
             _ = StageSnap.thrownAway(frame, velocityX: vx, velocityY: vy, bounds: bounds)
             let aspect: Double? = random.chance(30) ? nil : (random.chance(5) ? .infinity : Double(random.int(1...500)) / 100)
             let minimum = Double(random.int(0...400))
@@ -208,41 +234,21 @@ enum StageChecks {
                 let resized = StageSnap.resize(start, corner: random.pick(StageSnap.Corner.allCases), dx: Double(random.int(-4000...4000)), dy: random.chance(5) ? .nan : Double(random.int(-4000...4000)), aspect: aspect, bounds: bounds, minimum: minimum)
                 check(resized.finite && resized.width > 0 && resized.height > 0, "resize finite \(resized)")
                 check(resized.minX >= bounds.minX - 0.001 && resized.maxX <= bounds.maxX + 0.001 && resized.minY >= bounds.minY - 0.001 && resized.maxY <= bounds.maxY + 0.001, "resize inside \(resized) \(bounds)")
-                let scaled = StageSnap.scale(start, by: random.chance(5) ? .nan : Double(random.int(1...400)) / 100, aspect: aspect, bounds: bounds, minimum: minimum)
-                check(scaled.finite && scaled.minX >= bounds.minX - 0.001 && scaled.maxX <= bounds.maxX + 0.001 && scaled.minY >= bounds.minY - 0.001 && scaled.maxY <= bounds.maxY + 0.001, "scale inside \(scaled)")
+                let pinchScale = random.chance(5) ? Double.nan : Double(random.int(1...400)) / 100
+                let scaled = StageSnap.pinch(start, by: pinchScale, dx: 0, dy: 0, aspect: aspect, area: bounds, minimum: minimum, keep: keep)
                 if let aspect, aspect > 0.05, aspect < 20, scaled.width < bounds.width - 0.01, scaled.height < bounds.height - 0.01, scaled.width >= min(minimum, bounds.width, bounds.height), scaled.height >= min(minimum, bounds.width, bounds.height) {
-                    check(abs(scaled.width / scaled.height - aspect) < 0.01 * aspect, "scale keeps the shape \(scaled) aspect \(aspect) bounds \(bounds) minimum \(minimum)")
+                    check(abs(scaled.width / scaled.height - aspect) < 0.01 * aspect, "pinch keeps the shape \(scaled) aspect \(aspect) bounds \(bounds) minimum \(minimum)")
                 }
+                let pinched = StageSnap.pinch(start, by: random.chance(5) ? .nan : Double(random.int(1...400)) / 100, dx: Double(random.int(-3000...3000)), dy: Double(random.int(-3000...3000)), aspect: aspect, area: bounds, minimum: minimum, keep: keep)
+                check(visible(pinched) && pinched.width <= bounds.width + 0.001 && pinched.height <= bounds.height + 0.001, "pinch on the stage \(pinched)")
+                let free = StageSnap.resizeFree(start, corner: random.pick(StageSnap.Corner.allCases), dx: Double(random.int(-4000...4000)), dy: Double(random.int(-4000...4000)), aspect: aspect, area: bounds, minimum: minimum, keep: keep)
+                check(visible(free) && free.width > 0 && free.width <= bounds.width + 0.001 && free.height <= bounds.height + 0.001, "free resize on the stage \(free)")
                 let floating = StageLayout.floating(frame, aspect: aspect, area: bounds, minimum: minimum)
                 check(floating.finite && floating.minX >= bounds.minX - 0.001 && floating.maxX <= bounds.maxX + 0.001 && floating.minY >= bounds.minY - 0.001 && floating.maxY <= bounds.maxY + 0.001, "floating inside")
             }
             if let side = StageSnap.dockZone(x: Double(random.int(-100...3100)), y: Double(random.int(-100...3100)), bounds: bounds, edge: Double(random.int(1...80))) {
                 check(StageDockSide.allCases.contains(side), "dock side")
             }
-        }
-    }
-
-    /// Damaged or hostile snapshots decode to a consistent state or not at all.
-    static func decodeFuzz(seed: UInt64, cases: Int) {
-        var random = Random(state: seed)
-        let modes = ["{\"main\":{}}", "{\"shown\":{\"_0\":{\"floating\":{}}}}", "{\"shown\":{\"_0\":{\"docked\":{\"_0\":\"leading\"}}}}",
-                     "{\"minimized\":{\"_0\":{\"floating\":{}}}}", "{\"expanded\":{\"_0\":{\"docked\":{\"_0\":\"top\"}}}}", "{\"expanded\":{\"_0\":{\"floating\":{}}}}", "{\"bogus\":{}}"]
-        for _ in 0..<cases {
-            var windows: [String] = []
-            for _ in 0..<random.int(0...12) {
-                let rect = randomRect(&random)
-                func number(_ value: Double) -> String { value.isFinite ? String(value) : "1e999" }
-                windows.append("{\"id\":\"\(id(random.int(0...9)).uuidString)\",\"mode\":\(random.pick(modes)),\"frame\":{\"x\":\(number(rect.x)),\"y\":\(number(rect.y)),\"width\":\(number(rect.width)),\"height\":\(number(rect.height))},\"opacity\":\(number(randomRect(&random).x)),\"passThrough\":\(random.chance(50)),\"parked\":\(random.chance(50))}")
-            }
-            let json = "{\"windows\":[" + windows.joined(separator: ",") + "],\"docks\":{\"leading\":\(Double(random.int(-10...20)) / 10),\"trailing\":0.4,\"top\":0.4,\"bottom\":0.4}}"
-            guard let decoded = try? JSONDecoder().decode(StageState.self, from: Data(json.utf8)) else { continue }
-            let kept = Set((0...9).filter { _ in random.chance(80) }.map(id))
-            let clean = decoded.sanitized(keeping: kept)
-            invariants(clean, "decoded")
-            check(clean.windows.allSatisfy { kept.contains($0.id) }, "only kept windows")
-            check(clean.sanitized(keeping: kept) == clean, "sanitizing is stable")
-            var layoutRandom = random
-            layoutChecks(clean, random: &layoutRandom, context: "decoded")
         }
     }
 }

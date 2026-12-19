@@ -16,7 +16,7 @@ enum PlayerHUD: Equatable {
 }
 
 /// The full-screen player: the media edge to edge, a top bar (close, title, tracks, AirPlay,
-/// picture, lock, more) and a bottom bar (timeline; speed, loop and repeat on the left, the
+/// picture, more, and in the private library its lock) and a bottom bar (timeline; speed, loop and repeat on the left, the
 /// transport in the middle, queue, fit, sound and timer on the right). Both fade while playing.
 struct PlayerScreen: View {
     @EnvironmentObject private var model: AppModel
@@ -31,8 +31,8 @@ struct PlayerScreen: View {
     @State private var hud: PlayerHUD?
     @State private var hudTask: Task<Void, Never>?
     @State private var taps = TapSeekAccumulator()
-    @State private var swipeOrigin = 0.0
-    @State private var lockHint = false
+    /// Where a sideways swipe is seeking to.
+    @State private var swipeTarget = 0.0
     @State private var tools = false
     @State private var combining = false
     @State private var upNext = false
@@ -52,12 +52,16 @@ struct PlayerScreen: View {
     private var playback: PlaybackController? { item.playback }
 
     var body: some View {
+        // The bars follow the controller (play, sound, speed…) as it changes, not only when redrawn.
+        if let playback { PlaybackObserver(playback: playback) { screen } } else { screen }
+    }
+
+    private var screen: some View {
         ZStack {
             MediaInteractionSurface(viewport: $item.viewport, name: item.name, contentSize: { item.playback?.videoSize ?? item.imageSize }, actions: actions)
             if let playback { StatusOverlay(playback: playback).allowsHitTesting(false) }
             if let hud { HUDView(hud: hud, size: size, insets: insets).allowsHitTesting(false).transition(.opacity) }
-            if live.locked { lockedOverlay }
-            else if live.controlsVisible {
+            if live.controlsVisible {
                 VStack(spacing: 0) {
                     topBar
                     if frameMode, let playback { FrameReadout(playback: playback, clock: playback.clock).padding(.top, 4) }
@@ -69,11 +73,11 @@ struct PlayerScreen: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .statusBarHidden(!live.controlsVisible || live.locked)
-        .persistentSystemOverlays(live.controlsVisible && !live.locked ? .automatic : .hidden)
+        .statusBarHidden(!live.controlsVisible)
+        .persistentSystemOverlays(live.controlsVisible ? .automatic : .hidden)
         .background(VolumeHost())
         .background {
-            if !live.modalOpen, !live.locked, model.playlistCandidate == nil, !model.playlistLibrary {
+            if !live.modalOpen, model.playlistCandidate == nil, !model.playlistLibrary {
                 PlayerShortcuts(stage: stage, live: live, item: item, expanded: expanded, close: close).id(ObjectIdentifier(item))
             }
         }
@@ -117,10 +121,13 @@ struct PlayerScreen: View {
                 if playback.airPlayAllowed { RoutePicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay") }
             }
             if !expanded {
-                BarButton(symbol: "pip.enter", label: "Picture in picture", id: "player.picture", disabled: !stage.state.canAddPicture) { stage.toPicture(item.id) }
+                BarButton(symbol: "pip.enter", label: "Picture in picture", id: "player.picture") { stage.toPicture(item.id) }
             }
-            BarButton(symbol: "lock", label: "Lock controls", id: "player.lock") { lock() }
             moreMenu
+            // As in the browser and the explorer: closes every window and locks the library.
+            if model.inVault {
+                BarButton(symbol: "lock.fill", label: "Lock library", id: "player.lock") { model.lock() }
+            }
         }
         .foregroundStyle(.white)
         .padding(.top, insets.top + 6).padding(.leading, insets.leading + 10).padding(.trailing, insets.trailing + 10).padding(.bottom, 24)
@@ -319,7 +326,7 @@ struct PlayerScreen: View {
                 }
             }
             Section {
-                Button("Add a Picture…", systemImage: "pip.enter") { adding = true }.disabled(!stage.state.canAddPicture)
+                Button("Add a Picture…", systemImage: "pip.enter") { adding = true }
                 if let playback, stage.items.count > 1 {
                     Button("Only This Sound", systemImage: "speaker.wave.2.circle") { stage.solo(item.id) }
                     if stage.items.values.filter({ $0.playback != nil }).count > 1 {
@@ -357,31 +364,6 @@ struct PlayerScreen: View {
         return "Sleep Timer · " + sleep.title
     }
 
-    // MARK: Locked
-
-    private var lockedOverlay: some View {
-        VStack {
-            if lockHint {
-                Button { live.locked = false; lockHint = false; live.showControls() } label: {
-                    Label("Unlock", systemImage: "lock.open.fill").font(.headline).padding(.horizontal, 18).padding(.vertical, 12)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
-                .buttonStyle(.press).foregroundStyle(.white).accessibilityIdentifier("player.unlock")
-                .transition(.opacity)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, insets.top + 18)
-    }
-
-    private func lock() {
-        Design.Motion.run(Design.Motion.fade) { live.locked = true }
-        flashLockHint()
-    }
-    private func flashLockHint() {
-        Design.Motion.run(Design.Motion.fade) { lockHint = true }
-        Task { try? await Task.sleep(for: .seconds(2.5)); Design.Motion.run(Design.Motion.fade) { lockHint = false } }
-    }
-
     // MARK: Actions
 
     private func close() {
@@ -397,16 +379,13 @@ struct PlayerScreen: View {
 
     private var actions: SurfaceActions {
         var actions = SurfaceActions()
-        actions.locked = live.locked
-        actions.tap = {
-            if live.locked { flashLockHint() } else { live.toggleControls() }
-        }
+        actions.tap = { live.toggleControls() }
         actions.pull = { phase, distance, velocity in
             switch phase {
             case .began: stage.revealing = true; live.keepControls()
             case .changed: live.pull = max(0, distance)
             case .ended, .cancelled:
-                if phase == .ended, distance > 140 || velocity > 1000 {
+                if phase == .ended, distance > 110 || velocity > 800 {
                     close()
                     Task { try? await Task.sleep(for: .milliseconds(350)); live.pull = 0; stage.revealing = false }
                     return
@@ -475,17 +454,13 @@ struct PlayerScreen: View {
         }
         actions.seek = { phase, translation, width, height in
             switch phase {
-            case .began: swipeOrigin = playback.seconds; lastSwipe = 0; playback.beginScrub(); live.keepControls()
+            case .began: swipeTarget = playback.seconds; lastSwipe = 0; playback.beginScrub(); live.keepControls()
             case .changed:
-                if frameMode {
-                    // The higher the finger above the timeline, the slower the picture moves.
-                    let rate = FrameMath.rate(height: (height - 0.15) / 0.85)
-                    let target = playback.seconds + (translation - lastSwipe) / max(1, width) * SwipeSeek.span(duration: playback.duration) * rate
-                    lastSwipe = translation
-                    playback.scrub(to: min(playback.duration, max(0, target)), rate: rate)
-                } else {
-                    playback.scrub(to: SwipeSeek.target(origin: swipeOrigin, translation: translation, width: width, duration: playback.duration), rate: 1)
-                }
+                // The higher the finger, the slower the seek (frame by frame slows further).
+                let rate = frameMode ? FrameMath.rate(height: (height - 0.15) / 0.85) : SwipeSeek.rate(height: height)
+                swipeTarget = SwipeSeek.moved(swipeTarget, by: translation - lastSwipe, width: width, duration: playback.duration, rate: rate)
+                lastSwipe = translation
+                playback.scrub(to: swipeTarget, rate: rate)
             case .ended, .cancelled:
                 playback.endScrub()
                 if frameMode { live.keepControls() } else { live.showControls() }
@@ -510,6 +485,14 @@ struct PlayerScreen: View {
     }
 
     static func rateText(_ value: Float) -> String { value.formatted(.number.precision(.fractionLength(0...2))) + "×" }
+}
+
+/// Redraws `content` whenever the controller publishes (play state, sound, speed, tracks…):
+/// views that hold only a `MediaItem` would otherwise see those changes on their next redraw.
+struct PlaybackObserver<Content: View>: View {
+    @ObservedObject var playback: PlaybackController
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
 }
 
 // MARK: - Bar pieces
@@ -852,7 +835,7 @@ struct MediaPicker: View {
         NavigationStack {
             List {
                 Section {
-                    Text("It opens as a picture over everything. Pictures float, dock beside the app and wait on the shelf; up to \(StageState.pictureLimit) at once.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("It opens as a picture over everything. Pictures float, dock beside the app (\(StageState.dockLimit) a side) and wait on the shelf.").font(.subheadline).foregroundStyle(.secondary)
                 }
                 if loading { ProgressView("Finding media…") }
                 ForEach(visible) { entry in
@@ -862,7 +845,7 @@ struct MediaPicker: View {
                             VStack(alignment: .leading, spacing: 4) { Text(entry.name).foregroundStyle(.primary); if let path = entry.publicPath { Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }
                         }.padding(.vertical, 6)
                     }
-                    .disabled(!stage.state.canAddPicture).accessibilityIdentifier("picker.choose." + entry.name)
+                    .accessibilityIdentifier("picker.choose." + entry.name)
                 }
                 if !loading && visible.isEmpty { Text("No matching media.").foregroundStyle(.secondary) }
             }

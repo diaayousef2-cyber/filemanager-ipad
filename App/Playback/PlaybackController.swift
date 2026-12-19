@@ -374,7 +374,12 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     /// Dragging the timeline or the picture: the picture itself follows (key frames while moving).
-    func scrub(to target: Double, rate: Double) { scrubRate = rate; seek(target) }
+    func scrub(to target: Double, rate: Double) {
+        // In 1 % steps and only on change: everything observing the controller redraws on a publish.
+        let step = rate.isFinite ? min(1, max(0.01, (rate * 100).rounded() / 100)) : 1
+        if step != scrubRate { scrubRate = step }
+        seek(target)
+    }
 
     func endScrub() {
         guard scrubbing else { return }

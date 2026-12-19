@@ -62,6 +62,8 @@ extension AppModel {
         privateBrowser.downloads = downloads
         privateBrowser.setGlobalMute(muteAllMedia)
         self.privateBrowser = privateBrowser
+        // Every media window closes on the way in, as on the way out.
+        stage.closeAll()
         hasVault = true; inVault = true; breadcrumbs = []; destination = .files; unlockPrompt = false
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
@@ -96,7 +98,6 @@ extension AppModel {
                 guard token == epoch, inVault else { if let reader = resumed?.reader { await vault.release(reader) }; throw FMError.locked }
                 breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
                 if let resumed { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace()) }
-                if let media = snapshot.media { await stage.restore(media) { token == self.epoch && self.inVault } }
             }
         }
         guard token == epoch else { throw FMError.locked }
@@ -144,11 +145,11 @@ extension AppModel {
         let workspace: Data?
         if inVault && !restoringWorkspace {
             let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), destination: destination, query: search, opened: opened?.entry.vaultID,
-                                          preview: opened == nil ? nil : previewWorkspace, media: stage.snapshot())
+                                          preview: opened == nil ? nil : previewWorkspace)
             workspace = try? JSONEncoder().encode(snapshot)
         } else { workspace = nil }
-        // The private library's media close with it (public ones keep playing).
-        stage.closeAll(privateOnly: true)
+        // Every media window closes with the library, public ones too.
+        stage.closeAll()
         epoch = UUID(); operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true); dropConflicts(); recentDestinations.removeAll(where: \.privateLibrary); loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); loading = false; searching = false; closePreview()
         inVault = false; searchResults = nil; entries = []; breadcrumbs = []; sequence.reset(); unlockPrompt = false
         let closingBrowser = privateBrowser

@@ -19,7 +19,6 @@ struct VaultWorkspace: Codable {
     var query: String
     var opened: UUID?
     var preview: PreviewWorkspace?
-    var media: MediaStageSnapshot?
 }
 
 /// A separate opaque window also covers sheets, Quick Look, and full-screen players.

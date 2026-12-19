@@ -44,7 +44,8 @@ final class PlaybackPolicyTests: XCTestCase {
         var taps = TapSeekAccumulator()
         _ = taps.tap(direction: 1, at: 0); _ = taps.tap(direction: 1, at: 0.3)
         XCTAssertEqual(taps.total, 20)
-        XCTAssertEqual(SwipeSeek.target(origin: 50, translation: 500, width: 1000, duration: 60), 60)
+        XCTAssertEqual(SwipeSeek.moved(50, by: 500, width: 1000, duration: 60, rate: 1), 60)
+        XCTAssertEqual(SwipeSeek.moved(50, by: -500, width: 1000, duration: 60, rate: 0.1), 47, accuracy: 0.0001)
     }
 
     func testResumeBookAndSmartRules() throws {
