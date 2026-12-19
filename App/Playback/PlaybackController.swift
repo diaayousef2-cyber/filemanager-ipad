@@ -182,6 +182,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     struct WeakView { weak var view: UIView? }
     /// Settings → Media → Seamless VLC Loops (a second decoder per looping VLC item).
     static let seamlessVLCKey = "seamlessVLCLoops"
+    /// Settings → Media → Seamless Loops for Edited Videos (off: they loop by a seek).
+    static let seamlessEditedKey = "seamlessEditedLoops"
     /// Waiting players alive in the whole app: past four, loops are VLC's own (decoders are limited).
     private static var spares = 0
     /// A frame step is drawing the picture of a seek; the scrub position waiting for the next one.
@@ -331,7 +333,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func composed(_ asset: AVURLAsset, _ line: LoopTimeline) async -> AVMutableComposition? {
-        do { return try await LoopComposer.make(asset: asset, timeline: line, audio: selections[.audible]?.option, legible: selections[.legible]?.option) }
+        do {
+            return try await LoopComposer.make(asset: asset, timeline: line, audio: selections[.audible]?.option, legible: selections[.legible]?.option,
+                                               edited: UserDefaults.standard.bool(forKey: Self.seamlessEditedKey))
+        }
         catch is LoopComposer.Edited { edited = true; return nil }
         catch { return nil }
     }
@@ -1586,7 +1591,8 @@ enum LoopComposer {
     /// A recording edited after it was made: it loops by a seek.
     struct Edited: Error {}
 
-    static func make(asset: AVURLAsset, timeline: LoopTimeline, audio: AVMediaSelectionOption?, legible: AVMediaSelectionOption?) async throws -> AVMutableComposition {
+    /// `edited`: edited recordings are built too (Settings → Media).
+    static func make(asset: AVURLAsset, timeline: LoopTimeline, audio: AVMediaSelectionOption?, legible: AVMediaSelectionOption?, edited: Bool = false) async throws -> AVMutableComposition {
         var sources: [AVAssetTrack] = []
         if let video = try await asset.loadTracks(withMediaType: .video).first {
             // A trimmed or retimed recording (Photos keeps what was cut away and plays a window of it;
@@ -1594,11 +1600,11 @@ enum LoopComposer {
             // the clock runs. It plays as it is and loops by a seek. (A short offset at the start is
             // only the encoder's own delay.)
             let segments = try await video.load(.segments)
-            guard segments.count == 1, let only = segments.first, !only.isEmpty, only.timeMapping.target.start == .zero,
-                  only.timeMapping.source.start.seconds <= 0.25,
-                  abs(only.timeMapping.source.duration.seconds - only.timeMapping.target.duration.seconds) < 0.001 else {
-                throw Edited()
-            }
+            let plain = segments.count == 1 && segments.first.map { only in
+                !only.isEmpty && only.timeMapping.target.start == .zero && only.timeMapping.source.start.seconds <= 0.25
+                    && abs(only.timeMapping.source.duration.seconds - only.timeMapping.target.duration.seconds) < 0.001
+            } == true
+            if !plain && !edited { throw Edited() }
             sources.append(video)
         }
         if let sound = try await pick(try await asset.loadTracks(withMediaType: .audio), matching: audio) { sources.append(sound) }
