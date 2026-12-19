@@ -45,7 +45,7 @@ extension AppModel {
             let token = self.epoch
             let file = try await self.open(entry)
             guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
-            var state = PreviewWorkspace(); state.repeatMode = .one
+            var state = PreviewWorkspace.fresh; state.repeatMode = .one
             let frame = center.map { center -> StageRect in
                 let width = StageState.defaultFrame.width, height = StageState.defaultFrame.height
                 let x = Double(center.point.x) / max(1, Double(center.size.width)), y = Double(center.point.y) / max(1, Double(center.size.height))

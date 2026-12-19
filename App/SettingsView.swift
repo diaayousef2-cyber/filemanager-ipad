@@ -121,6 +121,9 @@ private struct MediaSettingsSection: View {
     @AppStorage("subtitleYellow") private var subtitleYellow = false
     @AppStorage("showRemainingTime") private var remaining = false
     @AppStorage(ResumeCenter.autoResumeKey) private var autoResume = true
+    @AppStorage(PreviewWorkspace.defaultRepeatKey) private var defaultRepeat = PlaybackRepeat.off
+    @AppStorage(PreviewWorkspace.defaultPlayNextKey) private var defaultPlayNext = true
+    @AppStorage(PreviewWorkspace.defaultShuffleKey) private var defaultShuffle = false
     @ObservedObject private var resume = ResumeCenter.shared
     var body: some View {
         Section {
@@ -129,6 +132,9 @@ private struct MediaSettingsSection: View {
             Toggle("AirPlay for private media", isOn: $privateAirPlay)
             Toggle("Always use VLC", isOn: $preferVLC)
             Toggle("Resume where I left off", isOn: $autoResume)
+            Picker("Repeat", selection: $defaultRepeat) { ForEach(PlaybackRepeat.allCases, id: \.self) { Text($0.title).tag($0) } }
+            Toggle("Play next", isOn: $defaultPlayNext)
+            if defaultPlayNext { Toggle("Shuffle", isOn: $defaultShuffle) }
             Toggle("Show time remaining", isOn: $remaining)
             LabeledContent("Subtitle size", value: subtitleSize.formatted(.percent.precision(.fractionLength(0))))
             Slider(value: $subtitleSize, in: 0.6...2.2, step: 0.1) { Text("Subtitle size") }
@@ -138,7 +144,7 @@ private struct MediaSettingsSection: View {
             Button("Forget \(count) Playback Positions", systemImage: "clock.badge.xmark", role: .destructive) { resume.forgetAll(privateLibrary: model.inVault) }
                 .disabled(count == 0)
         } header: { Text("Media") } footer: {
-            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. Always use VLC plays every video and audio file with VLC (more formats; no system Picture in Picture, AirPlay or saved frames); the player's menu switches a file back to Apple's decoder when it can play it. With AirPlay off, private media never shows the AirPlay button or plays on another screen. In the player: hold for 2×, double-tap a side to skip, swipe across to seek, swipe up or down at the left or right edge for brightness and volume, pull down to close, and pinch in to make a picture.")
+            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. Always use VLC plays every video and audio file with VLC (more formats; no system Picture in Picture, AirPlay or saved frames); the player's menu switches a file back to Apple's decoder when it can play it. With AirPlay off, private media never shows the AirPlay button or plays on another screen. New media start with the repeat, Play Next and shuffle chosen here; each player's repeat menu changes them for that item. With Play Next off, media stop at their end (or play again when repeating); pictures never stop. In the player: hold for 2×, double-tap a side to skip, swipe across to seek (slower higher up), two fingers to zoom and move, flick down to close, or pull down and let go to make a picture.")
         }
     }
 }

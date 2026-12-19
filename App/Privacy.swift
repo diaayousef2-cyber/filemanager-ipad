@@ -8,8 +8,21 @@ struct PreviewWorkspace: Codable {
     var edits = VideoEdits()
     var repeatMode = PlaybackRepeat.off
     var shuffle = false
+    /// Off, the item stops at its end (or plays again, when repeating) instead of going on.
+    var playNext = true
     var usingVLC = false
     var wasPlaying = true
+
+    static let defaultRepeatKey = "defaultRepeat", defaultPlayNextKey = "defaultPlayNext", defaultShuffleKey = "defaultShuffle"
+    /// A newly opened item's playback: the defaults chosen in Settings → Media.
+    static var fresh: PreviewWorkspace {
+        var state = PreviewWorkspace()
+        let defaults = UserDefaults.standard
+        state.repeatMode = PlaybackRepeat(rawValue: defaults.string(forKey: defaultRepeatKey) ?? "") ?? .off
+        state.playNext = defaults.object(forKey: defaultPlayNextKey) as? Bool ?? true
+        state.shuffle = state.playNext && defaults.bool(forKey: defaultShuffleKey)
+        return state
+    }
 }
 /// Where the private library was when it locked: its folder, its open document (with an unsaved
 /// draft) and its media windows. Sealed inside the library; dropped if it cannot be read.

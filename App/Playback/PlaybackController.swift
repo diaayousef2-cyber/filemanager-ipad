@@ -77,6 +77,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published var pictureInPictureActive = false
 
     var ended: (() -> Void)?
+    /// Asked near the end: whether the item plays again from its start (the stage decides).
+    var loopsItself: () -> Bool = { false }
+    /// Off, the item does not go on to the next one at its end.
+    @Published var playNext = true
     /// Previous (-1) or next (1) item, for remote commands and keyboard shortcuts.
     var navigate: ((Int) -> Void)?
     /// Called for direct user actions so a linked workspace can mirror them.
@@ -128,7 +132,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     init(file: OpenFile, state: PreviewWorkspace, vault: VaultStore) {
         self.file = file; self.vault = vault
         rate = state.rate.isFinite ? min(3, max(0.25, state.rate)) : 1
-        edits = state.edits; repeatMode = state.repeatMode; shuffle = state.shuffle; usingVLC = state.usingVLC
+        edits = state.edits; repeatMode = state.repeatMode; shuffle = state.shuffle; playNext = state.playNext; usingVLC = state.usingVLC
         let start = state.seconds.isFinite ? max(0, state.seconds) : 0
         clock.seconds = start; restoreSeconds = start
         wantsPlay = state.wasPlaying
@@ -179,12 +183,14 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         item.audioTimePitchAlgorithm = .spectral
         if !streamed { item.preferredForwardBufferDuration = 6 }
         let player = AVPlayer(playerItem: item)
-        player.actionAtItemEnd = .pause
+        // Playing on at the end: a loop jumps back without the player ever pausing.
+        player.actionAtItemEnd = .none
         player.allowsExternalPlayback = airPlayAllowed
         player.audiovisualBackgroundPlaybackPolicy = !privateMedia && file.entry.kind == .audio ? .continuesIfPossible : .automatic
         player.isMuted = muted
         self.player = player
         observeNative(player, item: item)
+        installLoop()
         if restoreSeconds > 0, duration > 0 {
             await player.seek(to: CMTime(seconds: min(restoreSeconds, duration), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             try Task.checkCancellation(); guard !stopped else { return }
@@ -242,7 +248,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private func reachedEnd() {
         guard !stopped, !observedEnd else { return }
-        if let loop, loop.complete { seek(loop.start); if wantsPlay { player?.playImmediately(atRate: effectiveRate) }; return }
+        // Missed the jump just before the end (a stall): loop back from the end itself.
+        if let loop, loop.complete { jumpBack(to: loop.start); return }
+        if loopsItself() { ResumeCenter.shared.finished(file.entry); jumpBack(to: 0); return }
         observedEnd = true
         ResumeCenter.shared.finished(file.entry)
         pause(user: false); ended?()
@@ -506,10 +514,29 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             } else { _ = vlc.resetABLoop() }
             return
         }
-        guard let player, let loop, let end = loop.end else { return }
-        loopObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: CMTime(seconds: end, preferredTimescale: 600))], queue: .main) { [weak self] in
-            MainActor.assumeIsolated { guard let self, let loop = self.loop, !self.scrubbing else { return }; self.seek(loop.start) }
+        guard let player, duration > 0 else { return }
+        // The A–B end, or the end of the file (looping only when the stage says it repeats). The
+        // jump goes a frame and a half early so the start's picture is ready in time: no pause.
+        let range = loop.flatMap { loop in loop.end.map { (start: loop.start, end: $0) } }
+        let end = range?.end ?? duration, start = range?.start ?? 0
+        let lead = 1.5 / FrameMath.fps(frameRate)
+        let at = max(start + 0.05, end - lead)
+        loopObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: CMTime(seconds: at, preferredTimescale: 600))], queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.stopped, !self.scrubbing, self.playing else { return }
+                if let loop = self.loop, loop.complete { self.jumpBack(to: loop.start) }
+                else if self.loop == nil, self.loopsItself() { ResumeCenter.shared.finished(self.file.entry); self.jumpBack(to: 0) }
+            }
         }
+    }
+
+    /// Back to the start of a loop while playing on: the player never pauses, so nothing shows a gap.
+    private func jumpBack(to start: Double) {
+        guard let player, !stopped else { return }
+        observedEnd = false
+        clock.seconds = start; updateSubtitle()
+        player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if wantsPlay, player.rate == 0 { player.playImmediately(atRate: effectiveRate) }
     }
     private func removeLoopObserver() { if let loopObserver, let player { player.removeTimeObserver(loopObserver) }; loopObserver = nil }
 
@@ -673,7 +700,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     func stateSnapshot() -> PreviewWorkspace {
         var state = PreviewWorkspace(); state.seconds = seconds; state.rate = rate; state.edits = edits
-        state.repeatMode = repeatMode; state.shuffle = shuffle; state.usingVLC = usingVLC
+        state.repeatMode = repeatMode; state.shuffle = shuffle; state.playNext = playNext; state.usingVLC = usingVLC
         state.wasPlaying = suspended ? resumeAfterCover : (scrubbing ? resumeAfterSeek : wantsPlay)
         return state
     }

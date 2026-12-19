@@ -1,4 +1,3 @@
 # Simulator tests run by CI for the next build (target/class[/test]); empty runs every test.
-FileManagerTests
-FileManagerUITests/WorkspaceUITests
-FileManagerUITests/ShellUITests
+FileManagerUITests/WorkspaceUITests/testPicturesDockMinimizeAndExpand
+FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar

@@ -275,7 +275,7 @@ enum SleepTimer: Hashable {
 
     /// Shows `file` full screen (or as a picture). The stage owns the file's reader from here on.
     @discardableResult
-    func open(_ file: OpenFile, queue: [ExplorerEntry] = [], playlist: UUID? = nil, state playbackState: PreviewWorkspace = PreviewWorkspace(), asPicture: Bool = false,
+    func open(_ file: OpenFile, queue: [ExplorerEntry] = [], playlist: UUID? = nil, state playbackState: PreviewWorkspace = .fresh, asPicture: Bool = false,
               frame: StageRect? = nil, dock side: StageDockSide? = nil) -> Bool {
         guard Self.supported(file.entry), app != nil else { revoke(file); return false }
         var playbackState = playbackState
@@ -568,6 +568,11 @@ enum SleepTimer: Hashable {
             return
         }
         let full = item.id == fullItem?.id
+        // Play Next off: the item plays again when repeating, else stops (a picture never stops).
+        if automatic, let playback = item.playback, playlist(of: item) == nil, !playback.playNext {
+            if loopsItself(item) { playback.replay() } else { close(item.id) }
+            return
+        }
         // Pictures never stop: past the end of their queue they start it again.
         let picture = automatic && !full && item.playback != nil
         guard let next = PlaybackNavigator.next(current: index, count: queue.count, direction: direction, automatic: automatic, repeatMode: picture && mode == .off ? .all : mode, shuffle: shuffle, entropy: UInt64.random(in: .min ... .max)) else {
@@ -601,6 +606,17 @@ enum SleepTimer: Hashable {
                 replacement.playback?.setCovered(self.covers(replacement)); replacement.start()
             } catch { if self.generation == token { self.live.flash(error.localizedDescription) } }
         }
+    }
+
+    /// Whether `item` plays again from its own start when it ends: repeat one, repeating with Play
+    /// Next off, or a picture with nothing else to play. Such items loop without a pause.
+    func loopsItself(_ item: MediaItem) -> Bool {
+        guard items[item.id] === item, !(sleep == .endOfItem && item.id == fullItem?.id) else { return false }
+        let (queue, mode, _) = queueContext(for: item)
+        if mode == .one { return true }
+        let full = item.id == fullItem?.id
+        if playlist(of: item) == nil, item.playback?.playNext == false { return mode != .off || !full }
+        return !full && queue.count <= 1
     }
 
     /// The queue an item plays through, its repeat mode and shuffle.
@@ -679,6 +695,10 @@ enum SleepTimer: Hashable {
     private func connect(_ item: MediaItem) {
         guard let playback = item.playback else { return }
         playback.setGlobalMute(MediaSession.shared.globalMute)
+        playback.loopsItself = { [weak self, weak item] in
+            guard let self, let item else { return false }
+            return self.loopsItself(item)
+        }
         playback.ended = { [weak self, weak item] in
             guard let self, let item else { return }
             self.advance(item, direction: 1, automatic: true)

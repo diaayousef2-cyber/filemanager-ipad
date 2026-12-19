@@ -301,7 +301,9 @@ struct PlayerScreen: View {
                 Picker("Repeat", selection: Binding(get: { playback.repeatMode }, set: { playback.repeatMode = $0 })) {
                     ForEach(PlaybackRepeat.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
                 }
-                Toggle(isOn: Binding(get: { playback.shuffle }, set: { playback.shuffle = $0 })) { Label("Shuffle", systemImage: "shuffle") }
+                Toggle(isOn: Binding(get: { playback.playNext }, set: { playback.playNext = $0; if !$0 { playback.shuffle = false } })) { Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") }
+                // Shuffle only means something when the queue goes on.
+                if playback.playNext { Toggle(isOn: Binding(get: { playback.shuffle }, set: { playback.shuffle = $0 })) { Label("Shuffle", systemImage: "shuffle") } }
             }
         }
     }
