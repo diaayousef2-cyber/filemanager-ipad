@@ -16,36 +16,52 @@ struct StageHost<Content: View, Preview: View>: View {
     @State private var hidden = false
     @State private var hideTask: Task<Void, Never>?
 
+    /// The stage's size and the system bars' insets, measured without the keyboard: pictures and
+    /// docks stay put when it shows, while the app itself still makes room for it.
+    @State private var full = StageRect(x: 0, y: 0, width: 1, height: 1)
+    @State private var safe = StageRect(x: 0, y: 0, width: 1, height: 1)
+
     var body: some View {
-        GeometryReader { proxy in
-            let insets = proxy.safeAreaInsets
-            let full = StageRect(x: 0, y: 0, width: proxy.size.width + insets.leading + insets.trailing, height: proxy.size.height + insets.top + insets.bottom)
-            let safe = StageRect(x: insets.leading, y: insets.top, width: proxy.size.width, height: proxy.size.height)
-            let layout = StageLayout.make(stage.state, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140)
-            let covering = stage.state.covering
-            ZStack(alignment: .topLeading) {
-                ZStack {
-                    // Covered, the app takes no touches, keys or VoiceOver focus.
-                    content
-                        .disabled(covering || previewing)
-                        .accessibilityHidden(covering || previewing)
-                    preview
-                }
-                .padding(.leading, max(0, layout.content.minX - safe.minX))
-                .padding(.top, max(0, layout.content.minY - safe.minY))
-                .padding(.trailing, max(0, safe.maxX - layout.content.maxX))
-                .padding(.bottom, max(0, safe.maxY - layout.content.maxY))
-                .opacity(hidden && !stage.revealing ? 0 : 1)
-                .allowsHitTesting(!covering)
-                .accessibilityHidden(covering)
-                .animation(Design.Motion.resolved(Design.Motion.move), value: layout.content)
-                if !stage.isEmpty {
-                    MediaStageView(stage: stage, live: stage.live, layout: layout, full: full, safe: safe)
-                }
+        let layout = StageLayout.make(stage.state, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140)
+        let covering = stage.state.covering
+        // The reader pins the stack to the top-leading corner (the stage is larger than the safe area).
+        GeometryReader { _ in ZStack(alignment: .topLeading) {
+            ZStack {
+                // Covered, the app takes no touches, keys or VoiceOver focus.
+                content
+                    .disabled(covering || previewing)
+                    .accessibilityHidden(covering || previewing)
+                preview
             }
-            .onChange(of: covering, initial: true) { _, value in covered(value) }
+            .padding(.leading, max(0, layout.content.minX - safe.minX))
+            .padding(.top, max(0, layout.content.minY - safe.minY))
+            .padding(.trailing, max(0, safe.maxX - layout.content.maxX))
+            .padding(.bottom, max(0, safe.maxY - layout.content.maxY))
+            .opacity(hidden && !stage.revealing ? 0 : 1)
+            .allowsHitTesting(!covering)
+            .animation(Design.Motion.resolved(Design.Motion.move), value: layout.content)
+            if !stage.isEmpty {
+                MediaStageView(stage: stage, live: stage.live, layout: layout, full: full, safe: safe)
+            }
+        } }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { measure(proxy) }
+                    .onChange(of: proxy.size) { _, _ in measure(proxy) }
+                    .onChange(of: proxy.safeAreaInsets) { _, _ in measure(proxy) }
+            }
+            .ignoresSafeArea(.keyboard)
         }
-        .ignoresSafeArea(.keyboard)
+        .onChange(of: covering, initial: true) { _, value in covered(value) }
+    }
+
+    private func measure(_ proxy: GeometryProxy) {
+        let insets = proxy.safeAreaInsets
+        let nextFull = StageRect(x: 0, y: 0, width: proxy.size.width + insets.leading + insets.trailing, height: proxy.size.height + insets.top + insets.bottom)
+        let nextSafe = StageRect(x: insets.leading, y: insets.top, width: proxy.size.width, height: proxy.size.height)
+        if nextFull != full { full = nextFull }
+        if nextSafe != safe { safe = nextSafe }
     }
 
     /// The app hides a moment after the player has covered it (so it never flashes) and shows at
@@ -168,7 +184,8 @@ struct StageWindowView: View {
             }
         }
         .frame(width: max(1, frame.width), height: max(1, frame.height))
-        .background(Color.black.opacity(pictured ? window.opacity : 1))
+        // The backing never takes touches: pass-through pictures leave them to what is behind.
+        .background(Color.black.opacity(pictured ? window.opacity : 1).allowsHitTesting(false))
         .clipShape(RoundedRectangle(cornerRadius: pictured ? (docked ? 6 : 16) : (mainPulled && live.pull > 0 ? 24 : 0), style: .continuous))
         .overlay {
             if pictured && !docked {

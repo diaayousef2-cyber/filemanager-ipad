@@ -32,9 +32,10 @@ import XCTest
         addPlaying()
         app.buttons["player.next"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.waitForExistence(timeout: 10))
-        let play = app.buttons["player.play"]
-        if !play.waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.tap() }
-        if play.waitForExistence(timeout: 3), play.label == "Pause" { play.tap() }
+        // The next clip plays, so its bars fade: pause it with the keyboard instead of racing them.
+        app.typeKey("k", modifierFlags: [])
+        let more = app.buttons["player.more"]
+        if !more.waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.tap() }
         addPlaying()
         app.buttons["player.more"].tap(); app.buttons["Open Playlists…"].tap()
         app.staticTexts[name].firstMatch.tap()
