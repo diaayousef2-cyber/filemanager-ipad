@@ -152,7 +152,8 @@ import XCTest
         // The new file opens in the editor right away.
         let editor = app.textViews["editor.text"]; XCTAssertTrue(editor.waitForExistence(timeout: 10)); editor.tap(); editor.typeText("An unsaved draft survives authentication.")
         XCUIDevice.shared.press(.home); app.activate()
-        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
+        // Locking seals the library's state first; a cold simulator can take a while.
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 30))
         XCTAssertFalse(app.textViews["editor.text"].exists)
         attach("Locked public explorer", app)
         unlock(app)

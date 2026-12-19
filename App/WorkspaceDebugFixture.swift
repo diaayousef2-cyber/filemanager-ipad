@@ -27,7 +27,9 @@ enum WorkspaceDebugFixture {
         let path = folder + "Clip 1.mp4"
         let entry = ExplorerEntry(id: path, name: "Clip 1.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
         model.browser.navigate("http://127.0.0.1:8765/webpage.html")
-        model.present(try await model.open(entry), queue: (1...3).map { ExplorerEntry(id: folder + "Clip \($0).mp4", name: "Clip \($0).mp4", kind: .video, size: 0, modified: .distantPast, publicPath: folder + "Clip \($0).mp4") })
+        // Paused, so the player's bars stay for the tests.
+        var state = PreviewWorkspace(); state.wasPlaying = false
+        model.stage.open(try await model.open(entry), queue: (1...3).map { ExplorerEntry(id: folder + "Clip \($0).mp4", name: "Clip \($0).mp4", kind: .video, size: 0, modified: .distantPast, publicPath: folder + "Clip \($0).mp4") }, state: state)
     }
     static func makeVideo(_ url: URL, tint: Int = 1, frames: Int = 48) async throws {
         guard (1...3600).contains(frames), (0...10).contains(tint) else { throw FMError.invalidData }

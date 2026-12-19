@@ -295,11 +295,17 @@ public struct StageState: Codable, Equatable, Sendable {
     /// Bottom-trailing, about a third of the stage.
     public static let defaultFrame = StageRect(x: 0.62, y: 0.6, width: 0.34, height: 0.34)
 
-    /// A new picture's frame: the default corner, stepped up and left past pictures already there.
+    /// A new picture's frame: the first free corner (bottom-trailing, top-trailing, bottom-leading,
+    /// top-leading), else stepped up and left from the default corner past pictures already there.
     private func cascade() -> StageRect {
+        let size = Self.defaultFrame.width
+        let corners = [Self.defaultFrame, StageRect(x: 0.62, y: 0.04, width: size, height: size),
+                       StageRect(x: 0.04, y: 0.6, width: size, height: size), StageRect(x: 0.04, y: 0.04, width: size, height: size)]
+        func taken(_ frame: StageRect) -> Bool { windows.contains { $0.mode.placement == .floating && abs($0.frame.x - frame.x) < 0.1 && abs($0.frame.y - frame.y) < 0.1 } }
+        if let free = corners.first(where: { !taken($0) }) { return free }
         var frame = Self.defaultFrame
         for _ in 0..<Self.pictureLimit {
-            guard windows.contains(where: { $0.mode.floating && abs($0.frame.x - frame.x) < 0.02 && abs($0.frame.y - frame.y) < 0.02 }) else { break }
+            guard windows.contains(where: { $0.mode.placement == .floating && abs($0.frame.x - frame.x) < 0.02 && abs($0.frame.y - frame.y) < 0.02 }) else { break }
             frame.x -= 0.03; frame.y -= 0.04
         }
         return frame
