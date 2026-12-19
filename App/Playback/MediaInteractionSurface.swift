@@ -156,7 +156,10 @@ struct MediaInteractionSurface: UIViewRepresentable {
             let translation = sender.translation(in: view)
             switch sender.state {
             case .began:
-                if abs(translation.x) >= abs(translation.y) {
+                // The direction so far, or the speed when the finger has hardly moved yet.
+                let velocity = sender.velocity(in: view)
+                let lead = hypot(translation.x, translation.y) >= 4 ? translation : velocity
+                if abs(lead.x) > abs(lead.y) {
                     // Zoomed in, a photo stays put rather than turning to the next.
                     mode = actions.seek != nil ? .seek : (actions.swipe != nil && parent.viewport.zoom <= 1.01 ? .swipe : .none)
                     if mode == .seek { actions.seek?(.began, 0, view.bounds.width, height(sender, view)) }
