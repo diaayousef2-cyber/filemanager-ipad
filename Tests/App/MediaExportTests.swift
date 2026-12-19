@@ -99,7 +99,8 @@ import FileManagerCore
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 48, kCVPixelBufferIOSurfacePropertiesKey as String: [:]])
         writer.add(input); guard writer.startWriting() else { throw writer.error ?? FMError.invalidData }; writer.startSession(atSourceTime: .zero)
         for frame in 0..<24 {
-            let deadline = Date().addingTimeInterval(10)
+            // A newly booted simulator starts its first encoder slowly (as in WorkspaceDebugFixture).
+            let deadline = Date().addingTimeInterval(frame == 0 ? 30 : 10)
             while !input.isReadyForMoreMediaData {
                 guard Date() < deadline, writer.status == .writing else { throw writer.error ?? FMError.invalidData }
                 try await Task.sleep(for: .milliseconds(2))
