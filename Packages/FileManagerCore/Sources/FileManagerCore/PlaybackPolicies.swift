@@ -238,3 +238,46 @@ public enum SmartPlaylistEngine {
         return matches
     }
 }
+
+/// Frame-by-frame mode: frame numbers, timecodes and the seek speed under the finger.
+public enum FrameMath {
+    /// A usable frame rate: the media's, else 30.
+    public static func fps(_ value: Double) -> Double { value.isFinite && value >= 1 && value <= 1000 ? value : 30 }
+    /// The frame shown at `seconds` (counted from 0).
+    public static func frame(at seconds: Double, fps rate: Double) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return Int(min(Double(Int32.max), (seconds * fps(rate) + 1e-6).rounded(.down)))
+    }
+    /// How many frames the media has.
+    public static func count(duration: Double, fps rate: Double) -> Int {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        return max(1, Int(min(Double(Int32.max), (duration * fps(rate)).rounded(.up))))
+    }
+    /// A time a quarter into `frame`, so seeking there shows that frame and no neighbour.
+    public static func time(ofFrame frame: Int, fps rate: Double, duration: Double) -> Double {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        let last = count(duration: duration, fps: rate) - 1
+        let clamped = min(max(0, frame), last)
+        return min(duration, (Double(clamped) + 0.25) / fps(rate))
+    }
+    /// 1:02:03:14 (hours only when needed) — the frame within its second last.
+    public static func timecode(_ seconds: Double, fps rate: Double) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < 1e9 else { return "–:––:––" }
+        let rate = fps(rate), whole = Int(seconds), frames = min(Int(rate.rounded(.up)) - 1, Int(((seconds - Double(whole)) * rate + 1e-6).rounded(.down)))
+        let body = whole >= 3600 ? String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60) : String(format: "%d:%02d", whole / 60, whole % 60)
+        return body + String(format: ":%02d", max(0, frames))
+    }
+    /// Seek speed for a finger `height` above the timeline (0 there, 1 at the top): full speed at the
+    /// timeline, slowing smoothly to 1 % near the top.
+    public static func rate(height: Double) -> Double {
+        guard height.isFinite else { return 1 }
+        let h = min(1, max(0, height))
+        return max(0.01, pow(1 - h, 3))
+    }
+    /// The frames a range export saves: `from` through `to` (either order), every `every`th, at most `limit`.
+    public static func frames(from: Int, to: Int, every: Int, limit: Int) -> [Int] {
+        let low = max(0, min(from, to)), high = max(0, max(from, to)), step = max(1, every)
+        guard limit > 0 else { return [] }
+        return Array(stride(from: low, through: high, by: step).prefix(limit))
+    }
+}

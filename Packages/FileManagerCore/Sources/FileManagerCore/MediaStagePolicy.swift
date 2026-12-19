@@ -46,7 +46,6 @@ public struct StageRect: Codable, Equatable, Sendable {
     public var midY: Double { y + height / 2 }
     public var finite: Bool { x.isFinite && y.isFinite && width.isFinite && height.isFinite && width >= 0 && height >= 0 }
     public func contains(x px: Double, y py: Double) -> Bool { px >= minX && px <= maxX && py >= minY && py <= maxY }
-    public func intersects(_ other: StageRect) -> Bool { minX < other.maxX && other.minX < maxX && minY < other.maxY && other.minY < maxY }
     /// This rectangle (points) as fractions of `bounds`.
     public func normalized(in bounds: StageRect) -> StageRect {
         guard bounds.width > 0, bounds.height > 0 else { return .zero }

@@ -11,6 +11,8 @@ enum PlayerHUD: Equatable {
     case volume(Float)
     case boost
     case playPause(Bool)
+    /// Frames stepped by double taps in frame-by-frame mode.
+    case frames(Int, SurfaceActions.Side)
 }
 
 /// The full-screen player: the media edge to edge, a top bar (close, title, tracks, AirPlay,
@@ -38,6 +40,14 @@ struct PlayerScreen: View {
     @State private var subtitleStyle = false
     @State private var adding = false
     @State private var message: String?
+    /// Frame-by-frame mode: exact seeks, frame steps on double taps, slow swipes higher up.
+    @State private var frameMode = false
+    @State private var goTo = false
+    @State private var goToText = ""
+    @State private var range = false
+    @State private var stepTask: Task<Void, Never>?
+    @State private var stepped = 0
+    @State private var lastSwipe = 0.0
 
     private var playback: PlaybackController? { item.playback }
 
@@ -50,7 +60,8 @@ struct PlayerScreen: View {
             else if live.controlsVisible {
                 VStack(spacing: 0) {
                     topBar
-                    if let playback, playback.resumedFrom != nil { ResumeBanner(playback: playback).padding(.top, 6) }
+                    if frameMode, let playback { FrameReadout(playback: playback, clock: playback.clock).padding(.top, 4) }
+                    else if let playback, playback.resumedFrom != nil { ResumeBanner(playback: playback).padding(.top, 6) }
                     Spacer(minLength: 0)
                     bottomBar
                 }
@@ -68,7 +79,18 @@ struct PlayerScreen: View {
         }
         .onAppear { live.showControls() }
         .onChange(of: item.playback?.playing) { _, playing in if playing == false { live.keepControls() } else { live.showControls() } }
-        .onChange(of: tools || combining || upNext || info || subtitleStyle || adding) { _, open in live.modalOpen = open; if !open { live.showControls() } }
+        .onChange(of: tools || combining || upNext || info || subtitleStyle || adding || goTo || range) { _, open in live.modalOpen = open; if !open { live.showControls() } }
+        .onChange(of: frameMode) { _, on in
+            playback?.exactSeeking = on
+            if on { playback?.pause(); live.keepControls(); live.flash("Frame by frame: double-tap a side to step, swipe higher up to seek slower") }
+        }
+        .onDisappear { stepTask?.cancel(); playback?.exactSeeking = false }
+        .alert("Go to Frame", isPresented: $goTo) {
+            TextField("Frame number", text: $goToText).keyboardType(.numberPad)
+            Button("Go") { if let frame = Int(goToText.filter(\.isNumber).prefix(9)) { playback?.go(toFrame: frame) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { if let playback { Text("0 to \(max(0, playback.frameCount - 1).formatted()) at \(playback.fps.formatted(.number.precision(.fractionLength(0...3)))) fps") } }
+        .sheet(isPresented: $range) { if let playback { FrameRangeSheet(playback: playback, entry: item.file.entry) } }
         .sheet(isPresented: $tools) { if let playback { EditorView(playback: playback, file: item.file) } }
         .sheet(isPresented: $combining) { ClipEditorView(model: model, first: item.file.entry).environmentObject(model) }
         .sheet(isPresented: $adding) { MediaPicker(stage: stage) }
@@ -119,10 +141,33 @@ struct PlayerScreen: View {
     private var bottomBar: some View {
         VStack(spacing: 6) {
             if let playback { TimelineRow(playback: playback, clock: playback.clock) }
-            HStack(spacing: 0) {
-                HStack(spacing: 2) { leadingCluster }.frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 10) { transport }.layoutPriority(1)
-                HStack(spacing: 2) { trailingCluster }.frame(maxWidth: .infinity, alignment: .trailing)
+            if frameMode, let playback {
+                HStack(spacing: 0) {
+                    HStack(spacing: 2) {
+                        BarButton(symbol: "number", label: "Go to frame", id: "frame.goto") { goToText = String(playback.currentFrame); goTo = true }
+                        BarButton(symbol: "backward.end.alt", label: "First frame", id: "frame.first") { playback.go(toFrame: 0) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 10) {
+                        BarButton(symbol: "chevron.backward.2", label: "Back ten frames", id: "frame.back10") { playback.stepFrames(-10) }
+                        BarButton(symbol: "chevron.backward", label: "Previous frame", id: "frame.previous") { playback.stepFrames(-1) }
+                        PlayButton(playing: playback.playing) { playback.toggle(); live.keepControls() }
+                        BarButton(symbol: "chevron.forward", label: "Next frame", id: "frame.next") { playback.stepFrames(1) }
+                        BarButton(symbol: "chevron.forward.2", label: "Forward ten frames", id: "frame.forward10") { playback.stepFrames(10) }
+                    }.layoutPriority(1)
+                    HStack(spacing: 2) {
+                        if canExtract(playback) {
+                            BarButton(symbol: "camera", label: "Save this frame", id: "frame.save") { saveFrames(playback, frames: [playback.currentFrame]) }
+                            BarButton(symbol: "photo.stack", label: "Save frames", id: "frame.range") { range = true }
+                        }
+                        BarButton(symbol: "film", label: "Leave frame by frame", id: "frame.mode", tint: true) { frameMode = false }
+                    }.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    HStack(spacing: 2) { leadingCluster }.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 10) { transport }.layoutPriority(1)
+                    HStack(spacing: 2) { trailingCluster }.frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
         .foregroundStyle(.white)
@@ -177,6 +222,9 @@ struct PlayerScreen: View {
                 if model.muteAllMedia { model.muteAllMedia = false; playback.edits.muted = false } else { playback.edits.muted.toggle() }
                 playback.applyEdits()
             }
+        }
+        if let playback, item.kind == .video {
+            BarButton(symbol: "film", label: "Frame by frame", id: "frame.mode") { frameMode = true }
         }
         if let playback {
             BarButton(symbol: "info.circle", label: "Information", id: "player.info") { info = true }
@@ -264,9 +312,10 @@ struct PlayerScreen: View {
                             }
                         } label: { Label("Chapters", systemImage: "list.bullet.rectangle") }
                     }
-                    Button("Previous Frame", systemImage: "backward.frame") { playback.step(-1) }
-                    Button("Next Frame", systemImage: "forward.frame") { playback.step(1) }
-                    if item.kind == .video, !playback.usingVLC, !playback.streamed { Button("Save Frame", systemImage: "camera") { saveFrame(playback) } }
+                    if item.kind == .video {
+                        Button(frameMode ? "Leave Frame by Frame" : "Frame by Frame", systemImage: "film") { frameMode.toggle() }
+                        if canExtract(playback) { Button("Save This Frame", systemImage: "camera") { saveFrames(playback, frames: [playback.currentFrame]) } }
+                    }
                 }
             }
             Section {
@@ -286,13 +335,14 @@ struct PlayerScreen: View {
             }
             Section {
                 Button("Add to Playlist…", systemImage: "text.badge.plus") { model.playlistCandidate = item.file.entry }
-                Button("Playlists", systemImage: "music.note.list") { model.playlistLibrary = true }
+                Button("Open Playlists…", systemImage: "music.note.list") { model.playlistLibrary = true }
                 if let playback {
                     Button(item.kind == .audio ? "Audio Tools…" : "Edit Video…", systemImage: "slider.horizontal.3") { playback.pause(); tools = true }
                     if item.kind == .video, !playback.usingVLC, !playback.streamed {
                         Button("Combine with Other Clips…", systemImage: "film.stack") { playback.pause(); combining = true }
                     }
-                    if !playback.usingVLC { Button("Use VLC Decoder", systemImage: "arrow.triangle.2.circlepath", action: playback.switchDecoder) }
+                    if !playback.usingVLC { Button("Play with VLC (More Formats)", systemImage: "arrow.triangle.2.circlepath", action: playback.switchDecoder) }
+                    else if playback.applePlayable { Button("Play with Apple Decoder", systemImage: "arrow.triangle.2.circlepath", action: playback.switchToApple) }
                 }
                 Button("Show in Folder", systemImage: "folder") { let entry = item.file.entry; stage.close(item.id); model.show(.files); model.reveal(entry) }
                     .disabled(item.privateMedia != model.inVault)
@@ -338,20 +388,11 @@ struct PlayerScreen: View {
         if expanded { stage.collapse() } else { stage.close(item.id) }
     }
 
-    private func saveFrame(_ playback: PlaybackController) {
-        guard let asset = playback.asset else { return }
-        let seconds = playback.seconds, edits = playback.edits, entry = item.file.entry
-        model.run("Saving frame", symbol: "camera", weight: .light, onError: { message = $0.localizedDescription }) {
-            let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 7680, height: 7680)
-            generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
-            if !edits.visualIdentity { generator.videoComposition = try await VideoRendering.composition(asset: asset, edits: edits) }
-            defer { generator.cancelAllCGImageGeneration() }
-            let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
-            let data = try await BackgroundWork.run { guard let data = UIImage(cgImage: image).pngData() else { throw FMError.invalidData }; return data }
-            var stem = String((entry.name as NSString).deletingPathExtension.prefix(160)); if stem.isEmpty { stem = "Video" }
-            try await model.saveGeneratedData(data, name: stem + " " + PlayerTime.text(seconds).replacingOccurrences(of: ":", with: ".") + ".png", source: entry)
-            model.showToast("Saved the frame beside the video", symbol: "camera")
-        }
+    /// Frames are read exactly from the file by Apple's decoder (VLC playback and saved streams cannot).
+    private func canExtract(_ playback: PlaybackController) -> Bool { item.kind == .video && !playback.usingVLC && !playback.streamed && playback.asset != nil }
+
+    private func saveFrames(_ playback: PlaybackController, frames: [Int]) {
+        FrameExport.save(frames, playback: playback, entry: item.file.entry, model: model) { message = $0 }
     }
 
     private var actions: SurfaceActions {
@@ -395,6 +436,15 @@ struct PlayerScreen: View {
             return actions
         }
         actions.doubleTap = { side in
+            if frameMode, side != .center {
+                let step = side == .leading ? -1 : 1
+                // Taps add up while their count shows, and start over when the direction turns.
+                if case .frames? = hud {} else { stepped = 0 }
+                if stepped * step < 0 { stepped = 0 }
+                stepped += step; playback.stepFrames(step); show(.frames(stepped, side), for: 0.8)
+                UISelectionFeedbackGenerator().selectionChanged()
+                return
+            }
             switch side {
             case .center: playback.toggle(); show(.playPause(playback.playing), for: 0.5)
             case .leading, .trailing:
@@ -404,15 +454,41 @@ struct PlayerScreen: View {
             }
         }
         actions.twoFingerTap = { playback.toggle(); show(.playPause(playback.playing), for: 0.5) }
-        actions.hold = { held in
+        actions.hold = { held, side in
+            if frameMode {
+                // Held on a side, frames keep stepping (faster after a moment).
+                stepTask?.cancel()
+                guard held, side != .center else { return }
+                let step = side == .leading ? -1 : 1
+                stepTask = Task {
+                    var count = 0
+                    while !Task.isCancelled {
+                        playback.stepFrames(step); count += 1
+                        show(.frames(step * count, side), for: 0.6)
+                        try? await Task.sleep(for: .milliseconds(count < 12 ? 110 : 45))
+                    }
+                }
+                return
+            }
             playback.setBoost(held)
             if held { hudTask?.cancel(); hud = .boost; UIImpactFeedbackGenerator(style: .light).impactOccurred() } else if hud == .boost { hud = nil }
         }
-        actions.seek = { phase, translation, width in
+        actions.seek = { phase, translation, width, height in
             switch phase {
-            case .began: swipeOrigin = playback.seconds; playback.beginScrub(); live.keepControls()
-            case .changed: playback.scrub(to: SwipeSeek.target(origin: swipeOrigin, translation: translation, width: width, duration: playback.duration), rate: 1)
-            case .ended, .cancelled: playback.endScrub(); live.showControls()
+            case .began: swipeOrigin = playback.seconds; lastSwipe = 0; playback.beginScrub(); live.keepControls()
+            case .changed:
+                if frameMode {
+                    // The higher the finger above the timeline, the slower the picture moves.
+                    let rate = FrameMath.rate(height: (height - 0.15) / 0.85)
+                    let target = playback.seconds + (translation - lastSwipe) / max(1, width) * SwipeSeek.span(duration: playback.duration) * rate
+                    lastSwipe = translation
+                    playback.scrub(to: min(playback.duration, max(0, target)), rate: rate)
+                } else {
+                    playback.scrub(to: SwipeSeek.target(origin: swipeOrigin, translation: translation, width: width, duration: playback.duration), rate: 1)
+                }
+            case .ended, .cancelled:
+                playback.endScrub()
+                if frameMode { live.keepControls() } else { live.showControls() }
             }
         }
         actions.adjust = { kind, phase, value in
@@ -522,6 +598,11 @@ private struct HUDView: View {
         case .boost:
             Label("2× speed", systemImage: "forward.fill").font(.subheadline.weight(.bold)).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.black.opacity(0.5), in: Capsule()).frame(maxHeight: .infinity, alignment: .top).padding(.top, insets.top + 16)
+        case let .frames(count, side):
+            Label((count > 0 ? "+" : "") + count.formatted() + (abs(count) == 1 ? " frame" : " frames"), systemImage: side == .leading ? "chevron.backward" : "chevron.forward")
+                .font(.headline.monospacedDigit()).foregroundStyle(.white).padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.black.opacity(0.45), in: Capsule())
+                .frame(maxWidth: .infinity, alignment: side == .leading ? .leading : .trailing).padding(.horizontal, size.width * 0.06)
         case let .playPause(playing):
             Image(systemName: playing ? "play.fill" : "pause.fill").font(.system(size: 28)).foregroundStyle(.white).padding(20).background(.black.opacity(0.4), in: Circle())
         }

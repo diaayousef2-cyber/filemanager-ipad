@@ -5,7 +5,8 @@ import XCTest
     /// The fixture opens Clip 1 full screen. Pausing keeps the bars on screen.
     private func pausedPlayer(_ app: XCUIApplication) -> XCUIElement {
         let canvas = app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch
-        XCTAssertTrue(canvas.waitForExistence(timeout: 30))
+        // The fixture encodes its videos first: slow on a cold simulator.
+        XCTAssertTrue(canvas.waitForExistence(timeout: 90))
         let play = app.buttons["player.play"]
         if !play.waitForExistence(timeout: 2) { canvas.tap() }
         XCTAssertTrue(play.waitForExistence(timeout: 5))
@@ -17,7 +18,7 @@ import XCTest
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
         _ = pausedPlayer(app)
-        app.buttons["player.more"].tap(); app.buttons["Playlists"].tap()
+        app.buttons["player.more"].tap(); app.buttons["Open Playlists…"].tap()
         let name = "Mixed " + UUID().uuidString.prefix(6)
         let field = app.textFields["playlists.name"]
         XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
@@ -35,7 +36,7 @@ import XCTest
         if !play.waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.tap() }
         if play.waitForExistence(timeout: 3), play.label == "Pause" { play.tap() }
         addPlaying()
-        app.buttons["player.more"].tap(); app.buttons["Playlists"].tap()
+        app.buttons["player.more"].tap(); app.buttons["Open Playlists…"].tap()
         app.staticTexts[name].firstMatch.tap()
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))

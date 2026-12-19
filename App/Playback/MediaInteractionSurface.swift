@@ -15,10 +15,11 @@ struct SurfaceActions {
     /// Double tap on a third of the picture.
     var doubleTap: ((Side) -> Void)?
     var twoFingerTap: (() -> Void)?
-    /// Long press held (true) and released (false).
-    var hold: ((Bool) -> Void)?
-    /// One-finger horizontal drag while not zoomed: translation in points and the view width.
-    var seek: ((Phase, Double, Double) -> Void)?
+    /// Long press held (true) and released (false), and on which third.
+    var hold: ((Bool, Side) -> Void)?
+    /// One-finger horizontal drag while not zoomed: translation in points, the view width, and how
+    /// high the finger is (0 at the bottom, 1 at the top).
+    var seek: ((Phase, Double, Double, Double) -> Void)?
     /// One-finger vertical drag at the left (brightness) or right (volume) edge.
     var adjust: ((Adjustment, Phase, Double) -> Void)?
     /// A quick horizontal swipe while not zoomed (photos): -1 previous, 1 next.
@@ -104,7 +105,7 @@ struct MediaInteractionSurface: UIViewRepresentable {
                 else if parent.viewport.zoom > 1.01 { mode = .viewport }
                 else if abs(translation.x) >= abs(translation.y) {
                     mode = actions.seek != nil ? .seek : (actions.swipe != nil ? .swipe : .none)
-                    if mode == .seek { actions.seek?(.began, 0, view.bounds.width) }
+                    if mode == .seek { actions.seek?(.began, 0, view.bounds.width, height(sender, view)) }
                 } else {
                     let x = sender.location(in: view).x / view.bounds.width
                     if let adjust = actions.adjust, x < 0.2 || x > 0.8 {
@@ -120,7 +121,7 @@ struct MediaInteractionSurface: UIViewRepresentable {
                     var value = parent.viewport
                     value.x = initialPan.x + translation.x / view.bounds.width; value.y = initialPan.y + translation.y / view.bounds.height
                     parent.viewport = bounded(value, view: view)
-                case .seek: actions.seek?(.changed, translation.x, view.bounds.width)
+                case .seek: actions.seek?(.changed, translation.x, view.bounds.width, height(sender, view))
                 case .brightness:
                     let value = min(1, max(0, startBrightness - translation.y / max(200, view.bounds.height)))
                     view.window?.windowScene?.screen.brightness = value
@@ -133,7 +134,7 @@ struct MediaInteractionSurface: UIViewRepresentable {
                 let phase: SurfaceActions.Phase = sender.state == .ended ? .ended : .cancelled
                 let velocity = sender.velocity(in: view)
                 switch mode {
-                case .seek: actions.seek?(phase, translation.x, view.bounds.width)
+                case .seek: actions.seek?(phase, translation.x, view.bounds.width, height(sender, view))
                 case .brightness: actions.adjust?(.brightness, phase, Double(view.window?.windowScene?.screen.brightness ?? CGFloat(startBrightness)))
                 case .volume: actions.adjust?(.volume, phase, -translation.y / max(200, view.bounds.height))
                 case .pull: actions.pull?(phase, translation.y, velocity.y)
@@ -146,6 +147,10 @@ struct MediaInteractionSurface: UIViewRepresentable {
                 mode = .none
             default: break
             }
+        }
+
+        private func height(_ sender: UIGestureRecognizer, _ view: UIView) -> Double {
+            1 - min(1, max(0, sender.location(in: view).y / max(1, view.bounds.height)))
         }
 
         private func bounded(_ value: MediaViewport, view: UIView?) -> MediaViewport {
@@ -175,9 +180,11 @@ struct MediaInteractionSurface: UIViewRepresentable {
 
         @objc func hold(_ sender: UILongPressGestureRecognizer) {
             guard !actions.locked else { return }
+            let x = sender.view.map { sender.location(in: $0).x / max(1, $0.bounds.width) } ?? 0.5
+            let side: SurfaceActions.Side = x < 1.0 / 3 ? .leading : (x > 2.0 / 3 ? .trailing : .center)
             switch sender.state {
-            case .began: actions.hold?(true)
-            case .ended, .cancelled, .failed: actions.hold?(false)
+            case .began: actions.hold?(true, side)
+            case .ended, .cancelled, .failed: actions.hold?(false, side)
             default: break
             }
         }

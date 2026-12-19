@@ -60,6 +60,7 @@ extension PlaybackController {
         var rows = baseInfo(decoder: "VLC")
         for track in vlc.media?.tracksInformation ?? [] {
             if let video = track.video {
+                if video.frameRateDenominator > 0, video.frameRate > 0 { frameRate = Double(video.frameRate) / Double(video.frameRateDenominator) }
                 rows.append(MediaInfoRow(label: "Video", value: "\(Self.fourCC(track.fourcc)) · \(video.width)×\(video.height)" + (video.frameRateDenominator > 0 ? String(format: " · %.3g fps", Double(video.frameRate) / Double(video.frameRateDenominator)) : "")))
             } else if let audioTrack = track.audio {
                 rows.append(MediaInfoRow(label: "Audio", value: "\(Self.fourCC(track.fourcc)) · \(audioTrack.channelsNumber) ch · \(audioTrack.rate / 1000) kHz"))
@@ -77,6 +78,13 @@ extension PlaybackController {
                 self.subtitleChoices = self.subtitleChoices.filter { !$0.id.hasPrefix("external:") } + external
             }
         }
+    }
+
+    /// VLC's track lists go when VLC does; Apple's decoder reads its own.
+    func loadVLCTracksReset() {
+        subtitleChoices = subtitleChoices.filter { $0.id == "off" || $0.id.hasPrefix("external:") }
+        if subtitleChoice.hasPrefix("vlc:") { subtitleChoice = "off"; subtitleText = nil }
+        audioChoices = []; chapters = []
     }
 
     func teardownTracks() {
@@ -223,7 +231,7 @@ extension PlaybackController {
             let codec = (try? await video.load(.formatDescriptions))?.first.map { Self.fourCC(CMFormatDescriptionGetMediaSubType($0)) } ?? "?"
             let hdr = (try? await video.load(.mediaCharacteristics))?.contains(.containsHDRVideo) == true
             var text = "\(codec) · \(Int(size.width))×\(Int(size.height))"
-            if fps > 0 { text += String(format: " · %.3g fps", fps) }
+            if fps > 0 { text += String(format: " · %.3g fps", fps); frameRate = Double(fps) }
             if hdr { text += " · HDR" }
             rows.append(MediaInfoRow(label: "Video", value: text))
             if let rate = try? await video.load(.estimatedDataRate), rate > 0 { rows.append(MediaInfoRow(label: "Video bit rate", value: Self.bitrate(Double(rate)))) }

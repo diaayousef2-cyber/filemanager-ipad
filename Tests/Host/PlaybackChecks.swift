@@ -372,3 +372,37 @@ enum PlaybackChecks {
         bad = SmartRules(); bad.limit = 0; check((try? bad.validate()) == nil, "limit range")
     }
 }
+
+/// Frame-by-frame math under random rates, times and ranges.
+enum FrameChecks {
+    static func run(seed: UInt64, cases: Int) {
+        check(FrameMath.frame(at: 1, fps: 30) == 30, "frame at 1 s")
+        check(FrameMath.timecode(61.5, fps: 30) == "1:01:15", "timecode " + FrameMath.timecode(61.5, fps: 30))
+        check(FrameMath.timecode(3723.04, fps: 25) == "1:02:03:01", "hour timecode")
+        check(FrameMath.rate(height: 0) == 1 && FrameMath.rate(height: 1) == 0.01, "rate ends")
+        check(FrameMath.frames(from: 10, to: 4, every: 2, limit: 100) == [4, 6, 8, 10], "range")
+        var random = Random(state: seed)
+        let rates = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 120, 240, 0, .nan, .infinity, -5, 5000]
+        for _ in 0..<cases {
+            let fps = random.pick(rates), duration = random.chance(5) ? .nan : Double(random.int(1...400_000)) / 100
+            let count = FrameMath.count(duration: duration, fps: fps)
+            guard duration.isFinite else { check(count == 0, "no frames without a duration"); continue }
+            check(count >= 1, "frames counted")
+            let frame = random.int(-10...(count + 10))
+            let time = FrameMath.time(ofFrame: frame, fps: fps, duration: duration)
+            check(time >= 0 && time <= duration, "frame time inside")
+            let clamped = min(max(0, frame), count - 1)
+            let back = FrameMath.frame(at: time, fps: fps)
+            check(back == clamped || time == duration && back <= clamped, "frame \(frame) → \(time) s → \(back) (fps \(fps), duration \(duration))")
+            let seconds = Double(random.int(0...1_000_000)) / 997
+            check(!FrameMath.timecode(seconds, fps: fps).isEmpty, "timecode")
+            let height = Double(random.int(-200...1200)) / 1000
+            let rate = FrameMath.rate(height: height)
+            check(rate >= 0.01 && rate <= 1, "rate bounds")
+            check(FrameMath.rate(height: height + 0.05) <= rate, "higher is slower")
+            let from = random.int(-50...5000), to = random.int(-50...5000), every = random.int(-3...40), limit = random.int(0...700)
+            let frames = FrameMath.frames(from: from, to: to, every: every, limit: limit)
+            check(frames.count <= max(0, limit) && frames.allSatisfy { $0 >= 0 } && zip(frames, frames.dropFirst()).allSatisfy { $0 < $1 }, "range ordered and bounded")
+        }
+    }
+}

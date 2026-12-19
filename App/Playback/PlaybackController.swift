@@ -56,6 +56,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// A saved adaptive stream served over loopback.
     @Published private(set) var streamed = false
     @Published var videoSize = CGSize.zero
+    static let preferVLCKey = "preferVLC"
+    /// Apple's decoder can play this file (so a VLC player may switch back).
+    @Published private(set) var applePlayable = false
+    /// Frames per second of the video track, once known (0 until then).
+    @Published var frameRate = 0.0
+    /// Frame-by-frame mode: every seek lands exactly, also while dragging.
+    var exactSeeking = false
     // Tracks (PlaybackController+Tracks).
     @Published var subtitleText: String?
     @Published var subtitleChoices: [TrackChoice] = []
@@ -149,10 +156,17 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             // A host that refuses the playback session still plays (with the default session).
             try? await PlaybackAudioSession.shared.activate(mixing: MediaSession.shared.mixing(starting: self))
             try Task.checkCancellation(); guard !stopped else { return }
-            if usingVLC { startVLC(); return }
+            // Settings → Media → Always Use VLC: Apple's decoder stays one tap away when it can play the file.
+            if !usingVLC, UserDefaults.standard.bool(forKey: Self.preferVLCKey) { usingVLC = true }
+            if usingVLC {
+                startVLC()
+                if let asset { applePlayable = (try? await asset.load(.isPlayable)) == true && !stopped }
+                return
+            }
             guard let asset else { throw FMError.invalidData }
             let playable = (try? await asset.load(.isPlayable)) == true
             try Task.checkCancellation(); guard !stopped else { return }
+            applePlayable = playable
             if !playable { usingVLC = true; startVLC(); return }
             try await startNative(asset)
         } catch is CancellationError {} catch { if !stopped { self.error = error.localizedDescription } }
@@ -270,6 +284,25 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         restoreSeconds = seconds; usingVLC = true; startVLC()
     }
 
+    /// Back from VLC to Apple's decoder (system Picture in Picture, AirPlay, saving frames), where it can play the file.
+    func switchToApple() {
+        guard usingVLC, applePlayable, let asset, !stopped else { return }
+        restoreSeconds = seconds; positionTrusted = false
+        teardownVLC()
+        usingVLC = false; seekable = true; waiting = false; error = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do { try await self.startNative(asset) } catch is CancellationError {} catch { if !self.stopped { self.error = error.localizedDescription } }
+        }
+    }
+
+    private func teardownVLC() {
+        if let vlc { vlc.delegate = nil; vlc.stop(); vlc.drawable = nil }
+        vlc = nil; vlcRelay = nil
+        stream?.close(); stream = nil
+        loadVLCTracksReset()
+    }
+
     func stop() {
         guard !stopped else { return }
         if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
@@ -280,9 +313,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         filterTask?.cancel(); refreshTask?.cancel(); subtitleTask?.cancel()
         teardownNative()
         audioObservers.forEach { NotificationCenter.default.removeObserver($0) }; audioObservers.removeAll()
-        if let vlc { vlc.delegate = nil; vlc.stop(); vlc.drawable = nil }
-        vlc = nil; vlcRelay = nil
-        stream?.close(); stream = nil; loader = nil; pendingSeek = nil; ended = nil; navigate = nil; intent = nil
+        teardownVLC()
+        loader = nil; pendingSeek = nil; ended = nil; navigate = nil; intent = nil
         server?.stop(); server = nil
     }
 
@@ -371,6 +403,25 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if user { intent?(.seek(seconds)) }
     }
 
+    var fps: Double { FrameMath.fps(frameRate) }
+    var currentFrame: Int { FrameMath.frame(at: seconds, fps: fps) }
+    var frameCount: Int { FrameMath.count(duration: duration, fps: fps) }
+
+    /// Shows frame `frame` (paused), exactly.
+    func go(toFrame frame: Int) {
+        guard duration > 0, !stopped else { return }
+        pause(user: false); resumeAfterSeek = false
+        seek(FrameMath.time(ofFrame: frame, fps: fps, duration: duration))
+        intent?(.seek(seconds))
+    }
+
+    /// Moves `count` frames by exact seeks (the clock moves at once, so quick steps add up); VLC,
+    /// whose seeks land near key frames, steps forward with its own decoder.
+    func stepFrames(_ count: Int) {
+        guard count != 0 else { return }
+        if usingVLC, count == 1 { step(1) } else { go(toFrame: currentFrame + count) }
+    }
+
     func step(_ direction: Int, user: Bool = true) {
         pause(user: false); resumeAfterSeek = false
         if let vlc { if direction > 0 { vlc.gotoNextFrame() } else { vlc.gotoPreviousFrame() } }
@@ -412,7 +463,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // Exact when the finger lifts. While it drags, the picture has to keep up with it: files with
         // sparse key frames (common in saved streams) show the nearest key frame instead.
         let slack = streamed ? 0.5 : seekCost > 0.12 ? max(2, min(12, duration / 60)) : 0.08
-        let tolerance = scrubbing ? CMTime(seconds: slack, preferredTimescale: 600) : .zero
+        let tolerance = scrubbing && !exactSeeking ? CMTime(seconds: slack, preferredTimescale: 600) : .zero
         let begun = CACurrentMediaTime(), dragging = scrubbing
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             let owner = self

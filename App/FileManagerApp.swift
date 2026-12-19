@@ -780,6 +780,29 @@ final class AppModel: ObservableObject {
             try await publicStore.save(data, named: name, in: folder)
         }
     }
+    /// Where frames of a video go: a "<video> Frames" folder beside it, made the first time.
+    enum FrameFolder { case publicPath(String), vault(UUID) }
+    func frameFolder(for source: ExplorerEntry) async throws -> FrameFolder {
+        var stem = String((source.name as NSString).deletingPathExtension.prefix(180)); if stem.isEmpty { stem = "Video" }
+        let name = stem + " Frames"
+        if let id = source.vaultID {
+            let item = try await vault.item(id)
+            if let existing = try await vault.list(parent: item.parent).first(where: { $0.folder && $0.name == name }) { return .vault(existing.id) }
+            return .vault(try await vault.createFolder(name: name, parent: item.parent).id)
+        }
+        let parent = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
+        let path = parent.isEmpty ? name : parent + "/" + name
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: try publicStore.fileURL(path).path, isDirectory: &directory), directory.boolValue { return .publicPath(path) }
+        return .publicPath(try await publicStore.createFolder(name, in: parent))
+    }
+    func saveFrameImage(_ data: Data, name: String, in folder: FrameFolder) async throws {
+        try Task.checkCancellation()
+        switch folder {
+        case let .vault(id): try await vault.importData(data, name: name, parent: id, uniquing: true)
+        case let .publicPath(path): try await publicStore.save(data, named: name, in: path)
+        }
+    }
     func saveGeneratedFile(_ url: URL, name: String, source: ExplorerEntry) async throws {
         try Task.checkCancellation()
         if let id = source.vaultID {

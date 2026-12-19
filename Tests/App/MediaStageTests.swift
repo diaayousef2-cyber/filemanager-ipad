@@ -174,6 +174,34 @@ import FileManagerCore
         XCTAssertEqual(stage.items.values.first?.kind, .video, "only the deleted photo's window closed")
     }
 
+    /// Frame-by-frame: exact frame jumps, single steps, and frames saved in a folder beside the video.
+    func testFrameByFrameJumpsStepsAndSavesFrames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        let path = "Projects/Frames.mp4"
+        try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 48)
+        let entry = ExplorerEntry(id: path, name: "Frames.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
+        model.present(try await model.open(entry))
+        let playback = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("frame rate known") { playback.duration > 0 && playback.frameRate > 0 }
+        XCTAssertEqual(playback.fps, 12, accuracy: 0.01); XCTAssertEqual(playback.frameCount, 48)
+        playback.exactSeeking = true
+        playback.go(toFrame: 10)
+        try await waitUntil("frame 10") { playback.currentFrame == 10 && abs((playback.player?.currentTime().seconds ?? 0) * 12 - 10.25) < 0.3 }
+        playback.stepFrames(1)
+        try await waitUntil("frame 11") { FrameMath.frame(at: playback.player?.currentTime().seconds ?? 0, fps: 12) == 11 }
+        playback.stepFrames(-10)
+        try await waitUntil("frame 1") { FrameMath.frame(at: playback.player?.currentTime().seconds ?? 0, fps: 12) == 1 }
+        FrameExport.save([3, 5], playback: playback, entry: entry, model: model) { XCTFail($0) }
+        try await waitUntil("frames saved") { ((try? FileManager.default.contentsOfDirectory(atPath: model.publicStore.fileURL("Projects/Frames Frames").path)) ?? []).count == 2 }
+        let names = try FileManager.default.contentsOfDirectory(atPath: model.publicStore.fileURL("Projects/Frames Frames").path).sorted()
+        XCTAssertEqual(names, ["Frames frame 0003.png", "Frames frame 0005.png"])
+        let image = UIImage(contentsOfFile: try model.publicStore.fileURL("Projects/Frames Frames/" + names[0]).path)
+        XCTAssertEqual(image?.size, CGSize(width: 96, height: 64))
+    }
+
     private func ready(_ stage: MediaStage) async throws {
         try await waitUntil("players initialize") { stage.items.values.allSatisfy { ($0.playback?.duration ?? 1) > 0 } }
         for item in stage.items.values { XCTAssertNil(item.playback?.error) }
