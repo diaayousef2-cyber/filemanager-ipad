@@ -114,6 +114,7 @@ private struct MediaSettingsSection: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(MediaSession.privateDetailsKey) private var privateDetails = false
     @AppStorage(PlaybackController.privatePictureInPictureKey) private var privatePictureInPicture = false
+    @AppStorage(PlaybackController.privateAirPlayKey) private var privateAirPlay = false
     @AppStorage("subtitleSize") private var subtitleSize = 1.0
     @AppStorage("subtitleBackground") private var subtitleBackground = true
     @AppStorage("subtitleYellow") private var subtitleYellow = false
@@ -122,7 +123,8 @@ private struct MediaSettingsSection: View {
     var body: some View {
         Section {
             Toggle("Show private media on the Lock Screen", isOn: $privateDetails)
-            Toggle("Picture in Picture for private media", isOn: $privatePictureInPicture)
+            Toggle("System Picture in Picture for private media", isOn: $privatePictureInPicture)
+            Toggle("AirPlay for private media", isOn: $privateAirPlay)
             Toggle("Show time remaining", isOn: $remaining)
             LabeledContent("Subtitle size", value: subtitleSize.formatted(.percent.precision(.fractionLength(0))))
             Slider(value: $subtitleSize, in: 0.6...2.2, step: 0.1) { Text("Subtitle size") }
@@ -132,7 +134,7 @@ private struct MediaSettingsSection: View {
             Button("Forget \(count) Playback Positions", systemImage: "clock.badge.xmark", role: .destructive) { resume.forgetAll(privateLibrary: model.inVault) }
                 .disabled(count == 0)
         } header: { Text("Media") } footer: {
-            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. Hold a video for 2×, double-tap its sides to skip, swipe across it to seek, and swipe up or down for brightness and volume.")
+            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. With AirPlay off, private media never shows the AirPlay button or plays on another screen. In the player: hold for 2×, double-tap a side to skip, swipe across to seek, swipe up or down at the left or right edge for brightness and volume, pull down to close, and pinch in to make a picture.")
         }
     }
 }

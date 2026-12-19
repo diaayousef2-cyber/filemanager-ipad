@@ -268,10 +268,8 @@ final class EncryptedAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unch
 
 struct FilePreview: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
     let file: OpenFile
     @State private var bytes: Data?
-    @State private var image: UIImage?
     @State private var text = ""
     @State private var original = ""
     @State private var error: String?
@@ -279,16 +277,12 @@ struct FilePreview: View {
     @State private var tempURL: URL?
     @State private var allowTemp = false
     @State private var leaving = false
-    @State private var zoom = 1.0
     @State private var materializeTask: Task<Void, Never>?
     @State private var materializing = false
     var body: some View {
         NavigationStack {
             Group {
-                if MediaWorkspaceController.supported(file.entry), let workspace = model.mediaWorkspace { MediaWorkspaceView(workspace: workspace) }
-                else if let image { ScrollView([.horizontal, .vertical]) { Image(uiImage: image).resizable().scaledToFit().scaleEffect(zoom).frame(minWidth: 300, minHeight: 300).gesture(MagnifyGesture().onChanged { zoom = min(8, max(0.5, $0.magnification)) }) }.background(.black) }
-                else if file.entry.kind == .image, let bytes { AnimatedImage(data: bytes) }
-                else if file.entry.kind == .pdf, let bytes { PDFViewRepresentable(data: bytes) }
+                if file.entry.kind == .pdf, let bytes { PDFViewRepresentable(data: bytes) }
                 else if file.entry.kind == .text, loaded { TextEditor(text: $text).font(.system(.body, design: .monospaced)).padding(8).accessibilityIdentifier("editor.text") }
                 else if file.entry.kind == .html, let bytes { OfflineHTML(data: bytes) }
                 else if file.entry.kind == .archive { ArchiveView(file: file) }
@@ -296,9 +290,9 @@ struct FilePreview: View {
                 else if let error { ContentUnavailableView("Preview unavailable", systemImage: file.entry.kind.symbol, description: Text(error)) }
                 else { ProgressView("Opening…") }
             }
-            .navigationTitle(MediaWorkspaceController.supported(file.entry) ? "Media workspace" : file.entry.name).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(file.entry.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { dismiss() } } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { model.closePreview() } } }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if file.entry.kind == .text { Button("Save", action: save).disabled(text == original) }
                     if file.reader != nil && file.entry.kind == .document && tempURL == nil { Button("System preview") { allowTemp = true }.disabled(materializing) }
@@ -309,26 +303,16 @@ struct FilePreview: View {
         .onChange(of: text) { _, value in
             if loaded, model.opened?.id == file.id { model.previewWorkspace.note = value == original ? nil : value }
         }
-        .interactiveDismissDisabled(text != original)
-        .sheet(isPresented: $model.playlistLibrary) { PlaylistLibraryView() }
-        .sheet(item: $model.playlistCandidate) { entry in PlaylistDestinationPicker(entry: entry) }
-        .confirmationDialog("Discard unsaved changes?", isPresented: $leaving) { Button("Discard", role: .destructive) { dismiss() }; Button("Keep editing", role: .cancel) {} }
+        .confirmationDialog("Discard unsaved changes?", isPresented: $leaving) { Button("Discard", role: .destructive) { model.closePreview() }; Button("Keep editing", role: .cancel) {} }
         .alert("Document", isPresented: Binding(get: { loaded && error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         .alert("Create a temporary decrypted copy?", isPresented: $allowTemp) {
             Button("Create protected copy") { materializeTask = Task { await materialize() } }; Button("Cancel", role: .cancel) {}
         } message: { Text("This viewer requires a file URL. A protected temporary copy will be removed when the viewer closes or the app locks.") }
-        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); bytes = nil; image = nil; text = ""; original = ""; removeTemp() }
+        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); bytes = nil; text = ""; original = ""; removeTemp() }
     }
     @MainActor private func load() async {
-        if MediaWorkspaceController.supported(file.entry), model.mediaWorkspace != nil { return }
         do {
             switch file.entry.kind {
-            case .video, .audio:
-                break // PlaybackController owns the complete playback lifecycle.
-            case .image:
-                let data = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.imageBytes) }
-                if (file.entry.name as NSString).pathExtension.lowercased() == "gif" { bytes = data }
-                else { image = await ThumbnailWorker.shared.image(data: data, dimension: 4096); if image == nil { throw FMError.invalidData } }
             case .pdf, .html:
                 bytes = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.documentBytes) }
             case .text:

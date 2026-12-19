@@ -22,15 +22,16 @@ import FileManagerCore
         var list = try XCTUnwrap(model.playlists.first); list.mode = .repeatAll
         model.savePlaylists([list]); try await settle(model)
         model.playPlaylist(id); try await settle(model)
-        let workspace = try XCTUnwrap(model.mediaWorkspace); await workspace.start()
-        XCTAssertEqual(workspace.selected?.file.entry.name, "first.png")
+        let stage = model.stage
+        XCTAssertEqual(stage.mainItem?.file.entry.name, "first.png")
         for name in ["middle.mp4", "last.png", "first.png"] {
-            let pane = try XCTUnwrap(workspace.selected); workspace.advance(pane, direction: 1, automatic: true)
+            let item = try XCTUnwrap(stage.mainItem); stage.advance(item, direction: 1, automatic: true)
             let deadline = Date().addingTimeInterval(10)
-            while workspace.selected?.id == pane.id, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
-            XCTAssertEqual(workspace.selected?.file.entry.name, name)
+            while stage.mainItem === item, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(stage.mainItem?.file.entry.name, name)
+            XCTAssertEqual(stage.mainItem?.id, item.id, "the next item keeps the window")
         }
-        model.closePreview(); model.rename(queue[0], to: "renamed.png"); try await settle(model)
+        stage.closeAll(); model.rename(queue[0], to: "renamed.png"); try await settle(model)
         XCTAssertEqual(model.playlists.first?.entries.first?.path, "Projects/renamed.png")
         let reloaded = AppModel.testing(root); await reloaded.start()
         XCTAssertEqual(reloaded.playlists.first?.entries.count, 3); XCTAssertEqual(reloaded.playlists.first?.mode, .repeatAll)

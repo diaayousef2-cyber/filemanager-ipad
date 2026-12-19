@@ -67,10 +67,6 @@ struct ExplorerView: View {
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .toolbar { toolbar }
-        // The covered explorer must not compete with the workspace to present
-        // the same sheet, or dismiss its full-screen media host on completion.
-        .sheet(isPresented: Binding(get: { model.opened == nil && model.playlistLibrary }, set: { if model.opened == nil { model.playlistLibrary = $0 } })) { PlaylistLibraryView() }
-        .sheet(item: Binding(get: { model.opened == nil ? model.playlistCandidate : nil }, set: { if model.opened == nil { model.playlistCandidate = $0 } })) { entry in PlaylistDestinationPicker(entry: entry) }
         .sensoryFeedback(.selection, trigger: model.selection.count)
         .task(id: model.highlighted) {
             // The highlight after "Show in Enclosing Folder" fades after a moment.

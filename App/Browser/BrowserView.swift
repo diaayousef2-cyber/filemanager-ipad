@@ -16,7 +16,6 @@ struct BrowserPanelRequest: Equatable {
 
 struct BrowserView: View {
     @ObservedObject var model: BrowserModel
-    var embedded = false
     var showFiles: (() -> Void)?
     var lock: (() -> Void)?
     @StateObject private var lift = TabLift()
@@ -41,7 +40,7 @@ struct BrowserView: View {
             .modifier(BrowserSurroundings(model: model, colorScheme: colorScheme, showFiles: showFiles))
             .coordinateSpace(name: "browserDrag")
             .background(Design.canvas)
-            .toolbar(embedded ? .automatic : .hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $sheet, onDismiss: showQueued) { panel in panelView(panel, close: dismiss) }
             .modifier(BrowserDownloadSheets(model: model, enabled: panel == nil, finished: { queued = .downloads }, dismissed: showQueued))
             .sheet(item: $groupDraft) { draft in

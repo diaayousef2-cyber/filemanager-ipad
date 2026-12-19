@@ -349,6 +349,7 @@ extension AppModel {
                 change = .publicTrashed(ids)
             }
             if let opened = self.opened, items.contains(where: { $0.id == opened.entry.id }) { self.closePreview() }
+            self.stage.close(showing: Set(items.map(\.id)))
             if job.privateLibrary == self.inVault { self.selecting = false }
             let undo = self.recordUndo("Delete", privateLibrary: privateMode, [change])
             let moved = items.count - job.failures.count

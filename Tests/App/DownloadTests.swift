@@ -223,15 +223,15 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
     func testGlobalMuteDoesNotChangeExportSoundPreference() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
-        defer { model.muteAllMedia = false; model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        defer { model.muteAllMedia = false; model.stage.closeAll(); try? FileManager.default.removeItem(at: root) }
         model.muteAllMedia = true
         let fixtureSession = URLSession(configuration: .ephemeral); defer { fixtureSession.invalidateAndCancel() }
         let (data, response) = try await fixtureSession.data(from: URL(string: "http://127.0.0.1:8765/Streams/reference.mp4")!)
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 1_048_576 else { throw FMError.invalidData }
         let url = try model.publicStore.fileURL("Projects/muted.mp4"); try data.write(to: url)
         let entry = ExplorerEntry(id: "Projects/muted.mp4", name: "muted.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/muted.mp4")
-        model.presentPreview(try await model.open(entry)); let workspace = try XCTUnwrap(model.mediaWorkspace); await workspace.start()
-        let playback = try XCTUnwrap(workspace.panes.first?.playback)
+        model.present(try await model.open(entry))
+        let playback = try XCTUnwrap(model.stage.mainItem?.playback)
         let deadline = Date().addingTimeInterval(10)
         while playback.player == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(30)) }
         XCTAssertTrue(playback.player?.isMuted == true); XCTAssertFalse(playback.edits.muted)

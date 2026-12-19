@@ -1,0 +1,822 @@
+import SwiftUI
+import AVFoundation
+import AVKit
+import FileManagerCore
+
+/// What a gesture is showing over the player right now. Kept small and at the edges, so the
+/// picture stays in sight.
+enum PlayerHUD: Equatable {
+    case skip(Double, SurfaceActions.Side)
+    case brightness(Double)
+    case volume(Float)
+    case boost
+    case playPause(Bool)
+}
+
+/// The full-screen player: the media edge to edge, a top bar (close, title, tracks, AirPlay,
+/// picture, lock, more) and a bottom bar (timeline; speed, loop and repeat on the left, the
+/// transport in the middle, queue, fit, sound and timer on the right). Both fade while playing.
+struct PlayerScreen: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var stage: MediaStage
+    @ObservedObject var live: StageLive
+    @ObservedObject var item: MediaItem
+    /// A picture opened full screen: it goes back to its place instead of closing.
+    let expanded: Bool
+    let size: CGSize
+    /// The device's safe area over this player.
+    let insets: EdgeInsets
+    @State private var hud: PlayerHUD?
+    @State private var hudTask: Task<Void, Never>?
+    @State private var taps = TapSeekAccumulator()
+    @State private var swipeOrigin = 0.0
+    @State private var lockHint = false
+    @State private var tools = false
+    @State private var combining = false
+    @State private var upNext = false
+    @State private var info = false
+    @State private var subtitleStyle = false
+    @State private var adding = false
+    @State private var message: String?
+
+    private var playback: PlaybackController? { item.playback }
+
+    var body: some View {
+        ZStack {
+            MediaInteractionSurface(viewport: $item.viewport, name: item.name, contentSize: { item.playback?.videoSize ?? item.imageSize }, actions: actions)
+            if let playback { StatusOverlay(playback: playback).allowsHitTesting(false) }
+            if let hud { HUDView(hud: hud, size: size, insets: insets).allowsHitTesting(false).transition(.opacity) }
+            if live.locked { lockedOverlay }
+            else if live.controlsVisible {
+                VStack(spacing: 0) {
+                    topBar
+                    if let playback, playback.resumedFrom != nil { ResumeBanner(playback: playback).padding(.top, 6) }
+                    Spacer(minLength: 0)
+                    bottomBar
+                }
+                .transition(.opacity)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden(!live.controlsVisible || live.locked)
+        .persistentSystemOverlays(live.controlsVisible && !live.locked ? .automatic : .hidden)
+        .background(VolumeHost())
+        .background {
+            if !live.modalOpen, !live.locked, model.playlistCandidate == nil, !model.playlistLibrary {
+                PlayerShortcuts(stage: stage, live: live, item: item, expanded: expanded, close: close).id(ObjectIdentifier(item))
+            }
+        }
+        .onAppear { live.showControls() }
+        .onChange(of: item.playback?.playing) { _, playing in if playing == false { live.keepControls() } else { live.showControls() } }
+        .onChange(of: tools || combining || upNext || info || subtitleStyle || adding) { _, open in live.modalOpen = open; if !open { live.showControls() } }
+        .sheet(isPresented: $tools) { if let playback { EditorView(playback: playback, file: item.file) } }
+        .sheet(isPresented: $combining) { ClipEditorView(model: model, first: item.file.entry).environmentObject(model) }
+        .sheet(isPresented: $adding) { MediaPicker(stage: stage) }
+        .alert("Player", isPresented: Binding(get: { !tools && (playback?.error != nil || message != nil) }, set: { if !$0 { playback?.error = nil; message = nil } })) {
+            if let playback, !playback.usingVLC, playback.error != nil { Button("Try VLC", action: playback.switchDecoder) }
+            Button("OK") { playback?.error = nil; message = nil }
+        } message: { Text(playback?.error ?? message ?? "") }
+    }
+
+    // MARK: Bars
+
+    private var topBar: some View {
+        HStack(spacing: 4) {
+            BarButton(symbol: expanded ? "arrow.down.right.and.arrow.up.left" : "chevron.down", label: expanded ? "Back to picture" : "Close player", id: "player.close") { close() }
+            VStack(alignment: .leading, spacing: 1) {
+                Text((item.name as NSString).deletingPathExtension).font(.headline).lineLimit(1)
+                if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
+            }
+            .padding(.leading, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let playback {
+                if playback.subtitleChoices.count > 1 || playback.subtitleText != nil { subtitleMenu(playback) }
+                if !playback.audioChoices.isEmpty { audioMenu(playback) }
+                if playback.airPlayAllowed { RoutePicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay") }
+            }
+            if !expanded {
+                BarButton(symbol: "pip.enter", label: "Picture in picture", id: "player.picture", disabled: !stage.state.canAddPicture) { stage.toPicture(item.id) }
+            }
+            BarButton(symbol: "lock", label: "Lock controls", id: "player.lock") { lock() }
+            moreMenu
+        }
+        .foregroundStyle(.white)
+        .padding(.top, insets.top + 6).padding(.leading, insets.leading + 10).padding(.trailing, insets.trailing + 10).padding(.bottom, 24)
+        .background(LinearGradient(colors: [.black.opacity(0.7), .black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
+    }
+
+    private var subtitle: String? {
+        var parts: [String] = []
+        if let list = stage.playlist(of: item) { parts.append(list.name) }
+        let queue = stage.queueContext(for: item).0
+        if queue.count > 1, let index = queue.firstIndex(where: { $0.id == item.file.entry.id }) { parts.append("\(index + 1) of \(queue.count)") }
+        if item.privateMedia { parts.append("Private") }
+        if let sleep = stage.sleep { parts.append(sleep == .endOfItem ? "Stops after this" : "Sleep " + (stage.sleepDeadline.map { PlayerTime.text(max(0, $0.timeIntervalSinceNow)) } ?? sleep.title)) }
+        if stage.synced.contains(item.id) { parts.append("Synced") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 6) {
+            if let playback { TimelineRow(playback: playback, clock: playback.clock) }
+            HStack(spacing: 0) {
+                HStack(spacing: 2) { leadingCluster }.frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 10) { transport }.layoutPriority(1)
+                HStack(spacing: 2) { trailingCluster }.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.top, 36).padding(.bottom, insets.bottom + 8).padding(.leading, insets.leading + 14).padding(.trailing, insets.trailing + 14)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.4), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
+    }
+
+    @ViewBuilder private var transport: some View {
+        let queue = stage.queueContext(for: item).0
+        let browse = queue.count > 1
+        BarButton(symbol: "backward.end.fill", label: "Previous", id: "player.previous", disabled: !browse && playback == nil) {
+            if let playback, playback.seconds > 3 || !browse { playback.go(to: 0) } else { stage.advance(item, direction: -1, automatic: false) }
+        }
+        if let playback {
+            BarButton(symbol: "gobackward.10", label: "Back ten seconds", id: "player.back") { playback.jump(-10) }
+            PlayButton(playing: playback.playing) { playback.toggle(); live.showControls() }
+            BarButton(symbol: "goforward.10", label: "Forward ten seconds", id: "player.forward") { playback.jump(10) }
+        } else {
+            PlayButton(playing: !item.imagePaused, disabled: item.gif == nil && item.playlistID == nil) { item.imagePaused.toggle(); live.showControls() }
+        }
+        BarButton(symbol: "forward.end.fill", label: "Next", id: "player.next", disabled: !browse) { stage.advance(item, direction: 1, automatic: false) }
+    }
+
+    @ViewBuilder private var leadingCluster: some View {
+        if let playback {
+            speedMenu(playback)
+            Button { playback.toggleLoop(); live.showControls() } label: {
+                Text(playback.loop == nil ? "A–B" : (playback.loop?.complete == true ? "A–B ✓" : "A…"))
+                    .font(.subheadline.weight(.bold)).monospacedDigit().padding(.horizontal, 10).frame(minWidth: 52, minHeight: 44)
+                    .background(playback.loop != nil ? Color.yellow.opacity(0.3) : Color.clear, in: Capsule())
+            }
+            .buttonStyle(.press).accessibilityLabel(playback.loop == nil ? "Set loop start" : (playback.loop?.complete == true ? "Clear loop" : "Set loop end"))
+            .contextMenu { if playback.loop != nil { Button("Clear Loop", systemImage: "xmark", action: playback.clearLoop) } }
+            repeatMenu(playback)
+        } else if item.viewport != MediaViewport() {
+            BarButton(symbol: "arrow.up.left.and.arrow.down.right.magnifyingglass", label: "Reset zoom", id: "player.zoom") { withAnimation(Design.Motion.resolved(Design.Motion.quick)) { item.viewport = MediaViewport() } }
+        }
+    }
+
+    @ViewBuilder private var trailingCluster: some View {
+        if stage.queueContext(for: item).0.count > 1 {
+            BarButton(symbol: "list.bullet", label: "Up next", id: "player.queue") { upNext = true }
+                .popover(isPresented: $upNext) { UpNextList(stage: stage, item: item) }
+        }
+        if item.kind != .audio {
+            BarButton(symbol: item.fill ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward", label: item.fill ? "Fit" : "Fill", id: "player.fill") {
+                withAnimation(Design.Motion.resolved(Design.Motion.quick)) { item.fill.toggle() }
+            }
+        }
+        if let playback {
+            BarButton(symbol: playback.edits.muted || model.muteAllMedia ? "speaker.slash.fill" : "speaker.wave.2.fill", label: "Sound", id: "player.sound") {
+                if model.muteAllMedia { model.muteAllMedia = false; playback.edits.muted = false } else { playback.edits.muted.toggle() }
+                playback.applyEdits()
+            }
+        }
+        if let playback {
+            BarButton(symbol: "info.circle", label: "Information", id: "player.info") { info = true }
+                .popover(isPresented: $info) { MediaInfoPanel(playback: playback) }
+        }
+    }
+
+    // MARK: Menus
+
+    private func subtitleMenu(_ playback: PlaybackController) -> some View {
+        PlayerMenu(symbol: playback.subtitleChoice == "off" ? "captions.bubble" : "captions.bubble.fill", label: "Subtitles", id: "player.subtitles", tint: playback.subtitleChoice != "off", live: live) {
+            Picker("Subtitles", selection: Binding(get: { playback.subtitleChoice }, set: { playback.selectSubtitle($0) })) {
+                ForEach(playback.subtitleChoices) { Text($0.title).tag($0.id) }
+            }
+            if playback.subtitleChoice != "off" {
+                Section("Timing") {
+                    Button("Show Earlier (−0.5 s)", systemImage: "minus") { playback.setSubtitleDelay(playback.subtitleDelay - 0.5) }
+                    Button("Show Later (+0.5 s)", systemImage: "plus") { playback.setSubtitleDelay(playback.subtitleDelay + 0.5) }
+                    if playback.subtitleDelay != 0 { Button("Reset Timing (\(playback.subtitleDelay.formatted()) s)") { playback.setSubtitleDelay(0) } }
+                }
+            }
+            Button("Subtitle Style…", systemImage: "textformat.size") { subtitleStyle = true }
+        }
+        .popover(isPresented: $subtitleStyle) { SubtitleStylePanel(playback: playback) }
+    }
+
+    private func audioMenu(_ playback: PlaybackController) -> some View {
+        PlayerMenu(symbol: "waveform.badge.mic", label: "Audio track", id: "player.audio", live: live) {
+            Picker("Audio Track", selection: Binding(get: { playback.audioChoice }, set: { playback.selectAudio($0) })) {
+                ForEach(playback.audioChoices) { Text($0.title).tag($0.id) }
+            }
+        }
+    }
+
+    private func speedMenu(_ playback: PlaybackController) -> some View {
+        Menu {
+            Group {
+                Picker("Speed", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
+                    ForEach(PlaybackController.rates, id: \.self) { Text(Self.rateText($0)).tag($0) }
+                }
+                Text("Pitch stays natural at every speed. Hold a finger on the video for 2×.")
+            }
+            .onAppear { live.modalOpen = true; live.keepControls() }.onDisappear { live.modalOpen = false; live.showControls() }
+        } label: {
+            Text(Self.rateText(playback.boosted ? max(2, playback.rate) : playback.rate)).font(.subheadline.monospacedDigit().bold())
+                .frame(minWidth: 48, minHeight: 44).foregroundStyle(playback.rate == 1 && !playback.boosted ? Color.white : Color.yellow)
+        }
+        .accessibilityLabel("Playback speed").accessibilityValue(Self.rateText(playback.rate)).accessibilityIdentifier("player.speed")
+    }
+
+    private func repeatMenu(_ playback: PlaybackController) -> some View {
+        let list = stage.playlist(of: item)
+        let symbol = list?.mode.symbol ?? (playback.shuffle ? "shuffle" : playback.repeatMode.symbol)
+        let active = list.map { $0.mode != .once } ?? (playback.shuffle || playback.repeatMode != .off)
+        return PlayerMenu(symbol: symbol, label: "Repeat and shuffle", id: "player.repeat", tint: active, live: live) {
+            if let list {
+                ForEach(PlaylistMode.allCases, id: \.self) { mode in
+                    Button { var next = model.playlists; if let index = next.firstIndex(where: { $0.id == list.id }) { next[index].mode = mode; model.savePlaylists(next) } } label: {
+                        Label(mode.title, systemImage: list.mode == mode ? "checkmark" : mode.symbol)
+                    }
+                }
+            } else {
+                Picker("Repeat", selection: Binding(get: { playback.repeatMode }, set: { playback.repeatMode = $0 })) {
+                    ForEach(PlaybackRepeat.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                }
+                Toggle(isOn: Binding(get: { playback.shuffle }, set: { playback.shuffle = $0 })) { Label("Shuffle", systemImage: "shuffle") }
+            }
+        }
+    }
+
+    private var moreMenu: some View {
+        PlayerMenu(symbol: "ellipsis", label: "More", id: "player.more", live: live) {
+            if let playback {
+                Section {
+                    Menu {
+                        Button("Off") { stage.setSleep(nil) }
+                        ForEach(SleepTimer.choices, id: \.self) { choice in
+                            Button { stage.setSleep(choice) } label: { Label(choice.title, systemImage: stage.sleep == choice ? "checkmark" : "moon.zzz") }
+                        }
+                    } label: { Label(sleepTitle, systemImage: "moon.zzz") }
+                    if !playback.chapters.isEmpty {
+                        Menu {
+                            ForEach(Array(playback.chapters.enumerated()), id: \.offset) { index, chapter in
+                                Button((chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title) + " · " + PlayerTime.text(chapter.start)) { playback.go(to: chapter.start) }
+                            }
+                        } label: { Label("Chapters", systemImage: "list.bullet.rectangle") }
+                    }
+                    Button("Previous Frame", systemImage: "backward.frame") { playback.step(-1) }
+                    Button("Next Frame", systemImage: "forward.frame") { playback.step(1) }
+                    if item.kind == .video, !playback.usingVLC, !playback.streamed { Button("Save Frame", systemImage: "camera") { saveFrame(playback) } }
+                }
+            }
+            Section {
+                Button("Add a Picture…", systemImage: "pip.enter") { adding = true }.disabled(!stage.state.canAddPicture)
+                if let playback, stage.items.count > 1 {
+                    Button("Only This Sound", systemImage: "speaker.wave.2.circle") { stage.solo(item.id) }
+                    if stage.items.values.filter({ $0.playback != nil }).count > 1 {
+                        Toggle(isOn: Binding(get: { stage.synced.contains(item.id) }, set: { stage.setSync(item.id, $0) })) { Label("Sync Playback", systemImage: "link") }
+                    }
+                    if playback.pictureInPicturePossible {
+                        Button(playback.pictureInPictureActive ? "Stop System Picture in Picture" : "System Picture in Picture", systemImage: "pip") { playback.togglePictureInPicture() }
+                    }
+                } else if let playback, playback.pictureInPicturePossible {
+                    Button(playback.pictureInPictureActive ? "Stop System Picture in Picture" : "System Picture in Picture", systemImage: "pip") { playback.togglePictureInPicture() }
+                }
+                Toggle(isOn: $model.muteAllMedia) { Label("Mute All Media", systemImage: "speaker.slash") }
+            }
+            Section {
+                Button("Add to Playlist…", systemImage: "text.badge.plus") { model.playlistCandidate = item.file.entry }
+                Button("Playlists", systemImage: "music.note.list") { model.playlistLibrary = true }
+                if let playback {
+                    Button(item.kind == .audio ? "Audio Tools…" : "Edit Video…", systemImage: "slider.horizontal.3") { playback.pause(); tools = true }
+                    if item.kind == .video, !playback.usingVLC, !playback.streamed {
+                        Button("Combine with Other Clips…", systemImage: "film.stack") { playback.pause(); combining = true }
+                    }
+                    if !playback.usingVLC { Button("Use VLC Decoder", systemImage: "arrow.triangle.2.circlepath", action: playback.switchDecoder) }
+                }
+                Button("Show in Folder", systemImage: "folder") { let entry = item.file.entry; stage.close(item.id); model.show(.files); model.reveal(entry) }
+                    .disabled(item.privateMedia != model.inVault)
+            }
+            Button(expanded ? "Close" : "Close Player", systemImage: "xmark", role: .destructive) { stage.close(item.id) }
+        }
+    }
+
+    private var sleepTitle: String {
+        guard let sleep = stage.sleep else { return "Sleep Timer" }
+        if let deadline = stage.sleepDeadline { return "Sleep Timer · " + PlayerTime.text(max(0, deadline.timeIntervalSinceNow)) + " left" }
+        return "Sleep Timer · " + sleep.title
+    }
+
+    // MARK: Locked
+
+    private var lockedOverlay: some View {
+        VStack {
+            if lockHint {
+                Button { live.locked = false; lockHint = false; live.showControls() } label: {
+                    Label("Unlock", systemImage: "lock.open.fill").font(.headline).padding(.horizontal, 18).padding(.vertical, 12)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.press).foregroundStyle(.white).accessibilityIdentifier("player.unlock")
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, insets.top + 18)
+    }
+
+    private func lock() {
+        Design.Motion.run(Design.Motion.fade) { live.locked = true }
+        flashLockHint()
+    }
+    private func flashLockHint() {
+        Design.Motion.run(Design.Motion.fade) { lockHint = true }
+        Task { try? await Task.sleep(for: .seconds(2.5)); Design.Motion.run(Design.Motion.fade) { lockHint = false } }
+    }
+
+    // MARK: Actions
+
+    private func close() {
+        if expanded { stage.collapse() } else { stage.close(item.id) }
+    }
+
+    private func saveFrame(_ playback: PlaybackController) {
+        guard let asset = playback.asset else { return }
+        let seconds = playback.seconds, edits = playback.edits, entry = item.file.entry
+        model.run("Saving frame", symbol: "camera", weight: .light, onError: { message = $0.localizedDescription }) {
+            let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 7680, height: 7680)
+            generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
+            if !edits.visualIdentity { generator.videoComposition = try await VideoRendering.composition(asset: asset, edits: edits) }
+            defer { generator.cancelAllCGImageGeneration() }
+            let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+            let data = try await BackgroundWork.run { guard let data = UIImage(cgImage: image).pngData() else { throw FMError.invalidData }; return data }
+            var stem = String((entry.name as NSString).deletingPathExtension.prefix(160)); if stem.isEmpty { stem = "Video" }
+            try await model.saveGeneratedData(data, name: stem + " " + PlayerTime.text(seconds).replacingOccurrences(of: ":", with: ".") + ".png", source: entry)
+            model.showToast("Saved the frame beside the video", symbol: "camera")
+        }
+    }
+
+    private var actions: SurfaceActions {
+        var actions = SurfaceActions()
+        actions.locked = live.locked
+        actions.tap = {
+            if live.locked { flashLockHint() } else { live.toggleControls() }
+        }
+        actions.pull = { phase, distance, velocity in
+            switch phase {
+            case .began: stage.revealing = true; live.keepControls()
+            case .changed: live.pull = max(0, distance)
+            case .ended, .cancelled:
+                if phase == .ended, distance > 140 || velocity > 1000 {
+                    close()
+                    Task { try? await Task.sleep(for: .milliseconds(350)); live.pull = 0; stage.revealing = false }
+                    return
+                }
+                if phase == .ended, distance < -60 || velocity < -900 {
+                    if stage.queueContext(for: item).0.count > 1 { upNext = true } else if playback != nil { info = true }
+                }
+                withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = 0 }
+                Task { try? await Task.sleep(for: .milliseconds(380)); if live.pull == 0 { stage.revealing = false } }
+                live.showControls()
+            }
+        }
+        actions.shrink = { phase, scale in
+            switch phase {
+            case .began: stage.revealing = true
+            case .changed: live.shrink = scale
+            case .ended:
+                if expanded { stage.collapse() } else { stage.toPicture(item.id) }
+                live.shrink = 1; Task { try? await Task.sleep(for: .milliseconds(400)); stage.revealing = false }
+            case .cancelled:
+                withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.shrink = 1 }
+                Task { try? await Task.sleep(for: .milliseconds(400)); stage.revealing = false }
+            }
+        }
+        guard let playback else {
+            actions.swipe = { direction in stage.advance(item, direction: direction, automatic: false) }
+            return actions
+        }
+        actions.doubleTap = { side in
+            switch side {
+            case .center: playback.toggle(); show(.playPause(playback.playing), for: 0.5)
+            case .leading, .trailing:
+                let step = taps.tap(direction: side == .leading ? -1 : 1, at: Date.timeIntervalSinceReferenceDate)
+                playback.jump(step); show(.skip(taps.total, side))
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+        }
+        actions.twoFingerTap = { playback.toggle(); show(.playPause(playback.playing), for: 0.5) }
+        actions.hold = { held in
+            playback.setBoost(held)
+            if held { hudTask?.cancel(); hud = .boost; UIImpactFeedbackGenerator(style: .light).impactOccurred() } else if hud == .boost { hud = nil }
+        }
+        actions.seek = { phase, translation, width in
+            switch phase {
+            case .began: swipeOrigin = playback.seconds; playback.beginScrub(); live.keepControls()
+            case .changed: playback.scrub(to: SwipeSeek.target(origin: swipeOrigin, translation: translation, width: width, duration: playback.duration), rate: 1)
+            case .ended, .cancelled: playback.endScrub(); live.showControls()
+            }
+        }
+        actions.adjust = { kind, phase, value in
+            switch kind {
+            case .brightness: hudTask?.cancel(); hud = .brightness(value); if phase == .ended || phase == .cancelled { show(.brightness(value), for: 0.7) }
+            case .volume:
+                if phase == .began { SystemVolume.begin() }
+                let level = SystemVolume.change(by: value)
+                hudTask?.cancel(); hud = .volume(level); if phase == .ended || phase == .cancelled { show(.volume(level), for: 0.7) }
+            }
+        }
+        return actions
+    }
+
+    private func show(_ value: PlayerHUD, for seconds: Double = 0.8) {
+        hud = value
+        hudTask?.cancel()
+        hudTask = Task { try? await Task.sleep(for: .seconds(seconds)); if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { hud = nil }; taps.reset() } }
+    }
+
+    static func rateText(_ value: Float) -> String { value.formatted(.number.precision(.fractionLength(0...2))) + "×" }
+}
+
+// MARK: - Bar pieces
+
+private struct BarButton: View {
+    let symbol: String
+    let label: String
+    let id: String
+    var tint = false
+    var disabled = false
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { BarIcon(symbol: symbol, tint: tint) }
+            .buttonStyle(.press).disabled(disabled)
+            .accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+}
+
+private struct BarIcon: View {
+    let symbol: String
+    var tint = false
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: 19, weight: .semibold)).symbolRenderingMode(.hierarchical)
+            .foregroundStyle(tint ? Color.yellow : Color.white)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+}
+
+/// A menu in the bars. While it is open the bars stay.
+private struct PlayerMenu<Content: View>: View {
+    let symbol: String
+    let label: String
+    let id: String
+    var tint = false
+    let live: StageLive
+    @ViewBuilder let content: Content
+    var body: some View {
+        Menu {
+            Group { content }
+                .onAppear { live.modalOpen = true; live.keepControls() }
+                .onDisappear { live.modalOpen = false; live.showControls() }
+        } label: { BarIcon(symbol: symbol, tint: tint) }
+        .accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+}
+
+private struct PlayButton: View {
+    let playing: Bool
+    var disabled = false
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 30, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 68, height: 68).background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 1))
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.press).disabled(disabled)
+        .accessibilityLabel(playing ? "Pause" : "Play").accessibilityIdentifier("player.play")
+    }
+}
+
+/// Waiting for data, and decoder errors, out of the way of the picture.
+private struct StatusOverlay: View {
+    @ObservedObject var playback: PlaybackController
+    var body: some View {
+        if playback.waiting && playback.playing && !playback.scrubbing {
+            ProgressView().controlSize(.large).tint(.white).padding(18).background(.black.opacity(0.35), in: Circle())
+        }
+    }
+}
+
+private struct HUDView: View {
+    let hud: PlayerHUD
+    let size: CGSize
+    let insets: EdgeInsets
+    var body: some View {
+        switch hud {
+        case let .skip(total, side):
+            Label((total > 0 ? "+" : "") + Int(total).formatted() + " s", systemImage: side == .leading ? "gobackward" : "goforward")
+                .font(.headline.monospacedDigit()).foregroundStyle(.white).padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.black.opacity(0.45), in: Capsule())
+                .frame(maxWidth: .infinity, alignment: side == .leading ? .leading : .trailing).padding(.horizontal, size.width * 0.06)
+        case let .brightness(value): level("sun.max.fill", value, leading: true)
+        case let .volume(value): level(value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", Double(value), leading: false)
+        case .boost:
+            Label("2× speed", systemImage: "forward.fill").font(.subheadline.weight(.bold)).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.black.opacity(0.5), in: Capsule()).frame(maxHeight: .infinity, alignment: .top).padding(.top, insets.top + 16)
+        case let .playPause(playing):
+            Image(systemName: playing ? "play.fill" : "pause.fill").font(.system(size: 28)).foregroundStyle(.white).padding(20).background(.black.opacity(0.4), in: Circle())
+        }
+    }
+    /// A slim level at the edge where the finger is, never over the middle of the picture.
+    private func level(_ symbol: String, _ value: Double, leading: Bool) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.subheadline.weight(.semibold))
+            GeometryReader { geometry in
+                ZStack(alignment: .bottom) {
+                    Capsule().fill(.white.opacity(0.25))
+                    Capsule().fill(.white).frame(height: geometry.size.height * min(1, max(0, value)))
+                }
+            }.frame(width: 6, height: min(180, size.height * 0.35))
+        }
+        .foregroundStyle(.white).padding(.vertical, 14).padding(.horizontal, 12).background(.black.opacity(0.45), in: Capsule())
+        .frame(maxWidth: .infinity, alignment: leading ? .leading : .trailing)
+        .padding(.leading, insets.leading + 28).padding(.trailing, insets.trailing + 28)
+    }
+}
+
+/// "Resumed at 12:34 — Start Over", for a few seconds after a remembered position.
+private struct ResumeBanner: View {
+    @ObservedObject var playback: PlaybackController
+    var body: some View {
+        if let from = playback.resumedFrom {
+            HStack(spacing: 12) {
+                Label("Resumed at " + PlayerTime.text(from), systemImage: "clock.arrow.circlepath").font(.subheadline.weight(.medium))
+                Button("Start Over") { playback.resumedFrom = nil; playback.go(to: 0) }.buttonStyle(.borderedProminent).controlSize(.small)
+            }
+            .foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(.ultraThinMaterial, in: Capsule())
+            .task { try? await Task.sleep(for: .seconds(6)); playback.resumedFrom = nil }
+            .accessibilityIdentifier("player.resumed")
+        }
+    }
+}
+
+/// Times as the player shows them: 1:05, 1:02:03.
+enum PlayerTime {
+    static func text(_ value: Double) -> String {
+        guard value.isFinite, value >= 0, value < 1e9 else { return "–:––" }
+        let seconds = Int(value); return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) : String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+    /// A signed difference: +0:30, −1:05.
+    static func delta(_ value: Double) -> String { (value >= 0 ? "+" : "−") + text(abs(value)) }
+}
+
+/// The timeline and its clocks: the only part of the bars redrawn as time passes. While
+/// seeking, a small time bubble rides above the thumb instead of covering the picture.
+struct TimelineRow: View {
+    @ObservedObject var playback: PlaybackController
+    @ObservedObject var clock: PlaybackClock
+    @AppStorage("showRemainingTime") private var remaining = false
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(PlayerTime.text(clock.seconds)).frame(minWidth: 52, alignment: .leading)
+            GeometryReader { geometry in
+                PrecisionTimeline(seconds: clock.seconds, duration: playback.duration,
+                                  marks: TimelineMarks(buffered: playback.usingVLC ? 0 : clock.buffered, chapters: playback.chapters.map(\.start), loopStart: playback.loop?.start, loopEnd: playback.loop?.end),
+                                  began: playback.beginScrub, changed: { playback.scrub(to: $0, rate: $1) }, ended: playback.endScrub)
+                    .accessibilityIdentifier("player.timeline")
+                    .overlay(alignment: .topLeading) {
+                        if playback.scrubbing, playback.duration > 0 { bubble(width: geometry.size.width) }
+                    }
+            }
+            .frame(height: 36)
+            Button { remaining.toggle() } label: {
+                Text(remaining ? "−" + PlayerTime.text(max(0, playback.duration - clock.seconds)) : PlayerTime.text(playback.duration)).frame(minWidth: 52, alignment: .trailing)
+            }
+            .buttonStyle(.plain).accessibilityLabel(remaining ? "Time remaining" : "Duration")
+        }
+        .font(.subheadline.monospacedDigit().weight(.medium)).foregroundStyle(.white.opacity(0.9))
+        .overlay(alignment: .topLeading) {
+            if !playback.seekable { Label("No index: seeking may not work", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).offset(y: -20) }
+        }
+    }
+
+    private func bubble(width: Double) -> some View {
+        let fraction = min(1, max(0, clock.seconds / playback.duration))
+        let x = 10 + fraction * max(0, width - 20)
+        let fine = playback.scrubRate < 1
+        return VStack(spacing: 1) {
+            Text(PlayerTime.text(clock.seconds)).font(.callout.monospacedDigit().weight(.bold))
+            Text(fine ? "Fine \(Int(playback.scrubRate * 100))%" : PlayerTime.delta(clock.seconds - playback.scrubOrigin)).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
+        }
+        .foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 5)
+        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .fixedSize()
+        .alignmentGuide(.leading) { $0.width / 2 - min(max($0.width / 2, x), width - $0.width / 2) }
+        .alignmentGuide(.top) { $0.height + 8 }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// AirPlay picker (system route button).
+struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView(); view.prioritizesVideoDevices = true; view.tintColor = .white; view.activeTintColor = .systemYellow
+        return view
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// Hardware keyboard: Space/K play, J/L ±10 s, arrows ±5 s and volume, Escape close, M mute,
+/// comma/period frames, [ ] speed, A loop, C subtitles, N/P next and previous, I picture.
+private struct PlayerShortcuts: View {
+    @EnvironmentObject private var model: AppModel
+    let stage: MediaStage
+    let live: StageLive
+    let item: MediaItem
+    let expanded: Bool
+    let close: () -> Void
+    var body: some View {
+        Group {
+            if let playback = item.playback {
+                key(.space) { playback.toggle() }
+                key("k") { playback.toggle() }
+                key("j") { playback.jump(-10) }
+                key("l") { playback.jump(10) }
+                key(.leftArrow) { playback.jump(-5) }
+                key(.rightArrow) { playback.jump(5) }
+                key(",") { playback.step(-1) }
+                key(".") { playback.step(1) }
+                key("[") { shiftRate(playback, -1) }
+                key("]") { shiftRate(playback, 1) }
+                key("a") { playback.toggleLoop() }
+                key("c") { cycleSubtitles(playback) }
+            } else {
+                key(.space) { item.imagePaused.toggle() }
+                key(.leftArrow) { stage.advance(item, direction: -1, automatic: false) }
+                key(.rightArrow) { stage.advance(item, direction: 1, automatic: false) }
+            }
+            key(.upArrow) { SystemVolume.step(0.0625); live.flash("Volume \(Int(SystemVolume.level * 100))%") }
+            key(.downArrow) { SystemVolume.step(-0.0625); live.flash("Volume \(Int(SystemVolume.level * 100))%") }
+            key(.escape) { close() }
+            key("m") { model.muteAllMedia.toggle() }
+            key("n") { stage.advance(item, direction: 1, automatic: false) }
+            key("p") { stage.advance(item, direction: -1, automatic: false) }
+            key("i") { if expanded { stage.collapse() } else { stage.toPicture(item.id) } }
+        }
+        .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+    }
+    private func key(_ key: KeyEquivalent, _ action: @escaping () -> Void) -> some View {
+        Button("", action: { action(); live.showControls() }).keyboardShortcut(key, modifiers: [])
+    }
+    private func shiftRate(_ playback: PlaybackController, _ direction: Int) {
+        let rates = PlaybackController.rates
+        let index = rates.firstIndex(of: playback.rate) ?? rates.firstIndex(of: 1) ?? 0
+        let next = rates[min(rates.count - 1, max(0, index + direction))]
+        playback.setRate(next); live.flash("Speed " + PlayerScreen.rateText(next))
+    }
+    private func cycleSubtitles(_ playback: PlaybackController) {
+        let choices = playback.subtitleChoices
+        guard choices.count > 1, let index = choices.firstIndex(where: { $0.id == playback.subtitleChoice }) else { return }
+        let next = choices[(index + 1) % choices.count]
+        playback.selectSubtitle(next.id); live.flash("Subtitles: " + next.title)
+    }
+}
+
+// MARK: - Panels
+
+/// Codec, resolution, HDR, frame rate, bit rate, audio format.
+struct MediaInfoPanel: View {
+    @ObservedObject var playback: PlaybackController
+    var body: some View {
+        NavigationStack {
+            List(playback.info, id: \.self) { row in LabeledContent(row.label) { Text(row.value).textSelection(.enabled).multilineTextAlignment(.trailing) } }
+                .navigationTitle("Information").navigationBarTitleDisplayMode(.inline)
+                .overlay { if playback.info.isEmpty { ProgressView() } }
+        }
+        .frame(minWidth: 360, minHeight: 360).presentationCompactAdaptation(.popover)
+    }
+}
+
+private struct SubtitleStylePanel: View {
+    @ObservedObject var playback: PlaybackController
+    @AppStorage("subtitleSize") private var size = 1.0
+    @AppStorage("subtitleBackground") private var background = true
+    @AppStorage("subtitleYellow") private var yellow = false
+    @AppStorage("subtitleLift") private var lift = 0.06
+    var body: some View {
+        Form {
+            Section("Size") { Slider(value: $size, in: 0.6...2.2, step: 0.1) { Text("Size") } minimumValueLabel: { Image(systemName: "textformat.size.smaller") } maximumValueLabel: { Image(systemName: "textformat.size.larger") } }
+            Section("Position") { Slider(value: $lift, in: 0...0.4) { Text("Distance from the bottom") } minimumValueLabel: { Image(systemName: "arrow.down.to.line") } maximumValueLabel: { Image(systemName: "arrow.up.to.line") } }
+            Section {
+                Toggle("Background box", isOn: $background)
+                Toggle("Yellow text", isOn: $yellow)
+            }
+            Section("Timing") {
+                Stepper(value: Binding(get: { playback.subtitleDelay }, set: { playback.setSubtitleDelay($0) }), in: -30...30, step: 0.1) {
+                    LabeledContent("Delay", value: playback.subtitleDelay.formatted(.number.precision(.fractionLength(1))) + " s")
+                }
+            }
+        }
+        .frame(minWidth: 340, minHeight: 420).presentationCompactAdaptation(.popover)
+    }
+}
+
+/// The queue around the playing item; tap to play, drag to reorder what comes next.
+private struct UpNextList: View {
+    @Environment(\.dismiss) private var dismiss
+    let stage: MediaStage
+    @ObservedObject var item: MediaItem
+    @State private var queue: [ExplorerEntry] = []
+    /// Only a queue opened from a folder can be reordered (playlists are edited in Playlists).
+    private var reorderable: Bool { item.playlistID == nil }
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(queue) { entry in
+                        Button { stage.jump(item, to: entry); dismiss() } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: entry.id == item.file.entry.id ? "speaker.wave.2.fill" : entry.kind.symbol)
+                                    .foregroundStyle(entry.id == item.file.entry.id ? Design.accent : .secondary).frame(width: 24)
+                                Text(entry.name).lineLimit(1).foregroundStyle(.primary)
+                            }.frame(minHeight: 44)
+                        }
+                        .id(entry.id)
+                    }
+                    .onMove { from, to in
+                        guard reorderable else { return }
+                        queue.move(fromOffsets: from, toOffset: to); item.queue = queue
+                    }
+                }
+                .onAppear { queue = stage.queueContext(for: item).0; proxy.scrollTo(item.file.entry.id, anchor: .center) }
+            }
+            .navigationTitle("Up Next").navigationBarTitleDisplayMode(.inline)
+            .toolbar { if reorderable { EditButton() } }
+        }
+        .frame(minWidth: 340, minHeight: 420).presentationCompactAdaptation(.popover)
+    }
+}
+
+/// Opens another video, photo, GIF or audio file of the library as a picture.
+struct MediaPicker: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let stage: MediaStage
+    @State private var library: [ExplorerEntry] = []
+    @State private var loading = true
+    @State private var query = ""
+    @State private var visible: [ExplorerEntry] = []
+    @State private var problem: String?
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("It opens as a picture over everything. Pictures float, dock beside the app and wait on the shelf; up to \(StageState.pictureLimit) at once.").font(.subheadline).foregroundStyle(.secondary)
+                }
+                if loading { ProgressView("Finding media…") }
+                ForEach(visible) { entry in
+                    Button { open(entry) } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: entry.kind.symbol).foregroundStyle(Design.color(entry.kind)).frame(width: 28)
+                            VStack(alignment: .leading, spacing: 4) { Text(entry.name).foregroundStyle(.primary); if let path = entry.publicPath { Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }
+                        }.padding(.vertical, 6)
+                    }
+                    .disabled(!stage.state.canAddPicture).accessibilityIdentifier("picker.choose." + entry.name)
+                }
+                if !loading && visible.isEmpty { Text("No matching media.").foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Add a Picture").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "Find media")
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .task {
+            let token = model.epoch
+            do {
+                let found = try await model.mediaLibrary().map { $0.entry }
+                let sorted = try await BackgroundWork.run { found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+                guard token == model.epoch else { return }
+                library = sorted
+            } catch { problem = error.localizedDescription }
+            loading = false
+        }
+        .task(id: query + ":\(library.count)") {
+            let input = library, search = String(query.prefix(1024))
+            do {
+                if !search.isEmpty { try await Task.sleep(for: .milliseconds(150)) }
+                let result = try await BackgroundWork.run { input.filter { search.isEmpty || $0.name.localizedStandardContains(search) } }
+                try Task.checkCancellation(); visible = result
+            } catch {}
+        }
+        .alert("Add a Picture", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) { Button("OK") { problem = nil } } message: { Text(problem ?? "") }
+    }
+    private func open(_ entry: ExplorerEntry) {
+        let token = model.epoch
+        Task {
+            do {
+                let file = try await model.open(entry)
+                guard token == model.epoch else { if let reader = file.reader { await model.vault.release(reader) }; return }
+                if stage.open(file, asPicture: true) { dismiss() }
+            } catch { problem = error.localizedDescription }
+        }
+    }
+}

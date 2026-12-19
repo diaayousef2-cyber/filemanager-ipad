@@ -39,7 +39,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published private(set) var waiting = false
     @Published private(set) var scrubbing = false
     @Published private(set) var scrubRate = 1.0
-    @Published private(set) var preview: UIImage?
+    /// Where the current scrub started, for the "+0:30" under the time bubble.
+    private(set) var scrubOrigin = 0.0
     @Published private(set) var rate: Float = 1
     /// Temporary 2× while a finger holds the video.
     @Published private(set) var boosted = false
@@ -88,13 +89,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var notificationTokens: [NSObjectProtocol] = []
     private var audioObservers: [NSObjectProtocol] = []
     private var resumeAfterInterruption = false
-    private var generator: AVAssetImageGenerator?
-    private var thumbnailTask: Task<Void, Never>?
-    private var pendingThumbnail: Double?
-    private var thumbnailGeneration = UUID()
     private var filterTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
-    var strip: VLCPreviewStrip?
     private var pendingSeek: Double?
     private var seeking = false
     /// How long seeks take on this file: pictures far from a key frame need many frames decoded.
@@ -170,12 +166,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if !streamed { item.preferredForwardBufferDuration = 6 }
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
-        player.allowsExternalPlayback = !privateMedia
+        player.allowsExternalPlayback = airPlayAllowed
         player.audiovisualBackgroundPlaybackPolicy = !privateMedia && file.entry.kind == .audio ? .continuesIfPossible : .automatic
         player.isMuted = edits.muted || MediaSession.shared.globalMute
         self.player = player
         observeNative(player, item: item)
-        if !streamed { generator = AVAssetImageGenerator(asset: asset); generator?.appliesPreferredTrackTransform = true; generator?.maximumSize = CGSize(width: 480, height: 270) }
         if restoreSeconds > 0, duration > 0 {
             await player.seek(to: CMTime(seconds: min(restoreSeconds, duration), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             try Task.checkCancellation(); guard !stopped else { return }
@@ -265,7 +260,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         removeLoopObserver()
         observations.forEach { $0.invalidate() }; observations.removeAll()
         notificationTokens.forEach { NotificationCenter.default.removeObserver($0) }; notificationTokens.removeAll()
-        thumbnailTask?.cancel(); thumbnailTask = nil; generator?.cancelAllCGImageGeneration(); generator = nil
         teardownTracks()
         player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
     }
@@ -283,8 +277,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         stopped = true
         stopPictureInPicture()
         MediaSession.shared.unregister(self)
-        thumbnailTask?.cancel(); filterTask?.cancel(); refreshTask?.cancel(); subtitleTask?.cancel()
-        strip?.cancel(); strip = nil
+        filterTask?.cancel(); refreshTask?.cancel(); subtitleTask?.cancel()
         teardownNative()
         audioObservers.forEach { NotificationCenter.default.removeObserver($0) }; audioObservers.removeAll()
         if let vlc { vlc.delegate = nil; vlc.stop(); vlc.drawable = nil }
@@ -343,16 +336,17 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     func beginScrub() {
         resumeAfterSeek = playing || resumeAfterSeek
+        if !scrubbing { scrubOrigin = seconds }
         wantsPlay = false; player?.pause(); vlc?.pause(); playing = false
         scrubbing = true; scrubRate = 1; observedEnd = false
-        if usingVLC, file.entry.kind == .video, strip == nil { makeStrip() }
     }
 
-    func scrub(to target: Double, rate: Double) { scrubRate = rate; seek(target); showThumbnail(target) }
+    /// Dragging the timeline or the picture: the picture itself follows (key frames while moving).
+    func scrub(to target: Double, rate: Double) { scrubRate = rate; seek(target) }
 
     func endScrub() {
-        scrubbing = false; scrubRate = 1; thumbnailGeneration = UUID(); thumbnailTask?.cancel(); thumbnailTask = nil; pendingThumbnail = nil
-        generator?.cancelAllCGImageGeneration(); preview = nil
+        guard scrubbing else { return }
+        scrubbing = false; scrubRate = 1
         seek(seconds)
         if !seeking && pendingSeek == nil { finishSeek() }
         intent?(.seek(seconds))
@@ -532,46 +526,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         installLoop()
     }
 
-    // MARK: Scrub previews
-
-    private func showThumbnail(_ target: Double) {
-        if usingVLC { if let strip, let image = strip.image(near: target, duration: duration) { preview = image }; return }
-        guard let generator else { return }
-        pendingThumbnail = target
-        guard thumbnailTask == nil else { return }
-        let generation = thumbnailGeneration
-        thumbnailTask = Task {
-            defer { if thumbnailGeneration == generation { thumbnailTask = nil } }
-            do {
-                while let target = pendingThumbnail {
-                    pendingThumbnail = nil; try Task.checkCancellation()
-                    let time = CMTime(seconds: min(target, max(0, duration - 0.04)), preferredTimescale: 600)
-                    let image = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CGImage, Error>) in
-                        generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: time)]) { _, image, _, result, error in
-                            if result == .succeeded, let image { continuation.resume(returning: image) }
-                            else if result == .cancelled { continuation.resume(throwing: CancellationError()) }
-                            else { continuation.resume(throwing: error ?? FMError.invalidData) }
-                        }
-                    }
-                    try Task.checkCancellation(); guard scrubbing, !stopped, thumbnailGeneration == generation else { return }
-                    preview = UIImage(cgImage: image)
-                    try await Task.sleep(for: .milliseconds(90))
-                }
-            } catch {}
-        }
-    }
-
-    private func makeStrip() {
-        let media: () -> VLCMedia?
-        if let streamURL { media = { VLCMedia(url: streamURL) } }
-        else if let reader = file.reader { media = { VLCMedia(stream: EncryptedInputStream(reader: reader)) } }
-        else if let url = file.url { media = { VLCMedia(url: url) } }
-        else { return }
-        let strip = VLCPreviewStrip(make: media)
-        self.strip = strip
-        strip.start(duration: duration)
-    }
-
     // MARK: Edits
 
     func applyEdits() {
@@ -582,13 +536,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         filterTask?.cancel()
         guard file.entry.kind == .video, let asset, duration > 0, !streamed else { return }
         let captured = edits
-        if captured.visualIdentity { player?.currentItem?.videoComposition = nil; generator?.videoComposition = nil; return }
+        if captured.visualIdentity { player?.currentItem?.videoComposition = nil; return }
         filterTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(150)); try captured.validate(duration: duration)
                 let composition = try await VideoRendering.composition(asset: asset, edits: captured)
                 try Task.checkCancellation(); guard !stopped, !usingVLC else { return }
-                player?.currentItem?.videoComposition = composition; generator?.videoComposition = composition
+                player?.currentItem?.videoComposition = composition
                 if !playing { await player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
@@ -670,41 +624,7 @@ final class VLCRelay: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable {
     func mediaPlayerTimeChanged(_ aNotification: Notification) { later { $0.vlcTime() } }
 }
 
-/// A strip of 24 frames for scrubbing media only VLC can decode, made in memory with
-/// VLC's thumbnailer one frame at a time.
-@MainActor final class VLCPreviewStrip: NSObject {
-    static let count = 24
-    private let make: () -> VLCMedia?
-    private var images: [Int: UIImage] = [:]
-    private var current: VLCMediaThumbnailer?
-    private var relay: ThumbnailRelay?
-    private var index = 0
-    private var duration = 0.0
-    private var cancelled = false
-    init(make: @escaping () -> VLCMedia?) { self.make = make }
-    func start(duration: Double) { self.duration = duration; next() }
-    func cancel() { cancelled = true; current?.delegate = nil; current = nil; relay = nil; images = [:] }
-    func image(near time: Double, duration: Double) -> UIImage? {
-        guard duration > 0, !images.isEmpty else { return nil }
-        let slot = Int((time / duration * Double(Self.count)).rounded(.down))
-        let candidates = images.keys.sorted { abs($0 - slot) < abs($1 - slot) }
-        return candidates.first.flatMap { images[$0] }
-    }
-    private func next() {
-        guard !cancelled, index < Self.count, duration > 0, let media = make() else { return }
-        let relay = ThumbnailRelay { [weak self] image in
-            guard let self, !self.cancelled else { return }
-            if let image { self.images[self.index] = UIImage(cgImage: image) }
-            self.index += 1; self.current = nil; self.next()
-        }
-        let thumbnailer = VLCMediaThumbnailer(media: media, delegate: relay, andVLCLibrary: nil)
-        thumbnailer.thumbnailWidth = 240; thumbnailer.thumbnailHeight = 0
-        thumbnailer.snapshotPosition = Float((Double(index) + 0.5) / Double(Self.count))
-        self.relay = relay; current = thumbnailer
-        thumbnailer.fetchThumbnail()
-    }
-}
-
+/// One VLC thumbnail (the editor's preview of media only VLC decodes).
 final class ThumbnailRelay: NSObject, VLCMediaThumbnailerDelegate, @unchecked Sendable {
     private let done: @MainActor @Sendable (CGImage?) -> Void
     private let once = OnceFlag()

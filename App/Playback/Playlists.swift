@@ -24,14 +24,7 @@ extension AppModel {
                 if privateMode { try await self.vault.savePlaylists(next) }
                 else { try await self.publicPlaylists.save(next) }
                 guard token == self.playlistGeneration, privateMode == self.inVault else { return }; self.playlists = next
-                if let active = next.first(where: { $0.id == self.activePlaylistID }), let playback = self.mediaWorkspace?.selected?.playback {
-                    playback.repeatMode = active.mode == .repeatOne ? .one : (active.mode == .once ? .off : .all)
-                    playback.shuffle = active.mode == .shuffle
-                }
-                if let active = next.first(where: { $0.id == self.activePlaylistID }) {
-                    let queue = try await self.playlistEntries(active)
-                    if token == self.playlistGeneration { self.playbackQueue = queue }
-                } else if self.activePlaylistID != nil { self.activePlaylistID = nil; self.playbackQueue = [] }
+                self.stage.playlistsChanged(next)
             } catch is CancellationError {} catch { if epoch == self.epoch { self.notice = FileJob.message(error) } }
         }
     }
@@ -101,9 +94,8 @@ extension AppModel {
         let file = try await open(entries[initial])
         guard token == epoch else { if let reader = file.reader { await vault.release(reader) }; throw FMError.locked }
         if opened != nil { closePreview() }
-        playbackQueue = entries; activePlaylistID = playlist
         var state = PreviewWorkspace(); state.repeatMode = mode == .repeatOne ? .one : (mode == .repeatAll || mode == .shuffle ? .all : .off); state.shuffle = mode == .shuffle
-        playlistLibrary = false; presentPreview(file, state: state)
+        playlistLibrary = false; stage.open(file, queue: entries, playlist: playlist, state: state)
     }
 }
 

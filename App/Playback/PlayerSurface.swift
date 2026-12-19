@@ -65,6 +65,11 @@ struct VLCCanvas: UIViewRepresentable {
 /// leaves the app's window unless the person allows it in Settings → Media.
 extension PlaybackController {
     static let privatePictureInPictureKey = "privatePictureInPicture"
+    /// Settings → Media: AirPlay for the private libraries' media (off: no AirPlay button and no
+    /// video sent to another screen).
+    static let privateAirPlayKey = "privateAirPlay"
+
+    var airPlayAllowed: Bool { !privateMedia || UserDefaults.standard.bool(forKey: Self.privateAirPlayKey) }
 
     var pictureInPictureAllowed: Bool {
         file.entry.kind == .video && !usingVLC && AVPictureInPictureController.isPictureInPictureSupported() &&

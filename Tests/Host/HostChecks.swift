@@ -44,6 +44,7 @@ struct HostChecks {
         PlaybackChecks.run(seed: seed &+ 8, cases: cases)
         ExplorerChecks.run(seed: seed &+ 9, cases: cases)
         BrowserChecks.run(seed: seed &+ 10, cases: cases)
+        StageChecks.run(seed: seed &+ 11, cases: cases)
         print(failures == 0 ? "HOST_CHECKS passed" : "HOST_CHECKS failed: \(failures) problem(s)")
         exit(failures == 0 ? 0 : 1)
     }

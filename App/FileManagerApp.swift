@@ -226,14 +226,15 @@ final class AppModel: ObservableObject {
     @Published var hasVault = false
     @Published var presentationID = UUID()
     @Published var opened: OpenFile?
-    @Published var mediaWorkspace: MediaWorkspaceController?
-    @Published var playbackQueue: [ExplorerEntry] = []
+    /// Every media window: the full-screen player, pictures, docks and the shelf.
+    private(set) lazy var stage = MediaStage(app: self)
+    /// A full-screen player or a document covers the app: live thumbnails and web media rest.
+    private(set) var contentHidden = false
     @Published var playlists: [MediaPlaylist] = []
     @Published var playlistLoadFailed = false
     @Published var loadingPlaylists = true
     @Published var playlistLibrary = false
     @Published var playlistCandidate: ExplorerEntry?
-    @Published var activePlaylistID: UUID?
     @Published var muteAllMedia = false {
         didSet { UserDefaults.standard.set(muteAllMedia, forKey: "muteAllMedia"); MediaSession.shared.globalMute = muteAllMedia; browser.setGlobalMute(muteAllMedia); privateBrowser?.setGlobalMute(muteAllMedia) }
     }
@@ -409,9 +410,14 @@ final class AppModel: ObservableObject {
         ]
         updateLivePreviews()
     }
+    func contentCovered(_ value: Bool) {
+        guard contentHidden != value else { return }
+        contentHidden = value; updateLivePreviews()
+        if value { browser.suspend(); privateBrowser?.suspend() }
+    }
     func updateLivePreviews() {
         let info = ProcessInfo.processInfo
-        let allowed = liveThumbnails && !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        let allowed = liveThumbnails && !contentHidden && !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
         if allowed != livePreviewsAllowed { livePreviewsAllowed = allowed }
     }
     var publicFolder: String { breadcrumbs.last?.publicPath ?? "" }

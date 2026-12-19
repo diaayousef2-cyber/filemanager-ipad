@@ -87,21 +87,16 @@ extension AppModel {
                     guard visible, let item = found, item.folder, item.parent == folders.last?.vaultID else { break }
                     folders.append(Self.entry(item))
                 }
-                var queue: [ExplorerEntry] = []
-                for id in snapshot.queue {
-                    let visible = await vault.isVisible(id)
-                    let found = try? await vault.item(id)
-                    if visible, let item = found { queue.append(Self.entry(item)) }
-                }
                 var resumed: OpenFile?
                 if let id = snapshot.opened {
                     let visible = await vault.isVisible(id)
                     let found = try? await vault.item(id)
-                    if visible, let item = found, !item.folder { resumed = try? await open(Self.entry(item)) }
+                    if visible, let item = found, !item.folder, !MediaStage.supported(Self.entry(item)) { resumed = try? await open(Self.entry(item)) }
                 }
                 guard token == epoch, inVault else { if let reader = resumed?.reader { await vault.release(reader) }; throw FMError.locked }
-                breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query; playbackQueue = queue
-                if let resumed { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace(), media: snapshot.media) }
+                breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
+                if let resumed { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace()) }
+                if let media = snapshot.media { await stage.restore(media) { token == self.epoch && self.inVault } }
             }
         }
         guard token == epoch else { throw FMError.locked }
@@ -148,10 +143,12 @@ extension AppModel {
     func lock() {
         let workspace: Data?
         if inVault && !restoringWorkspace {
-            let media = mediaWorkspace?.snapshot()
-            let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), destination: destination, query: search, opened: media?.panes.first?.source ?? opened?.entry.vaultID, preview: media?.panes.first?.playback ?? (opened == nil ? nil : previewWorkspace), queue: playbackQueue.compactMap(\.vaultID), media: media)
+            let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), destination: destination, query: search, opened: opened?.entry.vaultID,
+                                          preview: opened == nil ? nil : previewWorkspace, media: stage.snapshot())
             workspace = try? JSONEncoder().encode(snapshot)
         } else { workspace = nil }
+        // The private library's media close with it (public ones keep playing).
+        stage.closeAll(privateOnly: true)
         epoch = UUID(); operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true); dropConflicts(); recentDestinations.removeAll(where: \.privateLibrary); loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); loading = false; searching = false; closePreview()
         inVault = false; searchResults = nil; entries = []; breadcrumbs = []; sequence.reset(); unlockPrompt = false
         let closingBrowser = privateBrowser
@@ -194,7 +191,7 @@ extension AppModel {
     func privacyLock() {
         lifecycleID = UUID()
         PrivacyShield.shared.show(); obscured = true
-        mediaWorkspace?.setCovered(true); browser.suspend(); privateBrowser?.suspend()
+        stage.setCovered(true, everything: true); browser.suspend(); privateBrowser?.suspend()
         sequence.reset()
         if inVault || unlockPrompt { lock() }
         else { loadTask?.cancel(); loadTask = nil; loading = false }
@@ -214,11 +211,11 @@ extension AppModel {
     func sceneBackground() {
         lifecycleID = UUID()
         sequence.reset()
-        mediaWorkspace?.enteredBackground()
+        stage.enteredBackground()
         ResumeCenter.shared.flush()
         if inVault || unlockPrompt {
             PrivacyShield.shared.show(); obscured = true
-            mediaWorkspace?.setCovered(true)
+            stage.setCovered(true)
         }
         browser.suspend(); privateBrowser?.suspend()
         downloads.enteredBackground()
@@ -250,7 +247,7 @@ extension AppModel {
         await pendingLock?.value
         guard lifecycleID == activation, inactiveSince == nil else { return }
         guard !captured, UIApplication.shared.isProtectedDataAvailable else { privacyLock(); return }
-        obscured = false; mediaWorkspace?.setCovered(false); PrivacyShield.shared.hide(); downloads.becameActive()
+        obscured = false; stage.setCovered(false); PrivacyShield.shared.hide(); downloads.becameActive()
         if wasAway { browser.returnedFromBackground(); privateBrowser?.returnedFromBackground() }
         hasVault = await vault.exists
         // Files may have changed through the Files app while the app was away.

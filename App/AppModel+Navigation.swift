@@ -15,16 +15,30 @@ extension AppModel {
             if !inVault && entry.anchor && sequence.tap(entry.name) { unlockPrompt = true; return }
             openFolder(entry); return
         }
-        activePlaylistID = nil
-        // Next/previous moves through the same kind of media in the current listing.
-        playbackQueue = entry.kind.media ? visible.filter { $0.kind == entry.kind } : []
+        // Next and previous move through the same kind of media in the current listing.
+        let queue = entry.kind.media ? visible.filter { $0.kind == entry.kind } : []
         previewWorkspace = PreviewWorkspace()
         attempt {
             let token = self.epoch
             let file = try await self.open(entry)
             guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
-            self.presentPreview(file)
+            self.present(file, queue: queue)
         }
+    }
+    /// Opens a video, photo, GIF or audio file straight into a floating picture.
+    func openPicture(_ entry: ExplorerEntry) {
+        guard MediaStage.supported(entry), !entry.inTrash else { return }
+        let queue = visible.filter { $0.kind == entry.kind }
+        attempt {
+            let token = self.epoch
+            let file = try await self.open(entry)
+            guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            self.stage.open(file, queue: queue, asPicture: true)
+        }
+    }
+    /// Media go to the stage (full screen, pictures floating over it); documents to the preview.
+    func present(_ file: OpenFile, queue: [ExplorerEntry] = []) {
+        if MediaStage.supported(file.entry) { stage.open(file, queue: queue) } else { presentPreview(file) }
     }
     func openFolder(_ entry: ExplorerEntry) {
         guard entry.folder, !unlockPrompt, (entry.vaultID != nil) == inVault, !entry.inTrash else { return }
@@ -183,8 +197,7 @@ extension AppModel {
                                           size: Int64(values.fileSize ?? 0), modified: values.contentModificationDate ?? .distantPast, publicPath: path)
                 guard token == self.epoch, !self.inVault else { return }
                 if entry.folder { self.show(.files); self.openFolder(entry); return }
-                self.activePlaylistID = nil; self.playbackQueue = []
-                self.presentPreview(OpenFile(entry: entry, url: url))
+                self.present(OpenFile(entry: entry, url: url))
             case .vaultItem(let id)?:
                 let found = try await self.vault.item(id)
                 guard token == self.epoch, self.inVault else { return }
@@ -192,8 +205,7 @@ extension AppModel {
                 if entry.folder { self.show(.files); self.openFolder(entry); return }
                 let file = try await self.open(entry)
                 guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
-                self.activePlaylistID = nil; self.playbackQueue = []
-                self.presentPreview(file)
+                self.present(file)
             case nil: throw FMError.unsupported("This download is not saved yet.")
             }
         }
@@ -215,22 +227,21 @@ extension AppModel {
             self.reveal(entry)
         }
     }
+    /// Closes the document preview (media windows close on their own).
     func closePreview() {
-        mediaWorkspace?.stop(); mediaWorkspace = nil
         if let reader = opened?.reader { reader.revoke(); Task { await vault.release(reader) } }
         opened = nil
-        previewWorkspace = PreviewWorkspace(); playbackQueue = []
-        activePlaylistID = nil
+        previewWorkspace = PreviewWorkspace()
     }
-    func presentPreview(_ file: OpenFile, state: PreviewWorkspace = PreviewWorkspace(), media: MediaWorkspaceSnapshot? = nil) {
-        mediaWorkspace?.stop()
+    /// Shows a document (PDF, text, web page, archive, Office file) over the app, under the pictures.
+    func presentPreview(_ file: OpenFile, state: PreviewWorkspace = PreviewWorkspace()) {
+        if let reader = opened?.reader, opened?.id != file.id { reader.revoke(); Task { await vault.release(reader) } }
         previewWorkspace = state
-        mediaWorkspace = MediaWorkspaceController.supported(file.entry) ? MediaWorkspaceController(app: self, file: file, state: state, saved: media) : nil
         opened = file
     }
     func previewDisappeared(_ file: OpenFile) {
         if let reader = file.reader { reader.revoke(); Task { await vault.release(reader) } }
         if opened?.id == file.id { closePreview() }
-        else if opened == nil { previewWorkspace = PreviewWorkspace(); playbackQueue = [] }
+        else if opened == nil { previewWorkspace = PreviewWorkspace() }
     }
 }

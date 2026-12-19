@@ -210,8 +210,7 @@ struct EditorView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: PlaybackController
-    let workspace: MediaWorkspaceController
-    let pane: MediaPane
+    let file: OpenFile
     @StateObject private var preview: EditorPreview
     @State private var edits: VideoEdits
     @State private var compare = false
@@ -227,13 +226,12 @@ struct EditorView: View {
     @State private var exportJob: FileJob?
     @State private var result: String?
     @State private var problem: String?
-    private var file: OpenFile { pane.file }
 
-    init(playback: PlaybackController, workspace: MediaWorkspaceController, pane: MediaPane) {
-        self.playback = playback; self.workspace = workspace; self.pane = pane
+    init(playback: PlaybackController, file: OpenFile) {
+        self.playback = playback; self.file = file
         _preview = StateObject(wrappedValue: EditorPreview(playback: playback))
         _edits = State(initialValue: playback.edits)
-        _output = State(initialValue: pane.file.entry.kind == .audio ? .audio : .h264)
+        _output = State(initialValue: file.entry.kind == .audio ? .audio : .h264)
     }
 
     var body: some View {

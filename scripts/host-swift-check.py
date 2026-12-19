@@ -8,7 +8,8 @@ into a SwiftPM package in build/host-swift and builds two executables:
 - HostChecks: naming, paths, sequence, time text, batch rename (Tests/Host/HostChecks.swift), and the browser
   shield: filter-list compiler on the bundled lists, WebKit regex subset, pattern/regex differential
   fuzzing, public suffixes, pop-up and redirect policy (Tests/Host/ShieldChecks.swift); the browser's
-  address, link, failure, HTTPS, settings, bookmark and history rules (Tests/Host/BrowserChecks.swift).
+  address, link, failure, HTTPS, settings, bookmark and history rules (Tests/Host/BrowserChecks.swift); the media stage's
+  windows, docks, snapping and resizing (Tests/Host/StageChecks.swift).
 - VaultChecks: the private library itself - passcode and recovery-key rules, the
   inventory engine, the binary codec, the encrypted journal, catalog v2 and VaultStore -
   built against Apple's swift-crypto (the open-source CryptoKit) and exercised with
@@ -86,7 +87,7 @@ VAULT_FILES = [
 # Pure files that need nothing beyond Foundation.
 PURE_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Inventory.swift", "FileSniffer.swift",
               "ShieldRegex.swift", "PublicSuffix.swift", "ShieldFilters.swift", "ShieldPolicy.swift", "ShieldRules.swift",
-              "WorkspacePolicies.swift", "PlaybackPolicies.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
+              "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaStagePolicy.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
               "RenamePlanner.swift", "HTTPPolicy.swift", "BrowserSettings.swift", "BrowserInterface.swift", "BrowserInput.swift", "BrowserLibrary.swift"]
 
 
@@ -169,6 +170,7 @@ let package = Package(
     shutil.copy(ROOT / "Tests/Host/HostChecks.swift", OUT / "Sources/HostChecks/HostChecks.swift")
     shutil.copy(ROOT / "Tests/Host/ShieldChecks.swift", OUT / "Sources/HostChecks/ShieldChecks.swift")
     shutil.copy(ROOT / "Tests/Host/PlaybackChecks.swift", OUT / "Sources/HostChecks/PlaybackChecks.swift")
+    shutil.copy(ROOT / "Tests/Host/StageChecks.swift", OUT / "Sources/HostChecks/StageChecks.swift")
     shutil.copy(ROOT / "Tests/Host/ExplorerChecks.swift", OUT / "Sources/HostChecks/ExplorerChecks.swift")
     shutil.copy(ROOT / "Tests/Host/BrowserChecks.swift", OUT / "Sources/HostChecks/BrowserChecks.swift")
     vault = OUT / "Sources/VaultChecks"

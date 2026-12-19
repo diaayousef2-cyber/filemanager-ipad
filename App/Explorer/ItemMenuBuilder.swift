@@ -45,6 +45,7 @@ import FileManagerCore
 
         var media: [UIMenuElement] = []
         if single, entry.kind.media {
+            media.append(action("Open as Picture", "pip.enter") { model.openPicture(entry) })
             media.append(action("Add to Playlist", "text.badge.plus") { model.playlistCandidate = entry })
             if entry.kind == .video { media.append(action("Choose Preview…", "film.stack") { model.segmentCandidate = entry }) }
         }

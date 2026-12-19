@@ -128,9 +128,9 @@ struct CommandPalette: View {
 }
 
 extension AppModel {
-    /// ⌘K, only where a sheet can appear (not over a preview or the passcode screen).
+    /// ⌘K, only where a sheet can appear (not over a preview, a player or the passcode screen).
     func showPalette() {
-        guard opened == nil, !unlockPrompt, sheet == nil else { return }
+        guard opened == nil, !stage.state.covering, !unlockPrompt, sheet == nil else { return }
         paletteShown = true
     }
 }

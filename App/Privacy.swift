@@ -11,14 +11,15 @@ struct PreviewWorkspace: Codable {
     var usingVLC = false
     var wasPlaying = true
 }
+/// Where the private library was when it locked: its folder, its open document (with an unsaved
+/// draft) and its media windows. Sealed inside the library; dropped if it cannot be read.
 struct VaultWorkspace: Codable {
     var folders: [UUID]
     var destination: Destination
     var query: String
     var opened: UUID?
     var preview: PreviewWorkspace?
-    var queue: [UUID]
-    var media: MediaWorkspaceSnapshot? = nil
+    var media: MediaStageSnapshot?
 }
 
 /// A separate opaque window also covers sheets, Quick Look, and full-screen players.

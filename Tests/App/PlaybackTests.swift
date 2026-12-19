@@ -243,50 +243,51 @@ import FileManagerCore
 
     // MARK: Workspace
 
-    func testLinkedPanesSeekPauseAndChangeSpeedTogether() async throws {
+    func testSyncedWindowsSeekPauseAndChangeSpeedTogether() async throws {
         let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
         let model = AppModel.testing(root); await model.start()
-        defer { model.closePreview() }
+        let stage = model.stage
+        defer { stage.closeAll() }
         let path = "Projects/Linked.mp4"
         try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 240)
         let video = ExplorerEntry(id: path, name: "Linked.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
-        model.presentPreview(try await model.open(video))
-        let session = try XCTUnwrap(model.mediaWorkspace); await session.start(); await session.add(video)
-        try await waitUntil(12, "panes ready") { session.panes.allSatisfy { ($0.playback?.duration ?? 0) > 0 } }
-        let first = try XCTUnwrap(session.panes[0].playback), second = try XCTUnwrap(session.panes[1].playback)
-        session.pauseAll(); first.go(to: 2); second.go(to: 7)
+        model.present(try await model.open(video))
+        XCTAssertTrue(stage.open(try await model.open(video), asPicture: true))
+        let main = try XCTUnwrap(stage.mainItem), picture = try XCTUnwrap(stage.items.values.first { $0.id != main.id })
+        try await waitUntil(12, "windows ready") { stage.items.values.allSatisfy { ($0.playback?.duration ?? 0) > 0 } }
+        let first = try XCTUnwrap(main.playback), second = try XCTUnwrap(picture.playback)
+        stage.pauseAll(); first.go(to: 2); second.go(to: 7)
         try await waitUntil(5, "offset set") { abs(second.seconds - 7) < 0.2 && abs(first.seconds - 2) < 0.2 }
-        session.selectedID = session.panes[0].id; session.setLinked(true); XCTAssertTrue(session.linked)
+        stage.setSync(picture.id, true); stage.setSync(main.id, true); XCTAssertEqual(stage.synced, [main.id, picture.id])
         first.go(to: 5)
         try await waitUntil(5, "linked seek keeps the 5 s offset") { abs((second.player?.currentTime().seconds ?? 0) - 10) < 0.25 }
         first.setRate(1.5); XCTAssertEqual(second.rate, 1.5)
         first.play(); XCTAssertTrue(second.playing)
         first.pause(); XCTAssertFalse(second.playing)
-        session.setLinked(false); first.go(to: 1)
+        stage.setSync(picture.id, false); first.go(to: 1)
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertGreaterThan(second.seconds, 9, "unlinked panes move alone")
+        XCTAssertGreaterThan(second.seconds, 9, "unsynced windows move alone")
     }
 
     func testSleepTimerAtEndOfItemPausesInsteadOfAdvancing() async throws {
         let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
         let model = AppModel.testing(root); await model.start()
-        defer { model.closePreview() }
+        let stage = model.stage
+        defer { stage.closeAll() }
         var entries: [ExplorerEntry] = []
         for name in ["One.mp4", "Two.mp4"] {
             let path = "Projects/" + name
             try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 12)
             entries.append(ExplorerEntry(id: path, name: name, kind: .video, size: 0, modified: .distantPast, publicPath: path))
         }
-        model.playbackQueue = entries
-        model.presentPreview(try await model.open(entries[0]))
-        let session = try XCTUnwrap(model.mediaWorkspace); await session.start()
-        session.setSleep(.endOfItem)
-        let playback = try XCTUnwrap(session.panes[0].playback); playback.setGlobalMute(true)
+        model.present(try await model.open(entries[0]), queue: entries)
+        stage.setSleep(.endOfItem)
+        let playback = try XCTUnwrap(stage.mainItem?.playback); playback.setGlobalMute(true)
         try await waitUntil(10, "ready") { playback.duration > 0 }
         playback.play()
-        try await waitUntil(8, "first item ended") { session.sleep == nil }
-        XCTAssertEqual(session.panes[0].file.entry.name, "One.mp4", "the queue did not advance")
-        XCTAssertFalse(session.panes[0].playback?.playing ?? true)
+        try await waitUntil(8, "first item ended") { stage.sleep == nil }
+        XCTAssertEqual(stage.mainItem?.file.entry.name, "One.mp4", "the queue did not advance")
+        XCTAssertFalse(stage.mainItem?.playback?.playing ?? true)
     }
 
     // MARK: Helpers

@@ -13,6 +13,8 @@ struct PrecisionTimeline: UIViewRepresentable {
     var seconds: Double
     var duration: Double
     var marks = TimelineMarks()
+    /// A picture's timeline: a small thumb.
+    var compact = false
     var began: () -> Void
     var changed: (Double, Double) -> Void
     var ended: () -> Void
@@ -21,6 +23,7 @@ struct PrecisionTimeline: UIViewRepresentable {
     private func configure(_ slider: PrecisionSlider) {
         slider.setPosition(seconds: seconds, duration: duration)
         slider.marks = marks
+        slider.compact = compact
         slider.began = began; slider.changed = changed; slider.ended = ended
     }
 }
@@ -33,6 +36,7 @@ final class PrecisionSlider: UISlider {
     var changed: ((Double, Double) -> Void)?
     var ended: (() -> Void)?
     var marks = TimelineMarks() { didSet { if marks != oldValue { setNeedsLayout() } } }
+    var compact = false { didSet { if compact != oldValue { updateThumb() } } }
     private var startY = 0.0, lastX = 0.0, position = 0.0, lastRate = 1.0
     private let feedback = UISelectionFeedbackGenerator()
     private let bufferLayer = CALayer()
@@ -40,13 +44,36 @@ final class PrecisionSlider: UISlider {
     private var chapterLayers: [CALayer] = []
     override init(frame: CGRect) {
         super.init(frame: frame); tintColor = .systemIndigo
+        maximumTrackTintColor = UIColor.label.withAlphaComponent(0.22)
+        updateThumb()
         accessibilityLabel = "Playback position"
         accessibilityHint = "Drag upward while scrubbing to slow down. Swipe up or down to seek ten seconds."
-        bufferLayer.backgroundColor = UIColor.label.withAlphaComponent(0.18).cgColor
+        bufferLayer.backgroundColor = UIColor.label.withAlphaComponent(0.2).cgColor
         loopLayer.backgroundColor = UIColor.systemYellow.withAlphaComponent(0.55).cgColor
         layer.insertSublayer(bufferLayer, at: 0); layer.insertSublayer(loopLayer, at: 0)
+        // Layer colors do not follow light and dark by themselves.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (slider: PrecisionSlider, _: UITraitCollection) in
+            slider.bufferLayer.backgroundColor = UIColor.label.withAlphaComponent(0.2).resolvedColor(with: slider.traitCollection).cgColor
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    /// A slim track that thickens while dragged, and a small white thumb that grows under the finger.
+    override func trackRect(forBounds bounds: CGRect) -> CGRect {
+        let height: CGFloat = isTracking ? 6 : 4
+        return CGRect(x: bounds.minX + 2, y: bounds.midY - height / 2, width: max(0, bounds.width - 4), height: height)
+    }
+    private func updateThumb() {
+        setThumbImage(Self.thumb(compact ? 12 : 16), for: .normal)
+        setThumbImage(Self.thumb(compact ? 18 : 24), for: .highlighted)
+    }
+    private static func thumb(_ side: CGFloat) -> UIImage {
+        let pad: CGFloat = 4
+        return UIGraphicsImageRenderer(size: CGSize(width: side + pad * 2, height: side + pad * 2)).image { context in
+            context.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.4).cgColor)
+            UIColor.white.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: pad, y: pad, width: side, height: side))
+        }
+    }
     func setPosition(seconds: Double, duration: Double) {
         self.duration = duration.isFinite && duration > 0 ? duration : 0
         let position = seconds.isFinite ? max(0, seconds) : 0
@@ -73,7 +100,7 @@ final class PrecisionSlider: UISlider {
         let chapters = duration > 0 ? marks.chapters.filter { $0 > 0.5 && $0 < duration - 0.5 }.prefix(200) : []
         while chapterLayers.count > chapters.count { chapterLayers.removeLast().removeFromSuperlayer() }
         while chapterLayers.count < chapters.count {
-            let mark = CALayer(); mark.backgroundColor = UIColor.systemBackground.cgColor
+            let mark = CALayer(); mark.backgroundColor = UIColor.black.withAlphaComponent(0.55).cgColor
             layer.addSublayer(mark); chapterLayers.append(mark)
         }
         for (mark, time) in zip(chapterLayers, chapters) { mark.frame = CGRect(x: x(time) - 1, y: track.midY - height, width: 2, height: height * 2) }
@@ -98,8 +125,9 @@ final class PrecisionSlider: UISlider {
         if rate != lastRate { feedback.selectionChanged(); lastRate = rate }
         value = Float(position / duration); changed?(position, rate); return true
     }
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { ended?() }
-    override func cancelTracking(with event: UIEvent?) { ended?() }
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { ended?(); setNeedsLayout() }
+    override func cancelTracking(with event: UIEvent?) { ended?(); setNeedsLayout() }
+
     override func accessibilityIncrement() { accessibleSeek(10) }
     override func accessibilityDecrement() { accessibleSeek(-10) }
     private func accessibleSeek(_ delta: Double) {

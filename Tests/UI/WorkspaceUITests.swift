@@ -2,96 +2,114 @@ import XCTest
 
 @MainActor final class WorkspaceUITests: XCTestCase {
     private let passcode = "246813"
-    func testPlaylistMenuAddsVideoAndPhotoAndStartsPlayback() {
+    /// The fixture opens Clip 1 full screen. Pausing keeps the bars on screen.
+    private func pausedPlayer(_ app: XCUIApplication) -> XCUIElement {
+        let canvas = app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30))
+        let play = app.buttons["player.play"]
+        if !play.waitForExistence(timeout: 2) { canvas.tap() }
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        if play.label == "Pause" { play.tap() }
+        return canvas
+    }
+
+    func testPlayerMenuAddsToPlaylistAndPlaylistPlays() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
-        let playlists = app.buttons["workspace.playlists"]
-        XCTAssertTrue(playlists.waitForExistence(timeout: 30))
-        playlists.tap()
+        _ = pausedPlayer(app)
+        app.buttons["player.more"].tap(); app.buttons["Playlists"].tap()
         let name = "Mixed " + UUID().uuidString.prefix(6)
         let field = app.textFields["playlists.name"]
         XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
         app.buttons["playlists.create"].tap()
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10))
         app.navigationBars["Playlists"].buttons["Done"].tap()
-        func addSelected() {
-            app.buttons["workspace.actions"].tap(); app.buttons["Add to playlist"].tap()
+        func addPlaying() {
+            app.buttons["player.more"].tap(); app.buttons["Add to Playlist…"].tap()
             let target = app.buttons[name].firstMatch; XCTAssertTrue(target.waitForExistence(timeout: 5)); target.tap()
         }
-        addSelected()
-        app.buttons["workspace.add"].tap()
-        let photo = app.buttons["workspace.choose.Photo 1.png"]; XCTAssertTrue(photo.waitForExistence(timeout: 10)); photo.tap()
-        XCTAssertTrue(app.buttons["Select Photo 1.png"].waitForExistence(timeout: 10)); addSelected()
-        playlists.tap(); app.staticTexts[name].firstMatch.tap()
+        addPlaying()
+        app.buttons["player.next"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.waitForExistence(timeout: 10))
+        let play = app.buttons["player.play"]
+        if !play.waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.tap() }
+        if play.waitForExistence(timeout: 3), play.label == "Pause" { play.tap() }
+        addPlaying()
+        app.buttons["player.more"].tap(); app.buttons["Playlists"].tap()
+        app.staticTexts[name].firstMatch.tap()
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Photo 1.png"].firstMatch.exists)
-        attach("Mixed video and photo playlist", app)
-        let play = app.buttons["Play playlist"]
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: play)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed); play.tap()
-        XCTAssertTrue(app.buttons["Select Clip 1.mp4"].waitForExistence(timeout: 10))
-        app.buttons["workspace.actions"].tap(); app.buttons["Close workspace"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 2.mp4"].firstMatch.exists)
+        attach("Playlist from the player", app)
+        let playList = app.buttons["Play playlist"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: playList)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed); playList.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))
+        if !app.buttons["player.close"].waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch.tap() }
+        app.buttons["player.close"].tap()
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
     }
-    func testThreeVideosOverlayZoomRotationAndBrowserSplit() {
-        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
-        defer { XCUIDevice.shared.orientation = .portrait }
-        let first = app.buttons["Select Clip 1.mp4"]
-        XCTAssertTrue(first.waitForExistence(timeout: 30))
-        for name in ["Clip 2.mp4", "Clip 3.mp4"] {
-            app.buttons["workspace.add"].tap()
-            let choice = app.buttons["workspace.choose." + name]; XCTAssertTrue(choice.waitForExistence(timeout: 10)); choice.tap()
-            XCTAssertTrue(app.buttons["Select " + name].waitForExistence(timeout: 10))
-        }
-        XCTAssertFalse(app.buttons["workspace.add"].isEnabled)
-        app.buttons["workspace.actions"].tap(); app.buttons["Pause all"].tap()
-        XCUIDevice.shared.orientation = .landscapeLeft
-        app.buttons["workspace.layout"].tap(); app.buttons["Floating overlays"].tap()
-        let selectSecond = app.buttons["Select Clip 2.mp4"]; XCTAssertTrue(selectSecond.waitForExistence(timeout: 5)); selectSecond.tap()
-        XCTAssertTrue(app.buttons["Toggle sound Clip 2.mp4"].exists)
-        app.buttons["workspace.browser.toggle"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["workspace.browser"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertGreaterThan(mainWindow(app).width, mainWindow(app).height)
-        attach("Three videos with split browser landscape", app)
-        app.buttons["workspace.browser.toggle"].tap()
-        app.buttons["workspace.layout"].tap(); app.buttons["Side by side"].tap()
-        let pane = app.descendants(matching: .any)["workspace.canvas.Clip 2.mp4"].firstMatch
-        XCTAssertTrue(pane.waitForExistence(timeout: 5))
-        pane.pinch(withScale: 2, velocity: 1)
-        let zoomText = app.buttons["workspace.zoom"].value as? String ?? ""
-        XCTAssertGreaterThan(Double(zoomText.split(separator: " ").first ?? "") ?? 0, 1.2)
-        XCUIDevice.shared.orientation = .portrait
-        app.buttons["workspace.layout"].tap(); app.buttons["Automatic"].tap()
-        XCTAssertTrue(app.buttons["Select Clip 1.mp4"].waitForExistence(timeout: 5)); XCTAssertTrue(app.buttons["Select Clip 3.mp4"].exists)
-        XCTAssertGreaterThan(mainWindow(app).height, mainWindow(app).width)
-        attach("Three videos portrait", app)
-        app.buttons["Remove Clip 3.mp4"].tap()
-        app.buttons["workspace.add"].tap()
-        let image = app.buttons["workspace.choose.Photo 1.png"]; XCTAssertTrue(image.waitForExistence(timeout: 10)); image.tap()
-        XCTAssertTrue(app.buttons["Select Photo 1.png"].waitForExistence(timeout: 10))
-        app.buttons["workspace.layout"].tap(); app.buttons["Floating overlays"].tap()
-        attach("Image over video portrait", app)
-        app.buttons["workspace.layout"].tap(); app.buttons["Side by side"].tap()
-        app.buttons["Remove Clip 1.mp4"].tap(); app.buttons["Remove Clip 2.mp4"].tap()
-        app.buttons["workspace.add"].tap()
-        let secondPhoto = app.buttons["workspace.choose.Photo 2.png"]; XCTAssertTrue(secondPhoto.waitForExistence(timeout: 10)); secondPhoto.tap()
-        app.buttons["workspace.layout"].tap(); app.buttons["Side by side"].tap()
-        XCTAssertTrue(app.buttons["Select Photo 1.png"].waitForExistence(timeout: 10)); XCTAssertTrue(app.buttons["Select Photo 2.png"].exists)
-        attach("Side by side images portrait", app)
-        app.buttons["workspace.actions"].tap(); app.buttons["Close workspace"].tap()
-        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
-    }
-    func testDoubleTapSeeksAndFullScreenControlsHide() {
+
+    /// Picture, a second picture from the explorer, docking (the explorer moves aside), the
+    /// shelf, and full screen putting the other picture away until it leaves.
+    func testPicturesDockMinimizeAndExpand() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
-        let canvas = app.descendants(matching: .any)["workspace.canvas.Clip 1.mp4"].firstMatch
-        XCTAssertTrue(canvas.waitForExistence(timeout: 30))
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        _ = pausedPlayer(app)
+        app.buttons["player.picture"].tap()
+        let first = app.descendants(matching: .any)["picture.canvas.Clip 1.mp4"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10), "the app shows around the picture")
+        tile("Projects", app).tap()
+        let folder = tile("Workspace fixtures", app); XCTAssertTrue(folder.waitForExistence(timeout: 10)); folder.tap()
+        let clip = tile("Clip 2.mp4", app); XCTAssertTrue(clip.waitForExistence(timeout: 10))
+        clip.press(forDuration: 1.2)
+        let openPicture = app.buttons["Open as Picture"]; XCTAssertTrue(openPicture.waitForExistence(timeout: 5)); openPicture.tap()
+        let second = app.descendants(matching: .any)["picture.canvas.Clip 2.mp4"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        attach("Two pictures over the explorer", app)
+
+        first.tap()
+        let more = app.buttons["picture.more.Clip 1.mp4"]; XCTAssertTrue(more.waitForExistence(timeout: 5)); more.tap()
+        app.buttons["Dock Left"].tap()
+        let window = mainWindow(app)
+        let docked = NSPredicate { _, _ in first.frame.minX <= window.minX + 2 }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: docked, object: nil)], timeout: 5), .completed)
+        XCTAssertGreaterThanOrEqual(clip.frame.minX, first.frame.maxX - 2, "the explorer moved beside the dock")
+        attach("Docked picture beside the explorer", app)
+
+        second.tap()
+        let minimize = app.buttons["picture.minimize.Clip 2.mp4"]; XCTAssertTrue(minimize.waitForExistence(timeout: 5)); minimize.tap()
+        let shelf = app.buttons["shelf"]; XCTAssertTrue(shelf.waitForExistence(timeout: 5)); shelf.tap()
+        let row = app.buttons["shelf.item.Clip 2.mp4"]; XCTAssertTrue(row.waitForExistence(timeout: 5))
+        attach("Shelf", app)
+        row.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5)); XCTAssertTrue(second.isHittable)
+        // Paused, the full-screen bars stay.
+        second.tap()
+        let pause = app.buttons["picture.play.Clip 2.mp4"]; XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        if pause.label.hasPrefix("Pause") { pause.tap() }
+
+        second.doubleTap()
+        let back = app.buttons["player.close"]; XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertFalse(first.exists && first.isHittable, "the docked picture waits on the shelf")
+        attach("Picture full screen", app)
+        back.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let returned = NSPredicate { _, _ in first.exists && second.exists && first.isHittable && second.isHittable }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: returned, object: nil)], timeout: 5), .completed)
+        first.tap(); app.buttons["picture.close.Clip 1.mp4"].tap()
+        second.tap(); app.buttons["picture.close.Clip 2.mp4"].tap()
+        XCTAssertFalse(second.waitForExistence(timeout: 2))
+    }
+
+    func testDoubleTapSeeksBarsHideAndPullDownCloses() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
+        let canvas = pausedPlayer(app)
         let play = app.buttons["player.play"]
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
-        // Paused, a double tap on the right third moves the playhead ten seconds forward.
-        if play.label == "Pause" { play.tap() }
         let position = app.sliders["Playback position"]
         XCTAssertTrue(position.waitForExistence(timeout: 5))
         func seconds() -> Double { Double((position.value as? String ?? "").split(separator: " ").first ?? "") ?? -1 }
@@ -101,19 +119,16 @@ import XCTest
         while seconds() < before + 9, Date() < deadline { usleep(100_000) }
         XCTAssertGreaterThanOrEqual(seconds(), before + 9, "double tap skipped forward")
         attach("Double-tap skip", app)
-        // Full screen: while playing, the controls fade after a few seconds; a tap brings them back.
+        // Playing, the bars fade after a few seconds; a tap brings them back.
         play.tap()
-        app.buttons["player.fullscreen"].tap()
-        XCTAssertFalse(app.buttons["workspace.actions"].waitForExistence(timeout: 1), "navigation bar hidden in full screen")
-        let hidden = NSPredicate(format: "exists == false")
-        expectation(for: hidden, evaluatedWith: play); waitForExpectations(timeout: 10)
-        attach("Full screen without controls", app)
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: play); waitForExpectations(timeout: 10)
+        attach("Player without bars", app)
         canvas.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 4))
-        app.buttons["player.fullscreen"].tap()
-        XCTAssertTrue(app.buttons["workspace.actions"].waitForExistence(timeout: 5))
-        app.buttons["workspace.actions"].tap(); app.buttons["Close workspace"].tap()
+        // Pulling the picture down closes the player.
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
+        XCTAssertFalse(canvas.exists)
     }
     func testConcealedEntryAndUnsavedDraftSurviveBackgroundLock() {
         let app = XCUIApplication(); app.launchArguments = ["-privacyTimeout", "0"]; app.launch()

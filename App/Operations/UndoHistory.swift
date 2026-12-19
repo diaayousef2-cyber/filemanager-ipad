@@ -180,10 +180,12 @@ extension AppModel {
         case .publicAdded(let paths):
             let ids = try await publicStore.moveToTrash(paths)
             if let opened, paths.contains(where: { opened.entry.publicPath == $0 }) { closePreview() }
+            stage.close(showing: Set(paths))
             return .publicTrashed(ids)
         case .vaultAdded(let ids):
             try await vault.moveToTrash(ids)
             if let opened, let id = opened.entry.vaultID, ids.contains(id) { closePreview() }
+            stage.close(showing: Set(ids.map(\.uuidString)))
             return .vaultTrashed(ids)
         }
     }
