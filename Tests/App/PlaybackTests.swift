@@ -260,12 +260,13 @@ import FileManagerCore
         try await waitUntil(3, "the clock follows again") { playback.seconds > 0.4 && playback.playing }
     }
 
-    /// The picture is the frame the clock says: every frame of this video carries its own number
+    /// The picture is the frame the clock says: every frame of the video carries its own number
     /// in its colour, read back from what the player shows — during an A–B loop that took over
     /// behind playback, and after seeks in an item that repeats itself.
     func testPictureMatchesTheClockInLoopsAndAfterSeeks() async throws {
         let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
-        let video = root.appendingPathComponent("Numbered.mp4"); try await makeNumberedVideo(video, frames: 60)
+        // The fixture's frame n is a flat colour with red 80 + 3·n (56 frames: 4.7 s at 12 fps).
+        let video = root.appendingPathComponent("Numbered.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 56)
         let playback = PlaybackController(file: OpenFile(entry: entry("Numbered.mp4"), url: video), state: paused(), vault: unusedVault(root))
         defer { playback.stop() }
         var repeating = false
@@ -309,35 +310,8 @@ import FileManagerCore
         CVPixelBufferLockBaseAddress(frame, .readOnly); defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
         let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(frame)).assumingMemoryBound(to: UInt8.self)
         let row = CVPixelBufferGetBytesPerRow(frame), middle = CVPixelBufferGetHeight(frame) / 2 * row + CVPixelBufferGetWidth(frame) / 2 * 4
-        let shown = (Int(base[middle + 2]) + 2) / 4, expected = Int(media * 12)
+        let shown = Int(((Double(base[middle + 2]) - 80) / 3).rounded()), expected = Int(media * 12)
         XCTAssertLessThanOrEqual(abs(shown - expected), 2, "\(label): shows frame \(shown), the clock says \(expected)")
-    }
-
-    /// A 12 fps video whose frame n is a flat colour with red 4·n.
-    private func makeNumberedVideo(_ url: URL, frames: Int) async throws {
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 48,
-                                                                         AVVideoCompressionPropertiesKey: [AVVideoMaxKeyFrameIntervalKey: 24]])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 48, kCVPixelBufferIOSurfacePropertiesKey as String: [:]])
-        writer.add(input); guard writer.startWriting() else { throw writer.error ?? FMError.invalidData }; writer.startSession(atSourceTime: .zero)
-        for index in 0..<frames {
-            let deadline = Date().addingTimeInterval(index == 0 ? 30 : 10)
-            while !input.isReadyForMoreMediaData {
-                guard Date() < deadline, writer.status == .writing else { throw writer.error ?? FMError.invalidData }
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            var buffer: CVPixelBuffer?
-            guard CVPixelBufferCreate(kCFAllocatorDefault, 64, 48, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer) == kCVReturnSuccess, let buffer else { throw FMError.invalidData }
-            CVPixelBufferLockBaseAddress(buffer, [])
-            if let address = CVPixelBufferGetBaseAddress(buffer) {
-                let bytes = address.assumingMemoryBound(to: UInt8.self), count = CVPixelBufferGetBytesPerRow(buffer) * 48
-                for offset in stride(from: 0, to: count, by: 4) { bytes[offset] = 40; bytes[offset + 1] = 40; bytes[offset + 2] = UInt8(min(255, index * 4)); bytes[offset + 3] = 255 }
-            }
-            CVPixelBufferUnlockBaseAddress(buffer, [])
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: 12)) else { throw writer.error ?? FMError.invalidData }
-        }
-        input.markAsFinished(); await writer.finishWriting()
-        guard writer.status == .completed else { throw writer.error ?? FMError.invalidData }
     }
 
     /// A two-second clip that repeats plays at once (its loop's timeline is short enough to open
