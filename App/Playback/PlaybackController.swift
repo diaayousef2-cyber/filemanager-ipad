@@ -112,6 +112,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// The loop in place now (VLC: its own A–B loop), compared with what is wanted.
     private var loopApplied: LoopRange?
     private var lastLoopCheck = 0.0
+    /// When a loop last changed: the queue player may stop for a moment then, which is no pause.
+    private var loopChangedAt = -Double.infinity
     /// The waiting VLC player of a seamless loop, and whether its first picture is ready.
     private var vlcSpare: VLCMediaPlayer?
     private var spareRelay: VLCSpareRelay?
@@ -308,6 +310,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // the controls and the Lock Screen follow instead of claiming to play.
         let now = player?.currentTime().seconds ?? 0
         let atEnd = duration > 0 && now.isFinite && now >= duration - 0.3
+        // A loop being put in place or taken away can stop the queue player for a moment: it plays on.
+        if status == .paused, playing, wantsPlay, !suspended, CACurrentMediaTime() - loopChangedAt < 1 {
+            player?.playImmediately(atRate: effectiveRate); return
+        }
         if status == .paused, playing, !seeking, pendingSeek == nil, !scrubbing, !observedEnd, !atEnd, player?.rate == 0 {
             playing = false; wantsPlay = false; boosted = false
             if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
@@ -657,6 +663,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard let queue = player as? AVQueuePlayer, let asset else { return }
         let wanted = wantedLoop()
         guard wanted != loopApplied || (wanted != nil && looper == nil) else { return }
+        loopChangedAt = CACurrentMediaTime()
+        defer { if wantsPlay, !suspended, playing, queue.rate == 0 { queue.playImmediately(atRate: effectiveRate) } }
         // Whatever loop ran before ends: the item playing now carries on to the file's end.
         if let looper { looper.disableLooping(); self.looper = nil }
         for item in queue.items() where item !== queue.currentItem { queue.remove(item) }
@@ -681,7 +689,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// file's very end (VLC stops there).
     private func syncVLCLoop(_ vlc: VLCMediaPlayer) {
         var wanted = wantedLoop()
-        // Only A–B loops use the second player; repeating the whole item uses VLC's own loop.
+        // Only A–B loops use the second player.
         if let wanted, !wanted.full, seamlessAllowed {
             guard !seamlessVLC || wanted != loopApplied else { return }
             if !seamlessVLC { _ = vlc.resetABLoop() }
@@ -691,7 +699,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             return
         }
         if seamlessVLC { dropSpare(); seamlessVLC = false; loopApplied = nil; vlc.timeChangeUpdateInterval = 0.25 }
-        if let range = wanted, range.full { wanted?.end = max(range.start + ABLoop.minimumLength, duration - 0.12) }
+        // Repeating the whole item: VLC plays to the end and starts again (the stream reopens),
+        // which never fights its opening; an A–B loop uses VLC's own loop.
+        if wanted?.full == true { wanted = nil }
         guard wanted != loopApplied else { return }
         loopApplied = wanted
         if let wanted {
