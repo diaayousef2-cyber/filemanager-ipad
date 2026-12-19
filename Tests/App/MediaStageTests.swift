@@ -210,11 +210,11 @@ import FileManagerCore
         XCTAssertEqual(playback.fps, 12, accuracy: 0.01); XCTAssertEqual(playback.frameCount, 48)
         playback.exactSeeking = true
         playback.go(toFrame: 10)
-        try await waitUntil("frame 10") { playback.currentFrame == 10 && abs((playback.player?.currentTime().seconds ?? 0) * 12 - 10.25) < 0.3 }
+        try await waitUntil("frame 10") { playback.currentFrame == 10 && abs((playback.playerSeconds ?? 0) * 12 - 10.25) < 0.3 }
         playback.stepFrames(1)
-        try await waitUntil("frame 11") { FrameMath.frame(at: playback.player?.currentTime().seconds ?? 0, fps: 12) == 11 }
+        try await waitUntil("frame 11") { FrameMath.frame(at: playback.playerSeconds ?? 0, fps: 12) == 11 }
         playback.stepFrames(-10)
-        try await waitUntil("frame 1") { FrameMath.frame(at: playback.player?.currentTime().seconds ?? 0, fps: 12) == 1 }
+        try await waitUntil("frame 1") { FrameMath.frame(at: playback.playerSeconds ?? 0, fps: 12) == 1 }
         FrameExport.save([3, 5], playback: playback, entry: entry, model: model) { XCTFail($0) }
         try await waitUntil("frames saved") { ((try? FileManager.default.contentsOfDirectory(atPath: model.publicStore.fileURL("Projects/Frames Frames").path)) ?? []).count == 2 }
         let names = try FileManager.default.contentsOfDirectory(atPath: model.publicStore.fileURL("Projects/Frames Frames").path).sorted()

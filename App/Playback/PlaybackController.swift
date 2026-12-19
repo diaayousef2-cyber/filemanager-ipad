@@ -123,21 +123,21 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// What the copy playing was made from (the file, or a loop's timeline built from it).
     private var playingAsset: AVAsset?
     private var lastPass = 0
-    /// A copy about to take over (the loop changed, or a long loop's timeline nears its end): queued
-    /// behind the one playing, put at its place, and switched in either at once or exactly where
-    /// the one playing reaches `cut` (its own time), so nothing is skipped or played twice.
+    /// A copy queued to take over exactly where the one playing reaches its end (`cut`, set as that
+    /// copy's end): the loop changed, or a long loop's timeline ends. It begins where the other one
+    /// ends, so it plays from its own start: nothing is skipped, played twice or sought.
     private struct Switch {
         let item: AVPlayerItem
         let asset: AVAsset
         let timeline: LoopTimeline?
-        var at: Double
-        var cut: Double?
-        var ready = false
     }
     private var pending: Switch?
-    private var pendingObservation: NSKeyValueObservation?
     private var buildTask: Task<Void, Never>?
     private var buildToken = 0
+    /// How long building a copy takes here (a switch is planned at least that far ahead).
+    private var buildCost = 0.3
+    /// A loop whose timeline could not be built: it turns by a seek instead of being built again.
+    private var unbuildable: LoopRange?
     /// The edits' look for copies of the file itself (a loop's timeline gets its own).
     private var composition: AVVideoComposition?
     /// Audio and subtitle tracks chosen by hand, chosen again on every copy of the file.
@@ -267,10 +267,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private func startNative(_ asset: AVURLAsset) async throws {
         let value = try await asset.load(.duration).seconds; try Task.checkCancellation(); guard !stopped else { return }
-        duration = value.isFinite && value > 0 ? value : 0
-        // An item that loops from the start opens as its loop: no switch right away.
-        let wanted = wantedLoop()
-        let built = await playable(wanted, from: asset)
+        let length = value.isFinite && value > 0 ? value : 0
+        // An item that loops from the start opens as its loop: no switch right away. The length is
+        // published with the player (with both, the item counts as ready).
+        let wanted = wantedLoop(length: length)
+        let built = await playable(wanted, from: asset, lead: 0)
         try Task.checkCancellation(); guard !stopped else { return }
         let player = AVQueuePlayer(items: [built.item])
         player.actionAtItemEnd = .none
@@ -278,7 +279,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         player.audiovisualBackgroundPlaybackPolicy = !privateMedia && file.entry.kind == .audio ? .continuesIfPossible : .automatic
         player.isMuted = muted
         self.player = player
+        duration = length
         timeline = built.timeline; playingAsset = built.asset; loopApplied = wanted
+        if built.timeline == nil, wanted != nil { unbuildable = wanted }
         observeNative(player)
         adopt(built.item)
         if restoreSeconds > 0, duration > 0 {
@@ -298,8 +301,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// A copy to play: the loop's timeline for a loop (not for saved streams, which play as they
     /// are and loop by a seek), else the file itself. A timeline that cannot be built falls back
     /// to the file.
-    private func playable(_ loop: LoopRange?, from asset: AVURLAsset) async -> (item: AVPlayerItem, asset: AVAsset, timeline: LoopTimeline?) {
-        if let loop, !streamed, let line = LoopTimeline(start: loop.start, end: loop.end),
+    private func playable(_ loop: LoopRange?, from asset: AVURLAsset, lead: Double) async -> (item: AVPlayerItem, asset: AVAsset, timeline: LoopTimeline?) {
+        if let loop, !streamed, let line = LoopTimeline(start: loop.start, end: loop.end, lead: lead),
            let looped = try? await LoopComposer.make(asset: asset, timeline: line, audio: selections[.audible]?.option, legible: selections[.legible]?.option) {
             let item = AVPlayerItem(asset: looped)
             configure(item)
@@ -358,7 +361,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard let item, let queue = player as? AVQueuePlayer else { return }
         observedEnd = false
         if let switching = pending, switching.item === item {
-            pending = nil; pendingObservation?.invalidate(); pendingObservation = nil
+            pending = nil
             timeline = switching.timeline; playingAsset = switching.asset
             lastPass = timeline?.pass(at: item.currentTime().seconds) ?? 0
             if wantsPlay, !suspended, queue.rate == 0 { queue.playImmediately(atRate: effectiveRate) }
@@ -367,7 +370,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
         // The one that played is gone; nothing else waits unless a switch is on its way.
         for other in queue.items() where other !== item && other !== pending?.item { queue.remove(other) }
-        if queue.actionAtItemEnd != .none, pending?.ready != true { queue.actionAtItemEnd = .none }
+        if queue.actionAtItemEnd != .none, pending == nil { queue.actionAtItemEnd = .none }
         itemObservations.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let failed = item.status == .failed, message = item.error?.localizedDescription
             let owner = self; onMain { guard let owner, failed, !owner.stopped, item === owner.currentItem else { return }; owner.error = message ?? "Apple's decoder could not play this file. Try VLC."; owner.pause(user: false) }
@@ -409,14 +412,15 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func itemEnded(_ item: AVPlayerItem) {
         guard !stopped, !observedEnd, !scrubbing, let queue = player as? AVQueuePlayer else { return }
         // A switch waiting for exactly this moment: the queue moves on into it by itself.
-        if queue.actionAtItemEnd == .advance, pending?.ready == true { return }
-        if pending?.ready == true { queue.advanceToNextItem(); return }
+        if pending != nil {
+            if queue.actionAtItemEnd != .advance { queue.advanceToNextItem() }
+            return
+        }
         if loopApplied == nil, wantedLoop() != nil { syncLoop() }
         if let loop = loopApplied {
             if loop.full { ResumeCenter.shared.finished(file.entry) }
-            // The timeline's end (its next copy was not ready) or a saved stream: back to the loop's
-            // start by a seek.
-            seekItem(to: timeline?.end ?? loop.start, media: loop.start, resume: true)
+            // A saved stream, or a copy without the loop: back to the loop's start by a seek.
+            seekItem(to: timeline?.time(of: loop.start) ?? loop.start, media: loop.start, resume: true)
             return
         }
         observedEnd = true
@@ -510,7 +514,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if let timeObserver, let player { player.removeTimeObserver(timeObserver) }; timeObserver = nil
         observations.forEach { $0.invalidate() }; observations.removeAll()
         itemObservations.forEach { $0.invalidate() }; itemObservations.removeAll()
-        pendingObservation?.invalidate(); pendingObservation = nil; pending = nil
+        pending = nil
         notificationTokens.forEach { NotificationCenter.default.removeObserver($0) }; notificationTokens.removeAll()
         teardownTracks()
         currentItem = nil; timeline = nil; playingAsset = nil; loopApplied = nil
@@ -765,9 +769,17 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             }
             return
         }
-        // The loop's timeline starts with the media itself: a place in the media is the same time in it.
-        if pending != nil { repointSwitch(to: target) }
-        pendingSeek = target
+        // A switch on its way, or a place this copy cannot show (before where it begins): the right
+        // copy is built to begin there and takes over at once.
+        let time = timeline.map { $0.time(of: target) } ?? target
+        if scrubbing {
+            // While dragging, a switch on its way waits for the finger to lift.
+            cancelSwitch()
+        } else if pending != nil || buildTask != nil || time == nil || !copyHolds {
+            rebuildNative(at: target)
+        }
+        guard let time else { return }
+        pendingSeek = time
         drainSeek()
     }
 
@@ -874,7 +886,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     /// The loop playback should run now: a complete A–B loop, else the whole item when the stage
     /// says it plays itself again (repeat one, Play Next off, a picture with nothing else to play).
-    private func wantedLoop() -> LoopRange? {
+    private func wantedLoop(length: Double? = nil) -> LoopRange? {
+        let duration = length ?? self.duration
         guard duration > 0 else { return nil }
         if let loop, let end = loop.end {
             let start = min(max(0, loop.start), duration), stop = min(max(0, end), duration)
@@ -902,125 +915,88 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     // MARK: Loops: Apple's decoder
 
-    /// Builds the copy for the loop now wanted (or the plain file) off the main thread, then
-    /// switches it in: at once when paused or when B was set behind playback, else a moment
-    /// ahead, exactly where the copy playing gets there.
+    /// Whether the copy playing plays the loop in place (a saved stream loops by a seek: it does).
+    private var copyHolds: Bool {
+        guard !streamed else { return true }
+        guard let loop = loopApplied else { return timeline == nil }
+        return holds(loop) || unbuildable == loop
+    }
+
+    /// Where the player is, in the media (its copy's time mapped back).
+    var playerSeconds: Double? {
+        guard let time = player?.currentTime().seconds, time.isFinite else { return nil }
+        return timeline?.media(at: time) ?? time
+    }
+
+    /// Builds the copy for the loop now wanted (or the plain file) off the main thread and switches
+    /// it in: where `media` asks, at once; else — playing — a moment ahead, exactly where the copy
+    /// playing gets there (or at the new loop's end, its first turn); else at once where it is.
     private func rebuildNative(at media: Double? = nil) {
         buildTask?.cancel(); cancelSwitch()
-        guard let asset else { return }
+        guard let asset, let queue = player as? AVQueuePlayer else { return }
         let wanted = loopApplied
+        let plan = planSwitch(queue, at: media)
         buildToken &+= 1
-        let token = buildToken
+        let token = buildToken, begun = CACurrentMediaTime()
         buildTask = Task { [weak self] in
             guard let self else { return }
-            let built = await self.playable(wanted, from: asset)
+            let built = await self.playable(wanted, from: asset, lead: plan.place)
             // Only the newest build clears the mark (a cancelled one must not clear a newer one's).
             if self.buildToken == token { self.buildTask = nil }
             guard !Task.isCancelled, !self.stopped, self.buildToken == token, self.loopApplied == wanted, let queue = self.player as? AVQueuePlayer else { return }
-            self.switchIn(built, queue: queue, at: media)
+            self.buildCost = min(3, max(0.15, self.buildCost * 0.5 + (CACurrentMediaTime() - begun) * 0.5))
+            self.switchIn(built, queue: queue, place: plan.place, cut: plan.cut)
         }
     }
 
-    private func switchIn(_ built: (item: AVPlayerItem, asset: AVAsset, timeline: LoopTimeline?), queue: AVQueuePlayer, at media: Double?) {
+    /// Where the new copy begins (`place`, in the media) and the time of the copy playing where it
+    /// takes over (`cut`; nil: at once).
+    private func planSwitch(_ queue: AVQueuePlayer, at media: Double?) -> (place: Double, cut: Double?) {
         let time = queue.currentTime().seconds
         let now = time.isFinite ? time : 0
         let mediaNow = timeline?.media(at: now) ?? now
-        var at: Double, cut: Double?
-        if let media { at = media }
-        else if let loop = loopApplied, !loop.full, mediaNow >= loop.end - 0.02 {
-            // B set where playback already is: back to A now.
-            at = loop.start
-        } else if !playing || scrubbing {
-            at = mediaNow
-        } else {
-            // A moment ahead, where the copy playing will be when the new one is ready; past what
-            // either copy holds, the new one starts at the loop's start.
-            let ahead = now + 0.8 * Double(effectiveRate)
-            let mediaAhead = timeline?.media(at: ahead) ?? ahead
-            let newEnd = built.timeline?.end ?? duration
-            // The copy playing shows the media as it is here (the file, or a timeline's lead-in).
-            let plain = timeline.map { now < $0.end } ?? true
-            if mediaAhead < newEnd - 0.05, ahead < (timeline?.total ?? duration) - 0.05 { at = mediaAhead; cut = ahead }
-            else if plain, let loop = loopApplied, now < loop.end - 0.03 {
-                // The loop's end comes first: the switch is its first turn, exactly at its end.
-                at = loop.start; cut = loop.end
-            } else { at = loopApplied?.start ?? 0 }
-        }
-        // A place in the media is the same time on the new copy (its timeline starts with the media).
-        at = min(max(0, at), (built.timeline?.end ?? duration) - 0.001)
-        queueSwitch(Switch(item: built.item, asset: built.asset, timeline: built.timeline, at: at, cut: cut), in: queue)
+        if let media { return (media, nil) }
+        if let loop = loopApplied, !loop.full, mediaNow >= loop.end - 0.02 { return (loop.start, nil) }   // B set behind playback
+        guard playing, !scrubbing else { return (targetFor(mediaNow), nil) }
+        // Far enough ahead for the build (and the queue to open the copy).
+        let ahead = now + (buildCost + 0.5) * Double(effectiveRate)
+        let end = timeline?.total ?? duration
+        guard ahead < end - 0.05 else { return (targetFor(mediaNow), nil) }
+        let mediaAhead = timeline?.media(at: ahead) ?? ahead
+        // The file itself cannot begin mid-way without a seek: a loop taken away switches at once.
+        guard let loop = loopApplied else { return (mediaNow, nil) }
+        if mediaAhead < loop.end - 0.05 { return (mediaAhead, ahead) }
+        // The new loop's end comes first: the switch is its first turn, exactly there (while the copy
+        // playing still shows the media as it is: the file, or a lead-in).
+        let cut = loop.end - (timeline?.lead ?? 0)
+        if timeline.map({ cut <= $0.leadIn }) ?? true, now < cut - 0.03 { return (loop.start, cut) }
+        return (loop.start, nil)
     }
 
-    /// Queues the new copy behind the one playing and puts it at its place. A copy that does not
-    /// get ready within two seconds takes over anyway (then it goes to its place as it plays).
-    private func queueSwitch(_ switching: Switch, in queue: AVQueuePlayer) {
+    private func switchIn(_ built: (item: AVPlayerItem, asset: AVAsset, timeline: LoopTimeline?), queue: AVQueuePlayer, place: Double, cut: Double?) {
         cancelSwitch()
+        if built.timeline == nil, let loop = loopApplied { unbuildable = loop }
         for other in queue.items() where other !== queue.currentItem { queue.remove(other) }
-        guard queue.canInsert(switching.item, after: queue.currentItem) else { return }
-        queue.insert(switching.item, after: queue.currentItem)
-        pending = switching
-        let item = switching.item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, let late = self.pending, late.item === item, !late.ready, let queue = self.player as? AVQueuePlayer else { return }
-                let place = late.at
-                queue.advanceToNextItem()
-                if self.currentItem === item { self.seekItem(to: place, media: place, resume: true) }
-            }
-        }
-        if item.status == .readyToPlay { cueSwitch(); return }
-        pendingObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            guard item.status != .unknown else { return }
-            let owner = self
-            onMain { guard let owner, owner.pending?.item === item, owner.pendingObservation != nil else { return }; owner.pendingObservation?.invalidate(); owner.pendingObservation = nil; owner.cueSwitch() }
-        }
-        // Loaded in the meantime: no change will be reported.
-        if item.status != .unknown, pendingObservation != nil { pendingObservation?.invalidate(); pendingObservation = nil; cueSwitch() }
-    }
-
-    private func cueSwitch() {
-        guard let switching = pending else { return }
-        let item = switching.item, at = switching.at
-        // A copy that cannot play: the one playing stays (a loop it does not hold turns by a seek).
-        guard item.status == .readyToPlay else { cancelSwitch(); return }
-        item.seek(to: Self.time(at), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-            let owner = self
-            onMain {
-                guard let owner, let current = owner.pending, current.item === item, current.at == at, let queue = owner.player as? AVQueuePlayer else { return }
-                if finished { owner.switchReady(queue) } else { owner.cueSwitch() }
-            }
-        }
-    }
-
-    /// The new copy waits at its place: it takes over now, or where the one playing reaches the cut.
-    private func switchReady(_ queue: AVQueuePlayer) {
-        guard var switching = pending, !stopped else { return }
-        switching.ready = true; pending = switching
+        guard let current = queue.currentItem, queue.canInsert(built.item, after: current) else { return }
+        queue.insert(built.item, after: current)
+        pending = Switch(item: built.item, asset: built.asset, timeline: built.timeline)
         let now = queue.currentTime().seconds
-        if let cut = switching.cut, let current = queue.currentItem, now.isFinite, now < cut - 0.03 {
-            // The one playing ends exactly at the cut and the queue moves on without a gap.
+        if let cut, now.isFinite, now < cut - 0.03 {
+            // The copy playing ends exactly at the cut; the queue moves on into the new one, which
+            // begins right there.
             current.forwardPlaybackEndTime = Self.time(cut)
             queue.actionAtItemEnd = .advance
-        } else if let total = timeline?.total, switching.cut == total {
-            // A long loop's next copy: it waits for the timeline's natural end.
-            queue.actionAtItemEnd = .advance
-        } else {
-            queue.advanceToNextItem()
+            return
         }
-    }
-
-    /// A seek while a switch is on its way: the new copy goes to that place and takes over at once.
-    private func repointSwitch(to media: Double) {
-        guard var switching = pending else { return }
-        currentItem?.forwardPlaybackEndTime = .invalid
-        (player as? AVQueuePlayer)?.actionAtItemEnd = .none
-        switching.at = min(max(0, media), (switching.timeline?.end ?? duration) - 0.001); switching.cut = nil; switching.ready = false
-        pending = switching
-        if switching.item.status == .readyToPlay { cueSwitch() }
+        // At once (late, paused, or asked): the new copy begins at `place` — the file itself is put
+        // there once it plays.
+        queue.advanceToNextItem()
+        if built.timeline == nil, place > 0.001 { pendingSeek = place; drainSeek() }
+        if wantsPlay, !suspended, queue.rate == 0 { queue.playImmediately(atRate: effectiveRate) }
+        clock.seconds = place; hold(place); updateSubtitle()
     }
 
     private func cancelSwitch() {
-        pendingObservation?.invalidate(); pendingObservation = nil
         guard let switching = pending else { return }
         pending = nil
         currentItem?.forwardPlaybackEndTime = .invalid
@@ -1252,20 +1228,31 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             let pass = line.pass(at: value)
             if pass > lastPass, loopApplied?.full == true { ResumeCenter.shared.finished(file.entry) }
             lastPass = pass
-            // Half an hour of loop played: a fresh copy waits to go on from the loop's start at the
-            // timeline's end.
-            if pending == nil, buildTask == nil, playing, value >= line.total - 6 * Double(effectiveRate), let asset = playingAsset, let queue = player as? AVQueuePlayer {
-                let item = AVPlayerItem(asset: asset)
-                configure(item); item.videoComposition = currentItem?.videoComposition
-                queueSwitch(Switch(item: item, asset: asset, timeline: line, at: line.start, cut: line.total), in: queue)
+            // Half an hour of loop played: a fresh copy, all passes, goes on at the timeline's end.
+            if pending == nil, buildTask == nil, playing, copyHolds, value >= line.total - max(6, buildCost * 2) * Double(effectiveRate) {
+                rebuildEnd(line)
             }
         }
         // No timeline holding this loop (a saved stream, one that could not be built, one on its
         // way): back to A by a seek.
-        if let loop = loopApplied, !loop.full, !holds(loop), pending == nil, buildTask == nil, playing, !scrubbing, !seeking, pendingSeek == nil, media >= loop.end - 0.05 {
+        if let loop = loopApplied, !loop.full, timeline == nil, pending == nil, buildTask == nil, playing, !scrubbing, !seeking, pendingSeek == nil, media >= loop.end - 0.05 {
             seekItem(to: loop.start, media: loop.start, resume: true)
         }
         if playing, positionTrusted { ResumeCenter.shared.note(file.entry, position: clock.seconds, duration: duration) }
+    }
+
+    /// The copy that goes on after a long loop's timeline: all passes, queued for its end.
+    private func rebuildEnd(_ line: LoopTimeline) {
+        guard let asset, let loop = loopApplied else { return }
+        buildToken &+= 1
+        let token = buildToken
+        buildTask = Task { [weak self] in
+            guard let self else { return }
+            let built = await self.playable(loop, from: asset, lead: line.start)
+            if self.buildToken == token { self.buildTask = nil }
+            guard !Task.isCancelled, !self.stopped, self.buildToken == token, self.loopApplied == loop, let queue = self.player as? AVQueuePlayer else { return }
+            self.switchIn(built, queue: queue, place: line.start, cut: line.total)
+        }
     }
 
     /// Whether the copy playing loops `loop` by itself.
@@ -1410,6 +1397,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         selections[characteristic] = (group, option)
         if timeline == nil, let item = currentItem, item.asset === asset { item.select(option, in: group) }
         else if timeline != nil { rebuildNative(at: seconds) }
+        // A copy on its way was built with the old tracks: built again.
+        else if pending != nil || buildTask != nil { rebuildNative() }
     }
 
     /// Mute All Media changed in Settings.

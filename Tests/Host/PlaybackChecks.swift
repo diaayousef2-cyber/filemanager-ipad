@@ -311,25 +311,34 @@ enum PlaybackChecks {
         if full { check(landed == (time >= end - LoopTiming.endSnap ? start : time), "a seek to a repeating item's end starts it over") }
         else if time <= end { check(landed == time, "a seek inside (or before) the loop lands as asked") }
         else { check(landed == start, "a seek past B lands at A") }
-        // Apple's loop timeline: the lead-in is the media itself, every pass maps into the loop and
-        // passes follow on without drift.
-        if let line = LoopTimeline(start: start, end: end) {
-            check(line.repeats >= 2 && line.repeats <= LoopTimeline.maxRepeats && (line.total - line.end >= LoopTimeline.span - 1e-6 || line.repeats == LoopTimeline.maxRepeats || line.repeats == 2), "timeline long enough")
+        // Apple's loop timeline: the lead-in is the media from where the copy begins, every pass
+        // maps into the loop, passes follow on without drift, and every place it can show maps back.
+        let lead = [0, start, Double(random.int(0...Int(end * 10))) / 10, end][random.int(0...3)]
+        if let line = LoopTimeline(start: start, end: end, lead: lead) {
+            check(line.repeats >= 2 && line.repeats <= LoopTimeline.maxRepeats && (line.total - line.leadIn >= LoopTimeline.span - 1e-6 || line.repeats == LoopTimeline.maxRepeats || line.repeats == 2), "timeline long enough")
             check(abs(line.start - start) <= 1.0 / 1200 + 1e-9 && abs(line.end - end) <= 1.0 / 1200 + 1e-9, "edges on the grid")
+            check(line.lead >= 0 && line.lead < line.end && line.leadIn > 0, "a copy begins before the loop's end")
+            if lead >= end { check(line.lead == line.start, "a copy taking over at B begins with a pass") }
             let at = Double(random.int(0...Int(min(line.total, 1e6) * 10))) / 10
             let media = line.media(at: at)
             check(media >= 0 && media <= line.end + 1e-9, "media inside the loop's reach")
-            if at < line.end { check(media == at, "the lead-in is the media") } else { check(media >= line.start - 1e-9, "passes stay in the loop") }
+            if at < line.leadIn { check(abs(media - (line.lead + at)) < 1e-9, "the lead-in is the media") } else { check(media >= line.start - 1e-9, "passes stay in the loop") }
+            check(line.media(at: 0) == line.lead, "a copy begins at its lead")
             let pass = line.pass(at: at)
             check(pass >= 0 && pass <= line.repeats, "pass count")
-            if at >= line.end, at < line.total - 1 {
+            if at >= line.leadIn, at < line.total - 1 {
                 // One pass later is the same place in the media.
                 let next = line.media(at: at + line.length)
                 check(abs(next - media) < 1e-6 || abs(abs(next - media) - line.length) < 1e-6, "passes line up \(media) \(next)")
                 let nextPass = line.pass(at: at + line.length)
                 check(nextPass >= pass && nextPass <= min(line.repeats, pass + 2), "passes go up one at a time")
             }
-            check(line.media(at: line.end) == line.start, "the loop's end is its start")
+            check(line.media(at: line.leadIn) == line.start, "the loop's end is its start")
+            // A place in the media maps to a time of the copy and back.
+            let place = Double(random.int(-10...Int(line.end * 10 + 10))) / 10
+            if let time = line.time(of: place) {
+                check(time >= 0 && time < line.total && abs(line.media(at: time) - place) < 1e-6, "a place maps there and back \(place)")
+            } else { check(place >= line.end || place < min(line.lead, line.start), "only places the copy cannot show have no time") }
         }
         check(LoopTiming.target(.nan, start: start, end: end, full: full) == start, "a bad seek lands at A")
         // The turn: never negative, only within the horizon, sooner for later reports and faster rates.

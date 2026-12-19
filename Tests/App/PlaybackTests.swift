@@ -346,7 +346,7 @@ import FileManagerCore
         try await waitUntil(5, "offset set") { abs(second.seconds - 7) < 0.2 && abs(first.seconds - 2) < 0.2 }
         stage.setSync(picture.id, true); stage.setSync(main.id, true); XCTAssertEqual(stage.synced, [main.id, picture.id])
         first.go(to: 5)
-        try await waitUntil(5, "linked seek keeps the 5 s offset") { abs((second.player?.currentTime().seconds ?? 0) - 10) < 0.25 }
+        try await waitUntil(5, "linked seek keeps the 5 s offset") { abs((second.playerSeconds ?? 0) - 10) < 0.25 }
         first.setRate(1.5); XCTAssertEqual(second.rate, 1.5)
         first.play(); XCTAssertTrue(second.playing)
         first.pause(); XCTAssertFalse(second.playing)

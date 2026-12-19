@@ -102,41 +102,58 @@ public enum LoopTiming {
     public static func passes(length: Double) -> Int { length < 2 ? 2 : 1 }
 }
 
-/// A loop as Apple's decoder plays it: one long timeline of the media up to the loop's end, then
-/// the loop again and again (about half an hour of it), so a turn is no switch and no seek — the
-/// decoder reads ahead across it as across any cut. The timeline's time maps back to the media's.
+/// A loop as Apple's decoder plays it: one long timeline of the media from `lead` to the loop's
+/// end, then the loop again and again (about half an hour of passes), so a turn is no switch and
+/// no seek — the decoder reads ahead across it as across any cut. A copy that takes over from
+/// another starts its timeline exactly where the other one is (`lead`), so it plays from its own
+/// start and never needs a seek before it plays. The timeline's time maps back to the media's.
 /// Edges are on a 1/600 s grid, the timescale the timeline is built in, so passes never drift.
 public struct LoopTimeline: Equatable, Sendable {
     public static let span = 1800.0
     public static let maxRepeats = 3000
     public let start: Double
     public let end: Double
-    /// Passes of the loop after the lead-in (the media from 0 to the loop's end).
+    /// Where in the media the timeline begins (the file's start, or where a copy takes over).
+    public let lead: Double
+    /// Passes of the loop after the lead-in.
     public let repeats: Int
 
-    public init?(start: Double, end: Double) {
-        guard start.isFinite, end.isFinite else { return nil }
+    public init?(start: Double, end: Double, lead: Double = 0) {
+        guard start.isFinite, end.isFinite, lead.isFinite else { return nil }
         let a = (max(0, start) * 600).rounded() / 600, b = (end * 600).rounded() / 600
         guard b - a >= ABLoop.minimumLength - 1e-9 else { return nil }
         self.start = a; self.end = b
+        // A copy starting at (or past) the loop's end starts with a pass.
+        let from = (min(max(0, lead), b) * 600).rounded() / 600
+        self.lead = b - from < 1.0 / 600 ? a : from
         // Half an hour of passes after the lead-in, however far into the media the loop is.
         repeats = min(Self.maxRepeats, max(2, Int((Self.span / (b - a)).rounded(.up))))
     }
 
     public var length: Double { end - start }
-    /// The timeline's length; near it, playback continues on a fresh copy.
-    public var total: Double { end + Double(repeats) * length }
+    /// The lead-in: the media from `lead` to the loop's end.
+    public var leadIn: Double { end - lead }
+    /// The timeline's length; near it, playback goes on with a fresh copy.
+    public var total: Double { leadIn + Double(repeats) * length }
     /// Where in the media the timeline is at `time`.
     public func media(at time: Double) -> Double {
-        guard time.isFinite else { return start }
-        if time < end { return max(0, time) }
-        let into = (time - end).truncatingRemainder(dividingBy: length)
+        guard time.isFinite else { return lead }
+        if time < leadIn { return lead + max(0, time) }
+        let into = (time - leadIn).truncatingRemainder(dividingBy: length)
         return min(end, start + max(0, into))
+    }
+    /// The timeline's time for a place in the media, or nil when this copy cannot show it (before
+    /// where it begins, outside the loop, or past the loop's end).
+    public func time(of media: Double) -> Double? {
+        guard media.isFinite, media < end else { return nil }
+        if media >= lead { return media - lead }
+        if media >= start { return leadIn + (media - start) }
+        return nil
     }
     /// Passes of the loop completed by `time` (0 while still in the lead-in).
     public func pass(at time: Double) -> Int {
-        guard time.isFinite, time >= end else { return 0 }
-        return min(repeats, Int((time - end) / length) + 1)
+        guard time.isFinite, time >= leadIn else { return 0 }
+        return min(repeats, Int((time - leadIn) / length) + 1)
     }
 }
 
