@@ -113,6 +113,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     // Apple's decoder.
     private var timeObserver: Any?
+    private var boundaryObserver: Any?
     private var observations: [NSKeyValueObservation] = []
     /// The copy playing now and what watches it.
     private(set) var currentItem: AVPlayerItem?
@@ -138,6 +139,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var buildCost = 0.3
     /// A loop whose timeline could not be built: it turns by a seek instead of being built again.
     private var unbuildable: LoopRange?
+    /// A recording edited after it was made (trimmed in Photos, slow motion): its loops turn by a
+    /// seek on the file itself, never on a timeline.
+    private var edited = false
     /// The edits' look for copies of the file itself (a loop's timeline gets its own).
     private var composition: AVVideoComposition?
     /// Audio and subtitle tracks chosen by hand, chosen again on every copy of the file.
@@ -289,6 +293,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         self.player = player
         duration = length
         timeline = built.timeline; playingAsset = built.asset; loopApplied = wanted
+        updateBoundary()
         if built.timeline == nil, wanted != nil { unbuildable = wanted }
         observeNative(player)
         adopt(built.item)
@@ -311,8 +316,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// to the file.
     /// `quick`: someone waits for the picture — a short timeline that opens at once.
     private func playable(_ loop: LoopRange?, from asset: AVURLAsset, lead: Double, quick: Bool) async -> (item: AVPlayerItem, asset: AVAsset, timeline: LoopTimeline?) {
-        if let loop, !streamed, let line = LoopTimeline(start: loop.start, end: loop.end, lead: lead, quick: quick),
-           let looped = try? await LoopComposer.make(asset: asset, timeline: line, audio: selections[.audible]?.option, legible: selections[.legible]?.option) {
+        if let loop, !streamed, !edited, let line = LoopTimeline(start: loop.start, end: loop.end, lead: lead, quick: quick),
+           let looped = await composed(asset, line) {
             let item = AVPlayerItem(asset: looped)
             configure(item)
             if file.entry.kind == .video, !edits.visualIdentity, let look = try? await VideoRendering.composition(asset: looped, edits: edits) { item.videoComposition = look }
@@ -323,6 +328,12 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         item.videoComposition = composition
         for choice in selections.values { item.select(choice.option, in: choice.group) }
         return (item, asset, nil)
+    }
+
+    private func composed(_ asset: AVURLAsset, _ line: LoopTimeline) async -> AVMutableComposition? {
+        do { return try await LoopComposer.make(asset: asset, timeline: line, audio: selections[.audible]?.option, legible: selections[.legible]?.option) }
+        catch is LoopComposer.Edited { edited = true; return nil }
+        catch { return nil }
     }
 
     private func configure(_ item: AVPlayerItem) {
@@ -372,6 +383,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if let switching = pending, switching.item === item {
             pending = nil
             timeline = switching.timeline; playingAsset = switching.asset
+            updateBoundary()
             lastPass = timeline?.pass(at: item.currentTime().seconds) ?? 0
             if wantsPlay, !suspended, queue.rate == 0 { queue.playImmediately(atRate: effectiveRate) }
             // Edits changed while the copy was built.
@@ -520,6 +532,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func teardownNative() {
         buildTask?.cancel(); buildTask = nil
         if let timeObserver, let player { player.removeTimeObserver(timeObserver) }; timeObserver = nil
+        if let boundaryObserver, let player { player.removeTimeObserver(boundaryObserver) }; boundaryObserver = nil
         observations.forEach { $0.invalidate() }; observations.removeAll()
         itemObservations.forEach { $0.invalidate() }; itemObservations.removeAll()
         pending = nil
@@ -962,9 +975,26 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             syncVLCLoop(vlc, wanted: wanted, cue: cue)
         } else if player != nil, wanted != loopApplied {
             loopApplied = wanted
-            // A saved stream loops by a seek at the loop's end (it has no timeline to build).
-            if streamed { return }
+            updateBoundary()
+            // A saved stream or an edited recording playing as it is loops by a seek at the loop's
+            // end (no timeline to build).
+            if streamed || (edited && timeline == nil) { unbuildable = wanted; return }
             rebuildNative()
+        }
+    }
+
+    /// A copy without a timeline for its A–B loop (a saved stream, an edited recording) turns by
+    /// a seek exactly when it reaches B.
+    private func updateBoundary() {
+        if let boundaryObserver, let player { player.removeTimeObserver(boundaryObserver) }
+        boundaryObserver = nil
+        guard let player, timeline == nil, let loop = loopApplied, !loop.full else { return }
+        boundaryObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: Self.time(loop.end))], queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let loop = self.loopApplied, !loop.full, self.timeline == nil, self.playing, !self.scrubbing,
+                      self.pending == nil, self.buildTask == nil, !self.seeking, self.pendingSeek == nil else { return }
+                self.seekItem(to: loop.start, media: loop.start, resume: true)
+            }
         }
     }
 
@@ -1553,9 +1583,24 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 /// and again. Video, the audio chosen and the subtitles chosen go in with the same ranges, so no
 /// track ends before another at a turn (a track that is shorter leaves a gap, never a wait).
 enum LoopComposer {
+    /// A recording edited after it was made: it loops by a seek.
+    struct Edited: Error {}
+
     static func make(asset: AVURLAsset, timeline: LoopTimeline, audio: AVMediaSelectionOption?, legible: AVMediaSelectionOption?) async throws -> AVMutableComposition {
         var sources: [AVAssetTrack] = []
-        if let video = try await asset.loadTracks(withMediaType: .video).first { sources.append(video) }
+        if let video = try await asset.loadTracks(withMediaType: .video).first {
+            // A trimmed or retimed recording (Photos keeps what was cut away and plays a window of it;
+            // slow motion stretches parts of it) does not repeat as pieces: its picture stalls while
+            // the clock runs. It plays as it is and loops by a seek. (A short offset at the start is
+            // only the encoder's own delay.)
+            let segments = try await video.load(.segments)
+            guard segments.count == 1, let only = segments.first, !only.isEmpty, only.timeMapping.target.start == .zero,
+                  only.timeMapping.source.start.seconds <= 0.25,
+                  abs(only.timeMapping.source.duration.seconds - only.timeMapping.target.duration.seconds) < 0.001 else {
+                throw Edited()
+            }
+            sources.append(video)
+        }
         if let sound = try await pick(try await asset.loadTracks(withMediaType: .audio), matching: audio) { sources.append(sound) }
         if let legible {
             var candidates: [AVAssetTrack] = []
