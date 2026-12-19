@@ -252,7 +252,7 @@ import FileManagerCore
         try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 240)
         let video = ExplorerEntry(id: path, name: "Linked.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
         model.present(try await model.open(video))
-        XCTAssertTrue(stage.open(try await model.open(video), asPicture: true))
+        try await openPicture(model, video)
         let main = try XCTUnwrap(stage.mainItem), picture = try XCTUnwrap(stage.items.values.first { $0.id != main.id })
         try await waitUntil(12, "windows ready") { stage.items.values.allSatisfy { ($0.playback?.duration ?? 0) > 0 } }
         let first = try XCTUnwrap(main.playback), second = try XCTUnwrap(picture.playback)
@@ -351,6 +351,11 @@ import FileManagerCore
             guard Date() < deadline else { XCTFail("Timed out: " + what); throw CancellationError() }
             try await Task.sleep(for: .milliseconds(30))
         }
+    }
+    /// Opens `entry` as a picture and checks that the stage took it.
+    private func openPicture(_ model: AppModel, _ entry: ExplorerEntry, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let opened = try await model.open(entry)
+        XCTAssertTrue(model.stage.open(opened, asPicture: true), "picture opened", file: file, line: line)
     }
 }
 

@@ -31,7 +31,7 @@ import FileManagerCore
         XCTAssertTrue(stage.state.covering)
         stage.toPicture(first.id)
         XCTAssertNil(stage.state.main); XCTAssertFalse(stage.state.covering)
-        for _ in 0..<5 { XCTAssertTrue(stage.open(try await model.open(entry), asPicture: true)) }
+        for _ in 0..<5 { try await openPicture(model, entry) }
         XCTAssertEqual(stage.state.pictureCount, 6)
         let refused = try await model.open(entry)
         XCTAssertFalse(stage.open(refused, asPicture: true), "a seventh picture is refused")
@@ -78,7 +78,7 @@ import FileManagerCore
         let publicPath = "Projects/public.mp4"
         try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(publicPath))
         let publicEntry = ExplorerEntry(id: publicPath, name: "public.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: publicPath)
-        XCTAssertTrue(stage.open(try await model.open(publicEntry), asPicture: true))
+        try await openPicture(model, publicEntry)
         let publicItem = try XCTUnwrap(stage.items.values.first)
 
         try await model.openTestVault()
@@ -88,8 +88,8 @@ import FileManagerCore
         model.present(try await model.open(entry))
         let main = try XCTUnwrap(stage.mainItem)
         main.viewport.zoom = 3; main.viewport.x = 0.5
-        XCTAssertTrue(stage.open(try await model.open(entry), asPicture: true))
-        XCTAssertTrue(stage.open(try await model.open(entry), asPicture: true))
+        try await openPicture(model, entry)
+        try await openPicture(model, entry)
         let privatePictures = stage.items.values.filter { $0.privateMedia && $0.id != main.id }.map(\.id).sorted { $0.uuidString < $1.uuidString }
         stage.dock(privatePictures[0], side: .trailing); stage.setDock(.trailing, size: 0.3)
         stage.minimize(privatePictures[1])
@@ -129,7 +129,7 @@ import FileManagerCore
         window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model)); window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
         model.present(try await model.open(entry))
-        XCTAssertTrue(stage.open(try await model.open(entry), asPicture: true)); XCTAssertTrue(stage.open(try await model.open(entry), asPicture: true))
+        try await openPicture(model, entry); try await openPicture(model, entry)
         try await ready(stage)
         let players = stage.state.windows.compactMap { stage.item($0.id)?.playback }
         for player in players { player.repeatMode = .one }
@@ -166,7 +166,7 @@ import FileManagerCore
         model.present(try await model.open(video))
         XCTAssertNil(stage.item(firstMain.id)); XCTAssertTrue(firstMain.stopped)
         XCTAssertEqual(stage.mainItem?.kind, .video)
-        XCTAssertTrue(stage.open(try await model.open(photo), asPicture: true))
+        try await openPicture(model, photo)
         XCTAssertEqual(stage.items.count, 2)
         model.moveToTrash([photo]); try await model.settled()
         let deadline = Date().addingTimeInterval(10)
@@ -184,5 +184,10 @@ import FileManagerCore
             guard Date() < deadline else { XCTFail("Timed out: " + what); return }
             try await Task.sleep(for: .milliseconds(30))
         }
+    }
+    /// Opens `entry` as a picture and checks that the stage took it.
+    private func openPicture(_ model: AppModel, _ entry: ExplorerEntry, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let opened = try await model.open(entry)
+        XCTAssertTrue(model.stage.open(opened, asPicture: true), "picture opened", file: file, line: line)
     }
 }
