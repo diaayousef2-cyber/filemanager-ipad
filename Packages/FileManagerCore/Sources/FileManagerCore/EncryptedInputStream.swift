@@ -8,20 +8,29 @@ public final class EncryptedInputStream: InputStream, @unchecked Sendable {
     private var position: UInt64 = 0
     private var state: Stream.Status = .notOpen
     private var failure: Error?
-    public init(reader: CryptoReader) { self.reader = reader; super.init(data: Data()) }
     public override var streamStatus: Stream.Status { mutex.lock(); defer { mutex.unlock() }; return state }
     public override var streamError: Error? { mutex.lock(); defer { mutex.unlock() }; return failure }
     public override var hasBytesAvailable: Bool { mutex.lock(); defer { mutex.unlock() }; return state == .open && position < reader.size }
+    /// True once the player that read this stream is gone: it never opens again.
+    private var retired = false
+    public init(reader: CryptoReader) { self.reader = reader; super.init(data: Data()) }
     /// VLC closes the stream at the end of the media and opens it again to play it once more
-    /// (repeat): a closed stream reopens from its start.
+    /// (repeat, a loop restarted after the end). VLCKit opens only a stream that reports "not open",
+    /// so a closed stream reports exactly that and reopens from its start.
     public override func open() {
         mutex.lock(); defer { mutex.unlock() }
-        guard state == .notOpen || state == .closed || state == .atEnd else { return }
+        guard !retired, state == .notOpen || state == .closed || state == .atEnd else { return }
         position = 0; failure = nil
         do { _ = try reader.read(offset: 0, count: 0); state = .open }
         catch { failure = error; state = .error }
     }
-    public override func close() { mutex.lock(); defer { mutex.unlock() }; state = .closed }
+    public override func close() {
+        mutex.lock(); defer { mutex.unlock() }
+        position = 0; state = retired ? .closed : .notOpen
+    }
+    /// The player is let go: reads fail from now on (VLC may still read while it stops) and the
+    /// stream stays closed.
+    public func retire() { mutex.lock(); defer { mutex.unlock() }; retired = true; state = .closed }
     public override func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
         mutex.lock(); defer { mutex.unlock() }
         guard len >= 0, state == .open || state == .atEnd else { return -1 }

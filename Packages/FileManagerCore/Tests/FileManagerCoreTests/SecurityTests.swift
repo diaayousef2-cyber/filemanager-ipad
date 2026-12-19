@@ -84,12 +84,20 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 1) }, 0)
         XCTAssertEqual(stream.streamStatus, .atEnd)
         XCTAssertTrue(stream.setProperty(NSNumber(value: 0), forKey: .fileCurrentOffsetKey))
-        // VLC closes the stream at the end and opens it again to repeat: it starts over.
-        XCTAssertTrue(stream.setProperty(NSNumber(value: 100), forKey: .fileCurrentOffsetKey))
-        stream.close(); XCTAssertEqual(stream.streamStatus, .closed)
-        stream.open(); XCTAssertEqual(stream.streamStatus, .open)
-        let again = buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 16) }
-        XCTAssertEqual(Data(buffer.prefix(again)), plain.prefix(16))
+        // VLC closes the stream at the end and opens it again to repeat. VLCKit reopens only a
+        // stream that says it is not open: a closed one says so and starts over, every time.
+        for _ in 0..<3 {
+            XCTAssertTrue(stream.setProperty(NSNumber(value: 100), forKey: .fileCurrentOffsetKey))
+            stream.close(); XCTAssertEqual(stream.streamStatus, .notOpen)
+            stream.open(); XCTAssertEqual(stream.streamStatus, .open)
+            let again = buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 16) }
+            XCTAssertEqual(Data(buffer.prefix(again)), plain.prefix(16))
+        }
+        // A stream whose player was let go never reads or opens again.
+        let retired = EncryptedInputStream(reader: reader); retired.open(); retired.retire()
+        XCTAssertEqual(retired.streamStatus, .closed)
+        XCTAssertEqual(buffer.withUnsafeMutableBufferPointer { retired.read($0.baseAddress!, maxLength: 1) }, -1)
+        retired.close(); retired.open(); XCTAssertEqual(retired.streamStatus, .closed)
         reader.revoke()
         XCTAssertEqual(buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress!, maxLength: 1) }, -1)
         XCTAssertEqual(stream.streamStatus, .error); XCTAssertNotNil(stream.streamError)

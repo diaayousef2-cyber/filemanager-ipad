@@ -221,7 +221,9 @@ final class EncryptedAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unch
         var served: UInt64 = 0
         init(request: AVAssetResourceLoadingRequest, offset: UInt64, end: UInt64) { self.request = request; self.offset = offset; self.end = end }
     }
-    /// Newest last. The newest goes first: after a seek its bytes matter, not the old read-ahead.
+    /// Newest last. The request served least goes first: a new request (after a seek, or the copy
+    /// playing now asking for its next bytes) is answered at once, and long read-aheads (several
+    /// copies of a looping file read ahead together) share what is left instead of starving it.
     private var jobs: [Job] = []
     private var serving = false
     /// What one request may put into AVFoundation's buffers before it has to ask for more.
@@ -245,7 +247,8 @@ final class EncryptedAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unch
 
     /// Sends one slice, then gives the queue back, so a cancelled request or a seek gets in between.
     private func serve() {
-        guard let job = jobs.last else { serving = false; return }
+        guard var job = jobs.last else { serving = false; return }
+        for candidate in jobs.reversed() where candidate.served < job.served { job = candidate }
         // Read-ahead is paced: the player cancels it once it has enough, and needs a moment to say so.
         defer { queue.asyncAfter(deadline: .now() + .milliseconds(job.served > 6 * 1_048_576 ? 6 : 0)) { self.serve() } }
         func finish(_ error: Error?) {

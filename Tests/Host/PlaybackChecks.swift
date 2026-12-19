@@ -280,7 +280,10 @@ enum PlaybackChecks {
                 loop = ABLoop.next(loop, at: at, duration: length)
                 if before == nil { check(loop?.end == nil && (0...length).contains(loop?.start ?? -1), "A set") }
                 else if before?.end != nil { check(loop == nil, "third action clears") }
-                if let loop, let end = loop.end { check(end - loop.start >= ABLoop.minimumLength && loop.start >= 0 && end <= length, "loop ordered"); check(loop.jump(at: end) == loop.start && loop.jump(at: loop.start) == nil, "loop jump") }
+                if let loop, let end = loop.end {
+                    check(end - loop.start >= ABLoop.minimumLength && loop.start >= 0 && end <= length, "loop ordered")
+                    loopTimingChecks(start: loop.start, end: end, length: length, random: &random)
+                }
             }
             // Swipe seek stays inside the media.
             let rate = SwipeSeek.rate(height: Double(random.int(-100...200)) / 100)
@@ -298,6 +301,46 @@ enum PlaybackChecks {
         check(SwipeSeek.rate(height: 0.1) == 1 && SwipeSeek.rate(height: 1) == 0.03 && SwipeSeek.rate(height: 0.6) < SwipeSeek.rate(height: 0.4), "higher swipes seek slower")
         check(SwipeSeek.moved(30, by: 100, width: 1000, duration: 7200, rate: 0.5) == 60 && SwipeSeek.moved(10, by: -1000, width: 1000, duration: 60, rate: 1) == 0, "swipe moves the target")
         check(SwipeSeek.moved(10, by: .nan, width: 1000, duration: 60, rate: 1) == 10 && SwipeSeek.moved(.nan, by: 1, width: 1, duration: 60, rate: 1) == 0, "swipe ignores bad input")
+    }
+
+    /// The loop rules both decoders share: seeks inside an A–B loop, the timed turn, the waiting copy.
+    static func loopTimingChecks(start: Double, end: Double, length: Double, random: inout Random) {
+        let time = Double(random.int(-100...Int(length * 12))) / 10
+        let full = random.int(0...1) == 0
+        let landed = LoopTiming.target(time, start: start, end: end, full: full)
+        if full || time <= end { check(landed == time, "a seek inside (or before) the loop lands as asked") }
+        else { check(landed == start, "a seek past B lands at A") }
+        check(LoopTiming.target(.nan, start: start, end: end, full: full) == start, "a bad seek lands at A")
+        // The turn: never negative, only within the horizon, sooner for later reports and faster rates.
+        let reported = Double(random.int(0...Int(end * 100))) / 100
+        let age = Double(random.int(0...40)) / 100
+        let rate = [0.25, 0.5, 1, 1.5, 2, 3][random.int(0...5)]
+        if let delay = LoopTiming.turnDelay(end: end, reported: reported, age: age, rate: rate) {
+            check(delay >= 0 && delay < LoopTiming.horizon, "turn within the horizon")
+            check(abs(delay - max(0, (end - reported) / rate - age - LoopTiming.lead)) < 1e-9, "turn timed from the report")
+            if let later = LoopTiming.turnDelay(end: end, reported: min(end, reported + 0.05), age: age, rate: rate) { check(later <= delay, "a later report turns sooner") }
+            if let faster = LoopTiming.turnDelay(end: end, reported: reported, age: age, rate: rate * 2) { check(faster <= delay, "faster playback turns sooner") }
+        } else {
+            check((end - reported) / rate - age - LoopTiming.lead >= LoopTiming.horizon, "only a far end waits for a later report")
+        }
+        check(LoopTiming.turnDelay(end: end, reported: reported, age: 0, rate: 0) == nil && LoopTiming.turnDelay(end: end, reported: .nan, age: 0, rate: 1) == nil
+              && LoopTiming.turnDelay(end: end, reported: reported, age: 9, rate: 1) == nil, "no turn from a paused, stale or broken report")
+        // The waiting copy is at A after its seek and a frame step, not anywhere else.
+        check(LoopTiming.cued(at: start, start: start) && LoopTiming.cued(at: start + 0.04, start: start), "a cued copy is ready")
+        check(!LoopTiming.cued(at: start + 1, start: start) && !LoopTiming.cued(at: .nan, start: start), "a copy elsewhere is not")
+        if start >= 1 { check(!LoopTiming.cued(at: 0, start: start), "the file's first frame is not the loop's start") }
+        check(LoopTiming.passes(length: end - start) == (end - start < 2 ? 2 : 1), "short loops keep two copies waiting")
+        // Fine-tuning an edge keeps the loop inside the media and long enough; the other edge stays
+        // unless it has to give way.
+        let edge = Double(random.int(-200...Int(length * 12))) / 10
+        let choice = random.int(0...3)
+        let moved = ABLoop(start: start, end: end).placing(start: choice == 0 || choice == 2 ? edge : nil, end: choice == 1 || choice == 2 ? edge + 1 : (choice == 3 ? .nan : nil), duration: length)
+        let movedEnd = moved.end ?? -1
+        check(moved.start >= 0 && movedEnd <= length + 1e-9 && movedEnd - moved.start >= ABLoop.minimumLength - 1e-9, "a moved loop stays valid \(start)–\(end) → \(moved.start)–\(movedEnd)")
+        if choice == 0, edge >= 0, edge <= end - ABLoop.minimumLength { check(moved.start == edge && moved.end == end, "A moves alone") }
+        if choice == 1, edge + 1 >= start + ABLoop.minimumLength, edge + 1 <= length { check(moved.end == edge + 1 && moved.start == start, "B moves alone") }
+        if choice == 3 { check(moved == ABLoop(start: start, end: end), "a bad edge changes nothing") }
+        check(ABLoop(start: start).placing(end: 5, duration: length).end == nil, "B is not set by fine-tuning an open loop")
     }
 
     static func resumeChecks(seed: UInt64, cases: Int) {

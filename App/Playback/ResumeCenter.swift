@@ -121,6 +121,11 @@ import FileManagerCore
         publicBook = book; publicDirty = true; flush()
     }
 
+    /// Writes unless the positions were written less than `seconds` ago (quick pauses and plays).
+    func flush(ifOlderThan seconds: TimeInterval) {
+        if Date().timeIntervalSince(lastWrite) >= seconds { flush() }
+    }
+
     func flush() {
         lastWrite = Date()
         guard publicDirty || privateDirty else { return }

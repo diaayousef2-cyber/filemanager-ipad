@@ -98,16 +98,19 @@ extension PlaybackController {
         guard !stopped else { return }
         subtitleChoice = id; subtitleText = nil
         if !id.hasPrefix("external:") { externalSubtitles = nil }
-        if let vlc {
-            if id.hasPrefix("vlc:"), let index = Int(id.dropFirst(4)), index < vlc.textTracks.count { vlc.textTracks[index].isSelectedExclusively = true }
-            else { vlc.deselectAllTextTracks() }
-        } else if let item = currentItem, let asset {
+        if vlc != nil {
+            // The player waiting at a loop's start shows the same subtitles when it takes over.
+            for player in vlcPlayers {
+                if id.hasPrefix("vlc:"), let index = Int(id.dropFirst(4)), index < player.textTracks.count { player.textTracks[index].isSelectedExclusively = true }
+                else { player.deselectAllTextTracks() }
+            }
+        } else if currentItem != nil, let asset {
             Task {
                 guard let group = try? await asset.loadMediaSelectionGroup(for: .legible) else { return }
                 let option = id.hasPrefix("embedded:") ? Int(id.dropFirst(9)).flatMap { $0 < group.options.count ? group.options[$0] : nil } : nil
                 // Every pass of a loop shows the same subtitles.
                 self.selections[.legible] = (group, option)
-                (self.currentItem ?? item).select(option, in: group)
+                for item in self.nativeItems { item.select(option, in: group) }
             }
         }
         if id.hasPrefix("external:") { loadExternal(String(id.dropFirst(9))) }
@@ -116,17 +119,17 @@ extension PlaybackController {
     func selectAudio(_ id: String) {
         guard !stopped, id.hasPrefix("audio:"), let index = Int(id.dropFirst(6)) else { return }
         audioChoice = id
-        if let vlc { if index < vlc.audioTracks.count { vlc.audioTracks[index].isSelectedExclusively = true } }
-        else if let item = currentItem, let asset {
+        if vlc != nil { for player in vlcPlayers where index < player.audioTracks.count { player.audioTracks[index].isSelectedExclusively = true } }
+        else if currentItem != nil, let asset {
             Task {
                 guard let group = try? await asset.loadMediaSelectionGroup(for: .audible), index < group.options.count else { return }
                 self.selections[.audible] = (group, group.options[index])
-                (self.currentItem ?? item).select(group.options[index], in: group)
+                for item in self.nativeItems { item.select(group.options[index], in: group) }
             }
         }
     }
 
-    /// A seamless VLC loop's new player takes the tracks and subtitle timing chosen on the last one.
+    /// A loop's waiting VLC player takes the tracks and subtitle timing chosen on the one in front.
     func applyVLCChoices(_ player: VLCMediaPlayer) {
         if audioChoice.hasPrefix("audio:"), let index = Int(audioChoice.dropFirst(6)), index < player.audioTracks.count { player.audioTracks[index].isSelectedExclusively = true }
         if subtitleChoice.hasPrefix("vlc:"), let index = Int(subtitleChoice.dropFirst(4)), index < player.textTracks.count { player.textTracks[index].isSelectedExclusively = true }
@@ -137,7 +140,7 @@ extension PlaybackController {
     /// External subtitles shift with the delay; VLC applies it to its own tracks too.
     func setSubtitleDelay(_ value: Double) {
         subtitleDelay = min(30, max(-30, value.isFinite ? value : 0))
-        vlc?.currentVideoSubTitleDelay = Int(subtitleDelay * 1_000_000)
+        for player in vlcPlayers { player.currentVideoSubTitleDelay = Int(subtitleDelay * 1_000_000) }
         updateSubtitle()
     }
 

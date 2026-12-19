@@ -282,12 +282,10 @@ private struct VideoCanvas: View {
         ZStack {
             Color.black
             if playback.vlc != nil {
-                // Both slots always exist (a seamless loop's spare draws in the hidden one); only
-                // the front one shows, so trading places moves nothing.
+                // Both slots always exist (a loop's waiting player draws in the hidden one); the
+                // controller shows the front one, so trading places moves nothing.
                 ZStack {
-                    ForEach(0..<2, id: \.self) { slot in
-                        VLCSlotView(playback: playback, slot: slot, fill: item.fill).opacity(playback.vlcFront == slot ? 1 : 0)
-                    }
+                    ForEach(0..<2, id: \.self) { slot in VLCSlotView(playback: playback, slot: slot, fill: item.fill) }
                 }
                 .transaction { $0.animation = nil }
             }

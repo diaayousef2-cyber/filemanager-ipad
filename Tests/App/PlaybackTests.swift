@@ -200,6 +200,60 @@ import FileManagerCore
         playback.clearLoop(); XCTAssertNil(playback.loop)
     }
 
+    /// B is set where playback already is: it goes back to A at once (the playing copy's end can
+    /// no longer hold it), then loops; a seek past B lands at A; fine-tuning keeps it looping.
+    func testABLoopSetWherePlaybackIsGoesBackAtOnceAndHolds() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Hold.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 96)
+        let playback = PlaybackController(file: OpenFile(entry: entry("Hold.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { playback.stop() }
+        playback.setGlobalMute(true)
+        await playback.start()
+        try await waitUntil(10, "ready") { playback.duration > 0 }
+        playback.go(to: 1); playback.toggleLoop()
+        playback.play()
+        try await waitUntil(5, "played past 2 s") { (playback.player?.currentTime().seconds ?? 0) >= 2.2 }
+        playback.toggleLoop()
+        let end = try XCTUnwrap(playback.loop?.end)
+        try await waitUntil(1.5, "back at A") { (playback.player?.currentTime().seconds ?? 9) < 1.6 }
+        var highest = 0.0
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            highest = max(highest, playback.player?.currentTime().seconds ?? 0)
+        }
+        XCTAssertLessThan(highest, end + 0.35, "the loop holds at B"); XCTAssertTrue(playback.playing)
+        playback.pause(); playback.go(to: end + 2)
+        XCTAssertEqual(playback.seconds, 1, accuracy: 0.01, "a seek past B lands at A")
+        playback.placeLoop(end: end - 0.5)
+        XCTAssertEqual(playback.loop?.end ?? 0, end - 0.5, accuracy: 0.001)
+        playback.placeLoop(start: end)
+        XCTAssertEqual(playback.loop?.start ?? 0, end - 0.5 - ABLoop.minimumLength, accuracy: 0.001, "A stops short of B")
+    }
+
+    /// An item that repeats itself plays on from its start at its end: never ended, still playing.
+    func testWholeItemRepeatPlaysOnWithoutEnding() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Again.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 36)
+        let playback = PlaybackController(file: OpenFile(entry: entry("Again.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { playback.stop() }
+        var endings = 0
+        playback.ended = { endings += 1 }
+        playback.loopsItself = { true }
+        playback.setGlobalMute(true)
+        await playback.start()
+        try await waitUntil(10, "ready") { playback.duration > 0 }
+        playback.go(to: max(0, playback.duration - 1)); playback.play()
+        var wrapped = false, last = playback.duration
+        let deadline = Date().addingTimeInterval(4)
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            let now = playback.player?.currentTime().seconds ?? 0
+            if now < last - 1 { wrapped = true }; last = now
+        }
+        XCTAssertTrue(wrapped, "played on from the start"); XCTAssertEqual(endings, 0); XCTAssertTrue(playback.playing)
+    }
+
     // MARK: Editor (B-85, F-102)
 
     func testEditorPreviewShowsTheEditedTimelineAndSize() async throws {

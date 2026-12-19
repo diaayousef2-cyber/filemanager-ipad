@@ -24,6 +24,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     if Thread.isMainThread { MainActor.assumeIsolated(body) } else { DispatchQueue.main.async { MainActor.assumeIsolated(body) } }
 }
 
+/// One media item's playback, with Apple's decoder (AVFoundation) or VLC.
+///
+/// Loops (A–B, and an item that repeats itself) never pause at the loop point. Apple's decoder
+/// keeps copies of the file queued behind the one playing, each already waiting at the loop's
+/// start; the playing copy ends at the loop's end and the queue moves on into the next. VLC keeps
+/// a second player paused at the loop's start with its picture shown; at the loop's end it plays
+/// on from there and the one that reached the end waits at the start in its place.
 @MainActor final class PlaybackController: ObservableObject {
     static let rates: [Float] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
     let file: OpenFile
@@ -32,16 +39,15 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published private(set) var player: AVPlayer?
     /// The VLC player shown and heard.
     @Published private(set) var vlc: VLCMediaPlayer?
-    /// VLC's two picture slots: the player shown, and while a loop runs seamlessly a second player
-    /// of the same file waiting paused at the loop's start, its first picture already decoded.
-    /// Each keeps its own view, so nothing moves on screen when they trade places.
+    /// VLC's two picture slots: the player shown, and while a loop runs a second player of the same
+    /// file waiting at the loop's start. Each keeps its own view; trading places only shows the
+    /// other view, so nothing moves on screen.
     @Published private(set) var vlcSlots: [VLCMediaPlayer?] = [nil, nil]
-    @Published private(set) var vlcFront = 0
     @Published private(set) var usingVLC = false
     @Published private(set) var duration = 0.0
     /// The person's intent: the play/pause button and the lock-screen state follow it.
     @Published private(set) var playing = false
-    /// Playback wants to run but waits for data or a seek.
+    /// Playback has waited a moment for data or a seek (shorter waits are not shown).
     @Published private(set) var waiting = false
     @Published private(set) var scrubbing = false
     @Published private(set) var scrubRate = 1.0
@@ -79,7 +85,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published var audioChoice = ""
     @Published var chapters: [MediaChapter] = []
     @Published var info: [MediaInfoRow] = []
-    // Picture in Picture (PlaybackController+System).
+    // Picture in Picture (PlayerSurface).
     @Published var pictureInPicturePossible = false
     @Published var pictureInPictureActive = false
 
@@ -99,45 +105,66 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var loader: EncryptedAssetLoader?
     private var server: LocalStreamServer?
     private var streamURL: URL?
-    private var vlcRelay: VLCRelay?
     private var timeObserver: Any?
     private var observations: [NSKeyValueObservation] = []
-    /// The item playing now (a loop plays copies of the file one after another) and what watches it.
+    /// The copy of the file playing now and what watches it.
     private(set) var currentItem: AVPlayerItem?
     private var itemObservations: [NSKeyValueObservation] = []
     private var notificationTokens: [NSObjectProtocol] = []
-    /// Repeat one and A–B loops: the queue player always holds the next pass, ready at its start,
-    /// so it goes on without a pause (no seek at the loop point).
-    private var looper: AVPlayerLooper?
-    /// The loop in place now (VLC: its own A–B loop), compared with what is wanted.
+
+    // Loops.
+    /// The loop in place now, compared with what is wanted.
     private var loopApplied: LoopRange?
     private var lastLoopCheck = 0.0
-    /// When a loop last changed: the queue player may stop for a moment then, which is no pause.
-    private var loopChangedAt = -Double.infinity
-    /// The waiting VLC player of a seamless loop, and whether its first picture is ready.
+    /// Apple's decoder: the copies of the file this player owns (the one playing and the passes
+    /// queued behind it), where the queued ones wait, and which of them already wait there.
+    private var ownedItems: [AVPlayerItem] = []
+    private var passStart: Double?
+    private var readyPasses: Set<ObjectIdentifier> = []
+    private var passObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    /// VLC: the player waiting at the loop's start, where it waits, and how far it got.
     private var vlcSpare: VLCMediaPlayer?
-    private var spareRelay: VLCSpareRelay?
+    private var spareCue: Double?
+    private var spareOpened = false
+    private var spareSettling = false
     private var spareReady = false
+    private var spareAttempts = 0
+    private var spareWatch: DispatchWorkItem?
     private var seamlessVLC = false
-    /// A spare that could not open: this item loops with VLC's own A–B loop instead.
-    private var seamlessFailed = false
+    /// Waiting players that failed for this item: after two, its loops seek instead.
+    private var spareFailures = 0
+    /// VLC's own A–B loop (seeks back at B), used when no player waits.
+    private var vlcABLoop: LoopRange?
+    /// The timed turn at the loop's end, and VLC's last time report (it reports four times a second).
+    private var turnWork: DispatchWorkItem?
+    private var lastReport: (seconds: Double, at: CFTimeInterval)?
+    private var relays: [ObjectIdentifier: VLCRelay] = [:]
     private var vlcStreams: [ObjectIdentifier: EncryptedInputStream] = [:]
     private var slotViews: [Int: WeakView] = [:]
+    private var frontSlot = 0
     struct WeakView { weak var view: UIView? }
     /// Settings → Media → Seamless VLC Loops (a second decoder per looping VLC item).
     static let seamlessVLCKey = "seamlessVLCLoops"
-    /// Spares alive in the whole app: past four, loops use VLC's own A–B loop (decoders are limited).
+    /// Waiting players alive in the whole app: past four, loops seek instead (decoders are limited).
     private static var spares = 0
+
+    // VLC pictures while paused.
+    /// A frame step is drawing the picture of a seek; the scrub position waiting for the next one.
+    private var frameBusy = false
+    private var frameToken = 0
+    private var scrubTarget: Double?
+    /// VLC failures after playing, recovered with a fresh player at the same place.
+    private var recoveries = 0
+
     /// The edits' video composition, given to every copy a loop plays.
     private var composition: AVVideoComposition?
     /// Audio and subtitle tracks chosen by hand, chosen again on every copy a loop plays.
     var selections: [AVMediaCharacteristic: (group: AVMediaSelectionGroup, option: AVMediaSelectionOption?)] = [:]
-    /// Seeks that take longer than this are given up on, so the timeline never stops following.
     private var seekToken = 0
+    private var waitWork: DispatchWorkItem?
     private var audioObservers: [NSObjectProtocol] = []
     private var resumeAfterInterruption = false
     private var filterTask: Task<Void, Never>?
-    private var refreshTask: Task<Void, Never>?
     private var pendingSeek: Double?
     private var seeking = false
     /// How long seeks take on this file: pictures far from a key frame need many frames decoded.
@@ -217,17 +244,18 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let value = try await asset.load(.duration).seconds; try Task.checkCancellation(); guard !stopped else { return }
         duration = value.isFinite && value > 0 ? value : 0
         let item = makeItem(asset)
-        // A queue player: a loop lines up the next pass behind the current one.
+        // A queue player: a loop lines up its next passes behind the one playing.
         let player = AVQueuePlayer(items: [item])
         player.actionAtItemEnd = .none
         player.allowsExternalPlayback = airPlayAllowed
         player.audiovisualBackgroundPlaybackPolicy = !privateMedia && file.entry.kind == .audio ? .continuesIfPossible : .automatic
         player.isMuted = muted
         self.player = player
+        ownedItems = [item]
         observeNative(player)
         adopt(item)
         if restoreSeconds > 0, duration > 0 {
-            await player.seek(to: CMTime(seconds: min(restoreSeconds, duration), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            await player.seek(to: Self.time(min(restoreSeconds, duration)), toleranceBefore: .zero, toleranceAfter: .zero)
             try Task.checkCancellation(); guard !stopped else { return }
         }
         positionTrusted = true
@@ -237,12 +265,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if wantsPlay && !suspended { play(user: false) } else { MediaSession.shared.changed(self) }
     }
 
-    /// A playable item of the file with the playback settings and the edits' look.
+    /// A playable copy of the file with the playback settings, the edits' look and the tracks chosen.
     private func makeItem(_ asset: AVURLAsset) -> AVPlayerItem {
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .spectral
         if !streamed { item.preferredForwardBufferDuration = 6 }
         item.videoComposition = composition
+        for choice in selections.values { item.select(choice.option, in: choice.group) }
         return item
     }
 
@@ -259,11 +288,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             let item = player.currentItem
             let owner = self; onMain { owner?.adopt(item) }
         })
-        // Item notifications are matched to the item playing now (loop passes come and go).
+        // Item notifications concern this player's own copies only (other players post them too).
         let center = NotificationCenter.default
         notificationTokens.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
             let item = notification.object as? AVPlayerItem
-            MainActor.assumeIsolated { guard let self, let item, item === self.currentItem else { return }; self.itemEnded() }
+            MainActor.assumeIsolated { guard let self, let item, self.owns(item) else { return }; self.itemEnded(item) }
         })
         notificationTokens.append(center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
             let item = notification.object as? AVPlayerItem
@@ -275,45 +304,48 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         })
     }
 
-    /// Watches the item playing now: its failure, what has loaded, its picture size; gives it the
-    /// subtitle output and the tracks chosen by hand.
+    private func owns(_ item: AVPlayerItem) -> Bool { item === currentItem || ownedItems.contains { $0 === item } }
+
+    /// Watches the copy playing now: its failure, what has loaded, its picture size; gives it the
+    /// subtitle output. The copy that played before goes back to wait at the loop's start.
     private func adopt(_ item: AVPlayerItem?) {
         guard item !== currentItem, !stopped else { return }
+        let previous = currentItem
         itemObservations.forEach { $0.invalidate() }; itemObservations.removeAll()
-        if let legible, let old = currentItem, old.outputs.contains(legible) { old.remove(legible) }
+        if let legible, let previous, previous.outputs.contains(legible) { previous.remove(legible) }
         currentItem = item
-        guard let item else { return }
-        observedEnd = false
-        itemObservations.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            let failed = item.status == .failed, message = item.error?.localizedDescription
-            let owner = self; onMain { guard let owner, failed, !owner.stopped, item === owner.currentItem else { return }; owner.error = message ?? "Apple's decoder could not play this file. Try VLC."; owner.pause(user: false) }
-        })
-        itemObservations.append(item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
-            let end = item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.filter(\.isFinite).max() ?? 0
-            let owner = self; onMain { guard let owner, abs(owner.clock.buffered - end) >= 0.5 else { return }; owner.clock.buffered = end }
-        })
-        itemObservations.append(item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-            let size = item.presentationSize
-            // A pass not yet decoding reports zero: the picture keeps its known shape meanwhile.
-            guard size.width > 0, size.height > 0 else { return }
-            let owner = self; onMain { if owner?.videoSize != size { owner?.videoSize = size } }
-        })
-        if let legible, !item.outputs.contains(legible) { item.add(legible) }
-        for choice in selections.values { item.select(choice.option, in: choice.group) }
+        if let item {
+            observedEnd = false
+            readyPasses.remove(ObjectIdentifier(item))
+            itemObservations.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
+                let failed = item.status == .failed, message = item.error?.localizedDescription
+                let owner = self; onMain { guard let owner, failed, !owner.stopped, item === owner.currentItem else { return }; owner.error = message ?? "Apple's decoder could not play this file. Try VLC."; owner.pause(user: false) }
+            })
+            itemObservations.append(item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
+                let end = item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.filter(\.isFinite).max() ?? 0
+                let owner = self; onMain { guard let owner, abs(owner.clock.buffered - end) >= 0.5 else { return }; owner.clock.buffered = end }
+            })
+            itemObservations.append(item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+                let size = item.presentationSize
+                // A pass not yet decoding reports zero: the picture keeps its known shape meanwhile.
+                guard size.width > 0, size.height > 0 else { return }
+                let owner = self; onMain { if owner?.videoSize != size { owner?.videoSize = size } }
+            })
+            if let legible, !item.outputs.contains(legible) { item.add(legible) }
+        }
+        guard let queue = player as? AVQueuePlayer else { return }
+        if let previous, !queue.items().contains(previous) { passFinished(previous, in: queue) }
+        updateItemEndAction(queue)
     }
 
     private func statusChanged(_ status: AVPlayer.TimeControlStatus) {
         guard !stopped, !usingVLC else { return }
-        let nowWaiting = status == .waitingToPlayAtSpecifiedRate
-        if nowWaiting != waiting { waiting = nowWaiting }
+        setWaiting(status == .waitingToPlayAtSpecifiedRate)
         // Paused by the system (the app left without Picture in Picture, a route change):
         // the controls and the Lock Screen follow instead of claiming to play.
         let now = player?.currentTime().seconds ?? 0
-        let atEnd = duration > 0 && now.isFinite && now >= duration - 0.3
-        // A loop being put in place or taken away can stop the queue player for a moment: it plays on.
-        if status == .paused, playing, wantsPlay, !suspended, CACurrentMediaTime() - loopChangedAt < 1 {
-            player?.playImmediately(atRate: effectiveRate); return
-        }
+        let end = loopApplied.map { $0.full ? duration : $0.end } ?? duration
+        let atEnd = end > 0 && now.isFinite && now >= end - 0.3
         if status == .paused, playing, !seeking, pendingSeek == nil, !scrubbing, !observedEnd, !atEnd, player?.rate == 0 {
             playing = false; wantsPlay = false; boosted = false
             if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
@@ -321,29 +353,41 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
     }
 
-    /// The item playing now reached its end (or a loop pass reached the loop's end).
-    private func itemEnded() {
-        guard !stopped, !observedEnd else { return }
-        // A loop pass: the next one is already playing from the loop's start.
-        if looper != nil { if loopApplied?.full == true { ResumeCenter.shared.finished(file.entry) }; return }
-        // The loop was asked for at the very last moment: start it from here.
-        if let wanted = wantedLoop() {
-            if wanted.full { ResumeCenter.shared.finished(file.entry) }
-            jumpBack(to: wanted.start); syncLoop(); return
+    /// A copy reached its end: the item's end, or a loop pass's end (the loop goes on).
+    private func itemEnded(_ item: AVPlayerItem) {
+        guard !stopped, !observedEnd, !scrubbing, let queue = player as? AVQueuePlayer else { return }
+        // A loop asked for at the very last moment starts from here.
+        if loopApplied == nil, wantedLoop() != nil { syncLoop() }
+        guard let loop = loopApplied else {
+            guard item === queue.currentItem else { return }
+            observedEnd = true
+            ResumeCenter.shared.finished(file.entry)
+            pause(user: false); ended?()
+            return
         }
-        observedEnd = true
-        ResumeCenter.shared.finished(file.entry)
-        pause(user: false); ended?()
+        if loop.full { ResumeCenter.shared.finished(file.entry) }
+        if queue.actionAtItemEnd == .advance, queue.items().contains(where: { $0 !== item }) {
+            // The queue moves on into the waiting pass by itself; a moment later it must have.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.stopped, let queue = self.player as? AVQueuePlayer, queue.currentItem === item, let loop = self.loopApplied else { return }
+                    let at = item.currentTime().seconds
+                    guard !at.isFinite || at >= (loop.full ? self.duration : loop.end) - 0.15 else { return }
+                    self.loopBack(queue, to: loop.start)
+                }
+            }
+            return
+        }
+        guard item === queue.currentItem else { return }
+        loopBack(queue, to: loop.start)
     }
 
     private func startVLC() {
         teardownNative()
-        let vlc = VLCMediaPlayer()
-        vlc.timeChangeUpdateInterval = 0.25
-        let relay = VLCRelay(owner: self); vlcRelay = relay; vlc.delegate = relay
-        vlc.media = makeVLCMedia(for: vlc, start: nil, paused: false)
+        // Opened at the remembered place: no picture of the file's start first.
+        let vlc = makeVLCPlayer(start: restoreSeconds > 0.5 ? restoreSeconds : nil, paused: false)
         self.vlc = vlc
-        vlcSlots = [vlc, nil]; vlcFront = 0
+        vlcSlots = [vlc, nil]; setFront(0)
         if let view = slotViews[0]?.view { vlc.drawable = view }
         vlcRestored = false; vlcHasPlayed = false
         applyVLCColors()
@@ -357,15 +401,24 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         MediaSession.shared.changed(self)
     }
 
+    /// A VLC player of the file, its events relayed to this controller.
+    private func makeVLCPlayer(start: Double?, paused: Bool) -> VLCMediaPlayer {
+        let player = VLCMediaPlayer()
+        player.timeChangeUpdateInterval = 0.25
+        let relay = VLCRelay(owner: self, player: player)
+        relays[ObjectIdentifier(player)] = relay; player.delegate = relay
+        player.media = makeVLCMedia(for: player, start: start, paused: paused)
+        return player
+    }
+
     /// The file as VLC media for `player`: a private file through its own decrypting stream.
-    /// `start` and `paused` prepare a seamless loop's spare: it opens at `start`, decodes the
-    /// first picture and waits.
+    /// `start` opens it there; `paused` stops at the first picture (a loop's waiting player).
     private func makeVLCMedia(for player: VLCMediaPlayer, start: Double?, paused: Bool) -> VLCMedia? {
         let media: VLCMedia?
         if let streamURL { media = VLCMedia(url: streamURL) }
         else if let reader = file.reader {
             let stream = EncryptedInputStream(reader: reader)
-            vlcStreams[ObjectIdentifier(player)] = stream
+            vlcStreams.updateValue(stream, forKey: ObjectIdentifier(player))?.retire()
             media = VLCMedia(stream: stream)
         } else if let url = file.url { media = VLCMedia(url: url) }
         else { media = nil }
@@ -374,26 +427,48 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         return media
     }
 
-    /// A slot's view (`VLCSlotView`), where its player draws.
+    /// The file opened again in `vlc` at `start`, playing: after VLC stopped at the end (it can
+    /// only play on by opening the file again). New media, so no option of the first opening
+    /// (its start) applies again.
+    private func reopenVLC(_ vlc: VLCMediaPlayer, at start: Double) {
+        vlc.media = makeVLCMedia(for: vlc, start: start > 0.05 ? start : nil, paused: false)
+        vlcRestored = true; restoredAt = nil; positionTrusted = true
+        observedEnd = false; lastReport = nil
+        clock.seconds = start; updateSubtitle()
+        vlc.rate = effectiveRate
+        vlc.play()
+    }
+
+    /// A slot's view (`VLCSlotView`), where its player draws. Only the front slot shows.
     func attach(view: UIView, slot: Int) {
         slotViews[slot] = WeakView(view: view)
+        let alpha: CGFloat = slot == frontSlot ? 1 : 0
+        if view.alpha != alpha { view.alpha = alpha }
         if let player = vlcSlots[slot], player.drawable as? UIView !== view { player.drawable = view }
     }
 
+    /// Shows the slot of the player now in front, in the same instant it takes over.
+    private func setFront(_ slot: Int) {
+        frontSlot = slot
+        for (index, held) in slotViews { held.view?.alpha = index == slot ? 1 : 0 }
+    }
+
     private func release(_ player: VLCMediaPlayer) {
-        player.delegate = nil; player.stop(); player.drawable = nil
-        vlcStreams.removeValue(forKey: ObjectIdentifier(player))?.close()
+        let id = ObjectIdentifier(player)
+        player.delegate = nil; relays[id] = nil
+        player.stop(); player.drawable = nil
+        vlcStreams.removeValue(forKey: id)?.retire()
         if let slot = vlcSlots.firstIndex(where: { $0 === player }) { vlcSlots[slot] = nil }
     }
 
     private func teardownNative() {
         if let timeObserver, let player { player.removeTimeObserver(timeObserver) }; timeObserver = nil
-        looper?.disableLooping(); looper = nil; loopApplied = nil
         observations.forEach { $0.invalidate() }; observations.removeAll()
         itemObservations.forEach { $0.invalidate() }; itemObservations.removeAll()
+        passObservations.values.forEach { $0.invalidate() }; passObservations.removeAll()
         notificationTokens.forEach { NotificationCenter.default.removeObserver($0) }; notificationTokens.removeAll()
         teardownTracks()
-        currentItem = nil
+        currentItem = nil; ownedItems.removeAll(); readyPasses.removeAll(); passStart = nil; loopApplied = nil
         if let queue = player as? AVQueuePlayer { queue.pause(); queue.removeAllItems() } else { player?.pause(); player?.replaceCurrentItem(with: nil) }
         player = nil
     }
@@ -409,7 +484,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard usingVLC, applePlayable, let asset, !stopped else { return }
         restoreSeconds = seconds; positionTrusted = false
         teardownVLC()
-        usingVLC = false; seekable = true; waiting = false; error = nil
+        usingVLC = false; seekable = true; setWaiting(false); error = nil
         Task { [weak self] in
             guard let self else { return }
             do { try await self.startNative(asset) } catch is CancellationError {} catch { if !self.stopped { self.error = error.localizedDescription } }
@@ -417,12 +492,24 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func teardownVLC() {
-        dropSpare(); seamlessVLC = false
+        cancelTurn(); dropSpare(); seamlessVLC = false; vlcABLoop = nil
         if let vlc { release(vlc) }
-        vlc = nil; vlcRelay = nil; loopApplied = nil
-        vlcStreams.values.forEach { $0.close() }; vlcStreams.removeAll()
-        vlcSlots = [nil, nil]; vlcFront = 0
+        vlc = nil; loopApplied = nil; lastReport = nil
+        frameBusy = false; scrubTarget = nil
+        vlcStreams.values.forEach { $0.retire() }; vlcStreams.removeAll(); relays.removeAll()
+        vlcSlots = [nil, nil]; frontSlot = 0
         loadVLCTracksReset()
+    }
+
+    /// VLC failed after playing (a read error, a decoder that gave up): a fresh player opens the
+    /// file again where it was. Only repeated failures reach the person.
+    private func recoverVLC() -> Bool {
+        guard vlcHasPlayed, recoveries < 3, !stopped else { return false }
+        recoveries += 1
+        let resume = wantsPlay
+        restoreSeconds = seconds
+        teardownVLC(); wantsPlay = resume; startVLC()
+        return true
     }
 
     func stop() {
@@ -432,12 +519,22 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         stopped = true
         stopPictureInPicture()
         MediaSession.shared.unregister(self)
-        filterTask?.cancel(); refreshTask?.cancel(); subtitleTask?.cancel()
+        filterTask?.cancel(); subtitleTask?.cancel(); waitWork?.cancel()
         teardownNative()
         audioObservers.forEach { NotificationCenter.default.removeObserver($0) }; audioObservers.removeAll()
         teardownVLC()
         loader = nil; pendingSeek = nil; ended = nil; navigate = nil; intent = nil
         server?.stop(); server = nil
+    }
+
+    /// Waits shorter than a third of a second (a loop's turn, a quick seek) show no spinner.
+    private func setWaiting(_ value: Bool) {
+        waitWork?.cancel(); waitWork = nil
+        guard value else { if waiting { waiting = false }; return }
+        guard !waiting else { return }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { if let self, !self.stopped { self.waiting = true } } }
+        waitWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     // MARK: Transport
@@ -447,13 +544,17 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func play(user: Bool = true) {
         guard !stopped, !suspended else { return }
         // A scrub whose end never came (its timeline went away under the finger) ends here.
-        if scrubbing { scrubbing = false; scrubRate = 1 }
+        if scrubbing { scrubbing = false; scrubRate = 1; scrubTarget = nil }
         wantsPlay = true; preparedOnly = false
         if duration > 0, seconds >= duration - 0.05, loop == nil { seek(0) }
         observedEnd = false; playing = true
         if user { resumedFrom = nil }
         Task { try? await PlaybackAudioSession.shared.activate(mixing: MediaSession.shared.mixing(starting: self)) }
-        if let vlc { vlc.rate = effectiveRate; vlc.play() } else { player?.playImmediately(atRate: effectiveRate) }
+        if let vlc {
+            // Stopped at the end: VLC plays on only by opening the file again.
+            if vlcHasPlayed, vlc.state == .stopped { reopenVLC(vlc, at: seconds < duration - 0.05 ? seconds : 0) }
+            else { vlc.rate = effectiveRate; vlc.play() }
+        } else { player?.playImmediately(atRate: effectiveRate) }
         MediaSession.shared.changed(self)
         if user { intent?(.play) }
     }
@@ -462,8 +563,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if !preservingInterruption { resumeAfterInterruption = false }
         let was = playing
         wantsPlay = false; player?.pause(); vlc?.pause(); playing = false; boosted = false
+        cancelTurn()
         if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
-        if was { ResumeCenter.shared.flush() }
+        // Quick pauses and plays do not each write the positions; closing and leaving the app do.
+        if was { ResumeCenter.shared.flush(ifOlderThan: 30) }
         MediaSession.shared.changed(self)
         if user { intent?(.pause) }
     }
@@ -472,13 +575,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     func replay() {
         guard duration > 0, !stopped else { return }
-        observedEnd = false; resumeAfterSeek = true; seek(0); if !scrubbing { finishSeek() }
+        observedEnd = false
+        if let vlc, vlcHasPlayed, vlc.state == .stopped { wantsPlay = true; playing = true; reopenVLC(vlc, at: 0); MediaSession.shared.changed(self); return }
+        resumeAfterSeek = true; seek(0); if !scrubbing, !seeking, pendingSeek == nil { finishSeek() }
     }
 
     func setRate(_ value: Float, user: Bool = true) {
         guard !stopped, value.isFinite else { return }
         rate = min(3, max(0.25, value))
         if playing { if let vlc { vlc.rate = effectiveRate } else { player?.rate = effectiveRate } }
+        cancelTurn()
         MediaSession.shared.changed(self)
         if user { intent?(.rate(rate)) }
     }
@@ -488,16 +594,18 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard !stopped, boosted != value else { return }
         boosted = value
         if playing { if let vlc { vlc.rate = effectiveRate } else { player?.rate = effectiveRate } }
+        cancelTurn()
     }
 
     func beginScrub() {
         resumeAfterSeek = playing || resumeAfterSeek
         if !scrubbing { scrubOrigin = seconds }
         wantsPlay = false; player?.pause(); vlc?.pause(); playing = false
+        cancelTurn()
         scrubbing = true; scrubRate = 1; observedEnd = false
     }
 
-    /// Dragging the timeline or the picture: the picture itself follows (key frames while moving).
+    /// Dragging the timeline or the picture: the picture itself follows.
     func scrub(to target: Double, rate: Double) {
         // In 1 % steps and only on change: everything observing the controller redraws on a publish.
         let step = rate.isFinite ? min(1, max(0.01, (rate * 100).rounded() / 100)) : 1
@@ -558,32 +666,53 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if user { intent?(.step(direction)) }
     }
 
-    func seek(_ target: Double) {
-        guard !stopped, target.isFinite, duration > 0 else { return }
-        clock.seconds = min(duration, max(0, target)); pendingSeek = clock.seconds
+    func seek(_ requested: Double) {
+        guard !stopped, requested.isFinite, duration > 0 else { return }
+        var target = min(duration, max(0, requested))
+        // A seek past an A–B loop's end lands at its start (while dragging, the finger decides).
+        if !scrubbing, let loop = loopApplied { target = LoopTiming.target(target, start: loop.start, end: loop.end, full: loop.full) }
+        clock.seconds = target
         updateSubtitle()
+        cancelTurn(); lastReport = nil
         if let vlc {
             pendingSeek = nil
-            if vlc.isSeekable {
-                // Fast keyframe seeks while dragging; an exact seek when the finger lifts.
-                if scrubbing { vlc.position = clock.seconds / duration } else { vlc.time = VLCTime(number: NSNumber(value: Int64(clock.seconds * 1000))) }
-                if !scrubbing && !wantsPlay && !resumeAfterSeek { refreshPausedVLCFrame() }
+            guard vlc.isSeekable else { if !scrubbing { finishSeek() }; return }
+            if scrubbing {
+                // The picture follows the finger: one seek and its picture at a time, the newest place next.
+                scrubTarget = target; drawScrub(vlc)
+            } else {
+                scrubTarget = nil
+                vlc.time = Self.vlcTime(target)
+                if !wantsPlay && !resumeAfterSeek { showFrame(vlc) }
+                finishSeek()
             }
-            if !scrubbing { finishSeek() }
             return
         }
+        pendingSeek = target
         drainSeek()
     }
 
-    /// A paused VLC picture does not redraw after a seek: step one frame so the new
-    /// position is visible instead of a stale or black picture.
-    private func refreshPausedVLCFrame() {
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
-            guard let self, !Task.isCancelled, !self.stopped, !self.playing, let vlc = self.vlc, vlc.state == .paused else { return }
-            vlc.gotoNextFrame()
+    /// A paused VLC picture does not redraw after a seek: one frame step draws the new place.
+    private func showFrame(_ vlc: VLCMediaPlayer) {
+        frameBusy = true; frameToken &+= 1
+        let token = frameToken
+        vlc.gotoNextFrame()
+        // A step that never reports (VLC busy, audio without pictures) frees the next one.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            MainActor.assumeIsolated { guard let self, self.frameToken == token, self.frameBusy else { return }; self.frameShown() }
         }
+    }
+
+    private func drawScrub(_ vlc: VLCMediaPlayer) {
+        guard !frameBusy, let target = scrubTarget else { return }
+        scrubTarget = nil
+        vlc.time = Self.vlcTime(target)
+        showFrame(vlc)
+    }
+
+    private func frameShown() {
+        frameBusy = false
+        if let vlc, scrubTarget != nil { drawScrub(vlc) }
     }
 
     private func drainSeek() {
@@ -596,7 +725,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let begun = CACurrentMediaTime(), dragging = scrubbing
         seekToken &+= 1
         let token = seekToken
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+        player.seek(to: Self.time(target), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             let owner = self
             onMain {
                 guard let owner, !owner.stopped, owner.seekToken == token, owner.seeking else { return }; owner.seeking = false
@@ -611,9 +740,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                 }
             }
         }
-        // A starved decoder (many videos at once) can hold a seek for long: after three seconds
-        // the timeline follows the player again and later seeks go ahead.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+        // A starved decoder (many videos at once) can hold a seek for long: after a second and a
+        // half the timeline follows the player again and later seeks go ahead.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, !self.stopped, self.seeking, self.seekToken == token else { return }
                 self.seeking = false
@@ -624,6 +753,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private func finishSeek() { if resumeAfterSeek { resumeAfterSeek = false; play(user: false) } }
 
+    static func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+    static func vlcTime(_ seconds: Double) -> VLCTime { VLCTime(number: NSNumber(value: Int64((seconds * 1000).rounded()))) }
+
     // MARK: Loops (A–B, repeat one)
 
     func toggleLoop() {
@@ -632,6 +764,15 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         syncLoop()
     }
     func clearLoop() { loop = nil; syncLoop() }
+    /// Fine-tunes the loop: A and/or B moved to these times (the loop stays inside the media and
+    /// long enough). Playing inside the new loop goes on without a pause.
+    func placeLoop(start: Double? = nil, end: Double? = nil) {
+        guard let current = loop, duration > 0, !stopped else { return }
+        let placed = current.placing(start: start, end: end, duration: duration)
+        guard placed != current else { return }
+        loop = placed
+        syncLoop()
+    }
     /// A saved loop (picture groups), applied once the media's length is known.
     func setLoop(_ value: ABLoop?) { loop = value; syncLoop() }
 
@@ -653,141 +794,329 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         return loopsItself() ? LoopRange(start: 0, end: duration, full: true) : nil
     }
 
-    /// Puts the wanted loop in place, if it changed. Apple's decoder: a looper keeps the next pass
-    /// ready behind the current one, so the loop point has no seek and no pause. VLC: its own A–B
-    /// loop, which jumps inside the decoder without stopping.
+    /// Puts the wanted loop in place when it changed. A copy waits at the loop's start already
+    /// while only A is set, so setting B goes back there at once.
     func syncLoop() {
         guard !stopped, duration > 0 else { return }
         lastLoopCheck = CACurrentMediaTime()
-        if let vlc { syncVLCLoop(vlc); return }
-        guard let queue = player as? AVQueuePlayer, let asset else { return }
         let wanted = wantedLoop()
-        guard wanted != loopApplied || (wanted != nil && looper == nil) else { return }
-        loopChangedAt = CACurrentMediaTime()
-        defer { if wantsPlay, !suspended, playing, queue.rate == 0 { queue.playImmediately(atRate: effectiveRate) } }
-        // Whatever loop ran before ends: the item playing now carries on to the file's end.
-        if let looper { looper.disableLooping(); self.looper = nil }
-        for item in queue.items() where item !== queue.currentItem { queue.remove(item) }
-        queue.currentItem?.forwardPlaybackEndTime = .invalid
-        queue.actionAtItemEnd = .none
+        let cue = wanted?.start ?? loop.flatMap { $0.end == nil ? min(max(0, $0.start), duration) : nil }
+        if let vlc { syncVLCLoop(vlc, wanted: wanted, cue: cue) }
+        else if let queue = player as? AVQueuePlayer { syncNativeLoop(queue, wanted: wanted, cue: cue) }
+    }
+
+    // MARK: Loops: Apple's decoder
+
+    /// Passes wanted behind the one playing.
+    private var passCount: Int {
+        guard passStart != nil else { return 0 }
+        return LoopTiming.passes(length: loopApplied.map { $0.end - $0.start } ?? .infinity)
+    }
+    /// Where a pass stops: the A–B loop's end (a whole-item loop plays to the file's end).
+    private var passEnd: CMTime { loopApplied.flatMap { $0.full ? nil : Self.time($0.end) } ?? .invalid }
+
+    private func syncNativeLoop(_ queue: AVQueuePlayer, wanted: LoopRange?, cue: Double?) {
+        guard let asset else { return }
+        let waiting = Array(queue.items().dropFirst())
+        let count = cue == nil ? 0 : LoopTiming.passes(length: wanted.map { $0.end - $0.start } ?? .infinity)
+        guard wanted != loopApplied || cue != passStart || waiting.count != count else { return }
         loopApplied = wanted
-        guard let wanted else { return }
-        let range = wanted.full ? CMTimeRange.invalid :
-            CMTimeRange(start: CMTime(seconds: wanted.start, preferredTimescale: 600), end: CMTime(seconds: wanted.end, preferredTimescale: 600))
-        // The pass playing now ends at B; the copies behind it start ready at A.
-        if !wanted.full { queue.currentItem?.forwardPlaybackEndTime = range.end }
-        looper = AVPlayerLooper(player: queue, templateItem: makeItem(asset), timeRange: range, existingItemsOrdering: .loopingItemsFollowExistingItems)
-    }
-
-    private var seamlessAllowed: Bool {
-        (UserDefaults.standard.object(forKey: Self.seamlessVLCKey) as? Bool ?? true) && !seamlessFailed && (vlcSpare != nil || Self.spares < 4)
-    }
-
-    /// VLC's loop. Seamless (A–B loops only): a second player waits paused at the loop's start with its first
-    /// picture decoded and takes over at the loop's end (`swapVLC`), so VLC never has to seek and
-    /// decode at the loop point. Otherwise VLC's own A–B loop, which turns a moment before the
-    /// file's very end (VLC stops there).
-    private func syncVLCLoop(_ vlc: VLCMediaPlayer) {
-        var wanted = wantedLoop()
-        // Only A–B loops use the second player.
-        if let wanted, !wanted.full, seamlessAllowed {
-            guard !seamlessVLC || wanted != loopApplied else { return }
-            if !seamlessVLC { _ = vlc.resetABLoop() }
-            seamlessVLC = true; loopApplied = wanted
-            vlc.timeChangeUpdateInterval = 0.04
-            prepareSpare(at: wanted.start)
-            return
+        if cue != passStart || waiting.count > count {
+            for item in waiting { dropPass(item, from: queue) }
         }
-        if seamlessVLC { dropSpare(); seamlessVLC = false; loopApplied = nil; vlc.timeChangeUpdateInterval = 0.25 }
-        // Repeating the whole item: VLC plays to the end and starts again (the stream reopens),
-        // which never fights its opening; an A–B loop uses VLC's own loop.
-        if wanted?.full == true { wanted = nil }
-        guard wanted != loopApplied else { return }
-        loopApplied = wanted
-        if let wanted {
-            _ = vlc.setABLoopFrom(VLCTime(number: NSNumber(value: Int64(wanted.start * 1000))), to: VLCTime(number: NSNumber(value: Int64(wanted.end * 1000))))
-        } else { _ = vlc.resetABLoop() }
+        passStart = cue
+        if let cue { while queue.items().count - 1 < count, enqueue(makeItem(asset), in: queue, at: cue, fresh: true) {} }
+        let end = passEnd
+        for item in queue.items() where item.forwardPlaybackEndTime != end { item.forwardPlaybackEndTime = end }
+        updateItemEndAction(queue)
+        // B set where playback already is (or past it): back to A now.
+        if let wanted, !wanted.full, let now = player?.currentTime().seconds, now.isFinite, now >= wanted.end - 0.02 { loopBack(queue, to: wanted.start) }
     }
 
-    /// Opens a second, silent player of the file at `start` in the free slot: it decodes the first
-    /// picture and waits paused.
-    private func prepareSpare(at start: Double) {
-        dropSpare()
-        guard vlc != nil, !stopped, let slot = vlcSlots.firstIndex(where: { $0 == nil }) else { return }
-        let spare = VLCMediaPlayer()
-        spare.timeChangeUpdateInterval = 0.25
-        let relay = VLCSpareRelay(owner: self); spare.delegate = relay
-        guard let media = makeVLCMedia(for: spare, start: start, paused: true) else { return }
-        spare.media = media
-        spare.audio?.isMuted = true
-        vlcSlots[slot] = spare
-        if let view = slotViews[slot]?.view { spare.drawable = view }
-        vlcSpare = spare; spareRelay = relay; spareReady = false
-        Self.spares += 1
-        applyVLCColors(spare)
-        spare.play()
-    }
-
-    private func dropSpare() {
-        guard let spare = vlcSpare else { return }
-        vlcSpare = nil; spareRelay = nil; spareReady = false
-        Self.spares = max(0, Self.spares - 1)
-        release(spare)
-    }
-
-    fileprivate func spareForRelay(_ relay: VLCSpareRelay?) -> VLCMediaPlayer? { relay != nil && relay === spareRelay ? vlcSpare : nil }
-
-    fileprivate func spareState(_ player: VLCMediaPlayer, _ state: VLCMediaPlayerState) {
-        guard !stopped, player === vlcSpare else { return }
-        switch state {
-        case .paused: spareReady = true; player.audio?.isMuted = true
-        case .playing:
-            // Opened playing after all: it waits where it is (a few frames past the start at most).
-            player.audio?.isMuted = true; player.pause(); spareReady = true
-        case .error, .stopped:
-            // This item loops with VLC's own A–B loop from now on.
-            dropSpare(); seamlessFailed = true; seamlessVLC = false; loopApplied = nil
-            if let vlc { vlc.timeChangeUpdateInterval = 0.25; syncVLCLoop(vlc) }
-        default: break
-        }
-    }
-
-    /// The loop's end: the waiting player plays on from the loop's start in its own slot, and the
-    /// one that reached the end is let go and opened again as the next spare.
-    @discardableResult private func swapVLC() -> Bool {
-        guard seamlessVLC, let spare = vlcSpare, spareReady, let old = vlc, let range = loopApplied,
-              let slot = vlcSlots.firstIndex(where: { $0 === spare }) else { return false }
-        vlcSpare = nil; spareRelay = nil; spareReady = false
-        Self.spares = max(0, Self.spares - 1)
-        spare.timeChangeUpdateInterval = 0.04
-        spare.rate = effectiveRate
-        spare.audio?.isMuted = muted
-        if wantsPlay && !suspended { spare.play() }
-        spare.delegate = vlcRelay
-        old.delegate = nil; old.audio?.isMuted = true
-        vlcFront = slot; vlc = spare
-        observedEnd = false
-        clock.seconds = range.start; updateSubtitle()
-        if range.full { ResumeCenter.shared.finished(file.entry) }
-        applyVLCChoices(spare)
-        // The picture that ended stays a moment under the new one, then its player goes.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { old.delegate = nil; old.stop(); return }
-                self.release(old)
-                if !self.stopped, self.seamlessVLC, self.loopApplied == range, self.vlcSpare == nil { self.prepareSpare(at: range.start) }
-            }
-        }
+    /// Queues `item` behind the others to wait at `start`.
+    @discardableResult private func enqueue(_ item: AVPlayerItem, in queue: AVQueuePlayer, at start: Double, fresh: Bool) -> Bool {
+        guard queue.canInsert(item, after: nil) else { return false }
+        item.forwardPlaybackEndTime = passEnd
+        queue.insert(item, after: nil)
+        if !ownedItems.contains(where: { $0 === item }) { ownedItems.append(item) }
+        cue(item, at: start, fresh: fresh)
         return true
     }
 
-    /// Back to the start of a loop while playing on.
+    /// Puts a queued pass at the loop's start. It counts as ready only once its seek has landed, so
+    /// the queue never moves on into a pass still somewhere else.
+    private func cue(_ item: AVPlayerItem, at start: Double, fresh: Bool) {
+        let id = ObjectIdentifier(item)
+        readyPasses.remove(id); passObservations.removeValue(forKey: id)?.invalidate()
+        // A new copy opens at its start: a loop from the start needs no seek.
+        if fresh, start < 0.001 { readyPasses.insert(id); return }
+        if item.status == .readyToPlay { seekPass(item, to: start, retry: true); return }
+        passObservations[id] = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status != .unknown else { return }
+            let owner = self
+            onMain { owner?.passLoaded(item, start: start) }
+        }
+        // Loaded in the meantime: no change will be reported.
+        if item.status != .unknown { passLoaded(item, start: start) }
+    }
+
+    private func passLoaded(_ item: AVPlayerItem, start: Double) {
+        guard let observation = passObservations.removeValue(forKey: ObjectIdentifier(item)) else { return }
+        observation.invalidate()
+        guard !stopped, let queue = player as? AVQueuePlayer, passStart == start, waits(item, in: queue) else { return }
+        if item.status == .readyToPlay { seekPass(item, to: start, retry: true) } else { dropPass(item, from: queue) }
+    }
+
+    private func seekPass(_ item: AVPlayerItem, to start: Double, retry: Bool) {
+        item.seek(to: Self.time(start), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            let owner = self
+            onMain { owner?.passCued(item, at: start, finished: finished, retry: retry) }
+        }
+    }
+
+    private func passCued(_ item: AVPlayerItem, at start: Double, finished: Bool, retry: Bool) {
+        guard !stopped, let queue = player as? AVQueuePlayer, passStart == start, waits(item, in: queue) else { return }
+        if finished { readyPasses.insert(ObjectIdentifier(item)); updateItemEndAction(queue) }
+        else if retry { seekPass(item, to: start, retry: false) }
+    }
+
+    private func waits(_ item: AVPlayerItem, in queue: AVQueuePlayer) -> Bool { item !== queue.currentItem && queue.items().contains(item) }
+
+    private func dropPass(_ item: AVPlayerItem, from queue: AVQueuePlayer) {
+        let id = ObjectIdentifier(item)
+        readyPasses.remove(id); passObservations.removeValue(forKey: id)?.invalidate()
+        if item !== queue.currentItem { queue.remove(item) }
+        ownedItems.removeAll { $0 === item }
+    }
+
+    /// A pass that played to its end goes back to the end of the queue to wait at the start again
+    /// (the same copy, already loaded: no new copy of the file per pass).
+    private func passFinished(_ item: AVPlayerItem, in queue: AVQueuePlayer) {
+        let id = ObjectIdentifier(item)
+        readyPasses.remove(id); passObservations.removeValue(forKey: id)?.invalidate()
+        if let start = passStart, item.status == .readyToPlay, queue.items().count - 1 < passCount, enqueue(item, in: queue, at: start, fresh: false) { return }
+        ownedItems.removeAll { $0 === item }
+    }
+
+    /// The queue moves on by itself only into a pass that waits at the loop's start; otherwise a
+    /// copy stays at its end and the end is handled here.
+    private func updateItemEndAction(_ queue: AVQueuePlayer) {
+        let next = queue.items().dropFirst().first
+        let advance = loopApplied != nil && next.map { readyPasses.contains(ObjectIdentifier($0)) } == true
+        let action: AVPlayer.ActionAtItemEnd = advance ? .advance : .none
+        if queue.actionAtItemEnd != action { queue.actionAtItemEnd = action }
+    }
+
+    /// Back to the loop's start now: into the pass waiting there, else by a seek.
+    private func loopBack(_ queue: AVQueuePlayer, to start: Double) {
+        observedEnd = false
+        if let next = queue.items().dropFirst().first, readyPasses.contains(ObjectIdentifier(next)) {
+            queue.advanceToNextItem()
+            clock.seconds = start; updateSubtitle()
+            if wantsPlay, !suspended, queue.rate == 0 { queue.playImmediately(atRate: effectiveRate) }
+        } else { jumpBack(to: start) }
+    }
+
+    /// Back to a loop's start by a seek, playing on.
     private func jumpBack(to start: Double) {
         guard let player, !stopped else { return }
         observedEnd = false
         clock.seconds = start; updateSubtitle()
-        player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        if wantsPlay, player.rate == 0 { player.playImmediately(atRate: effectiveRate) }
+        pendingSeek = start
+        drainSeek()
+        if wantsPlay, !suspended, player.rate == 0 { player.playImmediately(atRate: effectiveRate) }
+    }
+
+    // MARK: Loops: VLC
+
+    private var seamlessAllowed: Bool {
+        (UserDefaults.standard.object(forKey: Self.seamlessVLCKey) as? Bool ?? true) && spareFailures < 2 && (vlcSpare != nil || Self.spares < 4)
+    }
+
+    private func syncVLCLoop(_ vlc: VLCMediaPlayer, wanted: LoopRange?, cue: Double?) {
+        if let cue, seamlessAllowed {
+            seamlessVLC = true
+            if vlcSpare == nil || spareCue != cue { cueSpare(at: cue) }
+        } else if seamlessVLC || vlcSpare != nil { dropSpare(); seamlessVLC = false }
+        // Without a waiting player an A–B loop is VLC's own (it seeks back at B).
+        let own = seamlessVLC ? nil : wanted.flatMap { $0.full ? nil : $0 }
+        if own != vlcABLoop {
+            vlcABLoop = own
+            if let own { _ = vlc.setABLoopFrom(Self.vlcTime(own.start), to: Self.vlcTime(own.end)) } else { _ = vlc.resetABLoop() }
+        }
+        guard wanted != loopApplied else { return }
+        loopApplied = wanted
+        cancelTurn()
+        // B set where playback already is (or past it): back to A now.
+        if let wanted, !wanted.full, seconds >= wanted.end - 0.02 { loopTurn() }
+    }
+
+    /// The waiting player, paused at `start` with that picture shown. Opened once and reused: after
+    /// each turn the player that reached the end waits at the start in its place.
+    private func cueSpare(at start: Double) {
+        spareCue = start; spareReady = false; spareAttempts = 0
+        guard let spare = vlcSpare else { openSpare(at: start); return }
+        // Still opening: it settles once open.
+        if spareOpened { settleSpare(spare) }
+    }
+
+    /// A second, silent player of the file in the free slot, opening paused at `start`.
+    private func openSpare(at start: Double) {
+        guard vlc != nil, !stopped, let slot = vlcSlots.firstIndex(where: { $0 == nil }) else { return }
+        let spare = makeVLCPlayer(start: start, paused: true)
+        spare.audio?.isMuted = true
+        vlcSlots[slot] = spare
+        if let view = slotViews[slot]?.view { spare.drawable = view }
+        vlcSpare = spare; spareCue = start; spareOpened = false; spareSettling = false; spareReady = false; spareAttempts = 0
+        Self.spares += 1
+        applyVLCColors(spare)
+        spare.play()
+        watchSpare()
+    }
+
+    /// Puts the waiting player at the loop's start and shows that picture: a seek, then a frame
+    /// step (a paused VLC picture does not redraw after a seek). It is ready once the step lands
+    /// there — never while it still shows another place (such as the file's first picture).
+    private func settleSpare(_ spare: VLCMediaPlayer) {
+        guard let start = spareCue else { return }
+        spareReady = false; spareSettling = true; spareAttempts += 1
+        spare.audio?.isMuted = true
+        spare.time = Self.vlcTime(start)
+        // Sound alone has no picture to draw: it is ready once the seek has landed.
+        if file.entry.kind == .audio { confirmSpare(spare, start: start, last: false, after: 0.15) } else { spare.gotoNextFrame() }
+        watchSpare()
+    }
+
+    /// A waiting player that does not get ready in time is let go: loops seek instead until the
+    /// loop changes (after two failures, for the rest of this item).
+    private func watchSpare() {
+        spareWatch?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.spareFailed() } }
+        spareWatch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+    }
+
+    private func spareFailed() {
+        spareWatch?.cancel(); spareWatch = nil
+        guard vlcSpare != nil, !spareReady else { return }
+        spareFailures += 1
+        dropSpare(); seamlessVLC = false
+        syncLoop()
+    }
+
+    private func dropSpare() {
+        spareWatch?.cancel(); spareWatch = nil
+        spareCue = nil; spareReady = false; spareSettling = false; spareOpened = false
+        guard let spare = vlcSpare else { return }
+        vlcSpare = nil; Self.spares = max(0, Self.spares - 1)
+        release(spare)
+    }
+
+    private func spareState(_ spare: VLCMediaPlayer, _ state: VLCMediaPlayerState) {
+        switch state {
+        case .paused:
+            spare.audio?.isMuted = true
+            if !spareOpened { spareOpened = true; applyVLCChoices(spare); settleSpare(spare) }
+            // The player that just handed over has paused: it waits at the start next.
+            else if !spareReady && !spareSettling { settleSpare(spare) }
+        case .playing:
+            // Opened playing after all, or still running after its turn: it waits paused.
+            spare.audio?.isMuted = true; spare.pause()
+        case .stopped, .error:
+            // Stopped at the file's end after its turn, or failed: a fresh one opens; a player that
+            // never got ready counts as a failure.
+            let start = spareCue, failed = state == .error || !spareOpened
+            if failed { spareFailures += 1 }
+            dropSpare()
+            if let start, seamlessAllowed, seamlessVLC { openSpare(at: start) } else { seamlessVLC = false; syncLoop() }
+        default: break
+        }
+    }
+
+    private func spareFrame(_ spare: VLCMediaPlayer, result: VLCMediaPlayerFrameStepResult) {
+        guard spareSettling, let start = spareCue else { return }
+        if result == .pending {
+            // The first step only paused it: the next one draws.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak spare] in
+                MainActor.assumeIsolated { guard let self, let spare, spare === self.vlcSpare, self.spareSettling else { return }; spare.gotoNextFrame() }
+            }
+            return
+        }
+        guard result == .success else { retrySpare(spare); return }
+        confirmSpare(spare, start: start, last: false, after: 0)
+    }
+
+    /// Ready once the waiting player reports the loop's start (VLC may report the new place a
+    /// moment after drawing it: one second look before trying again).
+    private func confirmSpare(_ spare: VLCMediaPlayer, start: Double, last: Bool, after delay: Double) {
+        guard delay <= 0 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak spare] in
+                MainActor.assumeIsolated { if let self, let spare { self.confirmSpare(spare, start: start, last: last, after: 0) } }
+            }
+            return
+        }
+        guard spare === vlcSpare, spareSettling, spareCue == start else { return }
+        let at = spare.time.value.map { $0.doubleValue / 1000 }
+        if at.map({ LoopTiming.cued(at: $0, start: start) }) ?? true {
+            spareSettling = false; spareReady = true; spareAttempts = 0
+            spareWatch?.cancel(); spareWatch = nil
+            spare.audio?.isMuted = true
+        } else if last { retrySpare(spare) }
+        else { confirmSpare(spare, start: start, last: true, after: 0.12) }
+    }
+
+    private func retrySpare(_ spare: VLCMediaPlayer) {
+        spareSettling = false
+        if spareAttempts < 4 { settleSpare(spare) } else { spareFailed() }
+    }
+
+    /// The loop's end: the waiting player plays on from the start in its own slot, and the one
+    /// that reached the end pauses and waits at the start in its place.
+    @discardableResult private func swapVLC() -> Bool {
+        guard seamlessVLC, spareReady, let spare = vlcSpare, let old = vlc, let start = spareCue,
+              let slot = vlcSlots.firstIndex(where: { $0 === spare }) else { return false }
+        spare.rate = effectiveRate
+        spare.audio?.isMuted = muted
+        if wantsPlay && !suspended { spare.play() }
+        old.audio?.isMuted = true
+        let oldState = old.state
+        old.pause()
+        vlc = spare; vlcSpare = old
+        setFront(slot)
+        spareReady = false; spareSettling = false; spareAttempts = 0; spareOpened = true
+        observedEnd = false
+        clock.seconds = start; updateSubtitle()
+        lastReport = (start, CACurrentMediaTime())
+        // Already paused (no state change follows): it settles now. Stopped at the file's end: a
+        // fresh one takes its place.
+        if oldState == .paused { settleSpare(old) }
+        else if oldState != .playing { dropSpare(); openSpare(at: start) }
+        else { watchSpare() }
+        return true
+    }
+
+    /// Times the turn from VLC's last report: the waiting player starts a frame before the end.
+    private func scheduleTurn() {
+        guard let loop = loopApplied, playing, !scrubbing, !suspended, vlcABLoop == nil, let report = lastReport,
+              let delay = LoopTiming.turnDelay(end: loop.end, reported: report.seconds, age: CACurrentMediaTime() - report.at, rate: Double(effectiveRate)) else { return }
+        turnWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.loopTurn() } }
+        turnWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelTurn() { turnWork?.cancel(); turnWork = nil }
+
+    /// The loop's turn: the waiting player takes over, else playback goes back by a seek.
+    private func loopTurn() {
+        turnWork = nil
+        guard !stopped, let vlc, let loop = loopApplied else { return }
+        if loop.full { ResumeCenter.shared.finished(file.entry) }
+        if swapVLC() { return }
+        observedEnd = false
+        vlc.time = Self.vlcTime(loop.start)
+        clock.seconds = loop.start; updateSubtitle(); lastReport = nil
+        if wantsPlay, !suspended, !vlc.isPlaying { vlc.play() }
     }
 
     // MARK: Time
@@ -799,36 +1128,60 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // Whether the item loops itself can change without a word to this controller (it became a
         // picture, its queue changed): checked once a second.
         if CACurrentMediaTime() - lastLoopCheck > 1 { syncLoop() }
+        // A pass that ran past B (its end did not hold): back to A.
+        if let loop = loopApplied, !loop.full, playing, value > loop.end + LoopTiming.overrun, let queue = player as? AVQueuePlayer { loopBack(queue, to: loop.start) }
         if playing { ResumeCenter.shared.note(file.entry, position: clock.seconds, duration: duration) }
     }
 
-    // MARK: VLC events
+    // MARK: VLC events (each player's own, sorted here: the one in front, or the waiting one)
 
-    fileprivate func vlcState(_ state: VLCMediaPlayerState) {
-        guard !stopped, let vlc else { return }
+    fileprivate func vlcState(_ state: VLCMediaPlayerState, from id: ObjectIdentifier) {
+        guard !stopped else { return }
+        if let vlc, ObjectIdentifier(vlc) == id { frontState(vlc, state) }
+        else if let spare = vlcSpare, ObjectIdentifier(spare) == id { spareState(spare, state) }
+    }
+
+    fileprivate func vlcLength(_ milliseconds: Int64, from id: ObjectIdentifier) {
+        guard !stopped, let vlc, ObjectIdentifier(vlc) == id else { return }
+        let length = Double(milliseconds) / 1000
+        if length.isFinite, length > 0 { duration = length }
+        restoreVLCIfReady()
+        loadVLCTracks()
+    }
+
+    fileprivate func vlcFrame(_ result: VLCMediaPlayerFrameStepResult, from id: ObjectIdentifier) {
+        guard !stopped else { return }
+        if let spare = vlcSpare, ObjectIdentifier(spare) == id { spareFrame(spare, result: result) }
+        else if let vlc, ObjectIdentifier(vlc) == id { frameShown() }
+    }
+
+    private func frontState(_ vlc: VLCMediaPlayer, _ state: VLCMediaPlayerState) {
         switch state {
         case .playing:
             let first = !vlcHasPlayed
-            vlcHasPlayed = true; waiting = false
+            vlcHasPlayed = true; setWaiting(false)
             if suspended || !wantsPlay { vlc.pause() } else { playing = true }
             // Tracks often appear only once decoding starts.
             if first { loadVLCTracks() }
-        case .opening: waiting = true
-        case .paused: waiting = false
+        case .opening: setWaiting(true)
+        case .paused: setWaiting(false)
         case .stopped:
-            waiting = false
-            if vlcHasPlayed && !observedEnd {
-                // A loop that reached the very end: the spare takes over, or VLC opens the file again.
-                if wantsPlay, wantedLoop() != nil {
-                    if swapVLC() { break }
-                    ResumeCenter.shared.finished(file.entry)
-                    if !seamlessVLC { loopApplied = nil }
-                    vlc.play(); break
-                }
-                observedEnd = true; playing = false; wantsPlay = false
-                ResumeCenter.shared.finished(file.entry); ended?()
+            setWaiting(false)
+            guard vlcHasPlayed, !observedEnd else { break }
+            // The end came before the turn (VLC's length can run past the last picture).
+            if wantsPlay, let loop = loopApplied ?? wantedLoop() {
+                if loop.full { ResumeCenter.shared.finished(file.entry) }
+                cancelTurn()
+                if swapVLC() { break }
+                reopenVLC(vlc, at: loop.start)
+                break
             }
-        case .error: error = "VLC could not decode this file."; playing = false; waiting = false
+            observedEnd = true; playing = false; wantsPlay = false
+            ResumeCenter.shared.finished(file.entry); ended?()
+        case .error:
+            setWaiting(false)
+            if recoverVLC() { return }
+            error = "VLC could not decode this file."; playing = false
         default: break
         }
         let nowSeekable = vlc.isSeekable
@@ -839,29 +1192,24 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         MediaSession.shared.changed(self)
     }
 
-    fileprivate func vlcLength(_ milliseconds: Int64) {
-        guard !stopped else { return }
-        let length = Double(milliseconds) / 1000
-        if length.isFinite, length > 0 { duration = length }
-        restoreVLCIfReady()
-        loadVLCTracks()
-    }
-
-    fileprivate func vlcTime() {
-        guard !stopped, let vlc else { return }
+    fileprivate func vlcTimeReport(from id: ObjectIdentifier) {
+        guard !stopped, let vlc, ObjectIdentifier(vlc) == id else { return }
         restoreVLCIfReady()
         if duration <= 0, let length = vlc.media?.length.value?.doubleValue, length > 0 { duration = length / 1000 }
-        if vlc.videoSize != videoSize { videoSize = vlc.videoSize }
+        let size = vlc.videoSize
+        if size.width > 0, size.height > 0, size != videoSize { videoSize = size }
         if vlc.isSeekable != seekable { seekable = vlc.isSeekable }
-        let reported = max(0, (vlc.time.value?.doubleValue ?? 0) / 1000)
+        guard let value = vlc.time.value?.doubleValue else { return }
+        let reported = max(0, value / 1000)
         if let restoredAt, Date().timeIntervalSince(restoredAt) < 2, reported < restoreSeconds - 2 { return }
         restoredAt = nil
+        lastReport = (reported, CACurrentMediaTime())
         if !scrubbing, positionTrusted || restoreSeconds == 0 { clock.seconds = reported; updateSubtitle() }
         if (suspended || scrubbing || !wantsPlay) && vlc.isPlaying { vlc.pause() }
         if CACurrentMediaTime() - lastLoopCheck > 1 { syncLoop() }
-        // A seamless loop's end, a frame or two early: the time it takes the spare to show.
-        if seamlessVLC, playing, !scrubbing, let range = loopApplied, reported >= range.end - 0.08 {
-            if !swapVLC(), !range.full, reported >= range.end { vlc.time = VLCTime(number: NSNumber(value: Int64(range.start * 1000))) }
+        if playing, !scrubbing, let loop = loopApplied {
+            // Past an A–B loop's end without a turn (a report came late): back now.
+            if !loop.full, reported > loop.end + LoopTiming.overrun { loopTurn() } else { scheduleTurn() }
         }
         if playing, positionTrusted { ResumeCenter.shared.note(file.entry, position: clock.seconds, duration: duration) }
     }
@@ -869,7 +1217,14 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func restoreVLCIfReady() {
         guard !vlcRestored, let vlc, vlc.isSeekable, duration > 0 else { return }
         vlcRestored = true
-        if restoreSeconds > 0 { vlc.time = VLCTime(number: NSNumber(value: Int64(min(restoreSeconds, duration) * 1000))); restoredAt = Date() }
+        if restoreSeconds > 0 {
+            // Opened there already (its start time): no second seek.
+            let at = vlc.time.value.map { $0.doubleValue / 1000 }
+            if at.map({ abs($0 - restoreSeconds) > 1 }) ?? true {
+                vlc.time = Self.vlcTime(min(restoreSeconds, duration)); restoredAt = Date()
+                if !wantsPlay { showFrame(vlc) }
+            }
+        }
         positionTrusted = true
         vlc.rate = effectiveRate
         syncLoop()
@@ -895,17 +1250,22 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                 let composition = try await VideoRendering.composition(asset: asset, edits: captured)
                 try Task.checkCancellation(); guard !stopped, !usingVLC else { return }
                 setComposition(composition)
-                if !playing { await player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
+                if !playing { await player?.seek(to: Self.time(seconds), toleranceBefore: .zero, toleranceAfter: .zero) }
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
     }
 
-    /// The edits' look on the item playing now and on every pass a loop will play.
+    /// The edits' look on the copy playing now and on every pass a loop will play.
     private func setComposition(_ value: AVVideoComposition?) {
         composition = value
         currentItem?.videoComposition = value
-        if looper != nil { loopApplied = nil; syncLoop() }
+        for item in ownedItems where item !== currentItem { item.videoComposition = value }
     }
+
+    /// Every copy of the file this player holds (a track chosen by hand applies to all of them).
+    var nativeItems: [AVPlayerItem] { ownedItems.isEmpty ? (currentItem.map { [$0] } ?? []) : ownedItems }
+    /// Every VLC player of the file: the one in front and the one waiting.
+    var vlcPlayers: [VLCMediaPlayer] { [vlc, vlcSpare].compactMap { $0 } }
 
     /// Mute All Media changed in Settings.
     func setGlobalMute(_ value: Bool) {
@@ -930,13 +1290,14 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private func applyVLCColors() {
         guard let vlc else { return }
-        applyVLCColors(vlc)
-        if let vlcSpare { applyVLCColors(vlcSpare) }
+        for player in vlcPlayers { applyVLCColors(player) }
         vlc.audio?.isMuted = muted
         MediaSession.shared.changed(self)
     }
     private func applyVLCColors(_ player: VLCMediaPlayer) {
-        player.adjustFilter.isEnabled = edits.contrast != 1 || edits.brightness != 0 || edits.saturation != 1
+        let enabled = edits.contrast != 1 || edits.brightness != 0 || edits.saturation != 1
+        if player.adjustFilter.isEnabled != enabled { player.adjustFilter.isEnabled = enabled }
+        guard enabled else { return }
         player.adjustFilter.contrast.value = NSNumber(value: edits.contrast)
         player.adjustFilter.brightness.value = NSNumber(value: 1 + edits.brightness); player.adjustFilter.saturation.value = NSNumber(value: edits.saturation)
     }
@@ -986,29 +1347,26 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 }
 
-/// VLC calls its delegate on its own threads, and sometimes synchronously from inside our own
-/// calls while it holds its player lock (a seek reports the new time at once). Reading the
-/// player then would lock it again and abort (B-198). Events are therefore always handled on a
-/// later turn of the main queue — in order, never inside a VLC call.
+/// One VLC player's events. VLC calls its delegate on its own threads, and sometimes synchronously
+/// from inside our own calls while it holds its player lock (a seek reports the new time at once).
+/// Reading the player then would lock it again and abort (B-198). Events are therefore always
+/// handled on a later turn of the main queue — in order, never inside a VLC call — and carry which
+/// player sent them (the one in front and the one waiting at a loop's start trade places).
 final class VLCRelay: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable {
     weak var owner: PlaybackController?
-    init(owner: PlaybackController) { self.owner = owner }
-    private func later(_ body: @escaping @MainActor @Sendable (PlaybackController) -> Void) {
-        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { if let owner = self?.owner { body(owner) } } }
+    let player: ObjectIdentifier
+    init(owner: PlaybackController, player: VLCMediaPlayer) { self.owner = owner; self.player = ObjectIdentifier(player) }
+    private func later(_ body: @escaping @MainActor @Sendable (PlaybackController, ObjectIdentifier) -> Void) {
+        let id = player
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { if let owner = self?.owner { body(owner, id) } } }
     }
-    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) { later { $0.vlcState(newState) } }
-    func mediaPlayerLengthChanged(_ length: Int64) { later { $0.vlcLength(length) } }
-    func mediaPlayerTimeChanged(_ aNotification: Notification) { later { $0.vlcTime() } }
-}
-
-/// Events of a seamless loop's waiting player, handled like `VLCRelay`'s on a later main-queue turn.
-final class VLCSpareRelay: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable {
-    weak var owner: PlaybackController?
-    init(owner: PlaybackController) { self.owner = owner }
-    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { if let owner = self?.owner, let player = owner.spareForRelay(self) { owner.spareState(player, newState) } }
-        }
+    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) { later { $0.vlcState(newState, from: $1) } }
+    func mediaPlayerLengthChanged(_ length: Int64) { later { $0.vlcLength(length, from: $1) } }
+    func mediaPlayerTimeChanged(_ aNotification: Notification) { later { $0.vlcTimeReport(from: $1) } }
+    /// A frame step drew its picture (the selector spelled out: the delegate method is optional).
+    @objc(mediaPlayer:nextFrameSteppedWithResult:)
+    func mediaPlayer(_ player: VLCMediaPlayer, nextFrameSteppedWithResult result: VLCMediaPlayerFrameStepResult) {
+        later { $0.vlcFrame(result, from: $1) }
     }
 }
 

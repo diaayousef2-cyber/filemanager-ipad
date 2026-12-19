@@ -132,7 +132,7 @@ private struct MediaSettingsSection: View {
             Toggle("System Picture in Picture for private media", isOn: $privatePictureInPicture)
             Toggle("AirPlay for private media", isOn: $privateAirPlay)
             Toggle("Always use VLC", isOn: $preferVLC)
-            Toggle("Seamless VLC A–B loops", isOn: $seamlessVLC)
+            Toggle("Seamless VLC loops", isOn: $seamlessVLC)
             Toggle("Resume where I left off", isOn: $autoResume)
             Picker("Repeat", selection: $defaultRepeat) { ForEach(PlaybackRepeat.allCases, id: \.self) { Text($0.title).tag($0) } }
             Toggle("Play next", isOn: $defaultPlayNext)
@@ -146,7 +146,7 @@ private struct MediaSettingsSection: View {
             Button("Forget \(count) Playback Positions", systemImage: "clock.badge.xmark", role: .destructive) { resume.forgetAll(privateLibrary: model.inVault) }
                 .disabled(count == 0)
         } header: { Text("Media") } footer: {
-            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. Always use VLC plays every video and audio file with VLC (more formats; no system Picture in Picture, AirPlay or saved frames); the player's menu switches a file back to Apple's decoder when it can play it. Seamless VLC loops keep a second copy of a VLC video decoded and waiting at an A–B loop's start, so the loop goes on without a pause (it uses a second decoder while the loop runs; at most four at a time). With AirPlay off, private media never shows the AirPlay button or plays on another screen. New media start with the repeat, Play Next and shuffle chosen here; each player's repeat menu changes them for that item. With Play Next off, media stop at their end (or play again when repeating); pictures never stop. In the player: hold for 2×, double-tap a side to skip, swipe across to seek (slower higher up), two fingers to zoom and move, flick down to close, or pull down and let go to make a picture.")
+            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. Always use VLC plays every video and audio file with VLC (more formats; no system Picture in Picture, AirPlay or saved frames); the player's menu switches a file back to Apple's decoder when it can play it. Seamless VLC loops keep a second copy of a VLC video decoded and waiting at the loop's start (an A–B loop, or the whole item on repeat), so the loop goes on without a pause; it uses a second decoder while the loop runs, at most four at a time. Off, VLC loops jump back instead, with a short pause. Apple's decoder always loops without a pause. Hold the A–B button to fine-tune the loop's edges. With AirPlay off, private media never shows the AirPlay button or plays on another screen. New media start with the repeat, Play Next and shuffle chosen here; each player's repeat menu changes them for that item. With Play Next off, media stop at their end (or play again when repeating); pictures never stop. In the player: hold for 2×, double-tap a side to skip, swipe across to seek (slower higher up), two fingers to zoom and move, flick down to close, or pull down and let go to make a picture.")
         }
     }
 }

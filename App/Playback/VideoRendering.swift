@@ -1,7 +1,5 @@
 import AVFoundation
 import CoreImage
-import ImageIO
-import UniformTypeIdentifiers
 import FileManagerCore
 
 enum VideoRendering {

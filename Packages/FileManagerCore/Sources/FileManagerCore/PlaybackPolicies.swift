@@ -42,11 +42,59 @@ public struct ABLoop: Codable, Equatable, Sendable {
         return loop
     }
 
-    /// Where playback should jump at `time`, or nil to keep going.
-    public func jump(at time: Double) -> Double? {
-        guard let end, time.isFinite else { return nil }
-        return time >= end ? start : nil
+    /// The loop with A moved to `start` and/or B to `end`, kept inside the media and at least
+    /// `minimumLength` long: an edge pushed into the other stops short of it.
+    public func placing(start newStart: Double? = nil, end newEnd: Double? = nil, duration: Double) -> ABLoop {
+        guard duration.isFinite, duration >= Self.minimumLength else { return self }
+        var a = min(duration, max(0, start.isFinite ? start : 0))
+        var b = end.map { min(duration, max(0, $0.isFinite ? $0 : duration)) }
+        if let newStart, newStart.isFinite { a = min(duration, max(0, newStart)) }
+        if let newEnd, newEnd.isFinite, b != nil { b = min(duration, max(0, newEnd)) }
+        if var bEnd = b {
+            if newEnd != nil && newStart == nil { bEnd = max(bEnd, min(duration, a + Self.minimumLength)) }
+            a = min(a, bEnd - Self.minimumLength)
+            if a < 0 { a = 0; bEnd = Self.minimumLength }
+            b = bEnd
+        }
+        return ABLoop(start: a, end: b)
     }
+}
+
+/// What both decoders decide the same way about a loop (A–B, or a whole item that repeats itself):
+/// where a seek lands, when the copy waiting at the loop's start takes over, whether it waits in
+/// the right place, and how many copies wait.
+public enum LoopTiming {
+    /// The waiting copy starts this long before the loop's end: about the time it takes to show.
+    public static let lead = 0.03
+    /// A turn is timed once the end is nearer than this; a later report times a farther one.
+    public static let horizon = 0.6
+    /// Later than this past an A–B loop's end, playback missed its turn and goes back at once.
+    public static let overrun = 0.3
+
+    /// A seek past an A–B loop's end lands at its start (the loop holds); any other seek lands as asked.
+    public static func target(_ time: Double, start: Double, end: Double, full: Bool) -> Double {
+        guard time.isFinite else { return start }
+        return !full && time > end ? start : time
+    }
+
+    /// Seconds until the turn, from a time reported `age` seconds ago playing at `rate`, or nil while
+    /// the end is still farther than `horizon` (or the report makes no sense).
+    public static func turnDelay(end: Double, reported: Double, age: Double, rate: Double) -> Double? {
+        guard end.isFinite, reported.isFinite, age.isFinite, rate.isFinite, rate > 0, age >= 0, age < 5 else { return nil }
+        let remaining = (end - reported) / rate - age - lead
+        guard remaining < horizon else { return nil }
+        return max(0, remaining)
+    }
+
+    /// Whether a copy reporting `time` waits at the loop's start: a seek lands there and showing its
+    /// picture moves it a frame or two on.
+    public static func cued(at time: Double, start: Double) -> Bool {
+        time.isFinite && time >= start - 0.25 && time <= start + 0.5
+    }
+
+    /// Copies waiting behind the one playing. A short loop keeps two, so one is always ready while
+    /// the other is put back at the start.
+    public static func passes(length: Double) -> Int { length < 2 ? 2 : 1 }
 }
 
 /// Double-tap seeking on the left or right of a video: taps in quick succession add up.

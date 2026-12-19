@@ -214,7 +214,7 @@ struct PlayerScreen: View {
                     .background(playback.loop != nil ? Color.yellow.opacity(0.3) : Color.clear, in: Capsule())
             }
             .buttonStyle(.press).accessibilityLabel(playback.loop == nil ? "Set loop start" : (playback.loop?.complete == true ? "Clear loop" : "Set loop end"))
-            .contextMenu { if playback.loop != nil { Button("Clear Loop", systemImage: "xmark", action: playback.clearLoop) } }
+            .contextMenu { if let loop = playback.loop { LoopMenu(playback: playback, loop: loop) } }
             repeatMenu(playback)
         } else if item.viewport != MediaViewport() {
             BarButton(symbol: "arrow.up.left.and.arrow.down.right.magnifyingglass", label: "Reset zoom", id: "player.zoom") { withAnimation(Design.Motion.resolved(Design.Motion.quick)) { item.viewport = MediaViewport() } }
@@ -638,6 +638,32 @@ private struct HUDView: View {
     }
 }
 
+/// Fine-tuning an A–B loop from its button's menu: each edge a tenth of a second (or a frame)
+/// either way, or to where playback is now.
+private struct LoopMenu: View {
+    let playback: PlaybackController
+    let loop: ABLoop
+    var body: some View {
+        // A frame of this video when its rate is known, else a tenth of a second.
+        let step = playback.frameRate > 0 ? 1 / playback.fps : 0.1
+        let unit = playback.frameRate > 0 ? "1 Frame" : "0.1 s"
+        Section("A · " + PlayerTime.precise(loop.start)) {
+            Button("A Earlier by " + unit, systemImage: "backward") { playback.placeLoop(start: loop.start - step) }
+            Button("A Later by " + unit, systemImage: "forward") { playback.placeLoop(start: loop.start + step) }
+            Button("Set A Here", systemImage: "arrow.down.to.line") { playback.placeLoop(start: playback.seconds) }
+        }
+        if let end = loop.end {
+            Section("B · " + PlayerTime.precise(end)) {
+                Button("B Earlier by " + unit, systemImage: "backward") { playback.placeLoop(end: end - step) }
+                Button("B Later by " + unit, systemImage: "forward") { playback.placeLoop(end: end + step) }
+                Button("Set B Here", systemImage: "arrow.down.to.line") { playback.placeLoop(end: playback.seconds) }
+                Button("Play from A", systemImage: "backward.end") { playback.go(to: loop.start) }
+            }
+        }
+        Button("Clear Loop", systemImage: "xmark", role: .destructive, action: playback.clearLoop)
+    }
+}
+
 /// "Resumed at 12:34 — Start Over", for a few seconds after a remembered position.
 private struct ResumeBanner: View {
     @ObservedObject var playback: PlaybackController
@@ -659,6 +685,12 @@ enum PlayerTime {
     static func text(_ value: Double) -> String {
         guard value.isFinite, value >= 0, value < 1e9 else { return "–:––" }
         let seconds = Int(value); return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) : String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+    /// To a tenth of a second, for loop edges: 1:05.3.
+    static func precise(_ value: Double) -> String {
+        guard value.isFinite, value >= 0, value < 1e9 else { return "–:––" }
+        let tenths = Int((value * 10).rounded(.down)) % 10
+        return text(value) + "." + String(tenths)
     }
     /// A signed difference: +0:30, −1:05.
     static func delta(_ value: Double) -> String { (value >= 0 ? "+" : "−") + text(abs(value)) }
