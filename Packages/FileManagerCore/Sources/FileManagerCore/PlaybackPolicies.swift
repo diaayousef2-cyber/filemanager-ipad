@@ -103,14 +103,20 @@ public enum LoopTiming {
 }
 
 /// A loop as Apple's decoder plays it: one long timeline of the media from `lead` to the loop's
-/// end, then the loop again and again (about half an hour of passes), so a turn is no switch and
+/// end, then the loop again and again (a few minutes of passes), so a turn is no switch and
 /// no seek — the decoder reads ahead across it as across any cut. A copy that takes over from
 /// another starts its timeline exactly where the other one is (`lead`), so it plays from its own
 /// start and never needs a seek before it plays. The timeline's time maps back to the media's.
 /// Edges are on a 1/600 s grid, the timescale the timeline is built in, so passes never drift.
+///
+/// Every pass is a cut the player prepares before it plays, so a timeline is kept short: a quick
+/// one (someone waits for the picture) has a dozen passes and opens at once; the ones built ahead
+/// of time while another plays have more. A timeline's end hands over to the next one.
 public struct LoopTimeline: Equatable, Sendable {
-    public static let span = 1800.0
-    public static let maxRepeats = 3000
+    public static let span = 600.0
+    public static let maxRepeats = 96
+    public static let quickSpan = 60.0
+    public static let quickRepeats = 12
     public let start: Double
     public let end: Double
     /// Where in the media the timeline begins (the file's start, or where a copy takes over).
@@ -118,7 +124,7 @@ public struct LoopTimeline: Equatable, Sendable {
     /// Passes of the loop after the lead-in.
     public let repeats: Int
 
-    public init?(start: Double, end: Double, lead: Double = 0) {
+    public init?(start: Double, end: Double, lead: Double = 0, quick: Bool = false) {
         guard start.isFinite, end.isFinite, lead.isFinite else { return nil }
         let a = (max(0, start) * 600).rounded() / 600, b = (end * 600).rounded() / 600
         guard b - a >= ABLoop.minimumLength - 1e-9 else { return nil }
@@ -126,8 +132,9 @@ public struct LoopTimeline: Equatable, Sendable {
         // A copy starting at (or past) the loop's end starts with a pass.
         let from = (min(max(0, lead), b) * 600).rounded() / 600
         self.lead = b - from < 1.0 / 600 ? a : from
-        // Half an hour of passes after the lead-in, however far into the media the loop is.
-        repeats = min(Self.maxRepeats, max(2, Int((Self.span / (b - a)).rounded(.up))))
+        // Minutes of passes after the lead-in, however far into the media the loop is.
+        let span = quick ? Self.quickSpan : Self.span, most = quick ? Self.quickRepeats : Self.maxRepeats
+        repeats = min(most, max(2, Int((span / (b - a)).rounded(.up))))
     }
 
     public var length: Double { end - start }

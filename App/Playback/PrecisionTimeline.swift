@@ -21,77 +21,102 @@ struct PrecisionTimeline: UIViewRepresentable {
     func makeUIView(context: Context) -> PrecisionSlider { let slider = PrecisionSlider(); configure(slider); return slider }
     func updateUIView(_ slider: PrecisionSlider, context: Context) { configure(slider) }
     private func configure(_ slider: PrecisionSlider) {
-        slider.setPosition(seconds: seconds, duration: duration)
+        slider.began = began; slider.changed = changed; slider.ended = ended
         slider.marks = marks
         slider.compact = compact
-        slider.began = began; slider.changed = changed; slider.ended = ended
+        slider.setPosition(seconds: seconds, duration: duration)
     }
 }
 
-/// A slider that slows down when the finger moves up (25 %, 5 %, 1 %), with the loaded range,
-/// chapters and an A–B loop drawn under its track.
-final class PrecisionSlider: UISlider {
-    var duration = 0.0
+/// The playback timeline: a track with the loaded range, chapters and an A–B loop under it, the
+/// played part in the tint and a white thumb. Its own control, not a system slider: the thumb is
+/// always exactly where it seeks (a finger moved upward slows the scrub to 25 %, 5 % and 1 %, and
+/// the thumb moves at that speed, not with the finger), and once a drag ends it follows the
+/// player again — nothing inside can stay "dragged".
+final class PrecisionSlider: UIControl {
+    private(set) var duration = 0.0
     var began: (() -> Void)?
     var changed: ((Double, Double) -> Void)?
     var ended: (() -> Void)?
     var marks = TimelineMarks() { didSet { if marks != oldValue { setNeedsLayout() } } }
-    var compact = false { didSet { if compact != oldValue { updateThumb() } } }
+    var compact = false { didSet { if compact != oldValue { setNeedsLayout() } } }
+    /// Where the thumb is, 0…1.
+    private var fraction = 0.0
+    /// Between `began` and `ended`: every drag that begins also ends, exactly once.
+    private var dragging = false
     private var startY = 0.0, lastX = 0.0, position = 0.0, lastRate = 1.0
     private let feedback = UISelectionFeedbackGenerator()
+    private let trackLayer = CALayer()
     private let bufferLayer = CALayer()
     private let loopLayer = CALayer()
+    private let fillLayer = CALayer()
+    private let thumbLayer = CALayer()
     private var chapterLayers: [CALayer] = []
+
     override init(frame: CGRect) {
-        super.init(frame: frame); tintColor = .systemIndigo
-        maximumTrackTintColor = UIColor.label.withAlphaComponent(0.22)
-        updateThumb()
+        super.init(frame: frame)
+        tintColor = .systemIndigo
+        isAccessibilityElement = true
+        accessibilityTraits = .adjustable
         accessibilityLabel = "Playback position"
         accessibilityHint = "Drag upward while scrubbing to slow down. Swipe up or down to seek ten seconds."
-        bufferLayer.backgroundColor = UIColor.label.withAlphaComponent(0.2).cgColor
         loopLayer.backgroundColor = UIColor.systemYellow.withAlphaComponent(0.55).cgColor
-        layer.insertSublayer(bufferLayer, at: 0); layer.insertSublayer(loopLayer, at: 0)
-        // Layer colors do not follow light and dark by themselves.
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (slider: PrecisionSlider, _: UITraitCollection) in
-            slider.bufferLayer.backgroundColor = UIColor.label.withAlphaComponent(0.2).resolvedColor(with: slider.traitCollection).cgColor
-        }
+        thumbLayer.backgroundColor = UIColor.white.cgColor
+        thumbLayer.shadowColor = UIColor.black.cgColor; thumbLayer.shadowOpacity = 0.4; thumbLayer.shadowRadius = 3; thumbLayer.shadowOffset = CGSize(width: 0, height: 1)
+        for sublayer in [loopLayer, trackLayer, bufferLayer, fillLayer] { layer.addSublayer(sublayer) }
+        layer.addSublayer(thumbLayer)
+        resolveColors()
+        // Layer colors do not follow light and dark (or the tint) by themselves.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (slider: PrecisionSlider, _: UITraitCollection) in slider.resolveColors() }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    /// A slim track that thickens while dragged, and a small white thumb that grows under the finger.
-    override func trackRect(forBounds bounds: CGRect) -> CGRect {
-        let height: CGFloat = isTracking ? 6 : 4
-        return CGRect(x: bounds.minX + 2, y: bounds.midY - height / 2, width: max(0, bounds.width - 4), height: height)
+
+    override func tintColorDidChange() { super.tintColorDidChange(); resolveColors() }
+    private func resolveColors() {
+        let traits = traitCollection
+        trackLayer.backgroundColor = UIColor.label.withAlphaComponent(0.22).resolvedColor(with: traits).cgColor
+        bufferLayer.backgroundColor = UIColor.label.withAlphaComponent(0.2).resolvedColor(with: traits).cgColor
+        fillLayer.backgroundColor = (tintColor ?? .systemIndigo).resolvedColor(with: traits).cgColor
+        chapterLayers.forEach { $0.backgroundColor = UIColor.black.withAlphaComponent(0.55).cgColor }
     }
-    private func updateThumb() {
-        setThumbImage(Self.thumb(compact ? 12 : 16), for: .normal)
-        setThumbImage(Self.thumb(compact ? 18 : 24), for: .highlighted)
-    }
-    private static func thumb(_ side: CGFloat) -> UIImage {
-        let pad: CGFloat = 4
-        return UIGraphicsImageRenderer(size: CGSize(width: side + pad * 2, height: side + pad * 2)).image { context in
-            context.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.4).cgColor)
-            UIColor.white.setFill()
-            context.cgContext.fillEllipse(in: CGRect(x: pad, y: pad, width: side, height: side))
-        }
-    }
+
+    /// The player's time; while a finger drags, the thumb stays where the finger put it.
     func setPosition(seconds: Double, duration: Double) {
-        self.duration = duration.isFinite && duration > 0 ? duration : 0
-        let position = seconds.isFinite ? max(0, seconds) : 0
-        if !isTracking { value = Float(self.duration > 0 ? min(1, max(0, position / self.duration)) : 0) }
-        isEnabled = self.duration > 0
+        let length = duration.isFinite && duration > 0 ? duration : 0
+        let enabled = length > 0
+        if isEnabled != enabled { isEnabled = enabled; if !enabled { finishDrag() } }
+        let value = seconds.isFinite ? max(0, seconds) : 0
+        if length != self.duration { self.duration = length; setNeedsLayout() }
         // Avoid an Int conversion trap on a malformed extreme media timestamp.
-        accessibilityValue = String(format: "%.0f seconds", position)
+        accessibilityValue = String(format: "%.0f seconds", value)
+        guard !dragging else { return }
+        let next = length > 0 ? min(1, max(0, value / length)) : 0
+        if abs(next - fraction) > 1e-6 { fraction = next; setNeedsLayout() }
     }
+
+    // MARK: Drawing
+
+    private var thumbSide: CGFloat { compact ? (dragging ? 18 : 12) : (dragging ? 24 : 16) }
+    private var trackHeight: CGFloat { dragging ? 6 : 4 }
+    /// The thumb's center travels inside the track's ends.
+    private var inset: CGFloat { compact ? 6 : 8 }
+    private var track: CGRect {
+        CGRect(x: bounds.minX + inset, y: bounds.midY - trackHeight / 2, width: max(0, bounds.width - inset * 2), height: trackHeight)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let track = trackRect(forBounds: bounds)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        let track = self.track, height = track.height
         func x(_ time: Double) -> CGFloat { track.minX + track.width * CGFloat(duration > 0 ? min(1, max(0, time / duration)) : 0) }
-        let height = max(2, track.height)
-        bufferLayer.frame = CGRect(x: track.minX, y: track.midY - height / 2, width: max(0, x(marks.buffered) - track.minX), height: height)
+        trackLayer.frame = track; trackLayer.cornerRadius = height / 2
+        bufferLayer.frame = CGRect(x: track.minX, y: track.minY, width: max(0, x(marks.buffered) - track.minX), height: height)
         bufferLayer.cornerRadius = height / 2
-        if let start = marks.loopStart {
+        let thumbX = track.minX + track.width * CGFloat(fraction)
+        fillLayer.frame = CGRect(x: track.minX, y: track.minY, width: max(0, thumbX - track.minX), height: height)
+        fillLayer.cornerRadius = height / 2
+        if let start = marks.loopStart, duration > 0 {
             let end = marks.loopEnd ?? start
             loopLayer.isHidden = false
             loopLayer.frame = CGRect(x: x(start) - 1, y: track.midY - height * 1.5, width: max(2, x(end) - x(start) + 2), height: height * 3)
@@ -101,48 +126,72 @@ final class PrecisionSlider: UISlider {
         while chapterLayers.count > chapters.count { chapterLayers.removeLast().removeFromSuperlayer() }
         while chapterLayers.count < chapters.count {
             let mark = CALayer(); mark.backgroundColor = UIColor.black.withAlphaComponent(0.55).cgColor
-            layer.addSublayer(mark); chapterLayers.append(mark)
+            layer.insertSublayer(mark, below: thumbLayer); chapterLayers.append(mark)
         }
         for (mark, time) in zip(chapterLayers, chapters) { mark.frame = CGRect(x: x(time) - 1, y: track.midY - height, width: 2, height: height * 2) }
+        let side = thumbSide
+        thumbLayer.isHidden = !isEnabled
+        thumbLayer.frame = CGRect(x: thumbX - side / 2, y: track.midY - side / 2, width: side, height: side)
+        thumbLayer.cornerRadius = side / 2
+        thumbLayer.shadowPath = UIBezierPath(ovalIn: thumbLayer.bounds).cgPath
     }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 36) }
+    /// A slim track is easy to miss: touches a little above and below it count.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -6, dy: -14).contains(point) }
+
+    // MARK: Dragging
+
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        guard duration > 0 else { return false }
+        guard duration > 0, isEnabled else { return false }
         let point = touch.location(in: self)
         startY = point.y; lastX = point.x; lastRate = 1
-        position = Double(value) * duration; feedback.prepare(); scrubbing = true; began?()
-        let thumb = thumbRect(forBounds: bounds, trackRect: trackRect(forBounds: bounds), value: value)
-        if abs(point.x - thumb.midX) > 28 {
-            let track = trackRect(forBounds: bounds)
+        position = fraction * duration
+        dragging = true; feedback.prepare(); began?()
+        // Away from the thumb, the thumb goes to the finger first.
+        let thumbX = track.minX + track.width * CGFloat(fraction)
+        if abs(point.x - thumbX) > 28 {
             position = min(duration, max(0, Double((point.x - track.minX) / max(1, track.width)) * duration))
-            value = Float(position / duration); changed?(position, 1)
+            fraction = position / duration
+            changed?(position, 1)
         }
+        setNeedsLayout()
         return true
     }
+
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        guard dragging else { return false }
         let point = touch.location(in: self), rate = PrecisionScrub.rate(verticalDistance: startY - point.y)
-        position = PrecisionScrub.advance(position: position, delta: point.x - lastX, width: trackRect(forBounds: bounds).width, duration: duration, rate: rate)
+        position = PrecisionScrub.advance(position: position, delta: point.x - lastX, width: track.width, duration: duration, rate: rate)
         lastX = point.x
         if rate != lastRate { feedback.selectionChanged(); lastRate = rate }
-        value = Float(position / duration); changed?(position, rate); return true
+        fraction = duration > 0 ? position / duration : 0
+        setNeedsLayout()
+        changed?(position, rate)
+        return true
     }
-    /// True between `began` and `ended`: every scrub that begins also ends, exactly once.
-    private var scrubbing = false
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { finishScrub() }
-    override func cancelTracking(with event: UIEvent?) { finishScrub() }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { finishDrag() }
+    override func cancelTracking(with event: UIEvent?) { finishDrag() }
     /// Taken off screen under the finger (the controls hid, the picture went away): UIKit may never
-    /// end the tracking, and a scrub left open would stop the timeline following the player.
+    /// end the tracking, and a drag left open would stop the timeline following the player.
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { finishScrub() }
+        if window == nil { finishDrag() }
     }
-    private func finishScrub() {
-        guard scrubbing else { return }
-        scrubbing = false; ended?(); setNeedsLayout()
+
+    private func finishDrag() {
+        guard dragging else { return }
+        dragging = false; ended?(); setNeedsLayout()
     }
 
     override func accessibilityIncrement() { accessibleSeek(10) }
     override func accessibilityDecrement() { accessibleSeek(-10) }
     private func accessibleSeek(_ delta: Double) {
-        began?(); let target = min(duration, max(0, Double(value) * duration + delta)); value = Float(duration > 0 ? target / duration : 0); changed?(target, 1); ended?()
+        guard duration > 0 else { return }
+        began?()
+        let target = min(duration, max(0, fraction * duration + delta))
+        fraction = target / duration; setNeedsLayout()
+        changed?(target, 1); ended?()
     }
 }

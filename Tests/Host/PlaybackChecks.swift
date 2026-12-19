@@ -314,8 +314,10 @@ enum PlaybackChecks {
         // Apple's loop timeline: the lead-in is the media from where the copy begins, every pass
         // maps into the loop, passes follow on without drift, and every place it can show maps back.
         let lead = [0, start, Double(random.int(0...Int(end * 10))) / 10, end][random.int(0...3)]
-        if let line = LoopTimeline(start: start, end: end, lead: lead) {
-            check(line.repeats >= 2 && line.repeats <= LoopTimeline.maxRepeats && (line.total - line.leadIn >= LoopTimeline.span - 1e-6 || line.repeats == LoopTimeline.maxRepeats || line.repeats == 2), "timeline long enough")
+        let quick = random.int(0...1) == 0
+        if let line = LoopTimeline(start: start, end: end, lead: lead, quick: quick) {
+            let span = quick ? LoopTimeline.quickSpan : LoopTimeline.span, most = quick ? LoopTimeline.quickRepeats : LoopTimeline.maxRepeats
+            check(line.repeats >= 2 && line.repeats <= most && (line.total - line.leadIn >= span - 1e-6 || line.repeats == most || line.repeats == 2), "timeline long enough and short to open")
             check(abs(line.start - start) <= 1.0 / 1200 + 1e-9 && abs(line.end - end) <= 1.0 / 1200 + 1e-9, "edges on the grid")
             check(line.lead >= 0 && line.lead < line.end && line.leadIn > 0, "a copy begins before the loop's end")
             if lead >= end { check(line.lead == line.start, "a copy taking over at B begins with a pass") }

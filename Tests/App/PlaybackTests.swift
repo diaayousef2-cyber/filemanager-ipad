@@ -260,6 +260,33 @@ import FileManagerCore
         try await waitUntil(3, "the clock follows again") { playback.seconds > 0.4 && playback.playing }
     }
 
+    /// A two-second clip that repeats plays at once (its loop's timeline is short enough to open
+    /// right away), and a full-size timeline opens quickly too (built ahead while another plays).
+    func testShortRepeatingClipStartsAtOnce() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Short.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 24)
+        var state = PreviewWorkspace(); state.wasPlaying = true
+        let playback = PlaybackController(file: OpenFile(entry: entry("Short.mp4"), url: video), state: state, vault: unusedVault(root))
+        defer { playback.stop() }
+        playback.loopsItself = { true }
+        playback.setGlobalMute(true)
+        let begun = Date()
+        await playback.start()
+        try await waitUntil(3, "moving picture") { (playback.playerSeconds ?? 0) > 0.2 }
+        let opened = Date().timeIntervalSince(begun)
+        print("SHORT_LOOP_START seconds=\(opened)")
+        XCTAssertLessThan(opened, 2.5)
+        // A full-size timeline, as built ahead of a turn.
+        let asset = AVURLAsset(url: video)
+        let line = try XCTUnwrap(LoopTimeline(start: 0, end: 2))
+        let built = Date()
+        let composition = try await LoopComposer.make(asset: asset, timeline: line, audio: nil, legible: nil)
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: composition))
+        try await waitUntil(5, "full timeline ready") { player.currentItem?.status == .readyToPlay }
+        print("FULL_LOOP_OPEN repeats=\(line.repeats) seconds=\(Date().timeIntervalSince(built))")
+        player.replaceCurrentItem(with: nil)
+    }
+
     /// The clock follows the player after every kind of seek: with only A set, after a scrub,
     /// after jumps, and after a seek that cannot land where asked.
     func testClockFollowsAfterSeeksWithALoopStartSet() async throws {
