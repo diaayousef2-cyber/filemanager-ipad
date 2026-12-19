@@ -1016,7 +1016,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         switch state {
         case .paused:
             spare.audio?.isMuted = true
-            if !spareOpened { spareOpened = true; applyVLCChoices(spare); settleSpare(spare) }
+            if !spareOpened { spareOpened = true; settleSpare(spare) }
             // The player that just handed over has paused: it waits at the start next.
             else if !spareReady && !spareSettling { settleSpare(spare) }
         case .playing:
@@ -1061,6 +1061,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             spareSettling = false; spareReady = true; spareAttempts = 0
             spareWatch?.cancel(); spareWatch = nil
             spare.audio?.isMuted = true
+            // Its tracks are known by now: the same subtitles and audio as the one in front.
+            applyVLCChoices(spare)
         } else if last { retrySpare(spare) }
         else { confirmSpare(spare, start: start, last: true, after: 0.12) }
     }
