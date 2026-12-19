@@ -321,7 +321,8 @@ import FileManagerCore
     /// Every frame's red, decoded from the file itself.
     private func decodedReds(_ url: URL) async throws -> [Int] {
         let asset = AVURLAsset(url: url)
-        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         reader.add(output); XCTAssertTrue(reader.startReading())

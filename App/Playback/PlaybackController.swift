@@ -281,9 +281,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         try Task.checkCancellation(); guard !stopped else { return }
         let player = AVQueuePlayer(items: [built.item])
         player.actionAtItemEnd = .none
-        // Files on this iPad (and private ones, read from it) play at once; only saved streams
-        // gather data first.
-        player.automaticallyWaitsToMinimizeStalling = streamed
+        // Waiting to minimize stalls stays on: a player that falls behind (many pictures decoding
+        // at once) waits for its picture instead of running its clock on over a frozen one.
         player.allowsExternalPlayback = airPlayAllowed
         player.audiovisualBackgroundPlaybackPolicy = !privateMedia && file.entry.kind == .audio ? .continuesIfPossible : .automatic
         player.isMuted = muted
