@@ -42,6 +42,7 @@ final class PrecisionSlider: UIControl {
     var compact = false { didSet { if compact != oldValue { setNeedsLayout() } } }
     /// Where the thumb is, 0…1.
     private var fraction = 0.0
+    var value: Double { fraction }
     /// Between `began` and `ended`: every drag that begins also ends, exactly once.
     private var dragging = false
     private var startY = 0.0, lastX = 0.0, position = 0.0, lastRate = 1.0
