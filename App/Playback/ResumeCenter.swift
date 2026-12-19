@@ -67,7 +67,7 @@ import FileManagerCore
         return position(for: entry)
     }
 
-    private func position(for entry: ExplorerEntry) -> Double? {
+    func position(for entry: ExplorerEntry) -> Double? {
         guard let key = Self.key(entry) else { return nil }
         if entry.vaultID != nil { return privateBook?.position(for: key) }
         return loadedPublic().position(for: key)
