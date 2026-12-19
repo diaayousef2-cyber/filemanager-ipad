@@ -245,7 +245,11 @@ final class AppModel: ObservableObject {
     @Published var privacyTimeout = PrivacyTimeout.seconds30 { didSet { UserDefaults.standard.set(privacyTimeout.rawValue, forKey: "privacyTimeout") } }
     var previewWorkspace = PreviewWorkspace()
     // Lifecycle state shared with AppModel+Privacy.swift.
-    var encryptedWorkspace: Data?
+    /// Each library's sealed workspace (the main and the second library keep their own); only the
+    /// library that sealed one can open it.
+    var sealedWorkspaces: [Data] = []
+    /// My Files as it was when a private library opened: it comes back when that library locks.
+    var publicPlace: PublicPlace?
     var restoringWorkspace = false
     var inactiveSince: TimeInterval?
     var lifecycleID = UUID()

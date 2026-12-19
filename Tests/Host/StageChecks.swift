@@ -46,19 +46,46 @@ enum StageChecks {
         let layout = StageLayout.make(layoutState, bounds: bounds)
         check(layout.content == StageRect(x: 500, y: 0, width: 500, height: 800), "content beside the dock: \(layout.content)")
         check(layout.frames[id(1)] == layout.content, "main fills the content")
-        check(layout.frames[id(2)] == StageRect(x: 0, y: 0, width: 500, height: 399) && layout.frames[id(3)] == StageRect(x: 0, y: 401, width: 500, height: 399), "dock splits evenly")
+        check(layout.frames[id(2)] == StageRect(x: 0, y: 0, width: 500, height: 399) && layout.frames[id(3)] == StageRect(x: 0, y: 401, width: 500, height: 399), "16:9 pictures stack in a tall dock")
         check(layout.order == [id(1), id(2), id(3)], "order main then docked")
-        layoutState.reorder(id(3), to: 0)
-        check(StageLayout.make(layoutState, bounds: bounds).frames[id(3)]?.y == 0, "reordered dock")
+        layoutState.place(id(3), at: .dock(.leading, 0))
+        check(StageLayout.make(layoutState, bounds: bounds).frames[id(3)]?.y == 0, "moved within the dock")
+        layoutState.bringToFront(id(2))
+        check(layoutState.docked(.leading).map(\.id) == [id(3), id(2)], "a tap on a docked picture moves nothing")
+        // Swapping docked pictures, a floating one pushing in, and the drop target under a finger.
+        layoutState.openPicture(id(4)); layoutState.dock(id(4), side: .trailing)
+        check(layoutState.place(id(4), at: .swap(id(2))) && layoutState.window(id(4))?.mode == .shown(.docked(.leading)) && layoutState.window(id(2))?.mode == .shown(.docked(.trailing)), "docked pictures swap sides")
+        check(layoutState.docked(.leading).map(\.id) == [id(3), id(4)], "and places")
+        layoutState.openPicture(id(5))
+        let before = StageLayout.make(layoutState, bounds: bounds)
+        let over = before.frames[id(3)] ?? .zero
+        check(StageLayout.target(x: over.midX, y: over.midY, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) == .dock(.leading, 0), "a floating picture over a docked one takes its place")
+        check(StageLayout.target(x: over.midX, y: over.midY, dragging: id(4), state: layoutState, layout: before, bounds: bounds, edge: 36) == .swap(id(3)), "a docked one swaps")
+        check(StageLayout.target(x: 990, y: 400, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) != nil, "the edge zone docks")
+        check(StageLayout.target(x: 550, y: 400, dragging: id(5), state: layoutState, layout: before, bounds: bounds, edge: 36) == nil, "nowhere in the middle")
+        layoutState.place(id(5), at: .dock(.leading, 0))
+        check(layoutState.docked(.leading).map(\.id) == [id(5), id(3), id(4)], "pushed in front")
 
-        // No limit on pictures; four share a side; pushing the divider away puts the dock away.
+        // Tiles: wide media in a tall area stack; side by side when the area is wide.
+        let tall = StageLayout.tiles([16.0 / 9, 16.0 / 9], in: StageRect(x: 0, y: 0, width: 400, height: 800))
+        check(tall.count == 2 && tall[0].width == 400 && tall[1].y > tall[0].y, "stacked \(tall)")
+        let wide = StageLayout.tiles([9.0 / 16, 9.0 / 16, 9.0 / 16], in: StageRect(x: 0, y: 0, width: 1200, height: 600))
+        check(wide.count == 3 && wide[1].x > wide[0].x && wide[1].y == wide[0].y, "side by side \(wide)")
+        let four = StageLayout.tiles([16.0 / 9, 16.0 / 9, 16.0 / 9, 16.0 / 9], in: StageRect(x: 0, y: 0, width: 800, height: 450))
+        check(four[1].x > four[0].x && four[2].y > four[0].y, "a 2 × 2 grid \(four)")
+
+        // No limit on pictures or docked pictures; pushing the divider away puts the dock away.
         var many = StageState()
         for n in 1...30 { check(many.openPicture(id(n)), "picture \(n) of many") }
-        for n in 1...4 { check(many.dock(id(n), side: .leading), "four share a side") }
-        check(!many.dock(id(5), side: .leading) && many.window(id(5))?.mode == .shown(.floating), "a fifth stays afloat")
-        check(many.dock(id(5), side: .trailing), "another side has room")
-        check(many.minimizeDock(.leading) && many.docked(.leading).isEmpty && many.minimized.count == 4, "the dock goes to the shelf")
+        for n in 1...9 { check(many.dock(id(n), side: .leading), "nine share a side") }
+        check(many.dock(id(10), side: .trailing), "another side")
+        check(many.minimizeDock(.leading) && many.docked(.leading).isEmpty && many.minimized.count == 9, "the dock goes to the shelf")
         check(many.restore(id(2)) && many.window(id(2))?.mode == .shown(.docked(.leading)), "back to its dock")
+        // Another library opening takes windows away; they come back as they were.
+        var library = many
+        let away = library.take(Set([id(2), id(10), id(11)]))
+        check(away.count == 3 && library.window(id(2)) == nil, "taken away")
+        check(library.adopt(away).count == 3 && library.window(id(2))?.mode == .shown(.docked(.leading)) && library.window(id(10))?.mode == .shown(.docked(.trailing)), "back in their places")
         // Arranging tiles the floating pictures without overlap.
         var tiled = StageState()
         for n in 1...7 { tiled.openPicture(id(n)) }
@@ -76,11 +103,24 @@ enum StageChecks {
         check(tiled.minimizeAll() && tiled.minimized.count == 7 && tiled.window(id(7))?.mode == .minimized(.docked(.trailing)), "all to the shelf")
         let twoDocks = StageLayout.make(many, bounds: bounds)
         check(twoDocks.frames[id(2)]?.height == 800 && twoDocks.content.width < 1000, "one picture fills its dock")
+        // A pulled player shrinks around the finger, which it follows.
+        let pulledFrame = StageSnap.pulled(bounds, anchorX: 0.5, anchorY: 0.25, dx: 30, dy: 220)
+        let scale = StageSnap.pullScale(dy: 220, height: 800)
+        check(abs(pulledFrame.x + 0.5 * pulledFrame.width - (500 + 30)) < 0.001 && abs(pulledFrame.y + 0.25 * pulledFrame.height - (200 + 220)) < 0.001 && abs(pulledFrame.width - 1000 * scale) < 0.001, "the finger's point stays under it \(pulledFrame)")
+        check(StageSnap.pullScale(dy: -50, height: 800) == 1 && StageSnap.pullScale(dy: 1e6, height: 800) == 0.3, "pull scale bounds")
+        let fit = StageSnap.fitted(StageRect(x: 0, y: 0, width: 400, height: 400), aspect: 2)
+        check(fit == StageRect(x: 0, y: 100, width: 400, height: 200), "fitted \(fit)")
+        // Resistance past a limit: less and less, never more than the dimension.
+        check(MediaGeometry.rubber(0, dimension: 100) == 0 && MediaGeometry.rubber(50, dimension: 100) < 50 && MediaGeometry.rubber(1e9, dimension: 100) <= 100 && MediaGeometry.rubber(-50, dimension: 100) < 0, "rubber band")
+        var wanted = MediaViewport(); wanted.zoom = 0.5; wanted.x = 0.3
+        let stretch = MediaGeometry.stretch(wanted: wanted, allowed: MediaViewport(), width: 1000, height: 800)
+        check(stretch.zoom < 1 && stretch.zoom > 0.5 && stretch.x > 0 && stretch.x < 300, "stretch \(stretch)")
 
         // Floating pictures may hang off an edge, never entirely.
         let off = StageSnap.keepVisible(StageRect(x: -900, y: 900, width: 300, height: 200), bounds, keep: 60)
         check(off.maxX == 60 && off.y == 740 && off.width == 300, "kept on the stage \(off)")
-        check(StageSnap.keepVisible(StageRect(x: 800, y: -50, width: 300, height: 200), bounds, keep: 60).x == 800, "hangs off the trailing edge")
+        let up = StageSnap.keepVisible(StageRect(x: 800, y: -500, width: 300, height: 200), bounds, keep: 60)
+        check(up.x == 800 && up.maxY == 60, "hangs off the top \(up)")
         let pinched = StageSnap.pinch(StageRect(x: 100, y: 100, width: 320, height: 180), by: 2, dx: 50, dy: 20, aspect: 16.0 / 9, area: bounds, minimum: 120, keep: 60)
         check(abs(pinched.width - 640) < 0.001 && abs(pinched.midX - 310) < 0.001 && abs(pinched.midY - 210) < 0.001, "pinch scales and moves \(pinched)")
         let grown = StageSnap.resizeFree(StageRect(x: 800, y: 600, width: 160, height: 90), corner: .bottomTrailing, dx: 320, dy: 0, aspect: 16.0 / 9, area: bounds, minimum: 120, keep: 60)
@@ -99,11 +139,10 @@ enum StageChecks {
     static func invariants(_ state: StageState, _ context: String) {
         check(state.windows.filter { $0.mode == .main }.count <= 1, "one main: " + context)
         check(state.windows.filter { $0.mode.expanded }.count <= 1, "one full-screen picture: " + context)
-        for side in StageDockSide.allCases { check(state.docked(side).count <= StageState.dockLimit, "dock limit: " + context) }
         check(Set(state.windows.map(\.id)).count == state.windows.count, "unique windows: " + context)
         for window in state.windows {
             let keep = StageState.visibleFraction - 0.000001
-            check(window.frame.finite && window.frame.maxX >= keep && window.frame.x <= 1 - keep && window.frame.y >= 0 && window.frame.y <= 1 - keep, "frame on the stage: " + context)
+            check(window.frame.finite && window.frame.maxX >= keep && window.frame.x <= 1 - keep && window.frame.maxY >= keep && window.frame.y <= 1 - keep, "frame on the stage: " + context)
             check(StageState.opacityRange.contains(window.opacity), "opacity: " + context)
             if window.parked { check(window.mode.minimized && state.expanded != nil, "parked only behind a full-screen picture: " + context) }
             if window.mode == .main { check(!window.passThrough, "main takes touches: " + context) }
@@ -131,7 +170,7 @@ enum StageChecks {
             for step in 0..<random.int(1...60) {
                 let known = ids.isEmpty ? id(0) : random.pick(ids)
                 let fresh = id(random.int(1...40))
-                switch random.int(0...16) {
+                switch random.int(0...18) {
                 case 0: if let replaced = state.openMain(fresh) { check(!state.windows.contains { $0.id == replaced }, "replaced main removed") }
                 case 1: state.openPicture(fresh, frame: random.chance(50) ? randomRect(&random) : nil)
                 case 2: state.toPicture(known, frame: random.chance(30) ? randomRect(&random) : nil)
@@ -148,7 +187,11 @@ enum StageChecks {
                 case 11: state.setOpacity(known, randomRect(&random).x)
                 case 12: state.setPassThrough(known, random.chance(50))
                 case 13: state.setDock(random.pick(StageDockSide.allCases), size: randomRect(&random).width)
-                case 14: state.reorder(known, to: random.int(-2...8))
+                case 14:
+                    let target: StageDockTarget = random.chance(50) ? .dock(random.pick(StageDockSide.allCases), random.int(-2...8)) : .swap(random.pick(ids.isEmpty ? [fresh] : ids))
+                    let count = state.windows.count
+                    state.place(known, at: target)
+                    check(state.windows.count == count, "placing keeps every window")
                 case 16 where random.chance(30):
                     let before = state.windows.map(\.id)
                     if random.chance(50) {
@@ -164,7 +207,16 @@ enum StageChecks {
                     let side = random.pick(StageDockSide.allCases), members = state.docked(side).map(\.id)
                     state.minimizeDock(side)
                     check(state.docked(side).isEmpty && members.allSatisfy { state.window($0)?.mode == .minimized(.docked(side)) }, "the dock goes to the shelf")
-                default: break
+                case 17:
+                    // A library switch: windows taken away come back; JSON (the sealed form) round-trips.
+                    let before = state
+                    let taken = state.take(Set(state.windows.filter { _ in random.chance(50) }.map(\.id)))
+                    state.adopt(taken)
+                    check(Set(state.windows.map(\.id)) == Set(before.windows.map(\.id)), "every window comes back")
+                    if let data = try? JSONEncoder().encode(state), let decoded = try? JSONDecoder().decode(StageState.self, from: data) { check(decoded == state, "codable round trip") }
+                    else { check(false, "state encodes") }
+                default:
+                    check(state.sanitized(keeping: Set(state.windows.map(\.id))) == state, "a valid state survives sanitizing")
                 }
                 ids = state.windows.map(\.id) + (random.chance(20) ? [fresh] : [])
                 invariants(state, "run \(run) step \(step)")
@@ -193,7 +245,7 @@ enum StageChecks {
             case .expanded: check(frame == bounds, "full screen fills the stage: " + context)
             case .shown(.floating):
                 guard let frame else { check(false, "floating laid out: " + context); continue }
-                check(frame.finite && frame.width > 0 && frame.height > 0 && frame.minY >= -tolerance && frame.maxX > 0 && frame.minX < width && frame.minY < height,
+                check(frame.finite && frame.width > 0 && frame.height > 0 && frame.maxY > 0 && frame.maxX > 0 && frame.minX < width && frame.minY < height,
                       "floating on the stage \(frame) in \(width)x\(height): " + context)
             case let .shown(.docked(side)):
                 guard let frame, let dock = layout.docks[side] else { check(false, "docked laid out: " + context); continue }
@@ -217,7 +269,7 @@ enum StageChecks {
             let keep = Double(random.int(0...120))
             func visible(_ rect: StageRect) -> Bool {
                 let needX = min(keep, rect.width, bounds.width) - 0.001, needY = min(keep, rect.height, bounds.height) - 0.001
-                return rect.finite && min(rect.maxX, bounds.maxX) - max(rect.minX, bounds.minX) >= needX && min(rect.maxY, bounds.maxY) - max(rect.minY, bounds.minY) >= needY && rect.minY >= bounds.minY - 0.001
+                return rect.finite && min(rect.maxX, bounds.maxX) - max(rect.minX, bounds.minX) >= needX && min(rect.maxY, bounds.maxY) - max(rect.minY, bounds.minY) >= needY
             }
             if frame.finite {
                 let kept = StageSnap.keepVisible(frame, bounds, keep: keep)
@@ -246,9 +298,27 @@ enum StageChecks {
                 let floating = StageLayout.floating(frame, aspect: aspect, area: bounds, minimum: minimum)
                 check(floating.finite && floating.minX >= bounds.minX - 0.001 && floating.maxX <= bounds.maxX + 0.001 && floating.minY >= bounds.minY - 0.001 && floating.maxY <= bounds.maxY + 0.001, "floating inside")
             }
+            // Tiles fill their area without overlapping, whatever the shapes.
+            let tileArea = StageRect(x: Double(random.int(-50...50)), y: Double(random.int(-50...50)), width: Double(random.int(1...2000)), height: Double(random.int(1...2000)))
+            let shapes: [Double?] = (0..<random.int(1...14)).map { _ in random.chance(15) ? nil : (random.chance(5) ? .nan : Double(random.int(1...500)) / 100) }
+            let cells = StageLayout.tiles(shapes, in: tileArea)
+            check(cells.count == shapes.count, "a cell each")
+            for (n, cell) in cells.enumerated() {
+                check(cell.finite && cell.minX >= tileArea.minX - 0.001 && cell.maxX <= tileArea.maxX + 0.001 && cell.minY >= tileArea.minY - 0.001 && cell.maxY <= tileArea.maxY + 0.001, "cell inside \(cell) \(tileArea)")
+                for other in cells[(n + 1)...] where cell.width > 0.01 && other.width > 0.01 && cell.height > 0.01 && other.height > 0.01 {
+                    check(min(cell.maxX, other.maxX) - max(cell.minX, other.minX) <= 0.001 || min(cell.maxY, other.maxY) - max(cell.minY, other.minY) <= 0.001, "cells apart")
+                }
+            }
+            var wanted = MediaViewport(); wanted.zoom = Double(random.int(-10...2000)) / 100; wanted.x = Double(random.int(-500...500)) / 100; wanted.y = random.chance(5) ? .nan : Double(random.int(-500...500)) / 100
+            let stretched = MediaGeometry.stretch(wanted: wanted, allowed: wanted.bounded, width: Double(random.int(0...3000)), height: Double(random.int(1...3000)))
+            check(stretched.zoom.isFinite && stretched.zoom > 0.5 && stretched.zoom < 1.31 && stretched.x.isFinite && stretched.y.isFinite, "stretch bounded \(stretched)")
             if let side = StageSnap.dockZone(x: Double(random.int(-100...3100)), y: Double(random.int(-100...3100)), bounds: bounds, edge: Double(random.int(1...80))) {
                 check(StageDockSide.allCases.contains(side), "dock side")
             }
         }
     }
+}
+
+extension StageState {
+    var pictureCount: Int { windows.filter { $0.mode != .main }.count }
 }

@@ -23,6 +23,9 @@ import FileManagerCore
     private var artworkTask: Task<Void, Never>?
     private var deactivation: Task<Void, Never>?
     private struct Weak { weak var value: PlaybackController? }
+    private var volumeObservation: NSKeyValueObservation?
+    /// Posted with the new system volume (`Float`) when the buttons or keys change it during playback.
+    static let volumeChanged = Notification.Name("MediaSession.volumeChanged")
 
     private var live: [PlaybackController] { controllers.compactMap(\.value).filter { !$0.stopped } }
 
@@ -31,6 +34,7 @@ import FileManagerCore
         controllers.append(Weak(value: controller))
         deactivation?.cancel(); deactivation = nil
         installCommands()
+        observeVolume()
     }
 
     func unregister(_ controller: PlaybackController) {
@@ -38,6 +42,7 @@ import FileManagerCore
         if primary === controller { primary = nil }
         changed(nil)
         if live.isEmpty {
+            volumeObservation?.invalidate(); volumeObservation = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
             mixingNow = nil
@@ -49,6 +54,22 @@ import FileManagerCore
                 await PlaybackAudioSession.shared.deactivate()
             }
         }
+    }
+
+    /// Raising the volume while media plays under Mute All Media gives that media sound (this item
+    /// only); every change shows its level over the player.
+    private func observeVolume() {
+        guard volumeObservation == nil else { return }
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { _, change in
+            guard let old = change.oldValue, let new = change.newValue else { return }
+            Task { @MainActor in MediaSession.shared.volume(from: old, to: new) }
+        }
+    }
+    private func volume(from old: Float, to new: Float) {
+        if new > old + 0.001, globalMute, let playing = primary?.playing == true ? primary : live.first(where: \.playing), !playing.audible {
+            playing.unmute()
+        }
+        NotificationCenter.default.post(name: Self.volumeChanged, object: nil, userInfo: ["level": new])
     }
 
     /// Whether the session may mix with other apps once `controller` (about to play) runs.

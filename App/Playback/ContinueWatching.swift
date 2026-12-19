@@ -22,8 +22,10 @@ struct ContinueWatchingRow: View {
         let style = TileStyle(tileSize: max(150, model.tileSize), session: model.presentationID)
         return VStack(alignment: .leading, spacing: Design.Space.m) {
             Label("Continue Watching", systemImage: "clock.arrow.circlepath").font(.headline)
+            // A plain stack (twelve cards at most): its height never depends on which cards are loaded,
+            // so the self-sizing header around it settles at once whatever the width.
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: Design.Space.l) {
+                HStack(alignment: .top, spacing: Design.Space.l) {
                     ForEach(items, id: \.entry.id) { item in
                         Button { model.navigate(item.entry) } label: { card(item.entry, item.point, style: style) }
                             .buttonStyle(.plain).hoverEffect(.lift)

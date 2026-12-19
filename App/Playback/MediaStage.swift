@@ -2,6 +2,22 @@ import SwiftUI
 import AVFoundation
 import FileManagerCore
 
+struct MediaItemSnapshot: Codable {
+    var id: UUID
+    var source: UUID
+    var playback: PreviewWorkspace
+    var viewport: MediaViewport
+    var fill: Bool
+    var imagePaused: Bool
+    var queue: [UUID]
+    var playlistID: UUID?
+}
+/// The private library's media windows, sealed with the library when it locks and reopened with it.
+struct MediaStageSnapshot: Codable {
+    var items: [MediaItemSnapshot]
+    var windows: [StageWindow]
+}
+
 /// One piece of media on the stage: its decoder or picture, its queue and how it is viewed.
 /// `id` is its window's: an item that moves to the next file in its queue is replaced by a new
 /// item with the same `id`, so the window stays where it is.
@@ -13,6 +29,8 @@ import FileManagerCore
     var queue: [ExplorerEntry]
     var playlistID: UUID?
     @Published var viewport = MediaViewport()
+    /// Resistance shown while fingers pull past the zoom and pan limits; springs back to none.
+    @Published var stretch = MediaStretch()
     /// Aspect fill instead of fit.
     @Published var fill = false
     /// Photos: the slideshow (or a GIF) is paused.
@@ -30,9 +48,10 @@ import FileManagerCore
     private var posterTask: Task<Void, Never>?
     private(set) var stopped = false
 
-    init(id: UUID = UUID(), file: OpenFile, state: PreviewWorkspace, vault: VaultStore, queue: [ExplorerEntry], playlistID: UUID?) {
+    init(id: UUID = UUID(), file: OpenFile, state: PreviewWorkspace, vault: VaultStore, queue: [ExplorerEntry], playlistID: UUID?, saved: MediaItemSnapshot? = nil) {
         self.id = id; self.file = file; self.queue = queue; self.playlistID = playlistID
         playback = [.video, .audio].contains(file.entry.kind) ? PlaybackController(file: file, state: state, vault: vault) : nil
+        if let saved { viewport = saved.viewport.bounded; fill = saved.fill; imagePaused = saved.imagePaused }
     }
 
     var kind: FileKind { file.entry.kind }
@@ -100,6 +119,14 @@ import FileManagerCore
             self.poster = UIImage(cgImage: frame)
         }
     }
+
+    func snapshot() -> MediaItemSnapshot? {
+        guard let source = file.entry.vaultID else { return nil }
+        var state = playback?.stateSnapshot() ?? PreviewWorkspace()
+        if resumeWhenShown { state.wasPlaying = true }
+        return MediaItemSnapshot(id: id, source: source, playback: state, viewport: viewport.bounded, fill: fill, imagePaused: imagePaused,
+                                 queue: queue.compactMap(\.vaultID), playlistID: playlistID)
+    }
 }
 
 /// Sleep timer: stop after a while or when the current item ends.
@@ -119,8 +146,8 @@ enum SleepTimer: Hashable {
         var id: UUID
         /// The frame under the finger, in stage points.
         var frame: CGRect
-        /// The dock the finger is over: letting go docks there.
-        var zone: StageDockSide?
+        /// Where letting go docks the picture (or swaps it with a docked one).
+        var target: StageDockTarget?
     }
     @Published var drag: Drag?
     /// A dock divider being moved: its side and the size under the finger (fraction, not yet
@@ -135,10 +162,12 @@ enum SleepTimer: Hashable {
     @Published var shelfOpen = false
     /// A short message over the stage ("Sleep timer ended").
     @Published private(set) var banner: String?
-    /// How far the full-screen player has been pulled down (points).
-    @Published var pull: CGFloat = 0
-    /// How far a pinch has shrunk the full-screen player toward a picture (1: not at all).
-    @Published var shrink = 1.0
+    /// How far the full-screen player has been pulled (points) and the point it shrinks around:
+    /// where the finger went down, so the picture stays under it.
+    @Published var pull = CGSize.zero
+    @Published var pullAnchor = UnitPoint.center
+    /// The dock a pulled player would join, as the frame it would take (stage points).
+    @Published var pullTarget: CGRect?
     /// A sheet or menu from the player is open: plain-key shortcuts pause.
     @Published var modalOpen = false
     private var hideTask: Task<Void, Never>?
@@ -190,6 +219,15 @@ enum SleepTimer: Hashable {
 /// any number of pictures that float, dock beside the app (four a side) or wait on the shelf, and at most one
 /// picture opened full screen over everything. Decoders and readers live here, independent of
 /// SwiftUI layout and rotation; `state` (pure, host-checked) says where each window is.
+/// The stage as it would be once the gesture under way ends (a divider moved, a picture over a
+/// dock): the app and the docks follow it live. Apart from `StageLive` so the app redraws only
+/// when the layout changes, not with every movement of a finger.
+@MainActor final class StagePreview: ObservableObject {
+    @Published var state: StageState?
+    /// The side a file dragged from the explorer would dock on.
+    @Published var dropZone: StageDockSide?
+}
+
 @MainActor final class MediaStage: ObservableObject {
     @Published private(set) var state = StageState()
     @Published private(set) var items: [UUID: MediaItem] = [:]
@@ -200,7 +238,10 @@ enum SleepTimer: Hashable {
     /// The app shows through while the full-screen player is pulled down.
     @Published var revealing = false
     let live = StageLive()
+    let preview = StagePreview()
     private weak var app: AppModel?
+    /// The other library's windows while this one is open: off the stage and paused.
+    private var away: (windows: [StageWindow], items: [UUID: MediaItem])?
     private let vault: VaultStore
     private enum Cover { case privateMedia, everything }
     private var cover: Cover?
@@ -225,7 +266,6 @@ enum SleepTimer: Hashable {
 
     /// The item drawn full screen on top: a picture opened full screen, else the main one.
     var fullItem: MediaItem? { (state.expanded ?? state.main).flatMap { items[$0.id] } }
-    var mainItem: MediaItem? { state.main.flatMap { items[$0.id] } }
     var isEmpty: Bool { items.isEmpty }
     func item(_ id: UUID) -> MediaItem? { items[id] }
     /// Width ÷ height of every window's media, for the layout.
@@ -235,14 +275,20 @@ enum SleepTimer: Hashable {
 
     /// Shows `file` full screen (or as a picture). The stage owns the file's reader from here on.
     @discardableResult
-    func open(_ file: OpenFile, queue: [ExplorerEntry] = [], playlist: UUID? = nil, state playbackState: PreviewWorkspace = PreviewWorkspace(), asPicture: Bool = false) -> Bool {
+    func open(_ file: OpenFile, queue: [ExplorerEntry] = [], playlist: UUID? = nil, state playbackState: PreviewWorkspace = PreviewWorkspace(), asPicture: Bool = false,
+              frame: StageRect? = nil, dock side: StageDockSide? = nil) -> Bool {
         guard Self.supported(file.entry), app != nil else { revoke(file); return false }
         var playbackState = playbackState
         // A picture opened beside audible media starts quiet; its speaker button gives it sound.
         if asPicture, items.values.contains(where: { $0.playback?.playing == true && $0.playback?.audible == true }) { playbackState.edits.muted = true }
         let item = MediaItem(file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: playlist)
         items[item.id] = item
-        if asPicture { apply { $0.openPicture(item.id) } }
+        if asPicture {
+            apply { state in
+                state.openPicture(item.id, frame: frame)
+                if let side { state.dock(item.id, side: side) }
+            }
+        }
         else {
             var replaced: UUID?
             apply { replaced = $0.openMain(item.id) }
@@ -258,6 +304,8 @@ enum SleepTimer: Hashable {
 
     func close(_ id: UUID) {
         guard let item = items[id] else { return }
+        // A live preview from a gesture on this window would outlive it.
+        if preview.state?.window(id) != nil { preview.state = nil }
         apply { $0.close(id) }
         items[id] = nil
         teardown(item)
@@ -266,6 +314,92 @@ enum SleepTimer: Hashable {
 
     func closeAll() {
         for item in Array(items.values) { close(item.id) }
+        if let away { self.away = nil; away.items.values.forEach(teardown) }
+    }
+
+    // MARK: Libraries
+
+    /// The other library opens: every window steps off the stage, paused, until `stepBack`.
+    func stepAside() {
+        guard away == nil else { return }
+        var next = state
+        let windows = next.take(Set(items.keys))
+        for item in items.values { item.resumeWhenShown = item.pause() || item.resumeWhenShown }
+        away = (windows, items)
+        items = [:]; preview.state = nil
+        live.drag = nil; live.divider = nil; live.shelfOpen = false; revealing = false
+        withAnimation(nil) { state = next }
+        stopTicker()
+    }
+
+    /// Back in this library: its windows return where they were, playing again if they were.
+    func stepBack() {
+        guard let away else { return }
+        self.away = nil
+        var next = state
+        let adopted = next.adopt(away.windows)
+        for (id, item) in away.items {
+            if adopted.contains(id) { items[id] = item } else { teardown(item) }
+        }
+        withAnimation(nil) { state = next }
+        let shown = visible(state)
+        for id in adopted {
+            guard let item = items[id] else { continue }
+            item.playback?.setCovered(covers(item))
+            if shown.contains(id), item.resumeWhenShown, !covers(item) { item.resume(); item.resumeWhenShown = false }
+        }
+        if !items.isEmpty { startTicker(); if state.covering { live.showControls() } }
+    }
+
+    /// The private library's windows, for sealing with it.
+    func snapshot() -> MediaStageSnapshot? {
+        let saved = items.values.filter(\.privateMedia).compactMap { $0.snapshot() }
+        guard !saved.isEmpty else { return nil }
+        let ids = Set(saved.map(\.id))
+        return MediaStageSnapshot(items: saved, windows: state.windows.filter { ids.contains($0.id) })
+    }
+
+    /// Closes the private library's windows (it is locking); their readers end with them.
+    func closePrivate() {
+        for item in Array(items.values) where item.privateMedia { close(item.id) }
+    }
+
+    /// Reopens sealed private windows where they were, playing if they were.
+    func restore(_ snapshot: MediaStageSnapshot, isCurrent: () -> Bool) async {
+        guard let app else { return }
+        var opened: [UUID: MediaItem] = [:]
+        for saved in snapshot.items where items[saved.id] == nil {
+            guard isCurrent() else { break }
+            guard await vault.isVisible(saved.source), let found = try? await vault.item(saved.source), !found.folder else { continue }
+            let entry = AppModel.entry(found)
+            guard Self.supported(entry), let file = try? await app.open(entry) else { continue }
+            guard isCurrent() else { await release(file); break }
+            // Windows waiting on the shelf come back paused and play again when restored.
+            var playbackState = saved.playback, imagePaused = saved.imagePaused
+            let hidden = snapshot.windows.first { $0.id == saved.id }?.mode.minimized == true
+            let resume = hidden && (saved.playback.wasPlaying && entry.kind != .image || entry.kind == .image && !saved.imagePaused)
+            if hidden { playbackState.wasPlaying = false; imagePaused = true }
+            var queue: [ExplorerEntry] = []
+            for id in saved.queue.prefix(5_000) {
+                guard isCurrent() else { break }
+                if id == saved.source { queue.append(entry); continue }
+                if await vault.isVisible(id), let item = try? await vault.item(id), !item.folder { queue.append(AppModel.entry(item)) }
+            }
+            let item = MediaItem(id: saved.id, file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [entry] : queue, playlistID: saved.playlistID, saved: saved)
+            item.imagePaused = imagePaused; item.resumeWhenShown = resume
+            opened[saved.id] = item
+        }
+        guard isCurrent() else { for item in opened.values { item.stop(); await release(item.file) }; return }
+        var next = state
+        let adopted = next.adopt(snapshot.windows.filter { opened[$0.id] != nil })
+        for (id, item) in opened where !adopted.contains(id) { item.stop(); revoke(item.file) }
+        for id in adopted { if let item = opened[id] { items[id] = item } }
+        withAnimation(nil) { state = next }
+        for id in adopted {
+            guard let item = items[id] else { continue }
+            connect(item); item.playback?.setCovered(covers(item)); item.start()
+        }
+        if !items.isEmpty { startTicker(); if state.covering { live.showControls() } }
     }
 
     /// Closes windows showing any of `entries` (deleted, moved or renamed files).
@@ -314,9 +448,14 @@ enum SleepTimer: Hashable {
         }.map(\.id))
     }
 
-    func toPicture(_ id: UUID) {
+    /// The main player becomes a picture: at `frame` (fractions of the safe area) when given, and
+    /// straight into a dock when asked.
+    func toPicture(_ id: UUID, frame: StageRect? = nil, target: StageDockTarget? = nil) {
         guard state.window(id)?.mode == .main else { return }
-        apply { $0.toPicture(id) }
+        apply { state in
+            state.toPicture(id, frame: frame)
+            if let target { state.place(id, at: target) }
+        }
         live.showPictureControls(id)
     }
     func expand(_ id: UUID) { apply { $0.expand(id) }; live.showControls() }
@@ -325,14 +464,9 @@ enum SleepTimer: Hashable {
     func restore(_ id: UUID) { apply { $0.restore(id) }; live.showPictureControls(id) }
     func restoreAll() { for window in state.minimized { restore(window.id) } }
     func bringToFront(_ id: UUID) { guard state.windows.last?.id != id else { return }; apply { $0.bringToFront(id) } }
-    /// Docks a picture; a full side refuses it (and says so).
-    @discardableResult func dock(_ id: UUID, side: StageDockSide) -> Bool {
-        guard state.window(id)?.mode.dock != side else { return true }
-        guard state.canDock(side) else { live.flash("\(StageState.dockLimit) pictures share a side at most"); return false }
-        var docked = false
-        apply { docked = $0.dock(id, side: side) }
-        return docked
-    }
+    func dock(_ id: UUID, side: StageDockSide) { apply { $0.dock(id, side: side) } }
+    /// A picture goes to a dock's place, or swaps with a docked picture.
+    func place(_ id: UUID, at target: StageDockTarget) { apply { $0.place(id, at: target) } }
     /// Every picture of a side goes to the shelf.
     func minimizeDock(_ side: StageDockSide) { apply { $0.minimizeDock(side) } }
     /// Every picture on screen goes to the shelf.
@@ -346,15 +480,14 @@ enum SleepTimer: Hashable {
         if value { live.flash("Touches pass through: drag the handle to move it") }
     }
     func setDock(_ side: StageDockSide, size: Double) { apply { $0.setDock(side, size: size) } }
-    func reorder(_ id: UUID, to position: Int) { apply { $0.reorder(id, to: position) } }
 
     // MARK: Playback across windows
 
     func pauseAll() { items.values.forEach { $0.pause(); $0.resumeWhenShown = false } }
     /// Only this window makes sound.
     func solo(_ id: UUID) {
-        for item in items.values { if let playback = item.playback { playback.edits.muted = item.id != id; playback.applyEdits() } }
-        if MediaSession.shared.globalMute { app?.muteAllMedia = false }
+        for item in items.values where item.id != id { if let playback = item.playback { playback.edits.muted = true; playback.applyEdits() } }
+        items[id]?.playback?.unmute()
     }
     func enteredBackground() { items.values.forEach { $0.playback?.enteredBackground() } }
 
@@ -430,10 +563,13 @@ enum SleepTimer: Hashable {
             prepared.item.playback?.play(user: false)
             return
         }
-        guard let next = PlaybackNavigator.next(current: index, count: queue.count, direction: direction, automatic: automatic, repeatMode: mode, shuffle: shuffle, entropy: UInt64.random(in: .min ... .max)) else {
+        let full = item.id == fullItem?.id
+        // Pictures never stop: past the end of their queue they start it again.
+        let picture = automatic && !full && item.playback != nil
+        guard let next = PlaybackNavigator.next(current: index, count: queue.count, direction: direction, automatic: automatic, repeatMode: picture && mode == .off ? .all : mode, shuffle: shuffle, entropy: UInt64.random(in: .min ... .max)) else {
             // Nothing left to play and no repeat: a full-screen player closes (a picture opened
-            // full screen closes too); pictures wait at their end.
-            if automatic, item.playback != nil, item.id == fullItem?.id { close(item.id); return }
+            // full screen closes too).
+            if automatic, item.playback != nil, full { close(item.id); return }
             item.imagePaused = true; return
         }
         if next == index { item.playback?.replay(); return }

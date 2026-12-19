@@ -8,10 +8,17 @@ import FileManagerCore
 struct StageHost<Content: View, Preview: View>: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var stage: MediaStage
+    /// The stage as the gesture under way would leave it: the app follows it live.
+    @ObservedObject private var pending: StagePreview
     /// A document preview covers the app (but not the stage).
     var previewing = false
-    @ViewBuilder var content: Content
-    @ViewBuilder var preview: Preview
+    var content: Content
+    var preview: Preview
+
+    init(stage: MediaStage, previewing: Bool = false, @ViewBuilder content: () -> Content, @ViewBuilder preview: () -> Preview) {
+        self.stage = stage; pending = stage.preview; self.previewing = previewing
+        self.content = content(); self.preview = preview()
+    }
     /// The app is drawn no more once a full-screen player has covered it.
     @State private var hidden = false
     @State private var hideTask: Task<Void, Never>?
@@ -22,7 +29,8 @@ struct StageHost<Content: View, Preview: View>: View {
     @State private var safe = StageRect(x: 0, y: 0, width: 1, height: 1)
 
     var body: some View {
-        let layout = StageLayout.make(stage.state, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140)
+        let base = StageLayout.make(stage.state, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140)
+        let layout = pending.state.map { StageLayout.make($0, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140) } ?? base
         let covering = stage.state.covering
         // The reader pins the stack to the top-leading corner (the stage is larger than the safe area).
         GeometryReader { _ in ZStack(alignment: .topLeading) {
@@ -39,10 +47,12 @@ struct StageHost<Content: View, Preview: View>: View {
             .padding(.bottom, max(0, safe.maxY - layout.content.maxY))
             .opacity(hidden && !stage.revealing ? 0 : 1)
             .allowsHitTesting(!covering)
-            .animation(Design.Motion.resolved(Design.Motion.move), value: layout.content)
+            // Live while a finger moves a divider or a picture; animated when the stage changes.
+            .animation(pending.state == nil ? Design.Motion.resolved(Design.Motion.move) : nil, value: layout.content)
             if !stage.isEmpty {
-                MediaStageView(stage: stage, live: stage.live, layout: layout, full: full, safe: safe)
+                MediaStageView(stage: stage, live: stage.live, layout: layout, base: base, full: full, safe: safe)
             }
+            if let side = pending.dropZone { DropZoneHint(side: side, area: layout.content).allowsHitTesting(false) }
         } }
         .background {
             GeometryReader { proxy in
@@ -79,15 +89,15 @@ struct StageHost<Content: View, Preview: View>: View {
 struct MediaStageView: View {
     @ObservedObject var stage: MediaStage
     @ObservedObject var live: StageLive
+    /// Where windows are drawn (the stage as the gesture under way would leave it) and where they
+    /// are now (what fingers are measured against).
     let layout: StageLayout
+    let base: StageLayout
     let full: StageRect
     let safe: StageRect
 
     var body: some View {
-        let shown = live.divider.map { divider -> StageLayout in
-            var state = stage.state; state.setDock(divider.side, size: divider.size)
-            return StageLayout.make(state, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140)
-        } ?? layout
+        let shown = layout
         // A divider pushed to the edge: the dock's pictures fade, about to go to the shelf.
         let collapsing = live.divider.flatMap { $0.size < StageDivider.collapse ? $0.side : nil }
         ZStack(alignment: .topLeading) {
@@ -97,7 +107,7 @@ struct MediaStageView: View {
             }
             ForEach(stage.state.windows) { window in
                 if let item = stage.item(window.id) {
-                    StageWindowView(stage: stage, live: live, item: item, window: window, placement: placement(window, layout: shown), layout: shown, full: full, safe: safe)
+                    StageWindowView(stage: stage, live: live, item: item, window: window, placement: placement(window, layout: shown), layout: shown, base: base, full: full, safe: safe)
                         .opacity(collapsing != nil && window.mode.dock == collapsing ? 0.3 : 1)
                         .zIndex(zIndex(window, layout: shown))
                 }
@@ -105,7 +115,9 @@ struct MediaStageView: View {
             ForEach(Array(shown.docks.keys), id: \.self) { side in
                 if let area = shown.docks[side], !stage.state.covering || stage.state.expanded == nil { DockDivider(stage: stage, live: live, side: side, area: area, full: full).zIndex(900) }
             }
-            if let drag = live.drag, drag.zone != nil { DockZoneHint(drag: drag, full: full, stage: stage).zIndex(950).allowsHitTesting(false) }
+            // Where the dragged (or pulled) picture would land.
+            if let drag = live.drag, drag.target != nil, let frame = shown.frames[drag.id] { DockHint(frame: frame.cgRect).zIndex(950).allowsHitTesting(false) }
+            if let frame = live.pullTarget { DockHint(frame: frame).zIndex(950).allowsHitTesting(false) }
             if !stage.state.minimized.isEmpty { ShelfView(stage: stage, live: live, full: full, safe: safe).zIndex(1000) }
             if let banner = live.banner {
                 Text(banner).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
@@ -122,7 +134,7 @@ struct MediaStageView: View {
     private func placement(_ window: StageWindow, layout: StageLayout) -> StageWindowView.Placement {
         if let drag = live.drag, drag.id == window.id { return .picture(drag.frame) }
         switch window.mode {
-        case .main: return stage.state.expanded == nil ? .full(layout.frames[window.id]?.cgRect ?? layout.content.cgRect) : .hidden(layout.content.cgRect)
+        case .main: return stage.state.expanded == nil ? .full(base.frames[window.id]?.cgRect ?? base.content.cgRect) : .hidden(base.content.cgRect)
         case .expanded: return .full(full.cgRect)
         case .shown: return .picture(layout.frames[window.id]?.cgRect ?? .zero)
         case .minimized: return .hidden(ShelfView.anchor(live: live, safe: safe))
@@ -157,6 +169,7 @@ struct StageWindowView: View {
     let window: StageWindow
     let placement: Placement
     let layout: StageLayout
+    let base: StageLayout
     let full: StageRect
     let safe: StageRect
 
@@ -174,10 +187,10 @@ struct StageWindowView: View {
                 .allowsHitTesting(false)
             switch placement {
             case .full:
-                PlayerScreen(stage: stage, live: live, item: item, expanded: window.mode.expanded, size: frame.size, insets: insets(frame))
+                PlayerScreen(stage: stage, live: live, item: item, expanded: window.mode.expanded, frame: frame, full: full, safe: safe, insets: insets(frame))
                     .id(ObjectIdentifier(item))
             case .picture:
-                PictureChrome(stage: stage, live: live, item: item, window: window, frame: frame, layout: layout, full: full, safe: safe)
+                PictureChrome(stage: stage, live: live, item: item, window: window, frame: frame, layout: layout, base: base, full: full, safe: safe)
                     .id(ObjectIdentifier(item))
             case .hidden:
                 EmptyView()
@@ -186,24 +199,22 @@ struct StageWindowView: View {
         .frame(width: max(1, frame.width), height: max(1, frame.height))
         // The backing never takes touches: pass-through pictures leave them to what is behind.
         .background(Color.black.opacity(pictured ? window.opacity : 1).allowsHitTesting(false))
-        .clipShape(RoundedRectangle(cornerRadius: pictured ? (docked ? 6 : 16) : (mainPulled && live.pull > 0 ? 24 : 0), style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: pictured ? (docked ? 6 : 16) : (mainPulled && live.pull != .zero ? 24 : 0), style: .continuous))
         .overlay {
             if pictured && !docked {
                 RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(live.drag?.id == window.id ? 0.5 : 0.14), lineWidth: 1).allowsHitTesting(false)
             }
         }
         .shadow(color: .black.opacity(pictured && !docked ? 0.35 : 0), radius: 18, y: 8)
-        .scaleEffect(hidden ? 0.2 : (mainPulled ? pullScale : 1), anchor: hidden ? .center : .bottom)
-        .offset(y: mainPulled ? live.pull : 0)
+        // Pulled, the player shrinks around the finger and follows it.
+        .scaleEffect(hidden ? 0.2 : (mainPulled ? StageSnap.pullScale(dy: live.pull.height, height: frame.height) : 1), anchor: hidden ? .center : live.pullAnchor)
+        .offset(mainPulled ? live.pull : .zero)
         .opacity(hidden ? 0 : 1)
         .position(x: frame.midX, y: frame.midY)
         .allowsHitTesting(!hidden)
         .accessibilityHidden(hidden)
         .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.94)), removal: .opacity))
     }
-
-    /// Pulled down or pinched in, the player shrinks a little with the finger.
-    private var pullScale: CGFloat { max(0.55, min(1, (1 - live.pull / 1600) * CGFloat(live.shrink))) }
 
     /// The device's safe area where it overlaps this window.
     private func insets(_ frame: CGRect) -> EdgeInsets {
@@ -229,8 +240,9 @@ struct MediaCanvas: View {
             ZStack {
                 media
                     .frame(width: geometry.size.width, height: geometry.size.height)
-                    .scaleEffect(viewport.zoom * (kenBurns ? 1.12 : 1))
-                    .offset(x: viewport.x * geometry.size.width, y: viewport.y * geometry.size.height)
+                    // The stretch is the resistance fingers feel past the zoom and pan limits.
+                    .scaleEffect(viewport.zoom * (kenBurns ? 1.12 : 1) * item.stretch.zoom)
+                    .offset(x: viewport.x * geometry.size.width + item.stretch.x, y: viewport.y * geometry.size.height + item.stretch.y)
                     .clipped()
                 if let playback = item.playback {
                     SubtitleOverlay(playback: playback, clock: playback.clock, size: geometry.size)
@@ -359,14 +371,20 @@ struct PictureChrome: View {
     let window: StageWindow
     let frame: CGRect
     let layout: StageLayout
+    /// The stage before the gesture under way: where fingers find docked pictures.
+    let base: StageLayout
     let full: StageRect
     let safe: StageRect
     @State private var start: CGRect?
     @State private var detached = false
-    /// The grip is held: it stays on screen while the controls step aside.
+    /// Being resized (grip or corner hold): only the picture shows, and a frame says so.
     @State private var resizing = false
+    @State private var cue = false
+    /// What the live preview shows, so the stage is laid out again only when it changes.
+    @State private var previewed: PreviewKey = .none
+    private enum PreviewKey: Equatable { case none, out, target(StageDockTarget) }
 
-    private var showing: Bool { live.pictureControls == window.id && live.drag?.id != window.id }
+    private var showing: Bool { live.pictureControls == window.id && live.drag?.id != window.id && !resizing }
     private var docked: StageDockSide? { window.mode.dock }
 
     var body: some View {
@@ -380,13 +398,27 @@ struct PictureChrome: View {
                 .allowsHitTesting(!window.passThrough)
             if window.passThrough { handle } else if showing { controls.transition(.opacity) }
             else if let playback = item.playback { ProgressLine(playback: playback, clock: playback.clock).allowsHitTesting(false) }
-            if !window.passThrough, docked == nil, showing || resizing { resizeGrip }
+            // Hidden while it resizes, the grip stays in place so the drag carries on.
+            if !window.passThrough, docked == nil, showing || resizing { resizeGrip.opacity(resizing ? 0 : 1) }
+            if resizing {
+                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.9), lineWidth: 2.5)
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 13, weight: .heavy)).foregroundStyle(.black)
+                            .frame(width: 28, height: 28).background(.white, in: Circle()).padding(6)
+                    }
+                    .scaleEffect(cue ? 1 : 1.06).opacity(cue ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
         }
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("picture." + item.name)
         // Gone mid-gesture (closed, docked, put away): nothing is left following a finger.
-        .onDisappear { if live.drag?.id == window.id { live.drag = nil }; start = nil; resizing = false }
+        .onDisappear {
+            if live.drag?.id == window.id { live.drag = nil }
+            if previewed != .none { stage.preview.state = nil }
+            start = nil; resizing = false
+        }
     }
 
     // MARK: Controls
@@ -407,10 +439,7 @@ struct PictureChrome: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 2) {
                     if let playback = item.playback {
-                        icon(playback.edits.muted || model.muteAllMedia ? "speaker.slash.fill" : "speaker.wave.2.fill", "Sound " + item.name, id: "picture.sound") {
-                            if model.muteAllMedia { model.muteAllMedia = false; playback.edits.muted = false } else { playback.edits.muted.toggle() }
-                            playback.applyEdits()
-                        }
+                        icon(playback.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", "Sound " + item.name, id: "picture.sound") { playback.toggleSound() }
                         if !compact { PictureTimeline(playback: playback, clock: playback.clock, keep: { live.showPictureControls(window.id) }) }
                         else { Spacer(minLength: 0) }
                     } else { Spacer(minLength: 0) }
@@ -534,16 +563,18 @@ struct PictureChrome: View {
     private func resize(_ phase: PictureActions.Phase, travel: CGSize) {
         switch phase {
         case .began:
-            start = frame; resizing = true; stage.bringToFront(window.id)
+            start = frame; stage.bringToFront(window.id)
+            resizing = true; cue = false
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { cue = true }
             resize(.changed, travel: travel)
         case .changed:
             guard let start else { return }
             let resized = StageSnap.resizeFree(StageRect(start), corner: .bottomTrailing, dx: travel.width, dy: travel.height, aspect: item.aspect, area: safe, minimum: 140, keep: StageLayout.visible)
             live.drag = StageLive.Drag(id: window.id, frame: resized.cgRect)
         case .ended:
-            resizing = false; commitFloating(); live.showPictureControls(window.id)
+            resizing = false; cue = false; commitFloating()
         case .cancelled:
-            resizing = false; start = nil; live.drag = nil
+            resizing = false; cue = false; start = nil; live.drag = nil
         }
     }
 
@@ -557,7 +588,7 @@ struct PictureChrome: View {
                 case .began: move(.changed, point: point, travel: travel, velocity: velocity, began: true)
                 case .changed: move(.changed, point: point, travel: travel, velocity: velocity, began: false)
                 case .ended: move(.ended, point: point, travel: travel, velocity: velocity, began: false)
-                case .cancelled: start = nil; detached = false; live.drag = nil
+                case .cancelled: endMove()
                 }
             }, tap: { stage.setPassThrough(window.id, false); live.showPictureControls(window.id) }))
             .frame(maxHeight: .infinity, alignment: .top).padding(.top, 4)
@@ -578,14 +609,14 @@ struct PictureChrome: View {
             case .began: move(.changed, point: point, travel: travel, velocity: velocity, began: true)
             case .changed: move(.changed, point: point, travel: travel, velocity: velocity, began: false)
             case .ended: move(.ended, point: point, travel: travel, velocity: velocity, began: false)
-            case .cancelled: start = nil; detached = false; live.drag = nil
+            case .cancelled: endMove()
             }
         }
         // Two fingers resize and move the picture together.
-        actions.pinch = { phase, scale, travel in
+        actions.transform = { phase, scale, travel in
             guard docked == nil else { return }
             switch phase {
-            case .began: start = frame; stage.bringToFront(window.id)
+            case .began: start = frame; stage.bringToFront(window.id); live.pictureControls = nil
             case .changed:
                 guard let start else { return }
                 let pinched = StageSnap.pinch(StageRect(start), by: scale, dx: travel.width, dy: travel.height, aspect: item.aspect, area: safe, minimum: 140, keep: StageLayout.visible)
@@ -594,14 +625,16 @@ struct PictureChrome: View {
             case .cancelled: start = nil; live.drag = nil
             }
         }
+        // Held at its bottom-trailing corner, a floating picture resizes from there.
+        if docked == nil, !window.passThrough { actions.resize = { phase, travel in resize(phase, travel: travel) } }
         return actions
     }
 
     private enum MovePhase { case changed, ended }
 
     /// Follows the finger: floating pictures move freely and may hang off the screen's edges (never
-    /// all the way); docked ones stay until pulled 30 points away. A finger at the stage's edge
-    /// shows the dock it would join.
+    /// all the way); docked ones stay until pulled 30 points away. Over a docked picture or at an
+    /// edge, the docks make room live and a box shows where the picture would land.
     private func move(_ phase: MovePhase, point: CGPoint, travel: CGSize, velocity: CGSize, began: Bool) {
         if began {
             start = frame; detached = docked == nil
@@ -612,7 +645,7 @@ struct PictureChrome: View {
         if !detached, hypot(travel.width, travel.height) > 30 { detached = true }
         var proposed: StageRect
         if docked != nil {
-            guard detached else { if phase == .ended { self.start = nil; live.drag = nil }; return }
+            guard detached else { if phase == .ended { endMove() }; return }
             // Out of its dock, the picture takes its floating size centered under the finger.
             let size = StageLayout.floating(window.frame.placed(in: safe), aspect: item.aspect, area: safe, minimum: 140)
             proposed = StageRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
@@ -620,28 +653,38 @@ struct PictureChrome: View {
             proposed = StageRect(x: start.minX + travel.width, y: start.minY + travel.height, width: start.width, height: start.height)
         }
         proposed = StageSnap.keepVisible(proposed, safe, keep: StageLayout.visible)
-        let zone = StageSnap.dockZone(x: point.x, y: point.y, bounds: full, edge: 36)
+        let target = StageLayout.target(x: point.x, y: point.y, dragging: window.id, state: stage.state, layout: base, bounds: full, edge: 36)
         switch phase {
         case .changed:
-            live.drag = StageLive.Drag(id: window.id, frame: proposed.cgRect, zone: zone)
+            live.drag = StageLive.Drag(id: window.id, frame: proposed.cgRect, target: target)
+            preview(target)
         case .ended:
-            defer { self.start = nil; detached = false; live.drag = nil }
+            defer { endMove() }
             if StageSnap.thrownAway(proposed, velocityX: velocity.width, velocityY: velocity.height, bounds: full) { stage.minimize(window.id); return }
-            if let zone {
-                if zone == docked { stage.reorder(window.id, to: position(in: zone, point: point)); return }
-                if stage.dock(window.id, side: zone) { return }
-            }
+            if let target { stage.place(window.id, at: target); return }
             let settled = StageSnap.release(proposed, velocityX: velocity.width, velocityY: velocity.height, bounds: safe, keep: StageLayout.visible)
             stage.float(window.id, frame: settled.normalized(in: safe))
         }
     }
 
-    /// Where along its dock the finger is, as a place among the dock's pictures.
-    private func position(in side: StageDockSide, point: CGPoint) -> Int {
-        let count = max(1, stage.state.docked(side).count)
-        guard let area = layout.docks[side] else { return 0 }
-        let fraction = side.column ? (point.y - area.y) / max(1, area.height) : (point.x - area.x) / max(1, area.width)
-        return min(count - 1, max(0, Int(fraction * Double(count))))
+    /// The stage as letting go would leave it: the picture in its dock place, or (taken out of
+    /// its dock) the dock closing up behind it.
+    private func preview(_ target: StageDockTarget?) {
+        let key: PreviewKey = target.map { .target($0) } ?? (docked != nil ? .out : .none)
+        guard key != previewed else { return }
+        previewed = key
+        var next = stage.state
+        switch key {
+        case .none: stage.preview.state = nil; return
+        case .out: next.float(window.id, frame: window.frame)
+        case let .target(target): next.place(window.id, at: target)
+        }
+        stage.preview.state = next
+    }
+
+    private func endMove() {
+        start = nil; detached = false; live.drag = nil
+        if previewed != .none { previewed = .none; stage.preview.state = nil }
     }
 
     private func commitFloating() {
@@ -679,34 +722,32 @@ private struct PictureTimeline: View {
     }
 }
 
-/// While a picture is dragged to an edge: the dock it would join.
-private struct DockZoneHint: View {
-    let drag: StageLive.Drag
-    let full: StageRect
-    let stage: MediaStage
+/// Where a dragged or pulled picture would land: its frame in the dock.
+private struct DockHint: View {
+    let frame: CGRect
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            if let zone = drag.zone {
-                let area = zoneArea(zone)
-                let room = stage.state.canDock(zone) || stage.state.window(drag.id)?.mode.dock == zone
-                RoundedRectangle(cornerRadius: 18, style: .continuous).fill((room ? Design.accent : Color.red).opacity(0.22))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(room ? Design.accent : Color.red, lineWidth: 2))
-                    .overlay(Label(room ? PictureChrome.dockTitle(zone) : "\(StageState.dockLimit) pictures at most", systemImage: PictureChrome.dockSymbol(zone)).font(.headline).foregroundStyle(.white)
-                        .padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.5), in: Capsule()))
-                    .frame(width: area.width - 16, height: area.height - 16).offset(x: area.minX + 8, y: area.minY + 8)
-                    .transition(.opacity)
-            }
-        }
-        .animation(Design.Motion.resolved(Design.Motion.quick), value: drag.zone)
+        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Design.accent.opacity(0.25))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Design.accent, lineWidth: 2.5))
+            .frame(width: max(1, frame.width - 8), height: max(1, frame.height - 8))
+            .position(x: frame.midX, y: frame.midY)
+            .animation(Design.Motion.resolved(Design.Motion.quick), value: frame)
     }
-    private func zoneArea(_ side: StageDockSide) -> CGRect {
-        let size = stage.state.docks[side]
-        switch side {
-        case .leading: return CGRect(x: 0, y: 0, width: full.width * size, height: full.height)
-        case .trailing: return CGRect(x: full.width * (1 - size), y: 0, width: full.width * size, height: full.height)
-        case .top: return CGRect(x: 0, y: 0, width: full.width, height: full.height * size)
-        case .bottom: return CGRect(x: 0, y: full.height * (1 - size), width: full.width, height: full.height * size)
-        }
+}
+
+/// A file dragged from the explorer over an edge of the app: the side it would dock on.
+struct DropZoneHint: View {
+    let side: StageDockSide
+    let area: StageRect
+    var body: some View {
+        let width = side.column ? area.width * 0.4 : area.width, height = side.column ? area.height : area.height * 0.4
+        let x = side == .trailing ? area.maxX - width : area.minX, y = side == .bottom ? area.maxY - height : area.minY
+        RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Design.accent.opacity(0.22))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Design.accent, lineWidth: 2.5))
+            .overlay(Label(PictureChrome.dockTitle(side), systemImage: PictureChrome.dockSymbol(side)).font(.headline).foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.5), in: Capsule()))
+            .frame(width: width - 12, height: height - 12)
+            .position(x: x + width / 2, y: y + height / 2)
+            .transition(.opacity)
     }
 }
 
@@ -736,7 +777,7 @@ private struct DockDivider: View {
             .accessibilityElement().accessibilityLabel("Dock size").accessibilityValue(stage.state.docks[side].formatted(.percent.precision(.fractionLength(0))))
             .accessibilityAdjustableAction { direction in stage.setDock(side, size: stage.state.docks[side] + (direction == .increment ? 0.05 : -0.05)) }
             .accessibilityIdentifier("dock.divider." + side.rawValue)
-            .onDisappear { if live.divider?.side == side { live.divider = nil } }
+            .onDisappear { if live.divider?.side == side { live.divider = nil; stage.preview.state = nil } }
     }
 
     private func drag(_ phase: PictureActions.Phase, point: CGPoint) {
@@ -749,14 +790,19 @@ private struct DockDivider: View {
             case .top: size = Double(point.y) / max(1, full.height)
             case .bottom: size = 1 - Double(point.y) / max(1, full.height)
             }
-            live.divider = (side, MediaGeometry.bound(size, 0...StageState.dockRange.upperBound, fallback: stage.state.docks[side]))
+            // Half-percent steps: the app and the docks follow live, without redrawing for every point.
+            let bounded = (MediaGeometry.bound(size, 0...StageState.dockRange.upperBound, fallback: stage.state.docks[side]) * 200).rounded() / 200
+            guard live.divider?.size != bounded else { return }
+            live.divider = (side, bounded)
+            var next = stage.state; next.setDock(side, size: bounded)
+            stage.preview.state = next
         case .ended:
             if let divider = live.divider, divider.side == side {
                 if divider.size < StageDivider.collapse { stage.minimizeDock(side) } else { stage.setDock(side, size: divider.size) }
             }
-            live.divider = nil
+            live.divider = nil; stage.preview.state = nil
         case .cancelled:
-            live.divider = nil
+            live.divider = nil; stage.preview.state = nil
         }
     }
 }

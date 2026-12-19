@@ -121,6 +121,17 @@ extension UIResponder {
     private var typed = ""
     private var typedAt = Date.distantPast
     private var pinchBase: Double?
+    /// The media file both fingers of a spread landed on.
+    private var spreadEntry: ExplorerEntry?
+
+    /// The video, audio, photo or GIF under both fingers of a pinch, if they share one.
+    private func mediaUnder(_ gesture: UIPinchGestureRecognizer) -> ExplorerEntry? {
+        guard gesture.numberOfTouches == 2,
+              let first = collectionView.indexPathForItem(at: gesture.location(ofTouch: 0, in: collectionView)),
+              first == collectionView.indexPathForItem(at: gesture.location(ofTouch: 1, in: collectionView)),
+              let entry = entry(at: first), MediaStage.supported(entry) else { return nil }
+        return entry
+    }
     private static let rootHeaderKind = "explorer.rootHeader"
     private static let rootFooterKind = "explorer.rootFooter"
 
@@ -556,6 +567,19 @@ extension UIResponder {
     // MARK: Pinch
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        // Two fingers spread on one media file open it as a picture that plays it over and over.
+        if gesture.state == .began { spreadEntry = mediaUnder(gesture) }
+        if let entry = spreadEntry {
+            if gesture.state == .changed, gesture.scale > 1.18 {
+                spreadEntry = nil; pinchBase = nil
+                // Measured in the stage when it is up, else in the window.
+                let space: UIView? = StageTouchSpace.space(of: gesture.view).map { $0 as UIView } ?? gesture.view?.window
+                let center = space.map { (point: gesture.location(in: $0), size: $0.bounds.size) }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                model.openLoopingPicture(entry, center: center)
+            } else if gesture.state != .changed { spreadEntry = nil }
+            return
+        }
         guard state.layout == .grid else { return }
         switch gesture.state {
         case .began: pinchBase = model.tileSize

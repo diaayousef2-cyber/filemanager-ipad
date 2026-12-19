@@ -36,6 +36,24 @@ extension AppModel {
             self.stage.open(file, queue: queue, asPicture: true)
         }
     }
+    /// Opens a video, photo, GIF or audio file as a picture that plays it over and over: centered
+    /// on `center` (stage points) or docked on `side`. Spreading two fingers on a file, or
+    /// dropping one at an edge of the app.
+    func openLoopingPicture(_ entry: ExplorerEntry, center: (point: CGPoint, size: CGSize)? = nil, dock side: StageDockSide? = nil) {
+        guard MediaStage.supported(entry), !entry.inTrash, (entry.vaultID != nil) == inVault else { return }
+        attempt {
+            let token = self.epoch
+            let file = try await self.open(entry)
+            guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            var state = PreviewWorkspace(); state.repeatMode = .one
+            let frame = center.map { center -> StageRect in
+                let width = StageState.defaultFrame.width, height = StageState.defaultFrame.height
+                let x = Double(center.point.x) / max(1, Double(center.size.width)), y = Double(center.point.y) / max(1, Double(center.size.height))
+                return StageRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
+            }
+            self.stage.open(file, queue: [entry], state: state, asPicture: true, frame: frame, dock: side)
+        }
+    }
     /// Media go to the stage (full screen, pictures floating over it); documents to the preview.
     func present(_ file: OpenFile, queue: [ExplorerEntry] = []) {
         if MediaStage.supported(file.entry) { stage.open(file, queue: queue) } else { presentPreview(file) }

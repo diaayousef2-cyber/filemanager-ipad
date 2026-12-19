@@ -86,3 +86,10 @@ extension DownloadCenter {
     }
     func item(_ id: UUID?) -> DownloadItem? { items.first { $0.id == id } }
 }
+
+extension MediaStage {
+    var mainItem: MediaItem? { state.main.flatMap { item($0.id) } }
+}
+extension StageState {
+    var pictureCount: Int { windows.filter { $0.mode != .main }.count }
+}

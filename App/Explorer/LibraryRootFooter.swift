@@ -11,24 +11,18 @@ private enum LibraryPlace: String, CaseIterable, Identifiable {
 /// Dropping items on Recently Deleted moves them there.
 struct LibraryRootFooter: View {
     @EnvironmentObject private var model: AppModel
-    @State private var width: CGFloat = 0
     var body: some View {
         Group {
             if model.layout == .grid { tiles } else { cards }
         }
         .padding(.vertical, Design.Space.l)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     /// Same metrics as the icon grid (`ExplorerCoordinator.section`): two tiles always fit.
     private var tiles: some View {
         let spacing = Design.Space.m, inset = Design.Space.l
-        let available = max(1, width - inset * 2)
-        let columns = max(1, Int((available + spacing) / (CGFloat(model.tileSize) + spacing)))
-        let fitted = (available - spacing * CGFloat(columns - 1)) / CGFloat(columns)
-        let tileWidth = width > 0 ? min(fitted, (available - spacing) / 2) : CGFloat(model.tileSize)
         let imageHeight = (model.tileSize * 0.78).rounded()
-        return HStack(alignment: .top, spacing: spacing) {
+        return PlaceTiles(tileSize: CGFloat(model.tileSize), spacing: spacing, inset: inset) {
             ForEach(LibraryPlace.allCases) { place in
                 PlaceButton(place: place, detail: detail(place)) { open(place) } label: { targeted in
                     VStack(alignment: .leading, spacing: Design.Space.xs) {
@@ -44,12 +38,10 @@ struct LibraryRootFooter: View {
                         Text(detail(place)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .padding(6)
-                    .frame(width: tileWidth, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, inset)
     }
 
     private var cards: some View {
@@ -121,5 +113,36 @@ private struct PlaceButton<Label: View>: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint(place == .trash ? "Opens Recently Deleted. Drop items here to delete them." : "Opens Settings.")
             .accessibilityIdentifier("place." + place.rawValue)
+    }
+}
+
+/// The places in a row, as wide as the grid's tiles (two always fit). Laid out in one pass from
+/// the width offered: a width measured and fed back would make the self-sizing cell around it
+/// lay itself out again and again while the app is resized.
+private struct PlaceTiles: Layout {
+    let tileSize: CGFloat
+    let spacing: CGFloat
+    let inset: CGFloat
+
+    /// Same metrics as the icon grid (`ExplorerCoordinator.section`).
+    private func tileWidth(_ width: CGFloat) -> CGFloat {
+        let available = max(1, width - inset * 2)
+        let columns = max(1, Int((available + spacing) / (tileSize + spacing)))
+        let fitted = (available - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+        return max(1, min(fitted, (available - spacing) / 2))
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? (inset * 2 + (tileSize + spacing) * CGFloat(subviews.count))
+        let tile = tileWidth(width)
+        let height = subviews.map { $0.sizeThatFits(ProposedViewSize(width: tile, height: nil)).height }.max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let tile = tileWidth(bounds.width)
+        var x = bounds.minX + inset
+        for subview in subviews {
+            subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: tile, height: nil))
+            x += tile + spacing
+        }
     }
 }

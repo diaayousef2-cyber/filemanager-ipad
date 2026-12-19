@@ -7,7 +7,7 @@ import FileManagerCore
 /// picture stays in sight.
 enum PlayerHUD: Equatable {
     case skip(Double, SurfaceActions.Side)
-    case brightness(Double)
+    /// The system volume changed (buttons or keys): its level, at the trailing edge.
     case volume(Float)
     case boost
     case playPause(Bool)
@@ -25,9 +25,15 @@ struct PlayerScreen: View {
     @ObservedObject var item: MediaItem
     /// A picture opened full screen: it goes back to its place instead of closing.
     let expanded: Bool
-    let size: CGSize
+    /// The player's frame on the stage, the stage and its safe area (stage points).
+    let frame: CGRect
+    let full: StageRect
+    let safe: StageRect
     /// The device's safe area over this player.
     let insets: EdgeInsets
+    private var size: CGSize { frame.size }
+    /// The dock a slow pull would leave the player in, while it is pulled.
+    @State private var pullDock: StageDockTarget?
     @State private var hud: PlayerHUD?
     @State private var hudTask: Task<Void, Never>?
     @State private var taps = TapSeekAccumulator()
@@ -38,7 +44,6 @@ struct PlayerScreen: View {
     @State private var upNext = false
     @State private var info = false
     @State private var subtitleStyle = false
-    @State private var adding = false
     @State private var message: String?
     /// Frame-by-frame mode: exact seeks, frame steps on double taps, slow swipes higher up.
     @State private var frameMode = false
@@ -58,7 +63,7 @@ struct PlayerScreen: View {
 
     private var screen: some View {
         ZStack {
-            MediaInteractionSurface(viewport: $item.viewport, name: item.name, contentSize: { item.playback?.videoSize ?? item.imageSize }, actions: actions)
+            MediaInteractionSurface(viewport: $item.viewport, stretch: $item.stretch, name: item.name, contentSize: { item.playback?.videoSize ?? item.imageSize }, actions: actions)
             if let playback { StatusOverlay(playback: playback).allowsHitTesting(false) }
             if let hud { HUDView(hud: hud, size: size, insets: insets).allowsHitTesting(false).transition(.opacity) }
             if live.controlsVisible {
@@ -82,8 +87,11 @@ struct PlayerScreen: View {
             }
         }
         .onAppear { live.showControls() }
+        .onReceive(NotificationCenter.default.publisher(for: MediaSession.volumeChanged)) { note in
+            if let level = note.userInfo?["level"] as? Float { show(.volume(level), for: 0.9) }
+        }
         .onChange(of: item.playback?.playing) { _, playing in if playing == false { live.keepControls() } else { live.showControls() } }
-        .onChange(of: tools || combining || upNext || info || subtitleStyle || adding || goTo || range) { _, open in live.modalOpen = open; if !open { live.showControls() } }
+        .onChange(of: tools || combining || upNext || info || subtitleStyle || goTo || range) { _, open in live.modalOpen = open; if !open { live.showControls() } }
         .onChange(of: frameMode) { _, on in
             playback?.exactSeeking = on
             if on { playback?.pause(); live.keepControls(); live.flash("Frame by frame: double-tap a side to step, swipe higher up to seek slower") }
@@ -97,7 +105,6 @@ struct PlayerScreen: View {
         .sheet(isPresented: $range) { if let playback { FrameRangeSheet(playback: playback, entry: item.file.entry) } }
         .sheet(isPresented: $tools) { if let playback { EditorView(playback: playback, file: item.file) } }
         .sheet(isPresented: $combining) { ClipEditorView(model: model, first: item.file.entry).environmentObject(model) }
-        .sheet(isPresented: $adding) { MediaPicker(stage: stage) }
         .alert("Player", isPresented: Binding(get: { !tools && (playback?.error != nil || message != nil) }, set: { if !$0 { playback?.error = nil; message = nil } })) {
             if let playback, !playback.usingVLC, playback.error != nil { Button("Try VLC", action: playback.switchDecoder) }
             Button("OK") { playback?.error = nil; message = nil }
@@ -225,10 +232,7 @@ struct PlayerScreen: View {
             }
         }
         if let playback {
-            BarButton(symbol: playback.edits.muted || model.muteAllMedia ? "speaker.slash.fill" : "speaker.wave.2.fill", label: "Sound", id: "player.sound") {
-                if model.muteAllMedia { model.muteAllMedia = false; playback.edits.muted = false } else { playback.edits.muted.toggle() }
-                playback.applyEdits()
-            }
+            BarButton(symbol: playback.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", label: "Sound", id: "player.sound") { playback.toggleSound() }
         }
         if let playback, item.kind == .video {
             BarButton(symbol: "film", label: "Frame by frame", id: "frame.mode") { frameMode = true }
@@ -326,7 +330,6 @@ struct PlayerScreen: View {
                 }
             }
             Section {
-                Button("Add a Picture…", systemImage: "pip.enter") { adding = true }
                 if let playback, stage.items.count > 1 {
                     Button("Only This Sound", systemImage: "speaker.wave.2.circle") { stage.solo(item.id) }
                     if stage.items.values.filter({ $0.playback != nil }).count > 1 {
@@ -338,7 +341,6 @@ struct PlayerScreen: View {
                 } else if let playback, playback.pictureInPicturePossible {
                     Button(playback.pictureInPictureActive ? "Stop System Picture in Picture" : "System Picture in Picture", systemImage: "pip") { playback.togglePictureInPicture() }
                 }
-                Toggle(isOn: $model.muteAllMedia) { Label("Mute All Media", systemImage: "speaker.slash") }
             }
             Section {
                 Button("Add to Playlist…", systemImage: "text.badge.plus") { model.playlistCandidate = item.file.entry }
@@ -380,36 +382,7 @@ struct PlayerScreen: View {
     private var actions: SurfaceActions {
         var actions = SurfaceActions()
         actions.tap = { live.toggleControls() }
-        actions.pull = { phase, distance, velocity in
-            switch phase {
-            case .began: stage.revealing = true; live.keepControls()
-            case .changed: live.pull = max(0, distance)
-            case .ended, .cancelled:
-                if phase == .ended, distance > 110 || velocity > 800 {
-                    close()
-                    Task { try? await Task.sleep(for: .milliseconds(350)); live.pull = 0; stage.revealing = false }
-                    return
-                }
-                if phase == .ended, distance < -60 || velocity < -900 {
-                    if stage.queueContext(for: item).0.count > 1 { upNext = true } else if playback != nil { info = true }
-                }
-                withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = 0 }
-                Task { try? await Task.sleep(for: .milliseconds(380)); if live.pull == 0 { stage.revealing = false } }
-                live.showControls()
-            }
-        }
-        actions.shrink = { phase, scale in
-            switch phase {
-            case .began: stage.revealing = true
-            case .changed: live.shrink = scale
-            case .ended:
-                if expanded { stage.collapse() } else { stage.toPicture(item.id) }
-                live.shrink = 1; Task { try? await Task.sleep(for: .milliseconds(400)); stage.revealing = false }
-            case .cancelled:
-                withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.shrink = 1 }
-                Task { try? await Task.sleep(for: .milliseconds(400)); stage.revealing = false }
-            }
-        }
+        actions.pull = { phase, motion in pull(phase, motion) }
         guard let playback else {
             actions.swipe = { direction in stage.advance(item, direction: direction, automatic: false) }
             return actions
@@ -466,16 +439,73 @@ struct PlayerScreen: View {
                 if frameMode { live.keepControls() } else { live.showControls() }
             }
         }
-        actions.adjust = { kind, phase, value in
-            switch kind {
-            case .brightness: hudTask?.cancel(); hud = .brightness(value); if phase == .ended || phase == .cancelled { show(.brightness(value), for: 0.7) }
-            case .volume:
-                if phase == .began { SystemVolume.begin() }
-                let level = SystemVolume.change(by: value)
-                hudTask?.cancel(); hud = .volume(level); if phase == .ended || phase == .cancelled { show(.volume(level), for: 0.7) }
-            }
-        }
         return actions
+    }
+
+    // MARK: Pull
+
+    /// Pulled, the player shrinks around the finger and follows it. Let go: a quick flick down (or
+    /// two fingers pulled far enough) closes it; a slower pull leaves it as a picture where it is,
+    /// or in the dock under the finger; a pull up shows what comes next.
+    private func pull(_ phase: SurfaceActions.Phase, _ motion: PullMotion) {
+        switch phase {
+        case .began:
+            stage.revealing = true; live.keepControls()
+            live.pullAnchor = UnitPoint(x: motion.start.x / max(1, size.width), y: motion.start.y / max(1, size.height))
+            live.pull = motion.translation
+        case .changed:
+            live.pull = motion.translation
+            let target = motion.fingers == 1 && motion.translation.height > 40 ? dockTarget(motion) : nil
+            if target != pullDock { pullDock = target; live.pullTarget = target.flatMap(landing) }
+        case .ended, .cancelled:
+            let travel = motion.translation, speed = motion.velocity
+            let target = phase == .ended && motion.fingers == 1 && travel.height > 40 ? dockTarget(motion) : nil
+            pullDock = nil; live.pullTarget = nil
+            if phase == .ended {
+                let closing = motion.fingers == 2 ? travel.height > 110 || speed.height > 800 : speed.height > 1000 && travel.height > 30
+                if closing {
+                    close()
+                    Task { try? await Task.sleep(for: .milliseconds(350)); live.pull = .zero; stage.revealing = false }
+                    return
+                }
+                if motion.fingers == 1, travel.height > 70 || target != nil { becomePicture(motion, target: target); return }
+                if travel.height < -60 || speed.height < -900 {
+                    if stage.queueContext(for: item).0.count > 1 { upNext = true } else if playback != nil { info = true }
+                }
+            }
+            withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero }
+            Task { try? await Task.sleep(for: .milliseconds(380)); if live.pull == .zero { stage.revealing = false } }
+            live.showControls()
+        }
+    }
+
+    /// The dock under the finger of a pull, if any.
+    private func dockTarget(_ motion: PullMotion) -> StageDockTarget? {
+        let x = Double(frame.minX + motion.start.x + motion.translation.width), y = Double(frame.minY + motion.start.y + motion.translation.height)
+        let layout = StageLayout.make(stage.state, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140)
+        return StageLayout.target(x: x, y: y, dragging: item.id, state: stage.state, layout: layout, bounds: full, edge: 36)
+    }
+
+    /// The frame the player would take in that dock.
+    private func landing(_ target: StageDockTarget) -> CGRect? {
+        var next = stage.state
+        if expanded { next.collapse() } else { next.toPicture(item.id) }
+        next.place(item.id, at: target)
+        return StageLayout.make(next, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140).frames[item.id]?.cgRect
+    }
+
+    /// Let go mid-screen: a picture just where the shrunk player is (or in the dock under the finger).
+    private func becomePicture(_ motion: PullMotion, target: StageDockTarget?) {
+        let pulled = StageSnap.pulled(StageRect(frame), anchorX: live.pullAnchor.x, anchorY: live.pullAnchor.y, dx: motion.translation.width, dy: motion.translation.height)
+        let place = StageSnap.fitted(pulled, aspect: item.aspect).normalized(in: safe)
+        withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero }
+        if expanded {
+            stage.collapse()
+            if let target { stage.place(item.id, at: target) } else { stage.float(item.id, frame: place) }
+        } else {
+            stage.toPicture(item.id, frame: place, target: target)
+        }
+        Task { try? await Task.sleep(for: .milliseconds(400)); stage.revealing = false }
     }
 
     private func show(_ value: PlayerHUD, for seconds: Double = 0.8) {
@@ -576,8 +606,7 @@ private struct HUDView: View {
                 .font(.headline.monospacedDigit()).foregroundStyle(.white).padding(.horizontal, 16).padding(.vertical, 10)
                 .background(.black.opacity(0.45), in: Capsule())
                 .frame(maxWidth: .infinity, alignment: side == .leading ? .leading : .trailing).padding(.horizontal, size.width * 0.06)
-        case let .brightness(value): level("sun.max.fill", value, leading: true)
-        case let .volume(value): level(value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", Double(value), leading: false)
+        case let .volume(value): level(value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", Double(value))
         case .boost:
             Label("2× speed", systemImage: "forward.fill").font(.subheadline.weight(.bold)).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.black.opacity(0.5), in: Capsule()).frame(maxHeight: .infinity, alignment: .top).padding(.top, insets.top + 16)
@@ -590,8 +619,8 @@ private struct HUDView: View {
             Image(systemName: playing ? "play.fill" : "pause.fill").font(.system(size: 28)).foregroundStyle(.white).padding(20).background(.black.opacity(0.4), in: Circle())
         }
     }
-    /// A slim level at the edge where the finger is, never over the middle of the picture.
-    private func level(_ symbol: String, _ value: Double, leading: Bool) -> some View {
+    /// A slim level at the trailing edge, never over the middle of the picture.
+    private func level(_ symbol: String, _ value: Double) -> some View {
         VStack(spacing: 10) {
             Image(systemName: symbol).font(.subheadline.weight(.semibold))
             GeometryReader { geometry in
@@ -602,8 +631,8 @@ private struct HUDView: View {
             }.frame(width: 6, height: min(180, size.height * 0.35))
         }
         .foregroundStyle(.white).padding(.vertical, 14).padding(.horizontal, 12).background(.black.opacity(0.45), in: Capsule())
-        .frame(maxWidth: .infinity, alignment: leading ? .leading : .trailing)
-        .padding(.leading, insets.leading + 28).padding(.trailing, insets.trailing + 28)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.trailing, insets.trailing + 28)
     }
 }
 
@@ -719,10 +748,10 @@ private struct PlayerShortcuts: View {
                 key(.leftArrow) { stage.advance(item, direction: -1, automatic: false) }
                 key(.rightArrow) { stage.advance(item, direction: 1, automatic: false) }
             }
-            key(.upArrow) { SystemVolume.step(0.0625); live.flash("Volume \(Int(SystemVolume.level * 100))%") }
-            key(.downArrow) { SystemVolume.step(-0.0625); live.flash("Volume \(Int(SystemVolume.level * 100))%") }
+            key(.upArrow) { SystemVolume.step(0.0625) }
+            key(.downArrow) { SystemVolume.step(-0.0625) }
             key(.escape) { close() }
-            key("m") { model.muteAllMedia.toggle() }
+            key("m") { item.playback?.toggleSound() }
             key("n") { stage.advance(item, direction: 1, automatic: false) }
             key("p") { stage.advance(item, direction: -1, automatic: false) }
             key("i") { if expanded { stage.collapse() } else { stage.toPicture(item.id) } }
@@ -818,69 +847,5 @@ private struct UpNextList: View {
             .toolbar { if reorderable { EditButton() } }
         }
         .frame(minWidth: 340, minHeight: 420).presentationCompactAdaptation(.popover)
-    }
-}
-
-/// Opens another video, photo, GIF or audio file of the library as a picture.
-struct MediaPicker: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let stage: MediaStage
-    @State private var library: [ExplorerEntry] = []
-    @State private var loading = true
-    @State private var query = ""
-    @State private var visible: [ExplorerEntry] = []
-    @State private var problem: String?
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text("It opens as a picture over everything. Pictures float, dock beside the app (\(StageState.dockLimit) a side) and wait on the shelf.").font(.subheadline).foregroundStyle(.secondary)
-                }
-                if loading { ProgressView("Finding media…") }
-                ForEach(visible) { entry in
-                    Button { open(entry) } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: entry.kind.symbol).foregroundStyle(Design.color(entry.kind)).frame(width: 28)
-                            VStack(alignment: .leading, spacing: 4) { Text(entry.name).foregroundStyle(.primary); if let path = entry.publicPath { Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }
-                        }.padding(.vertical, 6)
-                    }
-                    .accessibilityIdentifier("picker.choose." + entry.name)
-                }
-                if !loading && visible.isEmpty { Text("No matching media.").foregroundStyle(.secondary) }
-            }
-            .navigationTitle("Add a Picture").navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "Find media")
-            .toolbar { Button("Done") { dismiss() } }
-        }
-        .task {
-            let token = model.epoch
-            do {
-                let found = try await model.mediaLibrary().map { $0.entry }
-                let sorted = try await BackgroundWork.run { found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
-                guard token == model.epoch else { return }
-                library = sorted
-            } catch { problem = error.localizedDescription }
-            loading = false
-        }
-        .task(id: query + ":\(library.count)") {
-            let input = library, search = String(query.prefix(1024))
-            do {
-                if !search.isEmpty { try await Task.sleep(for: .milliseconds(150)) }
-                let result = try await BackgroundWork.run { input.filter { search.isEmpty || $0.name.localizedStandardContains(search) } }
-                try Task.checkCancellation(); visible = result
-            } catch {}
-        }
-        .alert("Add a Picture", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) { Button("OK") { problem = nil } } message: { Text(problem ?? "") }
-    }
-    private func open(_ entry: ExplorerEntry) {
-        let token = model.epoch
-        Task {
-            do {
-                let file = try await model.open(entry)
-                guard token == model.epoch else { if let reader = file.reader { await model.vault.release(reader) }; return }
-                if stage.open(file, asPicture: true) { dismiss() }
-            } catch { problem = error.localizedDescription }
-        }
     }
 }

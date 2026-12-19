@@ -182,7 +182,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         player.actionAtItemEnd = .pause
         player.allowsExternalPlayback = airPlayAllowed
         player.audiovisualBackgroundPlaybackPolicy = !privateMedia && file.entry.kind == .audio ? .continuesIfPossible : .automatic
-        player.isMuted = edits.muted || MediaSession.shared.globalMute
+        player.isMuted = muted
         self.player = player
         observeNative(player, item: item)
         if restoreSeconds > 0, duration > 0 {
@@ -587,7 +587,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func applyEdits() {
         guard !stopped else { return }
         if usingVLC { applyVLCColors(); return }
-        player?.isMuted = edits.muted || MediaSession.shared.globalMute
+        player?.isMuted = muted
         MediaSession.shared.changed(self)
         filterTask?.cancel()
         guard file.entry.kind == .video, let asset, duration > 0, !streamed else { return }
@@ -604,19 +604,33 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
     }
 
+    /// Mute All Media changed in Settings.
     func setGlobalMute(_ value: Bool) {
-        player?.isMuted = edits.muted || value; vlc?.audio?.isMuted = edits.muted || value
+        player?.isMuted = muted; vlc?.audio?.isMuted = muted
         MediaSession.shared.changed(self)
     }
 
-    var audible: Bool { !(edits.muted || MediaSession.shared.globalMute) }
+    /// Sound turned on for this item while Mute All Media is on: an exception for this item only.
+    /// The next media to play starts muted again.
+    @Published private(set) var soundOverride = false
+    /// Silent: muted by hand, or by Mute All Media unless this item overrides it.
+    var muted: Bool { edits.muted || (MediaSession.shared.globalMute && !soundOverride) }
+    var audible: Bool { !muted }
+
+    /// The sound button: on (overriding Mute All Media for this item) or off.
+    func toggleSound() { if muted { unmute() } else { edits.muted = true; applyEdits() } }
+    func unmute() {
+        edits.muted = false
+        if MediaSession.shared.globalMute { soundOverride = true }
+        applyEdits()
+    }
 
     private func applyVLCColors() {
         guard let vlc else { return }
         vlc.adjustFilter.isEnabled = edits.contrast != 1 || edits.brightness != 0 || edits.saturation != 1
         vlc.adjustFilter.contrast.value = NSNumber(value: edits.contrast)
         vlc.adjustFilter.brightness.value = NSNumber(value: 1 + edits.brightness); vlc.adjustFilter.saturation.value = NSNumber(value: edits.saturation)
-        vlc.audio?.isMuted = edits.muted || MediaSession.shared.globalMute
+        vlc.audio?.isMuted = muted
         MediaSession.shared.changed(self)
     }
 

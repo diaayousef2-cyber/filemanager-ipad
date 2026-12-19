@@ -19,6 +19,17 @@ struct VaultWorkspace: Codable {
     var query: String
     var opened: UUID?
     var preview: PreviewWorkspace?
+    var media: MediaStageSnapshot?
+}
+
+/// My Files while a private library is open: its folder, search and open document. Its media
+/// windows wait on the stage, paused.
+struct PublicPlace {
+    var breadcrumbs: [ExplorerEntry]
+    var destination: Destination
+    var search: String
+    var opened: OpenFile?
+    var preview: PreviewWorkspace
 }
 
 /// A separate opaque window also covers sheets, Quick Look, and full-screen players.

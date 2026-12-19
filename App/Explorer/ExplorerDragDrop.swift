@@ -60,8 +60,18 @@ extension ExplorerCoordinator {
         return model.canImport && session.hasItemsConforming(toTypeIdentifiers: [UTType.item.identifier])
     }
     func collectionView(_ collectionView: UICollectionView, dropSessionDidEnter session: UIDropSession) { dropActive = true }
-    func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: UIDropSession) { dropActive = false }
-    func collectionView(_ collectionView: UICollectionView, dropSessionDidEnd session: UIDropSession) { dropActive = false }
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: UIDropSession) { dropActive = false; model.stage.preview.dropZone = nil }
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidEnd session: UIDropSession) { dropActive = false; model.stage.preview.dropZone = nil }
+
+    /// One media file of this library dragged to an edge of the app: the side it would dock on,
+    /// as a picture that plays it over and over.
+    private func edgeDock(_ session: UIDropSession, in collectionView: UICollectionView) -> (entry: ExplorerEntry, side: StageDockSide)? {
+        guard session.localDragSession != nil, model.draggedEntries.count == 1, let entry = model.draggedEntries.first,
+              MediaStage.supported(entry), !entry.inTrash, (entry.vaultID != nil) == model.inVault else { return nil }
+        let point = session.location(in: collectionView), visible = collectionView.bounds
+        guard let side = StageSnap.dockZone(x: point.x, y: point.y, bounds: StageRect(visible), edge: 56) else { return nil }
+        return (entry, side)
+    }
 
     /// The folder under the finger, when it can take the dragged items.
     private func folder(at session: UIDropSession, in collectionView: UICollectionView) -> ExplorerEntry? {
@@ -71,6 +81,9 @@ extension ExplorerCoordinator {
         return entry
     }
     func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
+        let dock = edgeDock(session, in: collectionView)
+        if model.stage.preview.dropZone != dock?.side { model.stage.preview.dropZone = dock?.side }
+        if dock != nil { return UICollectionViewDropProposal(operation: .copy, intent: .unspecified) }
         let local = session.localDragSession != nil
         if let folder = folder(at: session, in: collectionView) {
             if local, !model.draggedEntries.isEmpty, model.draggedEntries.allSatisfy({ isInside($0, folder: folder) }) {
@@ -92,6 +105,8 @@ extension ExplorerCoordinator {
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
         dropActive = false
         let session = coordinator.session
+        model.stage.preview.dropZone = nil
+        if let dock = edgeDock(session, in: collectionView) { model.openLoopingPicture(dock.entry, dock: dock.side); return }
         let target: FolderTarget
         if let folder = folder(at: session, in: collectionView) { target = Self.target(of: folder) }
         else if model.browsingFolder { target = model.inVault ? .vaultFolder(model.vaultFolder) : .publicFolder(model.publicFolder) }

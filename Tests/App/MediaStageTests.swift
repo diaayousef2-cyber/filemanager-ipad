@@ -59,47 +59,62 @@ import FileManagerCore
         stage.restore(pictures[1].id)
         XCTAssertTrue(pictures[1].playback?.playing == true)
         for picture in pictures[2...6] { stage.dock(picture.id, side: .leading) }
-        XCTAssertEqual(stage.state.docked(.leading).map(\.id), pictures[2...5].map(\.id), "four share a side")
-        XCTAssertEqual(stage.state.window(pictures[6].id)?.mode, .shown(.floating), "a fifth stays afloat")
+        XCTAssertEqual(stage.state.docked(.leading).map(\.id), pictures[2...6].map(\.id), "any number share a side")
+        stage.place(pictures[6].id, at: .swap(pictures[2].id))
+        XCTAssertEqual(stage.state.docked(.leading).first?.id, pictures[6].id, "swapped places")
+        stage.bringToFront(pictures[3].id)
+        XCTAssertEqual(stage.state.docked(.leading).map(\.id)[1], pictures[3].id, "a tap moves nothing in a dock")
         stage.minimizeDock(.leading)
         XCTAssertTrue(stage.state.docked(.leading).isEmpty)
-        XCTAssertTrue(pictures[2...5].allSatisfy { stage.state.window($0.id)?.mode == .minimized(.docked(.leading)) && $0.playback?.playing == false }, "the dock went to the shelf")
+        XCTAssertTrue(pictures[2...6].allSatisfy { stage.state.window($0.id)?.mode == .minimized(.docked(.leading)) && $0.playback?.playing == false }, "the dock went to the shelf")
 
         let players = stage.items.values.compactMap(\.playback)
         stage.closeAll()
         XCTAssertTrue(stage.isEmpty); XCTAssertTrue(players.allSatisfy { $0.player == nil && $0.stopped })
     }
 
-    /// Locking the library closes every window, public ones too (private readers revoked), and
-    /// opening it closes what was open before.
-    func testVaultChangesCloseEveryWindow() async throws {
+    /// Each library keeps its own windows: opening the private one takes My Files' windows off the
+    /// stage (paused); locking seals the private ones (readers revoked) and brings My Files' back;
+    /// unlocking again reopens the private ones in their places.
+    func testLibrariesKeepTheirOwnWindows() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
         let stage = model.stage
         defer { stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
         let publicPath = "Projects/public.mp4"
         try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(publicPath))
         let publicEntry = ExplorerEntry(id: publicPath, name: "public.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: publicPath)
         try await openPicture(model, publicEntry)
-        XCTAssertEqual(stage.items.count, 1)
+        let publicItem = try XCTUnwrap(stage.items.values.first)
+        try await ready(stage)
+        publicItem.playback?.play()
+        try await waitUntil("public playing") { publicItem.playback?.playing == true }
 
         try await model.openTestVault()
-        XCTAssertTrue(stage.isEmpty, "entering the library closes the public picture")
+        XCTAssertTrue(stage.isEmpty, "My Files' picture stepped aside")
+        XCTAssertFalse(publicItem.playback?.playing ?? true, "and waits paused")
         let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 30)).pngData { context in UIColor.systemTeal.setFill(); context.fill(CGRect(x: 0, y: 0, width: 20, height: 30)) }
         try await model.vault.importData(image, name: "Private.png", parent: nil)
         let item = try await model.vault.list(parent: nil)[0], entry = AppModel.entry(item)
         model.present(try await model.open(entry))
         try await openPicture(model, entry)
-        try await openPicture(model, publicEntry)
-        let readers = stage.items.values.filter(\.privateMedia).compactMap(\.file.reader)
+        let privatePicture = try XCTUnwrap(stage.items.values.first { $0.id != stage.mainItem?.id }).id
+        stage.dock(privatePicture, side: .trailing)
+        let readers = stage.items.values.compactMap(\.file.reader)
         XCTAssertEqual(readers.count, 2)
 
         model.lock()
-        XCTAssertTrue(stage.isEmpty, "locking closes every window")
+        XCTAssertEqual(Array(stage.items.keys), [publicItem.id], "My Files' picture is back")
         for reader in readers { XCTAssertThrowsError(try reader.read(offset: 0, count: 1)) }
+        try await waitUntil("public playing again") { publicItem.playback?.playing == true }
+
         try await model.openTestVault()
-        XCTAssertTrue(stage.isEmpty, "nothing comes back on reopening")
-        await model.vault.lock()
+        XCTAssertNil(stage.item(publicItem.id), "and steps aside again")
+        XCTAssertEqual(stage.items.count, 2, "the private windows reopened")
+        XCTAssertEqual(stage.state.window(privatePicture)?.mode, .shown(.docked(.trailing)))
+        XCTAssertNotNil(stage.mainItem)
+        model.lock(); await model.vault.lock()
     }
 
     /// With repeat off, a full-screen video that ends closes; a picture waits at its end.

@@ -62,8 +62,7 @@ extension AppModel {
         privateBrowser.downloads = downloads
         privateBrowser.setGlobalMute(muteAllMedia)
         self.privateBrowser = privateBrowser
-        // Every media window closes on the way in, as on the way out.
-        stage.closeAll()
+        stepPublicAside()
         hasVault = true; inVault = true; breadcrumbs = []; destination = .files; unlockPrompt = false
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
@@ -76,12 +75,17 @@ extension AppModel {
         if let repair { reportRepair(repair) }
         let failed = await vault.takeFailureNotice()
         if let failed { reportFailedAttempts(failed) }
-        if let sealed = encryptedWorkspace {
-            encryptedWorkspace = nil
+        // The workspace this library sealed; the other library's stays for when it opens.
+        var found: VaultWorkspace?
+        for sealed in sealedWorkspaces {
+            guard let data = try? await vault.openWorkspace(sealed), let snapshot = try? JSONDecoder().decode(VaultWorkspace.self, from: data) else { continue }
+            sealedWorkspaces.removeAll { $0 == sealed }; found = snapshot; break
+        }
+        guard token == epoch else { throw FMError.locked }
+        if let snapshot = found {
             restoringWorkspace = true
             defer { restoringWorkspace = false }
-            // A workspace sealed by the other library does not open here and is dropped quietly.
-            if let data = try? await vault.openWorkspace(sealed), let snapshot = try? JSONDecoder().decode(VaultWorkspace.self, from: data) {
+            do {
                 var folders: [ExplorerEntry] = []
                 for id in snapshot.folders {
                     let visible = await vault.isVisible(id)
@@ -98,6 +102,7 @@ extension AppModel {
                 guard token == epoch, inVault else { if let reader = resumed?.reader { await vault.release(reader) }; throw FMError.locked }
                 breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
                 if let resumed { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace()) }
+                if let media = snapshot.media { await stage.restore(media) { token == self.epoch && self.inVault } }
             }
         }
         guard token == epoch else { throw FMError.locked }
@@ -145,11 +150,11 @@ extension AppModel {
         let workspace: Data?
         if inVault && !restoringWorkspace {
             let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), destination: destination, query: search, opened: opened?.entry.vaultID,
-                                          preview: opened == nil ? nil : previewWorkspace)
+                                          preview: opened == nil ? nil : previewWorkspace, media: stage.snapshot())
             workspace = try? JSONEncoder().encode(snapshot)
         } else { workspace = nil }
-        // Every media window closes with the library, public ones too.
-        stage.closeAll()
+        // The private windows close with the library (sealed above, they reopen with it).
+        stage.closePrivate()
         epoch = UUID(); operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true); dropConflicts(); recentDestinations.removeAll(where: \.privateLibrary); loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); loading = false; searching = false; closePreview()
         inVault = false; searchResults = nil; entries = []; breadcrumbs = []; sequence.reset(); unlockPrompt = false
         let closingBrowser = privateBrowser
@@ -159,6 +164,7 @@ extension AppModel {
         destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
         if clipboard?.vault == true { clipboard = nil }
         searchEverywhere = false; search = ""; searchTokens = []; notice = nil; forgetHistory()
+        returnPublic()
         importingPhotos = false; paletteShown = false; segmentCandidate = nil; DocumentPickerPresenter.shared.dismiss()
         presentationID = UUID()
         ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; MusicLibrary.forgetPrivate(); Task { await Waveform.shared.clear() }
@@ -174,13 +180,42 @@ extension AppModel {
             await closingBrowser?.finishVaultLock()
             await positions.pending?.value
             if let book = positions.book { try? await vault.saveResumeBook(book) }
-            if let workspace { encryptedWorkspace = try? await vault.sealWorkspace(workspace) }
+            if let workspace, let sealed = try? await vault.sealWorkspace(workspace) {
+                sealedWorkspaces.append(sealed)
+                if sealedWorkspaces.count > 4 { sealedWorkspaces.removeFirst() }
+            }
             await vault.lock()
         }
         pendingLock = barrier
         let token = epoch
         Task { await barrier.value; guard epoch == token else { return }; hasVault = await vault.exists; await loadPlaylists(); await refresh() }
     }
+    /// A private library opens: My Files steps aside as it is (folder, search, open document), its
+    /// media windows paused off the stage and the public browser's media paused.
+    private func stepPublicAside() {
+        guard publicPlace == nil, !inVault else { return }
+        let document = opened.flatMap { $0.reader == nil ? $0 : nil }
+        publicPlace = PublicPlace(breadcrumbs: breadcrumbs, destination: destination, search: search, opened: document, preview: previewWorkspace)
+        if document != nil { opened = nil; previewWorkspace = PreviewWorkspace() }
+        stage.stepAside()
+        browser.suspend()
+    }
+
+    /// Back in My Files after locking: it is as it was left (folders that went away meanwhile
+    /// are skipped), and its media windows come back.
+    private func returnPublic() {
+        guard let place = publicPlace else { return }
+        publicPlace = nil
+        var folders: [ExplorerEntry] = []
+        for folder in place.breadcrumbs {
+            guard let path = folder.publicPath, let url = try? publicStore.fileURL(path), FileManager.default.fileExists(atPath: url.path) else { break }
+            folders.append(folder)
+        }
+        breadcrumbs = folders; destination = place.destination; search = place.search
+        if let document = place.opened, let url = document.url, FileManager.default.fileExists(atPath: url.path) { presentPreview(document, state: place.preview) }
+        stage.stepBack()
+    }
+
     /// Locks at once from anywhere (three-finger swipe down, ⌘⇧L, face down) and shows
     /// My Files.
     func panicLock() {

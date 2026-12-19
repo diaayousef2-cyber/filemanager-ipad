@@ -14,6 +14,12 @@ public struct MediaViewport: Codable, Equatable, Sendable {
     }
 }
 
+/// Resistance shown past a limit while fingers pull: an offset in points and a zoom factor.
+public struct MediaStretch: Equatable, Sendable {
+    public var x = 0.0, y = 0.0, zoom = 1.0
+    public init() {}
+}
+
 public enum MediaGeometry {
     /// Clamp travel to the scaled aspect-fit picture, excluding letterboxing.
     public static func viewport(_ value: MediaViewport, sourceWidth: Double, sourceHeight: Double, width: Double, height: Double) -> MediaViewport {
@@ -26,6 +32,26 @@ public enum MediaGeometry {
         result.x = bound(result.x, -tx...tx, fallback: 0); result.y = bound(result.y, -ty...ty, fallback: 0)
         return result
     }
+    /// How far something pulled `excess` past its limit shows: less and less the further it goes,
+    /// never more than `dimension` (the resistance of a scroll view's edge).
+    public static func rubber(_ excess: Double, dimension: Double) -> Double {
+        guard excess.isFinite, dimension.isFinite, dimension > 0 else { return 0 }
+        let shown = (1 - 1 / (abs(excess) * 0.55 / dimension + 1)) * dimension
+        return excess < 0 ? -shown : shown
+    }
+
+    /// The resistance shown when fingers ask for `wanted` but only `allowed` is possible, in a view
+    /// of `width` × `height` points: an offset in points and a zoom factor around the middle.
+    public static func stretch(wanted: MediaViewport, allowed: MediaViewport, width: Double, height: Double) -> MediaStretch {
+        guard width.isFinite, height.isFinite, width > 0, height > 0, wanted.zoom.isFinite, wanted.zoom > 0, allowed.zoom > 0 else { return MediaStretch() }
+        var result = MediaStretch()
+        result.x = rubber((wanted.x - allowed.x) * width, dimension: width * 0.5)
+        result.y = rubber((wanted.y - allowed.y) * height, dimension: height * 0.5)
+        let ratio = wanted.zoom / allowed.zoom
+        result.zoom = ratio < 1 ? 1 - rubber(1 - ratio, dimension: 0.45) : 1 + rubber(ratio - 1, dimension: 0.3)
+        return result
+    }
+
     public static func bound(_ value: Double, _ range: ClosedRange<Double>, fallback: Double) -> Double {
         value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
     }
@@ -34,7 +60,7 @@ public enum MediaGeometry {
 // MARK: - Stage
 
 /// A rectangle in points, or in fractions of the stage when stored.
-public struct StageRect: Equatable, Sendable {
+public struct StageRect: Codable, Equatable, Sendable {
     public var x: Double, y: Double, width: Double, height: Double
     public init(x: Double, y: Double, width: Double, height: Double) { self.x = x; self.y = y; self.width = width; self.height = height }
     public static let zero = StageRect(x: 0, y: 0, width: 0, height: 0)
@@ -57,19 +83,19 @@ public struct StageRect: Equatable, Sendable {
     }
 }
 
-public enum StageDockSide: String, CaseIterable, Sendable {
+public enum StageDockSide: String, Codable, CaseIterable, Sendable {
     case leading, trailing, top, bottom
     /// Columns run the full height; rows sit between them.
     public var column: Bool { self == .leading || self == .trailing }
 }
 
 /// Where a picture lives while it is on screen.
-public enum StagePlacement: Hashable, Sendable {
+public enum StagePlacement: Codable, Hashable, Sendable {
     case floating
     case docked(StageDockSide)
 }
 
-public enum StageMode: Hashable, Sendable {
+public enum StageMode: Codable, Hashable, Sendable {
     /// Opened normally: full screen under the pictures, inside what docks leave.
     case main
     /// A picture on screen.
@@ -91,7 +117,7 @@ public enum StageMode: Hashable, Sendable {
     public var floating: Bool { self == .shown(.floating) }
 }
 
-public struct StageWindow: Equatable, Sendable, Identifiable {
+public struct StageWindow: Codable, Equatable, Sendable, Identifiable {
     public let id: UUID
     public var mode: StageMode
     /// The floating frame as fractions of the stage, kept while docked, minimized or full screen.
@@ -105,7 +131,7 @@ public struct StageWindow: Equatable, Sendable, Identifiable {
 }
 
 /// How wide each dock is, as a fraction of the stage's width (columns) or height (rows).
-public struct StageDockSizes: Equatable, Sendable {
+public struct StageDockSizes: Codable, Equatable, Sendable {
     public var leading = 0.4, trailing = 0.4, top = 0.4, bottom = 0.4
     public init() {}
     public subscript(side: StageDockSide) -> Double {
@@ -117,12 +143,17 @@ public struct StageDockSizes: Equatable, Sendable {
     }
 }
 
+/// Where a dragged picture lands among the docked ones: at a place of a dock (pictures after it
+/// move along), or in the place of another docked picture, which takes the dragged one's place.
+public enum StageDockTarget: Equatable, Sendable {
+    case dock(StageDockSide, Int)
+    case swap(UUID)
+}
+
 /// Every media window of the app and what each one is doing. Pure, so every move is checked on
-/// the host: at most one main window, one full-screen picture, any number of pictures and at most
-/// `dockLimit` pictures on each side.
-public struct StageState: Equatable, Sendable {
-    /// Pictures sharing one side of the screen.
-    public static let dockLimit = 4
+/// the host: at most one main window and one full-screen picture; any number of pictures, docked
+/// or not.
+public struct StageState: Codable, Equatable, Sendable {
     /// The part of a floating picture (fraction of the stage) that always stays on it.
     public static let visibleFraction = 0.05
     public static let opacityRange = 0.15...1.0
@@ -134,14 +165,11 @@ public struct StageState: Equatable, Sendable {
 
     public var main: StageWindow? { windows.first { $0.mode == .main } }
     public var expanded: StageWindow? { windows.first { $0.mode.expanded } }
-    public var pictureCount: Int { windows.filter { $0.mode != .main }.count }
     public var minimized: [StageWindow] { windows.filter { $0.mode.minimized } }
     public func window(_ id: UUID) -> StageWindow? { windows.first { $0.id == id } }
     /// Something covers the app: the main window, or a picture opened full screen.
     public var covering: Bool { windows.contains { $0.mode == .main || $0.mode.expanded } }
     public func docked(_ side: StageDockSide) -> [StageWindow] { windows.filter { $0.mode.dock == side } }
-    /// Whether `side` has room for one more picture.
-    public func canDock(_ side: StageDockSide) -> Bool { docked(side).count < Self.dockLimit }
 
     private func index(_ id: UUID) -> Int? { windows.firstIndex { $0.id == id } }
 
@@ -211,7 +239,7 @@ public struct StageState: Equatable, Sendable {
     public mutating func restore(_ id: UUID) -> Bool {
         guard let i = index(id), case let .minimized(place) = windows[i].mode else { return false }
         var window = windows.remove(at: i)
-        window.mode = .shown(roomy(place)); window.parked = false
+        window.mode = .shown(place); window.parked = false
         windows.append(window)
         return true
     }
@@ -225,14 +253,64 @@ public struct StageState: Equatable, Sendable {
         return true
     }
 
-    /// A shown picture joins a dock (at its end) when the dock has room.
+    /// A shown picture joins the end of a dock.
     @discardableResult
     public mutating func dock(_ id: UUID, side: StageDockSide) -> Bool {
-        guard let i = index(id), case let .shown(place) = windows[i].mode, place != .docked(side), canDock(side) else { return false }
-        var window = windows.remove(at: i)
-        window.mode = .shown(.docked(side))
-        windows.append(window)
-        return true
+        guard window(id)?.mode.dock != side else { return false }
+        return place(id, at: .dock(side, Int.max))
+    }
+
+    /// A shown picture goes to `target`: a place of a dock (also moving within its own), or the
+    /// place of another docked picture. Swapping two docked pictures exchanges their places; a
+    /// floating picture dropped on a docked one takes its place and pushes it along.
+    @discardableResult
+    public mutating func place(_ id: UUID, at target: StageDockTarget) -> Bool {
+        guard let i = index(id), case .shown = windows[i].mode else { return false }
+        switch target {
+        case let .swap(other):
+            guard other != id, let j = index(other), let side = windows[j].mode.dock else { return false }
+            if windows[i].mode.dock != nil {
+                let mode = windows[i].mode
+                windows[i].mode = windows[j].mode; windows[j].mode = mode
+                windows.swapAt(i, j)
+                return true
+            }
+            let position = docked(side).firstIndex { $0.id == other } ?? 0
+            return place(id, at: .dock(side, position))
+        case let .dock(side, position):
+            var window = windows.remove(at: i)
+            window.mode = .shown(.docked(side))
+            let peers = windows.indices.filter { windows[$0].mode.dock == side }
+            let insertion = position < 0 ? (peers.first ?? windows.count) : (position < peers.count ? peers[position] : (peers.last.map { $0 + 1 } ?? windows.count))
+            windows.insert(window, at: insertion)
+            return true
+        }
+    }
+
+    /// Takes windows off the stage (another library is opening) and returns them, to come back
+    /// with `adopt`. A full-screen picture taken away brings back the pictures it put away.
+    public mutating func take(_ ids: Set<UUID>) -> [StageWindow] {
+        let taken = windows.filter { ids.contains($0.id) }
+        guard !taken.isEmpty else { return [] }
+        windows.removeAll { ids.contains($0.id) }
+        if taken.contains(where: \.mode.expanded) { unpark() }
+        return taken
+    }
+
+    /// Brings back windows taken away or sealed with a library, beside the ones open now: a main
+    /// window floats when another main is open, a second full-screen picture goes back to its
+    /// place. Returns the windows that came back.
+    @discardableResult
+    public mutating func adopt(_ saved: [StageWindow]) -> Set<UUID> {
+        var adopted = Set<UUID>()
+        for var window in saved where index(window.id) == nil {
+            if window.mode == .main, main != nil { window.mode = .shown(.floating) }
+            if window.mode.expanded, expanded != nil, let place = window.mode.placement { window.mode = .shown(place) }
+            if window.mode == .main { windows.insert(window, at: 0) } else { windows.append(window) }
+            adopted.insert(window.id)
+        }
+        self = sanitized(keeping: Set(windows.map(\.id)))
+        return adopted.filter { index($0) != nil }
     }
 
     /// A shown picture floats at `frame` (fractions), leaving its dock if it had one.
@@ -243,8 +321,9 @@ public struct StageState: Equatable, Sendable {
         return true
     }
 
+    /// A floating picture comes in front of the others. Docked ones keep their places.
     public mutating func bringToFront(_ id: UUID) {
-        guard let i = index(id), i != windows.count - 1, windows[i].mode != .main else { return }
+        guard let i = index(id), i != windows.count - 1, windows[i].mode != .main, windows[i].mode.dock == nil else { return }
         windows.append(windows.remove(at: i))
     }
 
@@ -303,28 +382,9 @@ public struct StageState: Equatable, Sendable {
         return changed
     }
 
-    /// Moves a docked picture to `position` among the pictures of its dock.
-    public mutating func reorder(_ id: UUID, to position: Int) {
-        guard let i = index(id), let side = windows[i].mode.dock else { return }
-        let peers = windows.indices.filter { windows[$0].mode.dock == side }
-        guard peers.count > 1, let current = peers.firstIndex(of: i) else { return }
-        let target = min(peers.count - 1, max(0, position))
-        guard target != current else { return }
-        let window = windows.remove(at: i)
-        let remaining = windows.indices.filter { windows[$0].mode.dock == side }
-        let insertion = target >= remaining.count ? (remaining.last.map { $0 + 1 } ?? windows.count) : remaining[target]
-        windows.insert(window, at: insertion)
-    }
-
-    /// A place to come back to: a full dock sends the picture afloat.
-    private func roomy(_ place: StagePlacement) -> StagePlacement {
-        if case let .docked(side) = place, !canDock(side) { return .floating }
-        return place
-    }
-
     private mutating func unpark() {
         for k in windows.indices where windows[k].parked {
-            if case let .minimized(place) = windows[k].mode { windows[k].mode = .shown(roomy(place)) }
+            if case let .minimized(place) = windows[k].mode { windows[k].mode = .shown(place) }
             windows[k].parked = false
         }
     }
@@ -349,13 +409,35 @@ public struct StageState: Equatable, Sendable {
     }
 
     /// A stored frame made usable: finite, at least a tenth of the stage, and on it at least by
-    /// `visibleFraction` (pictures may hang off its edges).
+    /// `visibleFraction` (pictures may hang off any edge).
     public static func sanitized(_ frame: StageRect) -> StageRect {
         let width = MediaGeometry.bound(frame.width, 0.1...1, fallback: defaultFrame.width)
         let height = MediaGeometry.bound(frame.height, 0.1...1, fallback: defaultFrame.height)
         let keep = visibleFraction
         return StageRect(x: MediaGeometry.bound(frame.x, (keep - width)...(1 - keep), fallback: 1 - width),
-                         y: MediaGeometry.bound(frame.y, 0...(1 - keep), fallback: 1 - height), width: width, height: height)
+                         y: MediaGeometry.bound(frame.y, (keep - height)...(1 - keep), fallback: 1 - height), width: width, height: height)
+    }
+
+    /// A decoded state made consistent: known windows only, one main, one full-screen picture,
+    /// parked marks only behind a full-screen picture.
+    public func sanitized(keeping ids: Set<UUID>) -> StageState {
+        var result = StageState()
+        var seen = Set<UUID>()
+        for side in StageDockSide.allCases { result.docks[side] = docks[side] }
+        for var window in windows where ids.contains(window.id) && seen.insert(window.id).inserted {
+            window.frame = Self.sanitized(window.frame)
+            window.opacity = MediaGeometry.bound(window.opacity, Self.opacityRange, fallback: 1)
+            if window.mode == .main {
+                guard result.main == nil else { continue }
+                window.passThrough = false; window.parked = false
+                result.windows.insert(window, at: 0); continue
+            }
+            if window.mode.expanded, result.expanded != nil, let place = window.mode.placement { window.mode = .minimized(place) }
+            result.windows.append(window)
+        }
+        let full = result.expanded != nil
+        for k in result.windows.indices where result.windows[k].parked && !(full && result.windows[k].mode.minimized) { result.windows[k].parked = false }
+        return result
     }
 }
 
@@ -408,14 +490,7 @@ public struct StageLayout: Equatable, Sendable {
         if let expanded = state.expanded { frames[expanded.id] = bounds; order.append(expanded.id) }
         for side in StageDockSide.allCases {
             guard let members = sides[side], let dock = dockAreas[side] else { continue }
-            let count = Double(members.count)
-            let length = side.column ? dock.height : dock.width
-            let share = max(0, (length - gap * (count - 1)) / count)
-            for (offset, window) in members.enumerated() {
-                let start = Double(offset) * (share + gap)
-                frames[window.id] = side.column ? StageRect(x: dock.x, y: dock.y + start, width: dock.width, height: share)
-                                                : StageRect(x: dock.x + start, y: dock.y, width: share, height: dock.height)
-            }
+            for (window, cell) in zip(members, tiles(members.map { aspects[$0.id] }, in: dock)) { frames[window.id] = cell }
         }
         for window in state.windows where window.mode.dock != nil { order.append(window.id) }
         for window in state.windows where window.mode.floating {
@@ -425,9 +500,73 @@ public struct StageLayout: Equatable, Sendable {
         return StageLayout(content: content, frames: frames, order: order, docks: dockAreas)
     }
 
+    /// Cells for media of the given shapes (width ÷ height; unknown counts as 16:9) in `area`, row
+    /// by row: the grid of rows and columns (a shorter last row's cells widen to fill it) that shows
+    /// the most of the media, side by side or one above the other as the area's shape suits.
+    public static func tiles(_ aspects: [Double?], in area: StageRect) -> [StageRect] {
+        let count = aspects.count
+        guard count > 0, area.finite, area.width > 0, area.height > 0 else { return [] }
+        // Gaps never take more than a quarter of a tiny area.
+        let gap = min(Self.gap, area.width / Double(count * 4), area.height / Double(count * 4))
+        let shapes = aspects.map { value -> Double in
+            guard let value, value.isFinite, value > 0.05, value < 20 else { return 16.0 / 9 }
+            return value
+        }
+        func shown(_ width: Double, _ height: Double, _ aspect: Double) -> Double {
+            let visible = min(max(0, width), max(0, height) * aspect)
+            return visible * visible / aspect
+        }
+        var best = (score: -1.0, columns: 1)
+        for columns in 1...count {
+            let rows = (count + columns - 1) / columns
+            // A grid whose last row would be empty is the same as one with fewer columns.
+            if columns > 1, (rows - 1) * columns >= count { continue }
+            let height = (area.height - gap * Double(rows - 1)) / Double(rows)
+            var score = 0.0
+            for (n, aspect) in shapes.enumerated() {
+                let row = n / columns, inRow = row == rows - 1 ? count - row * columns : columns
+                score += shown((area.width - gap * Double(inRow - 1)) / Double(inRow), height, aspect)
+            }
+            if score > best.score + 0.5 { best = (score, columns) }
+        }
+        let columns = best.columns, rows = (count + columns - 1) / columns
+        let height = (area.height - gap * Double(rows - 1)) / Double(rows)
+        return (0..<count).map { n in
+            let row = n / columns, inRow = row == rows - 1 ? count - row * columns : columns, column = n - row * columns
+            let width = (area.width - gap * Double(inRow - 1)) / Double(inRow)
+            return StageRect(x: area.x + Double(column) * (width + gap), y: area.y + Double(row) * (height + gap), width: max(0, width), height: max(0, height))
+        }
+    }
+
+    /// Where a picture dragged to (`x`, `y`) would land: on another docked picture (`swap` when the
+    /// dragged one is docked too, else its place), else at the edge zone of a side, between the
+    /// docked pictures nearest the finger. `layout` is the stage's layout before the drag.
+    public static func target(x: Double, y: Double, dragging id: UUID, state: StageState, layout: StageLayout, bounds: StageRect, edge: Double) -> StageDockTarget? {
+        guard x.isFinite, y.isFinite else { return nil }
+        let draggedDock = state.window(id)?.mode.dock
+        for window in state.windows where window.id != id {
+            guard let side = window.mode.dock, let frame = layout.frames[window.id], frame.contains(x: x, y: y) else { continue }
+            if draggedDock != nil { return .swap(window.id) }
+            return .dock(side, state.docked(side).firstIndex { $0.id == window.id } ?? 0)
+        }
+        if let side = draggedDock, let own = layout.frames[id], own.contains(x: x, y: y) {
+            return .dock(side, state.docked(side).firstIndex { $0.id == id } ?? 0)
+        }
+        guard let side = StageSnap.dockZone(x: x, y: y, bounds: bounds, edge: edge) else { return nil }
+        let peers = state.docked(side).filter { $0.id != id }
+        var position = peers.count
+        var nearest = Double.infinity
+        for (n, window) in peers.enumerated() {
+            guard let frame = layout.frames[window.id] else { continue }
+            let distance = hypot(frame.midX - x, frame.midY - y)
+            if distance < nearest { nearest = distance; position = (x > frame.midX + frame.width / 4 || y > frame.midY + frame.height / 4) ? n + 1 : n }
+        }
+        return .dock(side, position)
+    }
+
     /// A floating frame in points made whole: the media's shape, at least `minimum` a side when it
     /// fits, never larger than `area`, and inside it, or with `keep` set, at least that much of it
-    /// on `area` (its top edge always is, so the picture can be grabbed).
+    /// on `area`.
     public static func floating(_ frame: StageRect, aspect: Double?, area: StageRect, minimum: Double, keep: Double? = nil) -> StageRect {
         let floor = min(MediaGeometry.bound(minimum, 1...10_000, fallback: 120), area.width, area.height)
         var width = MediaGeometry.bound(frame.width, floor...area.width, fallback: area.width * StageState.defaultFrame.width)
@@ -502,13 +641,13 @@ public enum StageSnap {
     }
 
     /// Moves a frame so at least `keep` points of it (or all of it, when smaller) stay on `bounds`
-    /// on each axis, and its top edge never leaves the top. The size never changes.
+    /// on each axis: it may hang off any edge. The size never changes.
     public static func keepVisible(_ frame: StageRect, _ bounds: StageRect, keep: Double) -> StageRect {
         guard frame.finite, bounds.finite else { return frame.finite ? frame : .zero }
         let keepX = min(MediaGeometry.bound(keep, 0...10_000, fallback: 0), frame.width, bounds.width)
         let keepY = min(MediaGeometry.bound(keep, 0...10_000, fallback: 0), frame.height, bounds.height)
         let x = min(max(frame.x, bounds.minX - frame.width + keepX), bounds.maxX - keepX)
-        let y = min(max(frame.y, bounds.minY), max(bounds.minY, bounds.maxY - keepY))
+        let y = min(max(frame.y, bounds.minY - frame.height + keepY), bounds.maxY - keepY)
         return StageRect(x: x, y: y, width: frame.width, height: frame.height)
     }
 
@@ -544,6 +683,31 @@ public enum StageSnap {
         let room = StageRect(x: left ? anchorX - area.width : anchorX, y: up ? anchorY - area.height : anchorY, width: area.width, height: area.height)
         let resized = resize(frame, corner: corner, dx: dx, dy: dy, aspect: aspect, bounds: room, minimum: minimum)
         return keepVisible(resized, area, keep: keep)
+    }
+
+    /// How small the full-screen player gets when pulled down by `dy` points in a window `height`
+    /// tall: it follows the finger, shrinking to a third at most.
+    public static func pullScale(dy: Double, height: Double) -> Double {
+        guard dy.isFinite, height.isFinite, height > 0 else { return 1 }
+        return max(0.3, min(1, 1 - max(0, dy) / (height * 1.1)))
+    }
+
+    /// Where a player in `frame`, pulled by (`dx`, `dy`) from a point at `anchorX`, `anchorY`
+    /// (fractions of the frame), shows: shrunk around that point, which stays under the finger.
+    public static func pulled(_ frame: StageRect, anchorX: Double, anchorY: Double, dx: Double, dy: Double) -> StageRect {
+        guard frame.finite, anchorX.isFinite, anchorY.isFinite, dx.isFinite, dy.isFinite else { return frame.finite ? frame : .zero }
+        let scale = pullScale(dy: dy, height: frame.height)
+        let ax = min(1, max(0, anchorX)), ay = min(1, max(0, anchorY))
+        return StageRect(x: frame.x + ax * frame.width * (1 - scale) + dx, y: frame.y + ay * frame.height * (1 - scale) + dy,
+                         width: frame.width * scale, height: frame.height * scale)
+    }
+
+    /// The largest rectangle of `aspect` (width ÷ height) centered in `frame`; the frame itself when
+    /// the shape is unknown.
+    public static func fitted(_ frame: StageRect, aspect: Double?) -> StageRect {
+        guard frame.finite, let aspect, aspect.isFinite, aspect > 0.05, aspect < 20 else { return frame }
+        let width = min(frame.width, frame.height * aspect), height = width / aspect
+        return StageRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height)
     }
 
     /// Moves a frame inside `bounds`, shrinking it only when it cannot fit.
