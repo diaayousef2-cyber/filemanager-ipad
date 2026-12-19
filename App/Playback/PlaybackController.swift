@@ -184,6 +184,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var frameBusy = false
     private var frameToken = 0
     private var scrubTarget: Double?
+    /// VLC while dragging: when the last seek went, and the one waiting for its turn.
+    private var lastScrubSeek: CFTimeInterval = 0
+    private var scrubWork: DispatchWorkItem?
+    /// A finger held still: VLC stops there instead of creeping on.
+    private var scrubIdle: DispatchWorkItem?
     /// VLC failures after playing, recovered with a fresh player at the same place.
     private var recoveries = 0
     private var vlcRestored = false
@@ -548,7 +553,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         cancelTurn(); dropSpare(); vlcStartedAt = nil
         if let vlc { release(vlc) }
         vlc = nil; loopApplied = nil; lastReport = nil
-        frameBusy = false; scrubTarget = nil
+        frameBusy = false; scrubTarget = nil; scrubWork?.cancel(); scrubWork = nil; scrubIdle?.cancel(); scrubIdle = nil
         vlcStreams.values.forEach { $0.retire() }; vlcStreams.removeAll(); relays.removeAll(); ownLoops.removeAll()
         vlcSlots = [nil, nil]; frontSlot = 0
         loadVLCTracksReset()
@@ -617,11 +622,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     // MARK: Transport
 
     private var effectiveRate: Float { boosted ? max(2, rate) : rate }
+    /// The speed the timeline's thumb glides at between time reports (0: it stays).
+    var timelineRate: Double { playing && !scrubbing && !waiting ? Double(effectiveRate) : 0 }
 
     func play(user: Bool = true) {
         guard !stopped, !suspended else { return }
         // A scrub whose end never came (its timeline went away under the finger) ends here.
-        if scrubbing { scrubbing = false; scrubRate = 1; scrubTarget = nil }
+        if scrubbing { scrubbing = false; scrubRate = 1; scrubTarget = nil; scrubWork?.cancel(); scrubWork = nil; if let vlc { leaveVLCScrub(vlc) } }
         wantsPlay = true; preparedOnly = false
         if duration > 0, seconds >= duration - 0.05, loop == nil { seek(0) }
         observedEnd = false; playing = true
@@ -676,10 +683,25 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     func beginScrub() {
         resumeAfterSeek = playing || resumeAfterSeek
-        if !scrubbing { scrubOrigin = seconds }
-        wantsPlay = false; player?.pause(); vlc?.pause(); playing = false
+        let began = !scrubbing
+        if began { scrubOrigin = seconds }
+        wantsPlay = false; player?.pause(); playing = false
         cancelTurn()
         scrubbing = true; scrubRate = 1; observedEnd = false; lastScrubAt = CACurrentMediaTime()
+        // VLC draws nothing new while paused: it keeps decoding, silent and slow, so the picture
+        // follows the finger. Its own loop is off meanwhile (it would pull the picture back to A).
+        if began, let vlc {
+            vlc.audio?.isMuted = true; vlc.rate = 0.5
+            if !vlc.isPlaying { vlc.play() }
+            syncOwnLoop(vlc)
+        }
+    }
+
+    /// The end of a VLC drag: its speed, sound and own loop as before.
+    private func leaveVLCScrub(_ vlc: VLCMediaPlayer) {
+        scrubIdle?.cancel(); scrubIdle = nil
+        vlc.rate = effectiveRate; vlc.audio?.isMuted = muted
+        syncOwnLoop(vlc)
     }
 
     /// Dragging the timeline or the picture: the picture itself follows.
@@ -695,6 +717,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func endScrub() {
         guard scrubbing else { return }
         scrubbing = false; scrubRate = 1
+        scrubWork?.cancel(); scrubWork = nil; scrubTarget = nil
+        if let vlc { leaveVLCScrub(vlc) }
         seek(seconds)
         if !seeking && pendingSeek == nil { finishSeek() }
         intent?(.seek(seconds))
@@ -763,12 +787,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             pendingSeek = nil
             guard vlc.isSeekable else { if !scrubbing { finishSeek() }; return }
             if scrubbing {
-                // The picture follows the finger: one seek and its picture at a time, the newest place next.
-                scrubTarget = target; drawScrub(vlc)
+                // The picture follows the finger: a seek at most every eighth of a second, the
+                // newest place next (each seek decodes from a key frame; more would only queue up).
+                scrubTarget = target; seekScrub(vlc)
             } else {
-                scrubTarget = nil
                 vlc.time = Self.vlcTime(target)
-                if !wantsPlay && !resumeAfterSeek { showFrame(vlc) }
+                if !wantsPlay && !resumeAfterSeek {
+                    // Still running from a drag: it stops here and draws this place.
+                    if vlc.isPlaying { vlc.pause() }
+                    showFrame(vlc)
+                }
                 finishSeek()
             }
             return
@@ -798,29 +826,53 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
     }
 
-    private func drawScrub(_ vlc: VLCMediaPlayer) {
-        guard !frameBusy, let target = scrubTarget else { return }
-        scrubTarget = nil
+    private func seekScrub(_ vlc: VLCMediaPlayer) {
+        guard let target = scrubTarget else { return }
+        let wait = lastScrubSeek + 0.12 - CACurrentMediaTime()
+        guard wait <= 0 else {
+            guard scrubWork == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { guard let self, let vlc = self.vlc, self.scrubbing else { return }; self.scrubWork = nil; self.seekScrub(vlc) }
+            }
+            scrubWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+            return
+        }
+        scrubTarget = nil; lastScrubSeek = CACurrentMediaTime()
+        if !vlc.isPlaying { vlc.play() }
         vlc.time = Self.vlcTime(target)
-        showFrame(vlc)
+        // Still a moment later: it holds the picture of that place.
+        scrubIdle?.cancel()
+        let idle = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { guard let self, self.scrubbing, self.scrubTarget == nil, let vlc = self.vlc, vlc.isPlaying else { return }; vlc.pause() }
+        }
+        scrubIdle = idle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: idle)
     }
 
-    private func frameShown() {
+    /// A frame step reported: done, or — the first step only paused a running player — once more.
+    private func frameShown(_ result: VLCMediaPlayerFrameStepResult? = nil) {
+        if result == .pending, frameBusy, let vlc { vlc.gotoNextFrame(); return }
         frameBusy = false
-        if let vlc, scrubTarget != nil { drawScrub(vlc) }
     }
 
     private func drainSeek() {
         guard !seeking, let target = pendingSeek, let player, !stopped else { return }
         pendingSeek = nil; seeking = true
         // Exact when the finger lifts. While it drags, the picture has to keep up with it: files with
-        // sparse key frames (common in saved streams) show the nearest key frame instead.
-        let slack = streamed ? 0.5 : seekCost > 0.12 ? max(2, min(12, duration / 60)) : 0.08
-        let tolerance = scrubbing && !exactSeeking ? CMTime(seconds: slack, preferredTimescale: 600) : .zero
+        // sparse key frames (common in saved streams) show a nearby key frame instead — near on the
+        // media's own scale (a few percent of a short clip), and never across a loop's turn.
+        var before = CMTime.zero, after = CMTime.zero
+        if scrubbing && !exactSeeking {
+            let slack = min(streamed ? 0.5 : seekCost > 0.12 ? max(2, min(12, duration / 60)) : 0.08, max(0.04, duration * 0.03))
+            let around = timeline?.segment(at: target) ?? 0...max(target, duration)
+            before = CMTime(seconds: max(0, min(slack, target - around.lowerBound)), preferredTimescale: 600)
+            after = CMTime(seconds: max(0, min(slack, around.upperBound - target - 1.0 / 600)), preferredTimescale: 600)
+        }
         let begun = CACurrentMediaTime(), dragging = scrubbing
         seekToken &+= 1
         let token = seekToken
-        player.seek(to: Self.time(target), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+        player.seek(to: Self.time(target), toleranceBefore: before, toleranceAfter: after) { [weak self] _ in
             let owner = self
             onMain { owner?.seekLanded(token: token, begun: begun, dragging: dragging) }
         }
@@ -1035,8 +1087,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// drops its picture). Behind the waiting player, it is what turns when that one is not ready.
     private func syncOwnLoop(_ player: VLCMediaPlayer) {
         let id = ObjectIdentifier(player)
-        guard ownLoops[id] != loopApplied else { return }
-        if let wanted = loopApplied {
+        // Off for the player in front while a finger drags it.
+        let loop = scrubbing && player === vlc ? nil : loopApplied
+        guard ownLoops[id] != loop else { return }
+        if let wanted = loop {
             // A whole item turns a moment before its end (the file's end itself is taken through
             // the loop anyway). Refused until the media is open: tried again at the next report.
             let to = wanted.full ? max(wanted.start + ABLoop.minimumLength, wanted.end - 0.02) : wanted.end
@@ -1293,7 +1347,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     fileprivate func vlcFrame(_ result: VLCMediaPlayerFrameStepResult, from id: ObjectIdentifier) {
         guard !stopped else { return }
         if let spare = vlcSpare, ObjectIdentifier(spare) == id { spareFrame(spare, result: result) }
-        else if let vlc, ObjectIdentifier(vlc) == id { frameShown() }
+        else if let vlc, ObjectIdentifier(vlc) == id { frameShown(result) }
     }
 
     private func frontState(_ vlc: VLCMediaPlayer, _ state: VLCMediaPlayerState) {
@@ -1302,7 +1356,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             let first = !vlcHasPlayed
             vlcHasPlayed = true; setWaiting(false)
             if vlcStartedAt == nil { vlcStartedAt = CACurrentMediaTime() }
-            if suspended || !wantsPlay { vlc.pause() } else { playing = true }
+            // A drag keeps VLC running (silently) to draw the finger's place.
+            if !scrubbing { if suspended || !wantsPlay { vlc.pause() } else { playing = true } }
             syncOwnLoop(vlc)
             // Tracks often appear only once decoding starts.
             if first { loadVLCTracks() }
@@ -1348,7 +1403,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if let loop = loopApplied, loop.full, let last = lastReport?.seconds, reported + 1 < last, last > loop.end - 1.5 { ResumeCenter.shared.finished(file.entry) }
         lastReport = (reported, CACurrentMediaTime())
         if positionTrusted || restoreSeconds == 0 { report(reported) }
-        if (suspended || scrubbing || !wantsPlay) && vlc.isPlaying { vlc.pause() }
+        if (suspended || !wantsPlay) && !scrubbing && vlc.isPlaying { vlc.pause() }
         if CACurrentMediaTime() - lastLoopCheck > 1 { syncLoop() }
         if playing, !scrubbing, let loop = loopApplied {
             // Past an A–B loop's end without a turn (VLC's own loop not in place): back now.
@@ -1512,6 +1567,9 @@ enum LoopComposer {
         let composition = AVMutableComposition()
         let start = CMTime(value: CMTimeValue((timeline.start * 600).rounded()), timescale: 600)
         let end = CMTime(value: CMTimeValue((timeline.end * 600).rounded()), timescale: 600)
+        // Where this copy begins in the media: its time 0 is the media at `lead` (the timeline's
+        // own mapping, so the picture and the clock always agree).
+        let lead = CMTime(value: CMTimeValue((timeline.lead * 600).rounded()), timescale: 600)
         let length = end - start
         for source in sources {
             guard let track = composition.addMutableTrack(withMediaType: source.mediaType, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
@@ -1526,8 +1584,8 @@ enum LoopComposer {
                 try track.insertTimeRange(range, of: source, at: target)
                 filled = target + range.duration
             }
-            try place(.zero, end, at: .zero)
-            var at = end
+            try place(lead, end, at: .zero)
+            var at = end - lead
             for _ in 0..<timeline.repeats {
                 try place(start, end, at: at)
                 at = at + length

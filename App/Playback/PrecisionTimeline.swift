@@ -15,6 +15,8 @@ struct PrecisionTimeline: UIViewRepresentable {
     var marks = TimelineMarks()
     /// A picture's timeline: a small thumb.
     var compact = false
+    /// The speed the media plays at now (0 when it does not): the thumb glides between reports.
+    var rate = 0.0
     var began: () -> Void
     var changed: (Double, Double) -> Void
     var ended: () -> Void
@@ -24,7 +26,7 @@ struct PrecisionTimeline: UIViewRepresentable {
         slider.began = began; slider.changed = changed; slider.ended = ended
         slider.marks = marks
         slider.compact = compact
-        slider.setPosition(seconds: seconds, duration: duration)
+        slider.setPosition(seconds: seconds, duration: duration, rate: rate)
     }
 }
 
@@ -32,7 +34,9 @@ struct PrecisionTimeline: UIViewRepresentable {
 /// played part in the tint and a white thumb. Its own control, not a system slider: the thumb is
 /// always exactly where it seeks (a finger moved upward slows the scrub to 25 %, 5 % and 1 %, and
 /// the thumb moves at that speed, not with the finger), and once a drag ends it follows the
-/// player again — nothing inside can stay "dragged".
+/// player again — nothing inside can stay "dragged". The player reports its time four times a
+/// second; in between, the thumb glides on at the playing speed (a short clip would otherwise
+/// move in visible steps), stopping at the loop's end until the turn is reported.
 final class PrecisionSlider: UIControl {
     private(set) var duration = 0.0
     var began: (() -> Void)?
@@ -53,6 +57,9 @@ final class PrecisionSlider: UIControl {
     private let fillLayer = CALayer()
     private let thumbLayer = CALayer()
     private var chapterLayers: [CALayer] = []
+    /// The last reported time, when it came, and the speed: what the glide starts from.
+    private var anchor = 0.0, anchoredAt: CFTimeInterval = 0, rate = 0.0
+    private var link: CADisplayLink?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -82,7 +89,7 @@ final class PrecisionSlider: UIControl {
     }
 
     /// The player's time; while a finger drags, the thumb stays where the finger put it.
-    func setPosition(seconds: Double, duration: Double) {
+    func setPosition(seconds: Double, duration: Double, rate: Double = 0) {
         let length = duration.isFinite && duration > 0 ? duration : 0
         let enabled = length > 0
         if isEnabled != enabled { isEnabled = enabled; if !enabled { finishDrag() } }
@@ -90,10 +97,43 @@ final class PrecisionSlider: UIControl {
         if length != self.duration { self.duration = length; setNeedsLayout() }
         // Avoid an Int conversion trap on a malformed extreme media timestamp.
         accessibilityValue = String(format: "%.0f seconds", value)
+        let speed = rate.isFinite && rate > 0 && length > 0 ? rate : 0
+        // A new report (or speed) starts the glide again from there; a redraw with the same one does not.
+        if value != anchor || speed != self.rate { anchor = value; anchoredAt = CACurrentMediaTime(); self.rate = speed }
+        updateLink()
         guard !dragging else { return }
-        let next = length > 0 ? min(1, max(0, value / length)) : 0
+        show(anchor)
+    }
+
+    private func show(_ seconds: Double) {
+        let next = duration > 0 ? min(1, max(0, seconds / duration)) : 0
         if abs(next - fraction) > 1e-6 { fraction = next; setNeedsLayout() }
     }
+
+    /// Where the media is now, from the last report and the speed — not past the loop's end (the
+    /// turn shows with the next report) or the media's.
+    private var glided: Double {
+        guard rate > 0 else { return anchor }
+        var limit = duration
+        if let start = marks.loopStart, let end = marks.loopEnd, anchor >= start - 0.05, anchor <= end + 0.05 { limit = min(limit, end) }
+        return min(limit, max(anchor, anchor + (CACurrentMediaTime() - anchoredAt) * rate))
+    }
+
+    /// Runs only while the media plays, the thumb shows and no finger holds it.
+    private func updateLink() {
+        let wanted = rate > 0 && !dragging && window != nil && isEnabled && !isHidden
+        if wanted, link == nil {
+            let link = CADisplayLink(target: TimelineGlide(owner: self), selector: #selector(TimelineGlide.tick(_:)))
+            // A picture's small timeline glides at 30 frames a second; the player's at 60.
+            link.preferredFrameRateRange = compact ? CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30) : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        } else if !wanted, let link {
+            link.invalidate(); self.link = nil
+        }
+    }
+
+    fileprivate func glide() { if !dragging { show(glided) } }
 
     // MARK: Drawing
 
@@ -148,7 +188,7 @@ final class PrecisionSlider: UIControl {
         let point = touch.location(in: self)
         startY = point.y; lastX = point.x; lastRate = 1
         position = fraction * duration
-        dragging = true; feedback.prepare(); began?()
+        dragging = true; feedback.prepare(); began?(); updateLink()
         // Away from the thumb, the thumb goes to the finger first.
         let thumbX = track.minX + track.width * CGFloat(fraction)
         if abs(point.x - thumbX) > 28 {
@@ -179,11 +219,15 @@ final class PrecisionSlider: UIControl {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { finishDrag() }
+        updateLink()
     }
 
     private func finishDrag() {
         guard dragging else { return }
         dragging = false; ended?(); setNeedsLayout()
+        // The glide starts again from the next report (the seek's place until then).
+        anchor = fraction * duration; anchoredAt = CACurrentMediaTime()
+        updateLink()
     }
 
     override func accessibilityIncrement() { accessibleSeek(10) }
@@ -194,5 +238,14 @@ final class PrecisionSlider: UIControl {
         let target = min(duration, max(0, fraction * duration + delta))
         fraction = target / duration; setNeedsLayout()
         changed?(target, 1); ended?()
+    }
+}
+
+/// The display link's target: weak, so the link never keeps a timeline alive.
+private final class TimelineGlide: NSObject {
+    weak var owner: PrecisionSlider?
+    init(owner: PrecisionSlider) { self.owner = owner }
+    @MainActor @objc func tick(_ link: CADisplayLink) {
+        if let owner { owner.glide() } else { link.invalidate() }
     }
 }

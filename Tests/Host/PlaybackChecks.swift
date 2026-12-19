@@ -336,6 +336,13 @@ enum PlaybackChecks {
                 check(nextPass >= pass && nextPass <= min(line.repeats, pass + 2), "passes go up one at a time")
             }
             check(line.media(at: line.leadIn) == line.start, "the loop's end is its start")
+            // The stretch without a cut around a time holds it and begins at the lead or at A.
+            let around = line.segment(at: min(at, line.total))
+            check(around.contains(min(at, line.total)) || at >= line.total, "the stretch holds the time \(at)")
+            check(around.upperBound - around.lowerBound <= max(line.leadIn, line.length) + 1e-9, "a stretch is one pass or the lead-in")
+            let first = line.media(at: around.lowerBound)
+            // (At a turn, rounding may give B a hair early: in a loop that is the same moment as A.)
+            check(abs(first - line.lead) < 1e-6 || abs(first - line.start) < 1e-6 || abs(first - line.end) < 1e-6, "a stretch begins at the lead or at A")
             // A place in the media maps to a time of the copy and back.
             let place = Double(random.int(-10...Int(line.end * 10 + 10))) / 10
             if let time = line.time(of: place) {

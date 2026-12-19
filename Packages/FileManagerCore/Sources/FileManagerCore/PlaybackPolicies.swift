@@ -157,6 +157,21 @@ public struct LoopTimeline: Equatable, Sendable {
         if media >= start { return leadIn + (media - start) }
         return nil
     }
+    /// The stretch of the timeline around `time` that plays the media without a cut: the lead-in
+    /// or one pass. A seek allowed to land a little off stays inside it (it would otherwise show
+    /// a picture from the other side of a turn).
+    public func segment(at time: Double) -> ClosedRange<Double> {
+        guard time.isFinite, time >= leadIn else { return 0...leadIn }
+        var index = min(Double(repeats - 1), ((time - leadIn) / length).rounded(.down))
+        // At a turn the division can land a hair to either side of it.
+        if index > 0, leadIn + index * length > time { index -= 1 }
+        if index < Double(repeats - 1), leadIn + (index + 1) * length <= time { index += 1 }
+        // Both edges by the same sum, so neighbouring passes meet exactly (no gap a time falls into);
+        // the last pass ends with the timeline.
+        let begin = leadIn + index * length, next = leadIn + (index + 1) * length
+        return begin...(index == Double(repeats - 1) ? max(total, next) : next)
+    }
+
     /// Passes of the loop completed by `time` (0 while still in the lead-in).
     public func pass(at time: Double) -> Int {
         guard time.isFinite, time >= leadIn else { return 0 }
