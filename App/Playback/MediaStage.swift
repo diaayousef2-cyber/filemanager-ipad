@@ -455,7 +455,8 @@ enum SleepTimer: Hashable {
         guard !members.isEmpty, app != nil else { files.values.forEach { revoke($0.file) }; return }
         var opened: [UUID: MediaItem] = [:], ids: [UUID] = []
         for member in members {
-            guard let (file, queue) = files[member.id] else { continue }
+            guard let source = files[member.id] else { continue }
+            let file = source.file, queue = source.queue
             var playback = PreviewWorkspace()
             playback.seconds = member.playback.seconds; playback.rate = Float(member.playback.rate); playback.edits = member.playback.edits
             playback.repeatMode = member.playback.repeatMode; playback.shuffle = member.playback.shuffle; playback.playNext = member.playback.playNext

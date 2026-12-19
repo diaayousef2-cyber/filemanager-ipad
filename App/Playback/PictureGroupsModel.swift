@@ -117,7 +117,8 @@ extension AppModel {
                 if member.queue.count > 1 {
                     for reference in member.queue {
                         if reference == member.source { queue.append(entry) }
-                        else if let next = self.pictureGroupEntries[reference] ?? (await self.pictureGroupEntry(reference)) { queue.append(next) }
+                        else if let next = self.pictureGroupEntries[reference] { queue.append(next) }
+                        else if let next = await self.pictureGroupEntry(reference) { queue.append(next) }
                     }
                 }
                 files[member.id] = (file, queue)

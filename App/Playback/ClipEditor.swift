@@ -257,7 +257,8 @@ extension VideoRendering {
 
     /// Splits the clip under the playhead into two at the playhead.
     func splitAtPlayhead() {
-        guard let (index, at) = clipAtPlayhead() else { return }
+        guard let found = clipAtPlayhead() else { return }
+        let index = found.index, at = found.at
         let clip = clips[index]
         guard at - clip.start >= 0.1, clip.end - at >= 0.1 else { return }
         var second = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: at, end: clip.end)
@@ -268,7 +269,8 @@ extension VideoRendering {
 
     /// Sets the clip's In (or Out) to the playhead.
     func trimAtPlayhead(start: Bool) {
-        guard let (index, at) = clipAtPlayhead() else { return }
+        guard let found = clipAtPlayhead() else { return }
+        let index = found.index, at = found.at
         if start { clips[index].start = min(at, clips[index].end - 0.1) } else { clips[index].end = max(at, clips[index].start + 0.1) }
         schedule()
     }

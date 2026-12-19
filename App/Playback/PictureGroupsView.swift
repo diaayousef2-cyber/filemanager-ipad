@@ -93,7 +93,8 @@ private struct MemberPicture: View {
             else { Image(systemName: (FileKind(rawValue: member.kind) ?? .video).symbol).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white.opacity(0.8)) }
         }
         .task(id: "\(member.source.item?.uuidString ?? member.source.path ?? "")|\(Int(seconds * 10))") {
-            let found = model.pictureGroupEntries[member.source] ?? (await model.pictureGroupEntry(member.source))
+            var found = model.pictureGroupEntries[member.source]
+            if found == nil { found = await model.pictureGroupEntry(member.source) }
             guard !Task.isCancelled else { return }
             entry = found
             if let found, let frame = await GroupCovers.shared.frame(found, seconds: seconds, model: model), !Task.isCancelled { image = frame }
