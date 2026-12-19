@@ -140,7 +140,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard !started, !stopped, !Task.isCancelled else { return }; started = true
         MediaSession.shared.register(self)
         observeAudioSession()
-        if restoreSeconds == 0, let saved = ResumeCenter.shared.position(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
+        if restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
         do {
             if let (files, path) = try await SavedStream.source(for: file, vault: vault) {
                 try Task.checkCancellation(); guard !stopped else { await files.close(); return }

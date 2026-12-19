@@ -52,7 +52,22 @@ import FileManagerCore
         return entry.vaultID?.uuidString ?? entry.publicPath
     }
 
-    func position(for entry: ExplorerEntry) -> Double? {
+    /// Settings → Media → Resume Where I Left Off. Off, media start from the beginning unless
+    /// opened from Continue Watching.
+    static let autoResumeKey = "autoResumeMedia"
+    private var explicit: String?
+    /// Continue Watching resumes the next opening of `entry` even with automatic resuming off.
+    func resumeNext(_ entry: ExplorerEntry) { explicit = entry.id }
+
+    /// Where the media should start: the remembered position when resuming is on (or asked for).
+    func startPosition(for entry: ExplorerEntry) -> Double? {
+        let asked = explicit == entry.id
+        if asked { explicit = nil }
+        guard asked || UserDefaults.standard.object(forKey: Self.autoResumeKey) as? Bool ?? true else { return nil }
+        return position(for: entry)
+    }
+
+    private func position(for entry: ExplorerEntry) -> Double? {
         guard let key = Self.key(entry) else { return nil }
         if entry.vaultID != nil { return privateBook?.position(for: key) }
         return loadedPublic().position(for: key)

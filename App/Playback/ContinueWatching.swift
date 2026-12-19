@@ -27,7 +27,7 @@ struct ContinueWatchingRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: Design.Space.l) {
                     ForEach(items, id: \.entry.id) { item in
-                        Button { model.navigate(item.entry) } label: { card(item.entry, item.point, style: style) }
+                        Button { resume.resumeNext(item.entry); model.navigate(item.entry) } label: { card(item.entry, item.point, style: style) }
                             .buttonStyle(.plain).hoverEffect(.lift)
                             .contextMenu {
                                 Button("Start from the Beginning", systemImage: "backward.end") { resume.forget(item.entry); model.navigate(item.entry) }

@@ -324,7 +324,8 @@ enum SleepTimer: Hashable {
         guard away == nil else { return }
         var next = state
         let windows = next.take(Set(items.keys))
-        for item in items.values { item.resumeWhenShown = item.pause() || item.resumeWhenShown }
+        // Paused and held: nothing (the Lock Screen included) plays them until this library is back.
+        for item in items.values { item.resumeWhenShown = item.pause() || item.resumeWhenShown; item.playback?.setCovered(true) }
         away = (windows, items)
         items = [:]; preview.state = nil
         live.drag = nil; live.divider = nil; live.shelfOpen = false; revealing = false
@@ -342,11 +343,14 @@ enum SleepTimer: Hashable {
             if adopted.contains(id) { items[id] = item } else { teardown(item) }
         }
         withAnimation(nil) { state = next }
-        let shown = visible(state)
+        // Back while the app is in the background (the library locked on its timer), nothing starts playing unseen.
+        let shown = visible(state), active = UIApplication.shared.applicationState == .active
         for id in adopted {
             guard let item = items[id] else { continue }
             item.playback?.setCovered(covers(item))
-            if shown.contains(id), item.resumeWhenShown, !covers(item) { item.resume(); item.resumeWhenShown = false }
+            // Those on the shelf keep waiting to play when brought back.
+            if !active { item.resumeWhenShown = false }
+            else if shown.contains(id), item.resumeWhenShown, !covers(item) { item.resume(); item.resumeWhenShown = false }
         }
         if !items.isEmpty { startTicker(); if state.covering { live.showControls() } }
     }

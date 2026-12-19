@@ -120,6 +120,7 @@ private struct MediaSettingsSection: View {
     @AppStorage("subtitleBackground") private var subtitleBackground = true
     @AppStorage("subtitleYellow") private var subtitleYellow = false
     @AppStorage("showRemainingTime") private var remaining = false
+    @AppStorage(ResumeCenter.autoResumeKey) private var autoResume = true
     @ObservedObject private var resume = ResumeCenter.shared
     var body: some View {
         Section {
@@ -127,6 +128,7 @@ private struct MediaSettingsSection: View {
             Toggle("System Picture in Picture for private media", isOn: $privatePictureInPicture)
             Toggle("AirPlay for private media", isOn: $privateAirPlay)
             Toggle("Always use VLC", isOn: $preferVLC)
+            Toggle("Resume where I left off", isOn: $autoResume)
             Toggle("Show time remaining", isOn: $remaining)
             LabeledContent("Subtitle size", value: subtitleSize.formatted(.percent.precision(.fractionLength(0))))
             Slider(value: $subtitleSize, in: 0.6...2.2, step: 0.1) { Text("Subtitle size") }
