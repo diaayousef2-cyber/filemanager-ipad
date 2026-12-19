@@ -308,8 +308,29 @@ enum PlaybackChecks {
         let time = Double(random.int(-100...Int(length * 12))) / 10
         let full = random.int(0...1) == 0
         let landed = LoopTiming.target(time, start: start, end: end, full: full)
-        if full || time <= end { check(landed == time, "a seek inside (or before) the loop lands as asked") }
+        if full { check(landed == (time >= end - LoopTiming.endSnap ? start : time), "a seek to a repeating item's end starts it over") }
+        else if time <= end { check(landed == time, "a seek inside (or before) the loop lands as asked") }
         else { check(landed == start, "a seek past B lands at A") }
+        // Apple's loop timeline: the lead-in is the media itself, every pass maps into the loop and
+        // passes follow on without drift.
+        if let line = LoopTimeline(start: start, end: end) {
+            check(line.repeats >= 2 && line.repeats <= LoopTimeline.maxRepeats && (line.total - line.end >= LoopTimeline.span - 1e-6 || line.repeats == LoopTimeline.maxRepeats || line.repeats == 2), "timeline long enough")
+            check(abs(line.start - start) <= 1.0 / 1200 + 1e-9 && abs(line.end - end) <= 1.0 / 1200 + 1e-9, "edges on the grid")
+            let at = Double(random.int(0...Int(min(line.total, 1e6) * 10))) / 10
+            let media = line.media(at: at)
+            check(media >= 0 && media <= line.end + 1e-9, "media inside the loop's reach")
+            if at < line.end { check(media == at, "the lead-in is the media") } else { check(media >= line.start - 1e-9, "passes stay in the loop") }
+            let pass = line.pass(at: at)
+            check(pass >= 0 && pass <= line.repeats, "pass count")
+            if at >= line.end, at < line.total - 1 {
+                // One pass later is the same place in the media.
+                let next = line.media(at: at + line.length)
+                check(abs(next - media) < 1e-6 || abs(abs(next - media) - line.length) < 1e-6, "passes line up \(media) \(next)")
+                let nextPass = line.pass(at: at + line.length)
+                check(nextPass >= pass && nextPass <= min(line.repeats, pass + 2), "passes go up one at a time")
+            }
+            check(line.media(at: line.end) == line.start, "the loop's end is its start")
+        }
         check(LoopTiming.target(.nan, start: start, end: end, full: full) == start, "a bad seek lands at A")
         // The turn: never negative, only within the horizon, sooner for later reports and faster rates.
         let reported = Double(random.int(0...Int(end * 100))) / 100

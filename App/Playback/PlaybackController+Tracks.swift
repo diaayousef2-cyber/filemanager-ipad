@@ -11,6 +11,8 @@ extension PlaybackController {
 
     func loadTracks() {
         guard player != nil, let item = currentItem, let asset else { return }
+        // What the copy playing selected, when it is the file itself (a loop's timeline is not).
+        let selection = item.asset === asset ? item.currentMediaSelection : nil
         let legible = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
         let relay = LegibleRelay(owner: self)
         legible.setDelegate(relay, queue: .main)
@@ -25,11 +27,11 @@ extension PlaybackController {
                 for (index, option) in group.options.enumerated() where !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
                     subtitles.append(TrackChoice(id: "embedded:\(index)", title: Self.title(option, index: index)))
                 }
-                if let selected = item.currentMediaSelection.selectedMediaOption(in: group), let index = group.options.firstIndex(of: selected) { self.subtitleChoice = "embedded:\(index)" }
+                if let selected = self.selections[.legible]?.option ?? selection?.selectedMediaOption(in: group), let index = group.options.firstIndex(of: selected) { self.subtitleChoice = "embedded:\(index)" }
             }
             if let group = try? await asset.loadMediaSelectionGroup(for: .audible) {
                 for (index, option) in group.options.enumerated() { audio.append(TrackChoice(id: "audio:\(index)", title: Self.title(option, index: index))) }
-                if let selected = item.currentMediaSelection.selectedMediaOption(in: group), let index = group.options.firstIndex(of: selected) { self.audioChoice = "audio:\(index)" }
+                if let selected = self.selections[.audible]?.option ?? selection?.selectedMediaOption(in: group) ?? group.defaultOption, let index = group.options.firstIndex(of: selected) { self.audioChoice = "audio:\(index)" }
             }
             let external = await self.externalSubtitleFiles()
             guard !Task.isCancelled, !self.stopped else { return }
@@ -108,9 +110,7 @@ extension PlaybackController {
             Task {
                 guard let group = try? await asset.loadMediaSelectionGroup(for: .legible) else { return }
                 let option = id.hasPrefix("embedded:") ? Int(id.dropFirst(9)).flatMap { $0 < group.options.count ? group.options[$0] : nil } : nil
-                // Every pass of a loop shows the same subtitles.
-                self.selections[.legible] = (group, option)
-                for item in self.nativeItems { item.select(option, in: group) }
+                self.applySelection(option, in: group, for: .legible)
             }
         }
         if id.hasPrefix("external:") { loadExternal(String(id.dropFirst(9))) }
@@ -123,8 +123,7 @@ extension PlaybackController {
         else if currentItem != nil, let asset {
             Task {
                 guard let group = try? await asset.loadMediaSelectionGroup(for: .audible), index < group.options.count else { return }
-                self.selections[.audible] = (group, group.options[index])
-                for item in self.nativeItems { item.select(group.options[index], in: group) }
+                self.applySelection(group.options[index], in: group, for: .audible)
             }
         }
     }

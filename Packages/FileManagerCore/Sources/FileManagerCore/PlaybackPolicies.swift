@@ -71,10 +71,15 @@ public enum LoopTiming {
     /// Later than this past an A–B loop's end, playback missed its turn and goes back at once.
     public static let overrun = 0.3
 
-    /// A seek past an A–B loop's end lands at its start (the loop holds); any other seek lands as asked.
+    /// Within this of a repeating item's end, a seek starts it over (its end is its start).
+    public static let endSnap = 0.05
+
+    /// A seek past an A–B loop's end lands at its start (the loop holds); a seek to the very end of
+    /// an item that repeats itself starts it over; any other seek lands as asked.
     public static func target(_ time: Double, start: Double, end: Double, full: Bool) -> Double {
         guard time.isFinite else { return start }
-        return !full && time > end ? start : time
+        if full { return time >= end - endSnap ? start : time }
+        return time > end ? start : time
     }
 
     /// Seconds until the turn, from a time reported `age` seconds ago playing at `rate`, or nil while
@@ -95,6 +100,44 @@ public enum LoopTiming {
     /// Copies waiting behind the one playing. A short loop keeps two, so one is always ready while
     /// the other is put back at the start.
     public static func passes(length: Double) -> Int { length < 2 ? 2 : 1 }
+}
+
+/// A loop as Apple's decoder plays it: one long timeline of the media up to the loop's end, then
+/// the loop again and again (about half an hour of it), so a turn is no switch and no seek — the
+/// decoder reads ahead across it as across any cut. The timeline's time maps back to the media's.
+/// Edges are on a 1/600 s grid, the timescale the timeline is built in, so passes never drift.
+public struct LoopTimeline: Equatable, Sendable {
+    public static let span = 1800.0
+    public static let maxRepeats = 3000
+    public let start: Double
+    public let end: Double
+    /// Passes of the loop after the lead-in (the media from 0 to the loop's end).
+    public let repeats: Int
+
+    public init?(start: Double, end: Double) {
+        guard start.isFinite, end.isFinite else { return nil }
+        let a = (max(0, start) * 600).rounded() / 600, b = (end * 600).rounded() / 600
+        guard b - a >= ABLoop.minimumLength - 1e-9 else { return nil }
+        self.start = a; self.end = b
+        // Half an hour of passes after the lead-in, however far into the media the loop is.
+        repeats = min(Self.maxRepeats, max(2, Int((Self.span / (b - a)).rounded(.up))))
+    }
+
+    public var length: Double { end - start }
+    /// The timeline's length; near it, playback continues on a fresh copy.
+    public var total: Double { end + Double(repeats) * length }
+    /// Where in the media the timeline is at `time`.
+    public func media(at time: Double) -> Double {
+        guard time.isFinite else { return start }
+        if time < end { return max(0, time) }
+        let into = (time - end).truncatingRemainder(dividingBy: length)
+        return min(end, start + max(0, into))
+    }
+    /// Passes of the loop completed by `time` (0 while still in the lead-in).
+    public func pass(at time: Double) -> Int {
+        guard time.isFinite, time >= end else { return 0 }
+        return min(repeats, Int((time - end) / length) + 1)
+    }
 }
 
 /// Double-tap seeking on the left or right of a video: taps in quick succession add up.

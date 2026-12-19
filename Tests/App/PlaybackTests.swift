@@ -193,7 +193,7 @@ import FileManagerCore
         var last = playback.seconds
         while Date() < deadline {
             try await Task.sleep(for: .milliseconds(50))
-            let now = playback.player?.currentTime().seconds ?? 0
+            let now = playback.seconds
             highest = max(highest, now); if now < last - 0.5 { wrapped = true }; last = now
         }
         XCTAssertTrue(wrapped, "playback jumped back to A"); XCTAssertLessThan(highest, 2.4)
@@ -212,15 +212,15 @@ import FileManagerCore
         try await waitUntil(10, "ready") { playback.duration > 0 }
         playback.go(to: 1); playback.toggleLoop()
         playback.play()
-        try await waitUntil(5, "played past 2 s") { (playback.player?.currentTime().seconds ?? 0) >= 2.2 }
+        try await waitUntil(5, "played past 2 s") { playback.seconds >= 2.2 }
         playback.toggleLoop()
         let end = try XCTUnwrap(playback.loop?.end)
-        try await waitUntil(1.5, "back at A") { (playback.player?.currentTime().seconds ?? 9) < 1.6 }
+        try await waitUntil(2, "back at A") { playback.seconds < 1.6 }
         var highest = 0.0
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
             try await Task.sleep(for: .milliseconds(50))
-            highest = max(highest, playback.player?.currentTime().seconds ?? 0)
+            highest = max(highest, playback.seconds)
         }
         XCTAssertLessThan(highest, end + 0.35, "the loop holds at B"); XCTAssertTrue(playback.playing)
         playback.pause(); playback.go(to: end + 2)
@@ -248,10 +248,42 @@ import FileManagerCore
         let deadline = Date().addingTimeInterval(4)
         while Date() < deadline {
             try await Task.sleep(for: .milliseconds(50))
-            let now = playback.player?.currentTime().seconds ?? 0
+            let now = playback.seconds
             if now < last - 1 { wrapped = true }; last = now
         }
         XCTAssertTrue(wrapped, "played on from the start"); XCTAssertEqual(endings, 0); XCTAssertTrue(playback.playing)
+        // The loop is one copy of the file playing on: no switch between copies at the turn.
+        XCTAssertEqual(playback.player?.currentItem?.asset is AVComposition, true)
+        // Dragged to the very end, it starts over and the clock follows it from there.
+        playback.beginScrub(); playback.scrub(to: playback.duration, rate: 1); playback.endScrub()
+        XCTAssertLessThan(playback.seconds, 0.1, "the end of a repeating item is its start")
+        try await waitUntil(3, "the clock follows again") { playback.seconds > 0.4 && playback.playing }
+    }
+
+    /// The clock follows the player after every kind of seek: with only A set, after a scrub,
+    /// after jumps, and after a seek that cannot land where asked.
+    func testClockFollowsAfterSeeksWithALoopStartSet() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Follow.mp4"); try await WorkspaceDebugFixture.makeVideo(video, frames: 120)
+        let playback = PlaybackController(file: OpenFile(entry: entry("Follow.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { playback.stop() }
+        playback.setGlobalMute(true)
+        await playback.start()
+        try await waitUntil(10, "ready") { playback.duration > 0 }
+        playback.go(to: 1); playback.toggleLoop(); XCTAssertNil(playback.loop?.end)
+        playback.play()
+        playback.beginScrub(); playback.scrub(to: 4, rate: 1); playback.scrub(to: 5, rate: 1); playback.endScrub()
+        try await waitUntil(3, "follows after a scrub") { playback.seconds > 5.4 }
+        playback.jump(-3)
+        try await waitUntil(3, "follows after a jump") { playback.seconds > 2.4 && playback.seconds < 4.5 }
+        let before = playback.seconds
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertGreaterThan(playback.seconds, before + 0.3, "still moving")
+        playback.toggleLoop()
+        let end = try XCTUnwrap(playback.loop?.end)
+        try await waitUntil(3, "loop set behind playback goes back to A") { playback.seconds < 1.8 }
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertLessThanOrEqual(playback.seconds, end + 0.35); XCTAssertTrue(playback.playing)
     }
 
     // MARK: Editor (B-85, F-102)

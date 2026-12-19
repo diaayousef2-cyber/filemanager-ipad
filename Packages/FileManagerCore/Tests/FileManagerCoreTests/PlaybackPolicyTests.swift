@@ -35,7 +35,7 @@ final class PlaybackPolicyTests: XCTestCase {
         edits.trimEnd = 5; XCTAssertNil(EditTimeMap(edits: edits, duration: 60))
     }
 
-    func testLoopTapsAndSwipe() {
+    func testLoopTapsAndSwipe() throws {
         var loop = ABLoop.next(nil, at: 5, duration: 60)
         loop = ABLoop.next(loop, at: 3, duration: 60)
         XCTAssertEqual(loop, ABLoop(start: 3, end: 5))
@@ -44,6 +44,11 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(loop?.placing(end: 3.05, duration: 60), ABLoop(start: 3, end: 3 + ABLoop.minimumLength), "B stops short of A")
         XCTAssertEqual(LoopTiming.turnDelay(end: 5, reported: 4.8, age: 0.05, rate: 1) ?? -1, 0.12, accuracy: 1e-9)
         XCTAssertNil(LoopTiming.turnDelay(end: 5, reported: 3, age: 0, rate: 1), "a far end waits for a later report")
+        XCTAssertEqual(LoopTiming.target(59.99, start: 0, end: 60, full: true), 0, "the very end of a repeating item is its start")
+        let line = try XCTUnwrap(LoopTimeline(start: 3, end: 5))
+        XCTAssertEqual(line.media(at: 4), 4); XCTAssertEqual(line.media(at: 5), 3); XCTAssertEqual(line.media(at: 8.5), 4.5, accuracy: 1e-9)
+        XCTAssertEqual(line.pass(at: 4), 0); XCTAssertEqual(line.pass(at: 5.1), 1); XCTAssertGreaterThanOrEqual(line.total, LoopTimeline.span)
+        XCTAssertNil(LoopTimeline(start: 3, end: 3.1), "shorter than a loop")
         XCTAssertNil(ABLoop.next(loop, at: 9, duration: 60))
         var taps = TapSeekAccumulator()
         _ = taps.tap(direction: 1, at: 0); _ = taps.tap(direction: 1, at: 0.3)
