@@ -133,8 +133,11 @@ extension PlaybackController {
     }
 
     /// Only the player on the Lock Screen goes into Picture in Picture when the app leaves.
+    /// Called on every play, pause and seek of any player: only a real change reaches the system.
     func updatePictureInPictureAutomatic(primary: Bool) {
-        pictureInPicture?.canStartPictureInPictureAutomaticallyFromInline = primary && playing && pictureInPictureAllowed
+        guard let pictureInPicture else { return }
+        let automatic = primary && playing && pictureInPictureAllowed
+        if pictureInPicture.canStartPictureInPictureAutomaticallyFromInline != automatic { pictureInPicture.canStartPictureInPictureAutomaticallyFromInline = automatic }
     }
 
     fileprivate func pictureInPicture(active: Bool) {

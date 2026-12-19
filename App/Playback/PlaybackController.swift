@@ -1365,7 +1365,7 @@ final class VLCRelay: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable {
     func mediaPlayerTimeChanged(_ aNotification: Notification) { later { $0.vlcTimeReport(from: $1) } }
     /// A frame step drew its picture (the selector spelled out: the delegate method is optional).
     @objc(mediaPlayer:nextFrameSteppedWithResult:)
-    func mediaPlayer(_ player: VLCMediaPlayer, nextFrameSteppedWithResult result: VLCMediaPlayerFrameStepResult) {
+    func mediaPlayer(_ player: VLCMediaPlayer, nextFrameSteppedWith result: VLCMediaPlayerFrameStepResult) {
         later { $0.vlcFrame(result, from: $1) }
     }
 }
