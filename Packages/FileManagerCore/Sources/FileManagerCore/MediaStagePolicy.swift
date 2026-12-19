@@ -604,11 +604,11 @@ public enum StageSnap {
     /// A hard throw toward an edge that would carry most of the picture off the stage puts it away.
     public static func thrownAway(_ frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect) -> Bool {
         guard frame.finite, bounds.finite, velocityX.isFinite, velocityY.isFinite, frame.width > 0, frame.height > 0 else { return false }
-        guard (velocityX * velocityX + velocityY * velocityY).squareRoot() > 2200 else { return false }
+        guard (velocityX * velocityX + velocityY * velocityY).squareRoot() > 3000 else { return false }
         let x = frame.x + velocityX * 0.2, y = frame.y + velocityY * 0.2
         let visibleX = max(0, min(x + frame.width, bounds.maxX) - max(x, bounds.minX)) / frame.width
         let visibleY = max(0, min(y + frame.height, bounds.maxY) - max(y, bounds.minY)) / frame.height
-        return visibleX < 0.5 || visibleY < 0.5
+        return visibleX < 0.25 || visibleY < 0.25
     }
 
     /// The dock whose edge zone holds the finger: the nearest edge within `edge` points.
@@ -656,8 +656,12 @@ public enum StageSnap {
     public static func release(_ frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect, keep: Double) -> StageRect {
         guard frame.finite, bounds.finite else { return frame.finite ? frame : .zero }
         let vx = MediaGeometry.bound(velocityX, -8000...8000, fallback: 0), vy = MediaGeometry.bound(velocityY, -8000...8000, fallback: 0)
+        // It coasts on a little the way it was thrown (as a scroll view slows), never more than 300 points.
+        var dx = vx * 0.08, dy = vy * 0.08
+        let distance = (dx * dx + dy * dy).squareRoot()
+        if distance > 300 { dx *= 300 / distance; dy *= 300 / distance }
         var projected = frame
-        projected.x += vx * 0.12; projected.y += vy * 0.12
+        projected.x += dx; projected.y += dy
         return keepVisible(projected, bounds, keep: keep)
     }
 

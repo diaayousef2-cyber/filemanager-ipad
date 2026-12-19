@@ -659,11 +659,10 @@ struct PictureChrome: View {
             live.drag = StageLive.Drag(id: window.id, frame: proposed.cgRect, target: target)
             preview(target)
         case .ended:
-            defer { endMove() }
-            if StageSnap.thrownAway(proposed, velocityX: velocity.width, velocityY: velocity.height, bounds: full) { stage.minimize(window.id); return }
-            if let target { stage.place(window.id, at: target); return }
+            if StageSnap.thrownAway(proposed, velocityX: velocity.width, velocityY: velocity.height, bounds: full) { stage.minimize(window.id); endMove(); return }
+            if let target { stage.place(window.id, at: target); endMove(); return }
             let settled = StageSnap.release(proposed, velocityX: velocity.width, velocityY: velocity.height, bounds: safe, keep: StageLayout.visible)
-            stage.float(window.id, frame: settled.normalized(in: safe))
+            glide(to: settled, from: proposed, speed: hypot(velocity.width, velocity.height))
         }
     }
 
@@ -682,13 +681,34 @@ struct PictureChrome: View {
         stage.preview.state = next
     }
 
+    /// Lets go of the finger's frame, animated with the stage's own change (a dock, the shelf), so
+    /// the picture travels there rather than jumping.
     private func endMove() {
-        start = nil; detached = false; live.drag = nil
+        start = nil; detached = false
+        withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.drag = nil }
         if previewed != .none { previewed = .none; stage.preview.state = nil }
     }
 
+    /// Let go afloat: the picture carries on the way it was thrown and eases to a stop, still
+    /// following the finger's frame; once there, the stage takes that place (nothing moves then).
+    private func glide(to settled: StageRect, from released: StageRect, speed: Double) {
+        let id = window.id
+        start = nil; detached = false
+        if previewed != .none { previewed = .none; stage.preview.state = nil }
+        let distance = max(1, hypot(settled.midX - released.midX, settled.midY - released.midY))
+        // The spring starts at the finger's speed (as a fraction of the way to go, per second).
+        let motion = Animation.interpolatingSpring(mass: 1, stiffness: 190, damping: 26, initialVelocity: min(12, speed / distance))
+        let landing = StageLive.Drag(id: id, frame: settled.cgRect)
+        withAnimation(motion) { live.drag = landing } completion: {
+            // Grabbed again on the way, the new gesture owns the picture.
+            guard live.drag == landing else { return }
+            stage.float(id, frame: settled.normalized(in: safe))
+            live.drag = nil
+        }
+    }
+
     private func commitFloating() {
-        defer { start = nil; live.drag = nil }
+        defer { start = nil; withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.drag = nil } }
         guard let frame = live.drag?.frame, live.drag?.id == window.id else { return }
         stage.float(window.id, frame: StageRect(frame).normalized(in: safe))
     }
