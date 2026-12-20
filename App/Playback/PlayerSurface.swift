@@ -111,7 +111,7 @@ extension PlaybackController {
         guard pictureInPictureAllowed, !stopped, layer.player === player else { return }
         guard pictureInPictureLayer !== layer || pictureInPicture == nil else { return }
         if pictureInPictureActive { return }
-        pictureInPicture?.delegate = nil
+        pictureInPicture?.delegate = nil; pictureInPictureRelay?.stop()
         let controller = AVPictureInPictureController(playerLayer: layer)
         let relay = PictureInPictureRelay(owner: self)
         controller?.delegate = relay
@@ -126,6 +126,7 @@ extension PlaybackController {
     }
 
     func stopPictureInPicture() {
+        if let layer = pictureInPictureLayer { PictureInPictureRegistry.set(layer, active: false) }
         if pictureInPicture?.isPictureInPictureActive == true { pictureInPicture?.stopPictureInPicture() }
         pictureInPicture?.delegate = nil; pictureInPictureRelay?.stop()
         pictureInPicture = nil; pictureInPictureRelay = nil; pictureInPictureLayer = nil
@@ -154,11 +155,17 @@ final class PictureInPictureRelay: NSObject, AVPictureInPictureControllerDelegat
     init(owner: PlaybackController) { self.owner = owner }
     func observe(_ controller: AVPictureInPictureController?) {
         observation = controller?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
-            let possible = controller.isPictureInPicturePossible
-            let relay = self; onMain { relay?.owner?.pictureInPicturePossible = possible }
+            // Initial KVO fires inside makeUIView. Publish only after SwiftUI's
+            // update and ignore events from a layer that has since been replaced.
+            DispatchQueue.main.async { [weak self, weak controller] in
+                guard let self, let owner = self.owner, !owner.stopped, let controller,
+                      owner.pictureInPicture === controller, owner.pictureInPictureRelay === self else { return }
+                let possible = controller.isPictureInPicturePossible
+                if owner.pictureInPicturePossible != possible { owner.pictureInPicturePossible = possible }
+            }
         }
     }
-    func stop() { observation?.invalidate(); observation = nil }
+    func stop() { observation?.invalidate(); observation = nil; owner = nil }
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) { onMain { [weak self] in self?.owner?.pictureInPicture(active: true) } }
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) { onMain { [weak self] in self?.owner?.pictureInPicture(active: false) } }
     func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {

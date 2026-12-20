@@ -696,6 +696,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         return true
     }
 
+    var canMeasureDrift: Bool {
+        guard timelineRate > 0, seekable, !stopped, !seeking, !replacingForSeek,
+              positionTrusted, clockHold == nil, duration > 0 else { return false }
+        if usingVLC {
+            guard !buffering, let lastReport else { return false }
+            return CACurrentMediaTime() - lastReport.at <= 0.35
+        }
+        return player?.timeControlStatus == .playing
+    }
+
     /// Only visible timeline controls call this at display cadence. Apple exposes
     /// the actual player clock, including stalls and turns within a composition.
     /// VLC time is cached, so advance only briefly from its last accepted event.
@@ -1642,7 +1652,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if let loop = loopApplied, !loop.full, timeline == nil, pending == nil, buildTask == nil, playing, !scrubbing, !seeking, pendingSeek == nil, media >= loop.end {
             seekItem(to: loop.start, media: loop.start, resume: true)
         }
-        if playing, positionTrusted { ResumeCenter.shared.note(file.entry, position: clock.seconds, duration: duration) }
+        if playing, positionTrusted { ResumeCenter.shared.note(file.entry, position: clock.seconds, duration: duration, periodic: true) }
     }
 
     /// The copy that goes on after a long loop's timeline: all passes, queued for its end.
@@ -1779,7 +1789,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         } else if let loop, loop.end == nil, vlcSpare == nil, canSeek, spareWanted(nil), seamlessAllowed {
             cueSpare(at: min(duration, max(0, loop.start)))
         }
-        if positionTrusted { ResumeCenter.shared.note(file.entry, position: clock.seconds, duration: duration) }
+        if positionTrusted { ResumeCenter.shared.note(file.entry, position: clock.seconds, duration: duration, periodic: true) }
     }
 
     private func restoreVLCIfReady() {

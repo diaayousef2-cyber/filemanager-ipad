@@ -78,16 +78,17 @@ import FileManagerCore
     static let audioMinimum = 600.0
 
     /// Remembers a position in memory; writes at most once a minute while playing.
-    func note(_ entry: ExplorerEntry, position: Double, duration: Double) {
-        guard let key = Self.key(entry), duration > 0, entry.kind != .audio || duration >= Self.audioMinimum else { return }
+    func note(_ entry: ExplorerEntry, position: Double, duration: Double, periodic: Bool = false) {
+        guard duration >= ResumeBook.minimumDuration, let key = Self.key(entry), entry.kind != .audio || duration >= Self.audioMinimum else { return }
         let now = Date()
-        // Mutated in place: no copy of the whole book four times a second.
+        // Coalesce regular reports. Pause, stop and scrub capture the exact position.
+        let advance = periodic ? 1.0 : 0
         if entry.vaultID != nil {
             guard privateBook != nil else { return }
-            if privateBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now) { privateDirty = true; privateTouched = true }
+            if privateBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { privateDirty = true; privateTouched = true }
         } else {
             if publicBook == nil { _ = loadedPublic() }
-            if publicBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now) { publicDirty = true }
+            if publicBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { publicDirty = true }
         }
         if (publicDirty || privateDirty) && now.timeIntervalSince(lastWrite) >= Self.interval { flush() }
     }
@@ -127,8 +128,8 @@ import FileManagerCore
     }
 
     func flush() {
-        lastWrite = Date()
         guard publicDirty || privateDirty else { return }
+        lastWrite = Date()
         if publicDirty, let url = publicURL, let book = publicBook {
             publicDirty = false
             let previous = writing

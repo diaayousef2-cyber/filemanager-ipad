@@ -159,9 +159,16 @@ import FileManagerCore
         try await waitUntil(5, "positions written") { FileManager.default.fileExists(atPath: file.path) }
         center.configure(publicURL: root.appendingPathComponent("Other.json")); center.configure(publicURL: file)
         XCTAssertEqual(center.position(for: film), 1234)
+        for tick in 1...30 { center.note(film, position: 1234 + Double(tick) / 4, duration: 3600, periodic: true) }
+        center.note(film, position: 1241.5, duration: 3600)
+        center.flush()
+        try await waitUntil(5, "small updates persist through a pause") {
+            guard let data = try? Data(contentsOf: file), let saved = try? ResumeBook.decode(data) else { return false }
+            return saved.position(for: film.id) == 1241.5
+        }
         center.relocate(from: "Movies", to: "Films")
         let moved = ExplorerEntry(id: "Films/Film.mp4", name: "Film.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Films/Film.mp4")
-        XCTAssertNil(center.position(for: film)); XCTAssertEqual(center.position(for: moved), 1234)
+        XCTAssertNil(center.position(for: film)); XCTAssertEqual(center.position(for: moved), 1241.5)
         XCTAssertEqual(center.recent(privateLibrary: false).first?.key, "Films/Film.mp4")
         center.note(moved, position: 3590, duration: 3600)
         XCTAssertNil(center.position(for: moved), "near the end counts as watched")

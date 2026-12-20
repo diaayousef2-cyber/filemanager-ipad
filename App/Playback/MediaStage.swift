@@ -824,7 +824,8 @@ enum SleepTimer: Hashable {
             if value { live.flash("Sync another window to play them together") }
             return
         }
-        for member in synced { if let playback = items[member]?.playback { offsets[member] = playback.seconds - reference.seconds } }
+        let origin = reference.timelinePosition()
+        for member in synced { if let playback = items[member]?.playback { offsets[member] = playback.timelinePosition() - origin } }
         if value { live.flash("Synced: play, pause, seek and speed move together") }
     }
 
@@ -843,12 +844,18 @@ enum SleepTimer: Hashable {
     }
 
     private func correctDrift() {
-        guard synced.count > 1, let reference = (synced.compactMap { items[$0] }.first { $0.playback?.playing == true }), let source = reference.playback,
-              !source.scrubbing, let base = offsets[reference.id] else { return }
-        for id in synced where id != reference.id {
-            guard let playback = items[id]?.playback, playback.playing, !playback.scrubbing, let offset = offsets[id], playback.duration > 0 else { continue }
-            let target = source.seconds - base + offset
-            if target >= 0, target <= playback.duration, abs(playback.seconds - target) > 0.25 { playback.go(to: target, user: false) }
+        guard synced.count > 1,
+              let reference = synced.first(where: { items[$0]?.playback?.canMeasureDrift == true }),
+              let source = items[reference]?.playback, let base = offsets[reference] else { return }
+        // Compare the same instant. Quarter-second UI samples from different
+        // panes can look half a second apart at 2× even when perfectly synced.
+        let origin = source.timelinePosition() - base
+        for id in synced where id != reference {
+            guard let playback = items[id]?.playback, playback.canMeasureDrift, let offset = offsets[id] else { continue }
+            let target = origin + offset
+            if target >= 0, target < playback.duration, abs(playback.timelinePosition() - target) > 0.25 {
+                playback.go(to: target, user: false)
+            }
         }
     }
 

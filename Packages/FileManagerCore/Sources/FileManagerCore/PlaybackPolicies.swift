@@ -270,10 +270,10 @@ public struct ResumeBook: Codable, Equatable, Sendable {
         position >= duration - max(15, duration * 0.04)
     }
 
-    /// Records a position; returns whether the stored book changed meaningfully
-    /// (a new entry, a removal, or a move of at least 5 s).
+    /// A skipped update leaves the comparison point intact. Otherwise frequent
+    /// subsecond reports can move forever without ever making the book dirty.
     @discardableResult
-    public mutating func record(key: String, name: String, position: Double, duration: Double, now: Date) -> Bool {
+    public mutating func record(key: String, name: String, position: Double, duration: Double, now: Date, minimumAdvance: Double = 0) -> Bool {
         guard !key.isEmpty, key.utf8.count <= 4096, position.isFinite, duration.isFinite, duration > 0, position >= 0 else { return false }
         let clamped = min(position, duration)
         if duration < Self.minimumDuration || clamped < Self.minimumPosition || Self.finished(position: clamped, duration: duration) {
@@ -284,10 +284,11 @@ public struct ResumeBook: Codable, Equatable, Sendable {
             }
             return false
         }
-        let previous = points[key]
+        if let previous = points[key], previous.duration == duration,
+           previous.position == clamped || abs(previous.position - clamped) < minimumAdvance { return false }
         points[key] = ResumePoint(position: clamped, duration: duration, updated: now, name: String(name.prefix(255)))
         if points.count > Self.capacity, let oldest = points.min(by: { $0.value.updated < $1.value.updated })?.key { points[oldest] = nil }
-        return previous == nil || abs(previous!.position - clamped) >= 5
+        return true
     }
 
     public func position(for key: String) -> Double? { points[key]?.position }
