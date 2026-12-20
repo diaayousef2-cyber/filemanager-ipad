@@ -212,15 +212,13 @@ public final class Inventory {
         }
         // Visible sibling names stay unique in every folder the change touches.
         // Leaving a folder never creates a clash, so only destination folders matter.
-        let affected = Set(upserts.values.map(\.parent))
         let changed = Set(upserts.keys).union(removed)
-        for parent in affected {
-            let existing = try names(in: parent, strict: false)
-            var incoming: [String: UUID] = [:]
-            for item in upserts.values where item.parent == parent && item.trashed == nil {
-                let key = FileNaming.key(item.name)
-                guard incoming.updateValue(item.id, forKey: key) == nil else { throw FMError.conflict }
-                if let other = existing[key], other != item.id, !changed.contains(other) { throw FMError.conflict }
+        var incoming: [UUID?: Set<String>] = [:]
+        for item in upserts.values where item.trashed == nil {
+            let key = FileNaming.key(item.name)
+            guard incoming[item.parent, default: []].insert(key).inserted else { throw FMError.conflict }
+            if let other = try names(in: item.parent, strict: false)[key], other != item.id, !changed.contains(other) {
+                throw FMError.conflict
             }
         }
     }

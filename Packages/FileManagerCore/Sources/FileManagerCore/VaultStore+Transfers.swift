@@ -135,6 +135,7 @@ extension VaultStore {
         let target = Self.blob(id, in: s.directory)
         guard !FileManager.default.fileExists(atPath: target.path) else { throw FMError.conflict }
         item.name = try FileNaming.unique(name, folder: false) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
+        try beginBlobChanges(s)
         try FileManager.default.moveItem(at: source, to: target)
         do { try commit(InventoryChange(upserts: [item])) }
         catch { try? FileManager.default.moveItem(at: target, to: source); throw error }
@@ -149,6 +150,7 @@ extension VaultStore {
         var item = LibraryItem(parent: parent, name: name, size: length)
         let target = Self.blob(item.storageID, in: s.directory), master = s.master, id = item.storageID
         guard length >= 0, length <= 1 << 40 else { throw FMError.tooLarge }
+        try beginBlobChanges(s)
         let reader = SendableSource(source)
         do {
             try await BackgroundWork.run {

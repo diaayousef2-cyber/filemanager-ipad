@@ -35,6 +35,8 @@ struct VaultCatalog: Codable, Equatable {
     var created: Date
     var passcode: Slot?
     var spare: Data?
+    // Lookup hint only. The actual folder and key remain bound by the sealed spare.
+    var spareFolder: UUID?
 
     init(vaultID: UUID = UUID()) { self.vaultID = vaultID; created = Date() }
 
@@ -118,6 +120,7 @@ struct VaultCatalog: Codable, Equatable {
         return openPasscode(with: key)
     }
     mutating func setSpare(master spareMaster: SymmetricKey, folder: UUID, vault: UUID, using master: SymmetricKey) throws {
+        spareFolder = folder
         spare = try KeyDerivation.seal(KeyDerivation.bytes(spareMaster) + KeyDerivation.uuidBytes(folder) + KeyDerivation.uuidBytes(vault), key: master, aad: spareAAD)
     }
     func openSpare(using master: SymmetricKey) throws -> SpareLibrary? {

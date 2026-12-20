@@ -253,9 +253,12 @@ final class VaultLedger {
         try journal?.input.handle.close()
         try Task.checkCancellation()
         var ledger = VaultLedger(directory: directory, master: master, snapshotID: snapshot.id, snapshotBytes: snapshotStamp?.length ?? 0, sequence: sequence, journalBytes: good)
-        if !readOnly {
-            guard try FileSystemSupport.Stamp.existing(snapshotURL) == snapshotStamp,
-                  try FileSystemSupport.Stamp.existing(journalURL) == journalStamp else { throw FMError.conflict }
+        guard try FileSystemSupport.Stamp.existing(snapshotURL) == snapshotStamp,
+              try FileSystemSupport.Stamp.existing(journalURL) == journalStamp else { throw FMError.conflict }
+        if readOnly {
+            ledger.snapshotStamp = snapshotStamp
+            ledger.journalStamp = journalStamp
+        } else {
             if rebuilt || usedPrevious || damaged {
                 try preserveMetadata(in: directory)
                 ledger = try create(in: directory, master: master, items: Array(map.values), replacing: true)
@@ -333,7 +336,8 @@ final class VaultLedger {
         #if os(Windows)
         try FileManager.default.copyItem(at: snapshotURL, to: link)
         #else
-        try FileManager.default.linkItem(at: snapshotURL, to: link)
+        do { try FileManager.default.linkItem(at: snapshotURL, to: link) }
+        catch { try FileManager.default.copyItem(at: snapshotURL, to: link) }
         #endif
         try FileSystemSupport.replace(directory.appendingPathComponent(Self.previousName), with: link)
         let previous = (snapshotID, snapshotBytes, key)

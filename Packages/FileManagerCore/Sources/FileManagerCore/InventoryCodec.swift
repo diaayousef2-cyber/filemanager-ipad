@@ -81,7 +81,8 @@ public enum InventoryCodec {
     public static func decodeSnapshot(_ data: Data) throws -> [LibraryItem] {
         try data.withUnsafeBytes { raw in
             var reader = ByteReader(raw)
-            guard try reader.bytes(4).elementsEqual(snapshotMagic), try reader.u32() == 1 else { throw FMError.invalidData }
+            guard try reader.bytes(4).elementsEqual(snapshotMagic) else { throw FMError.invalidData }
+            guard try reader.u32() == 1 else { throw FMError.unsupported("Unknown private inventory version.") }
             let count = try reader.u64()
             // Each record needs at least 35 bytes, which bounds the count by the input size.
             guard count <= UInt64(maximumItems), count <= UInt64(reader.remaining / 35) else { throw FMError.invalidData }

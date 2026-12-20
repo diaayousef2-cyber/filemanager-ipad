@@ -125,7 +125,7 @@ public final class CryptoReader: @unchecked Sendable {
         try writeStream(length: length, to: destination, master: master, id: id, domain: domain, replacing: replacing, read: read)
     }
     /// Restore ciphertext in one pass, authenticating each record before writing it.
-    public static func verifiedCopy(from source: URL, to destination: URL, master: SymmetricKey, id: UUID, expectedSize: UInt64? = nil, domain: String = "blob") throws {
+    public static func verifiedCopy(from source: URL, to destination: URL, master: SymmetricKey, id: UUID, expectedSize: UInt64? = nil, domain: String = "blob", progress: (Int64) -> Void = { _ in }) throws {
         try Task.checkCancellation()
         let reader = try CryptoReader(url: source, master: master, expectedID: id, domain: domain)
         defer { reader.revoke() }
@@ -146,6 +146,7 @@ public final class CryptoReader: @unchecked Sendable {
             guard let record = try reader.handle.read(upToCount: Int(length) + 28), record.count == Int(length) + 28 else { throw FMError.invalidData }
             _ = try AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: aad(reader.header, index))
             try output.write(contentsOf: record)
+            if index & 15 == 15 { progress(Int64((index + 1) * UInt64(chunkSize))) }
         }
         try output.synchronize(); try output.close(); complete = true
     }

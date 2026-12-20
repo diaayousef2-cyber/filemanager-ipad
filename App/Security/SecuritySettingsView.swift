@@ -127,7 +127,8 @@ struct SecuritySettingsView: View {
 struct PasscodeSheet: View {
     enum Mode { case verify(title: String), new(title: String, note: String), change }
     let mode: Mode
-    var restoring = false
+    var restoreProgress: Progress? = nil
+    private var restoring: Bool { restoreProgress != nil }
     /// Receives the current passcode (verify, change) and the new one (new, change).
     let action: (_ current: String, _ new: String) async throws -> Void
     @Environment(\.dismiss) private var dismiss
@@ -150,8 +151,9 @@ struct PasscodeSheet: View {
                     if stage == firstNewStage + 1, Passcode.isEasyToGuess(first) {
                         Text("This passcode is easy to guess.").font(.callout).foregroundStyle(.orange)
                     }
-                    if restoring && working {
-                        ProgressView("Checking and copying the backup…")
+                    if let restoreProgress, working {
+                        Text("Checking and copying the backup…").font(.callout)
+                        ProgressView(restoreProgress).frame(maxWidth: 360)
                     } else {
                         PasscodePad(digits: $digits, submitTitle: restoring ? "Reset and Restore" : "Continue", shuffled: shuffled, disabled: working, failures: failures, key: key, onSubmit: advance)
                     }

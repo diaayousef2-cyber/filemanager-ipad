@@ -105,7 +105,7 @@ public actor PublicStore {
     /// half done (once per launch).
     public func prepare() throws {
         try ensureLibrary()
-        if !checkedRenames { checkedRenames = true; finishInterruptedRenames() }
+        if !checkedRenames { checkedRenames = finishInterruptedRenames() }
     }
     /// The library folder and the standard folders exist (recreated when removed elsewhere).
     private nonisolated func ensureLibrary() throws {
@@ -124,24 +124,33 @@ public actor PublicStore {
     /// Completes batch renames that an interruption left half done: every item reaches its
     /// new name, or its old one when that is taken, or a free name beside it. Nothing stays
     /// under a hidden temporary name.
-    private func finishInterruptedRenames() {
+    private func finishInterruptedRenames() -> Bool {
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: renamesRoot.path) else { return }
+        guard fm.fileExists(atPath: renamesRoot.path) else { return true }
+        guard let names = try? fm.contentsOfDirectory(atPath: renamesRoot.path) else { return false }
+        var completed = true
         for name in names where name.hasSuffix(".json") {
             let file = renamesRoot.appendingPathComponent(name)
-            guard let data = try? BoundedIO.read(file, limit: 16 * 1_048_576), let intent = try? JSONDecoder().decode(RenameIntent.self, from: data) else { continue }
-            for step in intent.steps {
-                guard let interim = try? PathPolicy.child(step.interim, of: root), fm.fileExists(atPath: interim.path) else { continue }
-                let folder = interim.deletingLastPathComponent()
-                let candidates = [step.target, step.original].compactMap { try? PathPolicy.child($0, of: root) }
-                if let free = candidates.first(where: { !fm.fileExists(atPath: $0.path) }) { try? fm.moveItem(at: interim, to: free); continue }
-                let original = (step.original as NSString).lastPathComponent
-                if let name = try? FileNaming.unique(original, folder: Self.isDirectory(interim), taken: { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
-                    try? fm.moveItem(at: interim, to: folder.appendingPathComponent(name))
+            do {
+                let data = try BoundedIO.read(file, limit: 16 * 1_048_576)
+                let intent = try JSONDecoder().decode(RenameIntent.self, from: data)
+                for step in intent.steps {
+                    let interim = try PathPolicy.child(step.interim, of: root)
+                    guard fm.fileExists(atPath: interim.path) else { continue }
+                    let folder = interim.deletingLastPathComponent()
+                    let candidates = try [step.target, step.original].map { try PathPolicy.child($0, of: root) }
+                    if let free = candidates.first(where: { !fm.fileExists(atPath: $0.path) }) {
+                        try fm.moveItem(at: interim, to: free)
+                    } else {
+                        let original = (step.original as NSString).lastPathComponent
+                        let free = try FileNaming.unique(original, folder: Self.isDirectory(interim)) { fm.fileExists(atPath: folder.appendingPathComponent($0).path) }
+                        try fm.moveItem(at: interim, to: folder.appendingPathComponent(free))
+                    }
                 }
-            }
-            try? fm.removeItem(at: file)
+                try fm.removeItem(at: file)
+            } catch { completed = false }
         }
+        return completed
     }
 
     // MARK: Reading (never waits for the actor)
@@ -415,8 +424,14 @@ public actor PublicStore {
         guard !intent.steps.isEmpty else { return changes.map(\.path) }
         try fm.createDirectory(at: renamesRoot, withIntermediateDirectories: true)
         let intentFile = renamesRoot.appendingPathComponent(UUID().uuidString + ".json")
-        try JSONEncoder().encode(intent).write(to: intentFile, options: [.atomic, .completeFileProtection])
-        defer { try? fm.removeItem(at: intentFile) }
+        let encoded = try JSONEncoder().encode(intent)
+        guard encoded.count <= 16 * 1_048_576 else { throw FMError.tooLarge }
+        try FileSystemSupport.publish(encoded, to: intentFile, replacing: false)
+        var keepIntent = false
+        defer {
+            if keepIntent { checkedRenames = false }
+            else { try? fm.removeItem(at: intentFile) }
+        }
         var stepIndex = 0
         do {
             for change in changes where change.name != (change.path as NSString).lastPathComponent {
@@ -428,14 +443,19 @@ public actor PublicStore {
             for (index, step) in interim.enumerated() {
                 do { try fm.moveItem(at: step.from, to: step.to) }
                 catch {
-                    // Undo completed steps, then return the rest to their names.
-                    for done in interim[..<index].reversed() { try? fm.moveItem(at: done.to, to: done.original) }
-                    for pending in interim[index...] { try? fm.moveItem(at: pending.from, to: pending.original) }
-                    interim.removeAll(); throw error
+                    // Free all occupied destinations before undoing a cycle.
+                    for done in interim[..<index].reversed() {
+                        do { try fm.moveItem(at: done.to, to: done.from) }
+                        catch { keepIntent = true }
+                    }
+                    throw error
                 }
             }
         } catch {
-            for step in interim where fm.fileExists(atPath: step.from.path) { try? fm.moveItem(at: step.from, to: step.original) }
+            for step in interim where fm.fileExists(atPath: step.from.path) {
+                do { try fm.moveItem(at: step.from, to: step.original) }
+                catch { keepIntent = true }
+            }
             throw error
         }
         return changes.map { Self.join(($0.path as NSString).deletingLastPathComponent, $0.name) }
@@ -632,9 +652,11 @@ public actor PublicStore {
                 // Only an entry left empty by an interruption is removed early; one whose item
                 // cannot be told apart is kept rather than risk deleting a file.
                 let container = trashRoot.appendingPathComponent(name)
-                let contents = (try? fm.contentsOfDirectory(atPath: container.path)) ?? []
-                let created = (try? container.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-                if contents.allSatisfy({ $0.hasPrefix(".") }), created < Date().addingTimeInterval(-86_400) { expired.append(id) }
+                guard let contents = try? fm.contentsOfDirectory(atPath: container.path),
+                      contents.allSatisfy({ $0 == ".record" }),
+                      let created = try? container.resourceValues(forKeys: [.creationDateKey]).creationDate,
+                      created < Date().addingTimeInterval(-86_400) else { continue }
+                expired.append(id)
             }
         }
         try await deletePermanently(trashed: expired)

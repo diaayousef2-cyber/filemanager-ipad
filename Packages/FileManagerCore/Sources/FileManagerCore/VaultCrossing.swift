@@ -607,6 +607,7 @@ extension VaultStore {
             }
         }
         guard session === s else { throw FMError.locked }
+        try beginBlobChanges(s)
         try run.hit("adopt")
         try fm.moveItem(at: partial, to: Self.blob(target, in: s.directory))
         try run.hit("adopted")

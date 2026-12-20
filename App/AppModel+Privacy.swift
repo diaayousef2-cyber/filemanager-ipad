@@ -44,12 +44,15 @@ extension AppModel {
         try await enterVault(token: token)
         return report
     }
-    func replaceVault(from source: URL, passcode: String) async throws {
+    func replaceVault(from source: URL, passcode: String, progress: Progress) async throws {
         guard inVault, !operations.hasActive else { throw FMError.unsupported("Finish or pause current file operations first.") }
         let token = epoch
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let replacement = try await vault.prepareReplacement(from: source, passcode: passcode)
+        let replacement = try await vault.prepareReplacement(from: source, passcode: passcode) { done, total in
+            progress.totalUnitCount = max(1, total)
+            progress.completedUnitCount = done
+        }
         try Task.checkCancellation()
         guard token == epoch, inVault, !operations.hasActive else { throw FMError.locked }
         lock()
@@ -147,7 +150,7 @@ extension AppModel {
         if repair.recoveredFiles > 0 {
             parts.append(AppModel.count(repair.recoveredFiles, "file") + (repair.recoveredFiles == 1 ? " was" : " were") + " found and put back, in their folder or in “Recovered Files”.")
         } else if repair.rebuilt || repair.droppedChanges {
-            parts.append("No files were lost.")
+            parts.append("Check your files and keep your last backup until you have verified them.")
         }
         if repair.rebuilt || repair.droppedChanges { parts.append("A copy of the damaged records was kept for the recovery tool.") }
         notice = parts.joined(separator: " ")

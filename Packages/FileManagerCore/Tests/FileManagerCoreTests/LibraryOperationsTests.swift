@@ -187,7 +187,12 @@ final class LibraryOperationsTests: XCTestCase {
         let broken = scratch.appendingPathComponent("Trash/" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.creationDate: Date().addingTimeInterval(-3 * 86_400)], ofItemAtPath: broken.path)
+        let uncertain = scratch.appendingPathComponent("Trash/" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: uncertain, withIntermediateDirectories: true)
+        for name in [".first", ".second"] { try Data("keep".utf8).write(to: uncertain.appendingPathComponent(name)) }
+        try FileManager.default.setAttributes([.creationDate: Date().addingTimeInterval(-3 * 86_400)], ofItemAtPath: uncertain.path)
         let removed = try await store.purgeTrash(olderThan: .distantPast)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: uncertain.path).count, 2)
         XCTAssertEqual(removed, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: broken.path))
 

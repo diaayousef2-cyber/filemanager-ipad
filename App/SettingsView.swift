@@ -16,6 +16,7 @@ struct SettingsView: View {
     private struct RestoreSource: Identifiable {
         let id = UUID()
         let url: URL
+        let progress = Progress(totalUnitCount: -1)
     }
     var body: some View {
         Form {
@@ -80,8 +81,8 @@ struct SettingsView: View {
             }
         }
         .sheet(item: $restoreSource) { source in
-            PasscodeSheet(mode: .verify(title: "Restore Private Library"), restoring: true) { code, _ in
-                try await model.replaceVault(from: source.url, passcode: code)
+            PasscodeSheet(mode: .verify(title: "Restore Private Library"), restoreProgress: source.progress) { code, _ in
+                try await model.replaceVault(from: source.url, passcode: code, progress: source.progress)
             }
         }
         .fileImporter(isPresented: $backingUp, allowedContentTypes: [.folder]) { result in

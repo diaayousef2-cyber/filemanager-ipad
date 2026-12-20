@@ -552,6 +552,7 @@ struct VaultChecks {
         expect(!fm.fileExists(atPath: marker.path), "a clean lock removes the marker")
         _ = await ok("clean unlock") { try await reopened.unlock(passcode: "2468") }
         expect(await reopened.takeRepairNotice() == nil, "a clean session repairs nothing")
+        expect(!fm.fileExists(atPath: marker.path), "read-only sessions do not write a marker")
 
         // Data set aside for a deletion: the recorded deletion wins; an unrecorded one is undone.
         guard let gone = await ok("import gone", { try await reopened.importData(Data("delete me".utf8), name: "gone.txt", parent: nil) }) else { return }
@@ -645,7 +646,14 @@ struct VaultChecks {
             await fresh.lock()
             return result
         }
-        func restoreJournal() { try? original.write(to: journal) }
+        let baseline = root.appendingPathComponent(VaultLedger.snapshotName)
+        guard let originalSnapshot = try? Data(contentsOf: baseline) else { expect(false, "snapshot readable"); return }
+        func restoreJournal() {
+            // A complete bad final frame now triggers a fresh snapshot as well.
+            // Each injection must start with the original matching pair.
+            try? originalSnapshot.write(to: baseline)
+            try? original.write(to: journal)
+        }
         // Record boundaries.
         var offsets: [Int] = [VaultLedger.headerLength], cursor = VaultLedger.headerLength
         while cursor + 4 <= original.count {
