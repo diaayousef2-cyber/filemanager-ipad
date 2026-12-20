@@ -934,7 +934,7 @@ extension VaultChecks {
         let cache = ThumbnailStore(root: base.appendingPathComponent("Thumbnails", isDirectory: true), limit: 1 << 40)
         let sealed = ThumbnailSpace.sealed(sealer), shared = ThumbnailSpace.shared
         let secret = Data("frame-bytes-of-a-private-video".utf8)
-        let key = ThumbnailSlot(item: "7F1C4B4E-0000-0000-0000-000000000001", slot: "s512", variant: "v1")
+        let key = ThumbnailSlot(item: "7F1C4B4E-0000-0000-0000-000000000001", slot: "s512", variant: "variant-of-a-private-video")
         cache.write([secret, Data([1, 2, 3])], key: key, in: sealed)
         expect(cache.read(key, in: sealed) == [secret, Data([1, 2, 3])], "a sealed slot reads back")
         var other = key; other.variant = "v2"
@@ -943,12 +943,12 @@ extension VaultChecks {
         expect(files.allSatisfy { !$0.path.contains(key.item) && !$0.path.contains("s512") }, "private names say nothing: \(files.map(\.lastPathComponent))")
         for file in files where file.pathExtension == "thumb" {
             let raw = (try? Data(contentsOf: file)) ?? Data()
-            expect(raw.range(of: secret) == nil && raw.range(of: Data("v1".utf8)) == nil, "private thumbnails are ciphertext")
+            expect(raw.range(of: secret) == nil && raw.range(of: Data(key.variant.utf8)) == nil, "private thumbnails are ciphertext")
         }
         // A file moved to another slot does not open there (the name is authenticated).
-        let moved = cache.file(sealed, ThumbnailSlot(item: key.item, slot: "l256", variant: "v1"))
+        let moved = cache.file(sealed, ThumbnailSlot(item: key.item, slot: "l256", variant: key.variant))
         try? FileManager.default.copyItem(at: cache.file(sealed, key), to: moved)
-        expect(cache.read(ThumbnailSlot(item: key.item, slot: "l256", variant: "v1"), in: sealed) == nil, "a sealed file only opens in its own slot")
+        expect(cache.read(ThumbnailSlot(item: key.item, slot: "l256", variant: key.variant), in: sealed) == nil, "a sealed file only opens in its own slot")
         _ = await ok("second library for thumbnails") { try await store.setSecondPasscode("2468") }
         await store.lock()
         if let second = await ok("second sealer", { try await store.unlock(passcode: "2468"); return try await store.thumbnailSealer() }) {
