@@ -214,7 +214,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var rolling: Bool { prerollStart != nil }
     /// Time spent restarting a stepped decoder before its media clock advances.
     private var resumeMeasurement: CFTimeInterval?
-    private var resumeLatency = 0.0
+    private var resumeLatency = 0.045
     /// VLC failures after playing, recovered with a fresh player at the same place.
     private var recoveries = 0
     private var vlcRestored = false
@@ -635,7 +635,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func teardownVLC() {
-        dropSpare(); vlcStartedAt = nil; resumeLatency = 0
+        dropSpare(); vlcStartedAt = nil; resumeLatency = 0.045
         frameToken &+= 1; clockHold = nil; setWaiting(false)
         if let vlc { release(vlc) }
         teardownTracks()
@@ -1557,13 +1557,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             spareSettling = false; spareReady = true; spareAttempts = 0
             spareWatch?.cancel(); spareWatch = nil
             spare.audio?.isMuted = true
-            // A frame step leaves a picture at A but can leave the input clock
-            // at a completely different decode position. As with a paused
-            // scrub, restore the playback cursor without stepping again. Do
-            // this while hidden so the seek settles well before the handoff.
-            if loopApplied?.full != true, file.entry.kind == .video, !firstPicture {
-                spare.time = cueTime(start)
-            }
             // Its tracks are known by now: the same subtitles and audio as the one in front.
             applyVLCChoices(spare)
             if let vlc { syncOwnLoop(vlc) }
@@ -1575,6 +1568,15 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func retrySpare(_ spare: VLCMediaPlayer) {
         spareSettling = false
         if spareAttempts < 4 { settleSpare(spare) } else { spareFailed() }
+    }
+
+    /// The stepped picture is for display only. A playing seek puts the
+    /// transport at A without leaving VLC in paused frame-step mode or
+    /// shortening every pass by the frame used to prepare the picture.
+    private func startSpare(_ spare: VLCMediaPlayer, at start: Double) {
+        if spare.rate != effectiveRate { spare.rate = effectiveRate }
+        spare.play()
+        if start > 0 && file.entry.kind == .video { spare.time = Self.vlcTime(start) }
     }
 
     /// The loop's end: the waiting player plays on from the start in its own slot, and the one
@@ -1598,10 +1600,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let alreadyRunning = rolling
         resumeMeasurement = start > 0 && file.entry.kind == .video ? prerollStart?.at : nil
         prerollStart = nil
-        if spare.rate != effectiveRate { spare.rate = effectiveRate }
         old.audio?.isMuted = true
         spare.audio?.isMuted = muted
-        if wantsPlay && !suspended && !alreadyRunning { spare.play() }
+        if wantsPlay && !suspended && !alreadyRunning { startSpare(spare, at: start) }
         let oldState = old.state
         let replaceInput = frontHasStartOption
         frontHasStartOption = false
@@ -1687,10 +1688,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                     if let vlc { syncOwnLoop(vlc) }
                     return
                 }
-                prerollStart = (at, now)
+                prerollStart = (loop.start, now)
                 spare.audio?.isMuted = true
-                if spare.rate != effectiveRate { spare.rate = effectiveRate }
-                spare.play()
+                startSpare(spare, at: loop.start)
             }
             armTurn(at: due)
             return

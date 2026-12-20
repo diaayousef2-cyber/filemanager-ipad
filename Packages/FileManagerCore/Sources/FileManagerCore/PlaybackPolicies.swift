@@ -93,12 +93,12 @@ public enum LoopTiming {
     }
 
     /// A stepped VLC output can retain the picture preceding the input cursor.
-    /// Aim inside the first frame. Seeking on its far boundary can advance
-    /// to the next picture, losing another frame on every pass.
+    /// Stage the picture at the end of the first frame. The playback cursor
+    /// is reset independently to A when the prepared decoder starts.
     public static func videoCue(start: Double, end: Double, fps: Double) -> Double {
         guard start.isFinite, start > 0, end.isFinite, end > start else { return 0 }
         let frame = 1 / FrameMath.fps(fps)
-        let cursor = start + min(frame, end - start) * 0.5
+        let cursor = start + min(frame, (end - start) * 0.5)
         return min((cursor * 1000).rounded(.up) / 1000, end.nextDown)
     }
 
@@ -127,9 +127,9 @@ public enum LoopTiming {
         // Restart is spent waiting for the first picture. Only the time
         // beyond it advances the media, so keep that part below half a frame.
         let wake = restart.flatMap { $0.isFinite ? min(0.2, max(0, $0)) : nil } ?? 0
-        // A stepped input is already half a frame into the first picture.
+        // A stepped input already has a prepared picture.
         let fraction = restart == nil ? 0.5 : 0.25
-        let budget = fps.isFinite && fps > 0 ? min(0.04, fraction / (fps * rate)) : 0.1
+        let budget = fps.isFinite && fps > 0 ? min(0.025, fraction / (fps * rate)) : 0.1
         return min(max(wake, budget), max(0, length / rate * 0.25))
     }
 }
