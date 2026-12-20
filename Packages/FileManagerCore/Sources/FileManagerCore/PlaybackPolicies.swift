@@ -110,9 +110,12 @@ public enum LoopTiming {
 
     /// A short, fast loop can be shorter than VLC's normal preroll. Limit the
     /// hidden part to a fraction of a pass so it can't consume the next turn.
-    public static func preroll(length: Double, rate: Double) -> Double {
+    public static func preroll(length: Double, rate: Double, fps: Double = 0) -> Double {
         guard length.isFinite, rate.isFinite, rate > 0 else { return 0 }
-        return min(0.1, max(0, length / rate * 0.25))
+        // A stepped A–B video already has its first picture. Start it within
+        // that frame, so warming the output cannot consume several pictures.
+        let budget = fps.isFinite && fps > 0 ? min(0.03, 0.75 / (fps * rate)) : 0.1
+        return min(budget, max(0, length / rate * 0.25))
     }
 }
 

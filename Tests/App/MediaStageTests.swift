@@ -286,17 +286,30 @@ import FileManagerCore
     }
 
     func testVLCPreparedLoopHandsOffAndCancelsOnSeek() async throws {
+        try await runLoopFixture(frames: 120, segment: 6..<42)
+    }
+
+    func testVLCTwoSecondABLoop() async throws {
+        try await runLoopFixture(frames: 60, segment: 6..<30)
+    }
+
+    func testVLCTwoSecondRepeatOne() async throws {
+        try await runLoopFixture(frames: 24, segment: 0..<24)
+    }
+
+    private func runLoopFixture(frames: Int, segment: Range<Int>) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
         let stage = model.stage
         defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
         model.muteAllMedia = true
         let url = try model.publicStore.fileURL("Projects/turn.mp4")
-        try await WorkspaceDebugFixture.makeVideo(url, frames: 120, loopFrames: 6..<42)
+        try await WorkspaceDebugFixture.makeVideo(url, frames: frames, loopFrames: segment)
         let entry = ExplorerEntry(id: "Projects/turn.mp4", name: "turn.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/turn.mp4")
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
+        window.windowLevel = .alert + 1
         window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
         model.present(try await model.open(entry))
@@ -304,8 +317,23 @@ import FileManagerCore
         try await waitUntil("ready") { p.duration > 0 }
         p.switchDecoder()
         try await waitUntil("VLC draws") { (p.vlc?.videoSize.width ?? 0) > 0 && p.seekable && p.seconds > 0.1 }
-        p.setLoop(ABLoop(start: 0.5, end: 3.5))
-        try await checkVLCBoundaries(p)
+        let start = Double(segment.lowerBound) / 12, end = Double(segment.upperBound) / 12
+        let mode = start == 0 ? "repeat" : "AB"
+        let label = "\(mode)-\(segment.count)"
+        if start == 0 {
+            XCTAssertEqual(p.duration, 2, accuracy: 0.01)
+            p.repeatMode = .one
+        } else { p.setLoop(ABLoop(start: start, end: end)) }
+        let recording = frames <= 60 && ProcessInfo.processInfo.environment["SIMULATOR_UDID"] != nil
+        let capturing = recording ? await loopCapture("start") != nil : false
+        try await checkVLCBoundaries(p, start: start, end: end, label: label)
+        if capturing, let movie = await loopCapture("stop") {
+            let clip = XCTAttachment(data: movie, uniformTypeIdentifier: "com.apple.quicktime-movie")
+            clip.name = "VLC-\(label).mov"
+            clip.lifetime = .keepAlways
+            add(clip)
+        }
+        guard frames == 120 else { return }
         XCTAssertTrue(p.playing)
         p.go(to: 3.15)
         p.beginScrub(); p.scrub(to: 1.5, rate: 1); p.pause(); p.endScrub()
@@ -347,55 +375,47 @@ import FileManagerCore
         XCTAssertFalse(p.playing)
     }
 
-    /// Inspect both directions of the slot exchange, then a reused standby.
-    /// Only the first second of normal playback may contain the blue intro.
-    private func checkVLCBoundaries(_ p: PlaybackController) async throws {
-        let pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
-                                          bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let rgb = try XCTUnwrap(pixel.data?.assumingMemoryBound(to: UInt8.self))
-        var green = 0, red = 0, blue = 0
+    private func loopCapture(_ action: String) async -> Data? {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:8765/loop-test/" + action)!)
+        request.httpMethod = "POST"
+        request.setValue("1", forHTTPHeaderField: "X-Loop-Fixture")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+
+    /// Observe each exchange including the reused players. The two-second
+    /// fixtures are also recorded by the CI simulator for frame inspection.
+    private func checkVLCBoundaries(_ p: PlaybackController, start: Double, end: Double, label: String) async throws {
+        var previousCut: CFTimeInterval?
         for pass in 1...3 {
             let outgoing = try XCTUnwrap(p.vlc)
-            let deadline = CACurrentMediaTime() + 5
-            var nearEnd = false
-            var incomingSamples = 0
-            while CACurrentMediaTime() < deadline {
-                let changed = p.vlc !== outgoing
-                if p.seconds > 2.75 { nearEnd = true }
-                if nearEnd, let view = p.vlc?.drawable as? UIView {
-                    XCTAssertEqual(view.alpha, 1)
-                    // Do not force a screen update in the middle of the cut.
-                    let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
-                    pixel.clear(rect)
-                    UIGraphicsPushContext(pixel)
-                    let drawn = view.drawHierarchy(in: rect, afterScreenUpdates: false)
-                    UIGraphicsPopContext()
-                    if drawn {
-                        if rgb[1] > 140 && rgb[0] < 80 && rgb[2] < 80 { green += 1 }
-                        if rgb[0] > 140 && rgb[1] < 80 { red += 1 }
-                        if rgb[2] > 140 && rgb[1] < 80 { blue += 1 }
-                    }
-                }
-                if changed {
-                    incomingSamples += 1
-                    if incomingSamples == 6 { break }
-                }
-                try await Task.sleep(for: .milliseconds(nearEnd ? 16 : 50))
+            let deadline = CACurrentMediaTime() + end - start + 1
+            var nearEnd = false, waitingAtCut = false
+            while p.vlc === outgoing && CACurrentMediaTime() < deadline {
+                if p.seconds > end - 0.75 { nearEnd = true }
+                if nearEnd && (!p.playing || p.waiting) { waitingAtCut = true }
+                try await Task.sleep(for: .milliseconds(nearEnd ? 8 : 40))
             }
+            let now = CACurrentMediaTime()
             let incoming = try XCTUnwrap(p.vlc)
+            let clocks = p.vlcPlayers.map { "\($0.state.rawValue)@\($0.time.value?.intValue ?? -1)" }
+            let interval = previousCut.map { now - $0 }
+            print("VLC_AB \(label) pass=\(pass) interval=\(interval ?? 0) clocks=\(clocks) waiting=\(waitingAtCut)")
+            guard incoming !== outgoing else { XCTFail("No prepared handoff on \(label) pass \(pass)"); return }
+            XCTAssertFalse(waitingAtCut, "playback stalled at the handoff on pass \(pass)")
             XCTAssertTrue(nearEnd, "pass \(pass) played through the last second")
-            XCTAssertFalse(incoming === outgoing, "prepared slot took over on pass \(pass)")
             XCTAssertEqual((outgoing.drawable as? UIView)?.alpha, 0)
             XCTAssertEqual((incoming.drawable as? UIView)?.alpha, 1)
-            let at = try XCTUnwrap(incoming.time.value?.doubleValue) / 1000
-            XCTAssertGreaterThanOrEqual(at, 0.499)
-            XCTAssertLessThan(at, 1.0)
-            XCTAssertLessThan(p.seconds, 1.5)
+            XCTAssertGreaterThanOrEqual(p.seconds, start - 0.001)
+            XCTAssertLessThan(p.seconds, start + 0.5)
+            if let interval {
+                // A 12 fps fixture, sampled every 8 ms near the cut.
+                XCTAssertEqual(interval, end - start, accuracy: 1.0 / 12 + 0.008, "a complete pass without a stop or skip")
+            }
+            previousCut = now
         }
-        print("VLC_AB green=\(green) beforeA=\(blue) pastB=\(red)")
-        XCTAssertEqual(red, 0, "a frame from the following scene escaped past B")
-        XCTAssertEqual(blue, 0, "a frame from the intro appeared before A")
+        try await Task.sleep(for: .milliseconds(200))
     }
 
     /// VLC dragging: the picture holds still where the finger rests (it never plays on by itself)

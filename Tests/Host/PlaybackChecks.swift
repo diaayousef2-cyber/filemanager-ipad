@@ -25,7 +25,8 @@ enum PlaybackChecks {
             let duration = Double(random.int(120...2400)) / 600
             let rate = [0.25, 0.5, 1, 1.5, 2, 3][random.int(0...5)]
             let fps = [12.0, 23.976, 30.0, 60.0, 120.0][random.int(0...4)]
-            let advance = LoopTiming.preroll(length: duration, rate: rate) * rate
+            let advance = LoopTiming.preroll(length: duration, rate: rate, fps: fps) * rate
+            check(advance * fps <= 0.751, "a prepared video keeps its first frame")
             let b = a + duration
             check(!LoopTiming.cued(at: a - 1 / fps, start: a, end: b, fps: fps, advance: advance),
                   "never show the frame before A")

@@ -56,7 +56,11 @@ enum WorkspaceDebugFixture {
                 let pixel: UInt32
                 if let loopFrames {
                     // Blue before A, green inside the loop, red from B onwards.
-                    pixel = loopFrames.contains(frame) ? 0xFF10DF10 : (frame < loopFrames.lowerBound ? 0xFF1010DF : 0xFFDF1010)
+                    // The green ramp also identifies each frame in a screen recording.
+                    if loopFrames.contains(frame) {
+                        let green = 72 + 168 * (frame - loopFrames.lowerBound) / loopFrames.count
+                        pixel = 0xFF100010 | (UInt32(green) << 8)
+                    } else { pixel = frame < loopFrames.lowerBound ? 0xFF1010DF : 0xFFDF1010 }
                 } else {
                     pixel = UInt32(30 + (tint * 40) % 180) | (UInt32(90) << 8) | (UInt32(80 + (frame * 3) % 170) << 16) | 0xFF000000
                 }

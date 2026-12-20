@@ -209,7 +209,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// (after frame steps VLC itself would resume a little later).
     private var heldAt: Double?
     /// The muted standby is decoding ahead of the handoff.
-    private var rolling = false
+    private var prerollStart: (seconds: Double, at: CFTimeInterval)?
+    private var rolling: Bool { prerollStart != nil }
     /// VLC failures after playing, recovered with a fresh player at the same place.
     private var recoveries = 0
     private var vlcRestored = false
@@ -1370,11 +1371,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func syncOwnLoop(_ player: VLCMediaPlayer) {
         guard !stopped else { return }
         let id = ObjectIdentifier(player)
-        // Only the foreground decoder needs an emergency loop. At EOF there
-        // is no room for a safety cut after the handoff. Give the standby
-        // exclusive control from opening, before VLC can prebuffer a rewind.
+        // A decoder rewind and a prepared handoff must not race. At EOF hand
+        // over from opening. For A–B keep the fallback until A is confirmed.
         let managed = player === vlc && !scrubbing && heldAt == nil &&
-            !(vlcSpare != nil && loopApplied?.full == true)
+            !spareReady && !(vlcSpare != nil && loopApplied?.full == true)
         let applied = (managed ? loopApplied : nil).map { loop in
             // B is exclusive. Moving the safety cut past B while the spare is
             // ready lets the next scene leak through if the main queue is late.
@@ -1466,7 +1466,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private func dropSpare() {
         spareWatch?.cancel(); spareWatch = nil
-        disarmTurn(); rolling = false
+        disarmTurn(); prerollStart = nil
         spareCue = nil; spareReady = false; spareSettling = false; spareOpened = false
         guard let spare = vlcSpare else { return }
         vlcSpare = nil; Self.spares = max(0, Self.spares - 1)
@@ -1548,7 +1548,12 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             applyVLCChoices(spare)
             if let vlc { syncOwnLoop(vlc) }
             scheduleTurn()
-        } else if last { retrySpare(spare) }
+        } else if last {
+            #if DEBUG
+            print("VLC_CUE rejected paused time=\(at ?? -1) target=\(start) fps=\(frameRate)")
+            #endif
+            retrySpare(spare)
+        }
         else { confirmSpare(spare, start: start, last: true, after: 0.12) }
     }
 
@@ -1562,23 +1567,21 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @discardableResult private func swapVLC() -> Bool {
         guard spareReady, let spare = vlcSpare, let old = vlc, let start = spareCue,
               let slot = vlcSlots.firstIndex(where: { $0 === spare }) else { return false }
-        // A successful frame step only proves where the standby was then. It
-        // may have advanced during preroll or completed an older seek since.
+        // Once playing, VLC's raw time can be a future decoder timestamp.
+        // Bound progress from the last confirmed paused frame instead.
         if let loop = loopApplied, !loop.full {
-            let rate = Double(effectiveRate)
-            let advance = rolling ? LoopTiming.preroll(length: loop.end - loop.start, rate: rate) * rate : 0
-            let at = spare.time.value.map { $0.doubleValue / 1000 }
-            let valid = at.map { LoopTiming.cued(at: $0, start: loop.start, end: loop.end,
-                                                 fps: frameRate, advance: advance) }
-            guard start == loop.start, valid ?? (start == 0 && spareOpenedAtZero) else {
-                // Keep the foreground decoder's own cut at B while re-cueing.
+            let advance = prerollStart.map { (CACurrentMediaTime() - $0.at) * Double(effectiveRate) } ?? 0
+            let at = prerollStart?.seconds ?? pausedTime(spare)
+            guard start == loop.start, let at,
+                  LoopTiming.cued(at: at + advance, start: loop.start, end: loop.end, fps: frameRate, advance: advance) else {
                 if rolling { cancelTurn() } else { cueSpare(at: loop.start) }
+                syncOwnLoop(old)
                 return false
             }
         }
         disarmTurn()
         let alreadyRunning = rolling
-        rolling = false
+        prerollStart = nil
         spare.rate = effectiveRate
         old.audio?.isMuted = true
         spare.audio?.isMuted = muted
@@ -1620,7 +1623,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if rolling, let old = turnDeadline, due > old + 0.04 { cancelTurn(); return }
         disarmTurn()
         turnDeadline = due
-        let lead = LoopTiming.preroll(length: loop.end - loop.start, rate: Double(effectiveRate))
+        let lead = LoopTiming.preroll(length: loop.end - loop.start, rate: Double(effectiveRate),
+                                      fps: loop.full ? 0 : frameRate)
         armTurn(at: rolling ? due : due - lead)
     }
 
@@ -1628,6 +1632,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.turnDue() } }
         turnWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - CACurrentMediaTime()), execute: work)
+    }
+
+    private func pausedTime(_ spare: VLCMediaPlayer) -> Double? {
+        spare.time.value.map { $0.doubleValue / 1000 } ?? (spareOpenedAtZero ? 0 : nil)
     }
 
     private func turnDue() {
@@ -1641,7 +1649,14 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
         if due - now > 0.004 {
             if !rolling {
-                rolling = true
+                let at = loop.full ? loop.start : pausedTime(spare)
+                guard let at, loop.full || LoopTiming.cued(at: at, start: loop.start, end: loop.end, fps: frameRate) else {
+                    disarmTurn()
+                    cueSpare(at: loop.start)
+                    if let vlc { syncOwnLoop(vlc) }
+                    return
+                }
+                prerollStart = (at, now)
                 spare.audio?.isMuted = true; spare.rate = effectiveRate
                 spare.play()
             }
@@ -1658,7 +1673,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func cancelTurn() {
         disarmTurn()
         guard rolling else { return }
-        rolling = false
+        prerollStart = nil
         if let spare = vlcSpare {
             spare.pause(); spare.audio?.isMuted = true
             spareReady = false; spareSettling = false; settleSpare(spare)
@@ -1826,8 +1841,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         setWaiting(active && playing)
     }
 
-    fileprivate func vlcTimeReport(from id: ObjectIdentifier) {
-        guard !stopped, let vlc, ObjectIdentifier(vlc) == id else { return }
+    fileprivate func vlcTimeReport(from id: ObjectIdentifier, milliseconds: Double?, at measuredAt: CFTimeInterval) {
+        guard !stopped, let vlc, ObjectIdentifier(vlc) == id,
+              measuredAt >= (lastReport?.at ?? 0) else { return }
         if duration <= 0, let length = vlc.media?.length.value?.doubleValue, length > 0 {
             duration = length / 1000; syncLoop()
         }
@@ -1838,7 +1854,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if canSeek != seekable { seekable = canSeek; syncLoop(); MediaSession.shared.timeChanged(self) }
         if (suspended || !wantsPlay) && !frameBusy && vlc.isPlaying { vlc.pause() }
         guard positionTrusted || restoreSeconds == 0, !scrubbing, heldAt == nil,
-              let value = vlc.time.value?.doubleValue, value >= 0 else { return }
+              let value = milliseconds, value >= 0 else { return }
         let reported = value / 1000
         guard report(reported), playing, !buffering else { return }
         if let previous = lastReport, reported < previous.seconds - 0.01 {
@@ -1853,9 +1869,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             if loopApplied?.full == true { ResumeCenter.shared.finished(file.entry) }
             MediaSession.shared.timeChanged(self)
         }
-        if lastReport?.seconds != reported { lastReport = (reported, CACurrentMediaTime()) }
+        if lastReport?.seconds != reported { lastReport = (reported, measuredAt) }
         if let loop = loopApplied {
-            if ownLoops[id] == nil, !(loop.full && vlcSpare != nil) { syncOwnLoop(vlc) }
+            if ownLoops[id] == nil, !spareReady, !(loop.full && vlcSpare != nil) { syncOwnLoop(vlc) }
             if !loop.full, reported >= loop.end { loopTurn(now: true); return }
             if vlcSpare == nil, canSeek, spareWanted(loop), seamlessAllowed { cueSpare(at: loop.start) }
             scheduleTurn()
@@ -2145,7 +2161,13 @@ final class VLCRelay: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable {
     func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) { later { $0.vlcState(newState, from: $1) } }
     func mediaPlayerLengthChanged(_ length: Int64) { later { $0.vlcLength(length, from: $1) } }
     func mediaPlayerBufferingChanged(_ progress: Float) { later { $0.vlcBuffering(progress < 1, from: $1) } }
-    func mediaPlayerTimeChanged(_ aNotification: Notification) { later { $0.vlcTimeReport(from: $1) } }
+    func mediaPlayerTimeChanged(_ aNotification: Notification) {
+        // VLCKit interpolates its clock immediately before this callback. A new
+        // decoder time point can overwrite it before the main queue runs.
+        let measuredAt = CACurrentMediaTime()
+        let milliseconds = (aNotification.object as? VLCMediaPlayer)?.time.value?.doubleValue
+        later { $0.vlcTimeReport(from: $1, milliseconds: milliseconds, at: measuredAt) }
+    }
     /// A frame step drew its picture (the selector spelled out: the delegate method is optional).
     @objc(mediaPlayer:nextFrameSteppedWithResult:)
     func mediaPlayer(_ player: VLCMediaPlayer, nextFrameSteppedWith result: VLCMediaPlayerFrameStepResult) {
