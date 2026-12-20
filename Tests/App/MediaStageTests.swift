@@ -394,7 +394,10 @@ import FileManagerCore
         defer { try? FileManager.default.removeItem(at: root) }
         let before = root.appendingPathComponent("before.png"), after = root.appendingPathComponent("after.png")
         var requested = false
-        for pass in 1...3 {
+        // Snapshot conversion can block the caller. Measure three handoffs
+        // without it, then sample pictures on a separate fourth handoff.
+        var intervals: [Double] = []
+        for pass in 1...4 {
             let outgoing = try XCTUnwrap(p.vlc)
             let began = CACurrentMediaTime()
             let deadline = began + end - start + 1
@@ -406,7 +409,7 @@ import FileManagerCore
                     trace.append("\(Int((CACurrentMediaTime() - began) * 1000))@\(Int(lastTime * 1000))")
                 }
                 if p.seconds > end - 0.75 { nearEnd = true }
-                if pass == 3, !requested, nearEnd, p.timelinePosition() >= end - 0.16,
+                if pass == 4, !requested, nearEnd, p.timelinePosition() >= end - 0.21,
                    outgoing.isPlaying, outgoing.videoSize.width > 0 {
                     requested = true
                     outgoing.saveVideoSnapshot(at: before.path, withWidth: 48, andHeight: 32)
@@ -427,18 +430,21 @@ import FileManagerCore
             XCTAssertEqual((incoming.drawable as? UIView)?.alpha, 1)
             XCTAssertGreaterThanOrEqual(p.seconds, start - 0.001)
             XCTAssertLessThan(p.seconds, start + 0.5)
-            if let interval {
-                // A 12 fps fixture, sampled every 8 ms near the cut.
-                XCTAssertEqual(interval, end - start, accuracy: 1.0 / 12 + 0.008, "a complete pass without a stop or skip")
-            }
+            if pass < 4, let interval { intervals.append(interval) }
             previousCut = now
-            if pass == 3 {
+            if pass == 4 {
                 guard incoming.videoSize.width > 0 else { XCTFail("No video at the cut"); return }
                 incoming.saveVideoSnapshot(at: after.path, withWidth: 48, andHeight: 32)
                 XCTAssertTrue(requested)
                 if requested { try await checkPicture(before, first: false) }
                 try await checkPicture(after, first: true)
             }
+        }
+        // A 12 fps fixture, sampled every 8 ms near the cut. Keep XCTest
+        // failure reporting out of the following pass's measurement too.
+        XCTAssertEqual(intervals.count, 2)
+        for interval in intervals {
+            XCTAssertEqual(interval, end - start, accuracy: 1.0 / 12 + 0.008, "a complete pass without a stop or skip")
         }
         try await Task.sleep(for: .milliseconds(200))
     }

@@ -213,7 +213,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var rolling: Bool { prerollStart != nil }
     /// Time spent restarting a stepped decoder before its media clock advances.
     private var resumeMeasurement: CFTimeInterval?
-    private var resumeLatency: Double?
+    // A cold video may either resume immediately or wait for the buffered
+    // picture queue (~125 ms). Start midway and learn over successive turns.
+    private static let initialResumeLatency = 0.0625
+    private var resumeLatency = PlaybackController.initialResumeLatency
     /// VLC failures after playing, recovered with a fresh player at the same place.
     private var recoveries = 0
     private var vlcRestored = false
@@ -632,7 +635,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func teardownVLC() {
-        dropSpare(); vlcStartedAt = nil; resumeLatency = nil
+        dropSpare(); vlcStartedAt = nil; resumeLatency = Self.initialResumeLatency
         frameToken &+= 1; clockHold = nil; setWaiting(false)
         if let vlc { release(vlc) }
         teardownTracks()
@@ -1633,7 +1636,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let stepped = loop.start > 0 && file.entry.kind == .video
         let lead = LoopTiming.preroll(length: loop.end - loop.start, rate: Double(effectiveRate),
                                       fps: loop.full && duration > 3 ? 0 : frameRate,
-                                      restart: stepped ? (resumeLatency ?? 0.115) : 0)
+                                      restart: stepped ? resumeLatency : 0)
         armTurn(at: rolling ? due : due - lead)
     }
 
@@ -1880,7 +1883,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             // A stall, user action or a stale sample must not train the next turn.
             let delay = measuredAt - began - (reported - loop.start) / Double(effectiveRate)
             if (0...0.2).contains(delay) {
-                resumeLatency = resumeLatency.map { ($0 + delay) / 2 } ?? delay
+                resumeLatency += (delay - resumeLatency) * 0.25
             }
         }
         if let previous = lastReport, reported < previous.seconds - 0.01 {
