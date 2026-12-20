@@ -132,6 +132,48 @@ extension AppModel {
     }
     func clearSearch() { search = ""; searchTokens = [] }
 
+    // MARK: Swiping back
+
+    /// Names a listing for the explorer's collection: another value is another folder, collection or
+    /// library. The library comes first (pictures of listings never cross libraries).
+    static func listingContext(inVault: Bool, destination: Destination, folder: String?, everywhere: Bool) -> String {
+        "\(inVault)|\(destination.rawValue)|\(folder ?? "")|\(everywhere)"
+    }
+    var listingContext: String {
+        Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: searchingEverywhere)
+    }
+    /// Where a swipe from the left edge goes: the enclosing folder, or the top level from Recently
+    /// Deleted. Nil at the top level and in results from every folder (the listing springs back).
+    var swipeBackTarget: (name: String, context: String)? {
+        guard !selecting, !unlockPrompt, !searchingEverywhere else { return nil }
+        switch destination {
+        case .trash:
+            return (rootName, Self.listingContext(inVault: inVault, destination: .files, folder: nil, everywhere: false))
+        case .files where !breadcrumbs.isEmpty:
+            let parent = breadcrumbs.dropLast().last
+            return (parent?.name ?? rootName, Self.listingContext(inVault: inVault, destination: .files, folder: parent?.id, everywhere: false))
+        default: return nil
+        }
+    }
+    func swipeBack() { if destination == .trash { goToBreadcrumb(-1) } else { up() } }
+
+    // MARK: Picking folders while holding
+
+    /// The public top level, where a finger held on empty space makes taps pick folders.
+    var holdPicks: Bool { !inVault && atLibraryRoot && !selecting && !unlockPrompt }
+    /// A folder tapped while a finger holds empty space at the public top level: selected (taps in
+    /// order count toward `FolderSequence`) instead of opened, so the sequence needs no going back
+    /// and forth. Completing it clears the picks and asks for the passcode.
+    func pickHeld(_ entry: ExplorerEntry) {
+        guard holdPicks, entry.folder, !entry.inTrash else { return }
+        selection.insert(entry.id)
+        guard entry.anchor, sequence.tap(entry.name) else { return }
+        selection = []
+        unlockPrompt = true
+    }
+    /// The held finger lifted: the picks go, and taps open again.
+    func endHold() { if !selecting { selection = [] } }
+
     // MARK: Back and Forward
 
     var location: ExplorerLocation { ExplorerLocation(destination: destination, breadcrumbs: breadcrumbs) }

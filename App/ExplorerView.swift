@@ -38,13 +38,10 @@ struct ExplorerView: View {
         VStack(spacing: 0) {
             ExplorerHeader()
             Divider()
-            ZStack {
-                ExplorerCollectionView(model: model, state: collectionState)
-                    .ignoresSafeArea(.container, edges: .bottom)
-                // The root footer is available even when the library is empty.
-                if model.visible.isEmpty && !model.atLibraryRoot { emptyOverlay }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The empty state shows inside the collection, so it moves with a swipe back.
+            ExplorerCollectionView(model: model, state: collectionState)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Design.canvas)
         .navigationTitle(model.title)
@@ -93,23 +90,11 @@ struct ExplorerView: View {
         if let clipboard = model.clipboard, !clipboard.copy { state.cut = Set(clipboard.entries.map(\.id)) }
         state.collapsed = model.collapsedSections
         state.isLibraryRoot = model.atLibraryRoot
-        state.context = "\(model.inVault)|\(model.destination.rawValue)|\(model.breadcrumbs.last?.id ?? "")|\(model.searchingEverywhere)"
+        state.holdPicks = model.holdPicks
+        // The root footer is available even when the library is empty.
+        state.showsEmpty = model.visible.isEmpty && !model.atLibraryRoot
+        state.context = model.listingContext
         return state
-    }
-    @ViewBuilder private var emptyOverlay: some View {
-        if (model.loading && model.entries.isEmpty) || model.filtering || model.searching {
-            ProgressView(model.searching ? "Searching…" : "Loading…")
-        } else {
-            ExplorerEmptyState()
-                .padding(.top, 40)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .background(Design.canvas)
-                .dropDestination(for: URL.self) { urls, _ in
-                    let files = urls.filter(\.isFileURL)
-                    guard !files.isEmpty, model.canImport else { return false }
-                    model.importURLs(files); return true
-                }
-        }
     }
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if model.selecting {
@@ -256,6 +241,25 @@ private struct Crumb: View {
 }
 
 // MARK: Empty state
+
+/// Behind the collection while it lists nothing: loading, searching, or an empty folder. Drops land on the
+/// collection itself.
+struct ExplorerEmptyOverlay: View {
+    @EnvironmentObject private var model: AppModel
+    var body: some View {
+        Group {
+            if (model.loading && model.entries.isEmpty) || model.filtering || model.searching {
+                ProgressView(model.searching ? "Searching…" : "Loading…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ExplorerEmptyState()
+                    .padding(.top, 40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+        }
+        .background(Design.canvas)
+    }
+}
 
 private struct ExplorerEmptyState: View {
     @EnvironmentObject private var model: AppModel

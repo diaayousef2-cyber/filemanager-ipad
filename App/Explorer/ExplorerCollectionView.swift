@@ -18,8 +18,12 @@ struct ExplorerCollectionState {
     var highlighted: String?
     var cut: Set<String> = []
     var collapsed: Set<String> = []
-    /// Shows Continue Watching above the root listing and library controls below it.
+    /// Shows the library controls below the root listing.
     var isLibraryRoot = false
+    /// The public top level: a finger held on empty space makes taps pick folders instead of opening them.
+    var holdPicks = false
+    /// Nothing to list: the empty state shows behind the list (and moves with it during a swipe back).
+    var showsEmpty = false
     /// Photos, GIFs and videos show as a gallery in their own sections (icons view, grouped by kind).
     var gallery = false
     /// Gallery videos are about twice as wide.
@@ -38,9 +42,9 @@ struct ExplorerCollectionView: UIViewRepresentable {
     let state: ExplorerCollectionState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeCoordinator() -> ExplorerCoordinator { ExplorerCoordinator(model: model) }
-    func makeUIView(context: Context) -> ExplorerUICollectionView { context.coordinator.makeView() }
-    func updateUIView(_ view: ExplorerUICollectionView, context: Context) { context.coordinator.update(state, reduceMotion: reduceMotion) }
-    static func dismantleUIView(_ view: ExplorerUICollectionView, coordinator: ExplorerCoordinator) { coordinator.tearDown() }
+    func makeUIView(context: Context) -> ExplorerContainer { context.coordinator.makeView() }
+    func updateUIView(_ view: ExplorerContainer, context: Context) { context.coordinator.update(state, reduceMotion: reduceMotion) }
+    static func dismantleUIView(_ view: ExplorerContainer, coordinator: ExplorerCoordinator) { coordinator.tearDown() }
 }
 
 /// Keyboard and Edit-menu handling: ⌘C, ⌘X, ⌘V and ⌘A reach the explorer through the responder
@@ -136,6 +140,12 @@ extension UIResponder {
     private var spreadClosing = false
     private weak var watcher: FingerWatcher?
     private let pinchDelegate = SimultaneousGestures()
+    private var swipe: FolderSwipe?
+    /// Listings as they looked when they were left, newest last, for a swipe back to show. Snapshot views
+    /// (no drawing on the CPU), a few at most, and never across a lock or a change of library.
+    private var pictures: [(context: String, view: UIView)] = []
+    /// A finger is held on empty space at the public top level: taps pick folders.
+    private var holding = false
 
     /// The video, audio, photo or GIF under both fingers where they went down, if they share one:
     /// noted the moment the second finger lands, before any gesture of the list moves.
@@ -156,20 +166,26 @@ extension UIResponder {
         guard let motion = watcher?.motion() else { return true }
         return !(motion.travel >= 8 && motion.travel > abs(motion.spread) * 1.5)
     }
-    private static let rootHeaderKind = "explorer.rootHeader"
     private static let rootFooterKind = "explorer.rootFooter"
 
     init(model: AppModel) { self.model = model }
 
     // MARK: Setup
 
-    func makeView() -> ExplorerUICollectionView {
+    func makeView() -> ExplorerContainer {
+        let container = ExplorerContainer(frame: .zero)
         let view = ExplorerUICollectionView(frame: .zero, collectionViewLayout: makeLayout())
         view.coordinator = self
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(view)
         // No shortcut bar either: the explorer has nothing to type.
         view.inputAssistantItem.leadingBarButtonGroups = []
         view.inputAssistantItem.trailingBarButtonGroups = []
-        view.backgroundColor = .clear
+        // Opaque (the explorer's canvas), so the enclosing folder stays hidden beneath it until a swipe moves it.
+        view.backgroundColor = .systemGroupedBackground
+        let empty = UIHostingConfiguration { ExplorerEmptyOverlay().environmentObject(self.model) }.margins(.all, 0).makeContentView()
+        empty.isHidden = true
+        view.backgroundView = empty
         view.alwaysBounceVertical = true
         view.keyboardDismissMode = .onDrag
         view.allowsMultipleSelection = true
@@ -201,11 +217,24 @@ extension UIResponder {
         // opens it as a looping picture, and the list neither resizes nor starts selecting).
         let watcher = FingerWatcher(coordinator: self)
         view.addGestureRecognizer(watcher); self.watcher = watcher
+        view.addGestureRecognizer(HoldWatcher(coordinator: self))
         collectionView = view
         configureDataSource()
-        return view
+        let swipe = FolderSwipe(target: { [weak self] in
+            self?.model.swipeBackTarget.map { FolderSwipe.Target(name: $0.name, context: $0.context) }
+        }, allowed: { [weak self] in
+            guard let self else { return false }
+            return !self.model.selecting && !self.holding && !self.painting && self.spreading == nil && !self.spreadHold
+        }, picture: { [weak self] context in
+            self?.pictures.last(where: { $0.context == context })?.view
+        }, go: { [weak self] in self?.model.swipeBack() })
+        swipe.attach(to: container, list: view)
+        self.swipe = swipe
+        return container
     }
     func tearDown() {
+        pictures = []
+        swipe?.clear()
         for tokens in prefetchTokens.values { for token in tokens { ThumbnailLoader.shared.detach(token.key, requester: token.requester) } }
         prefetchTokens = [:]
     }
@@ -220,17 +249,12 @@ extension UIResponder {
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, indexPath in
             self?.configureHeader(view, section: indexPath.section)
         }
-        let rootHeader = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: Self.rootHeaderKind) { [weak self] view, _, _ in
-            guard let self else { return }
-            view.contentConfiguration = UIHostingConfiguration { ContinueWatchingRow().environmentObject(self.model) }.margins(.all, 0)
-        }
         let rootFooter = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: Self.rootFooterKind) { [weak self] view, _, _ in
             guard let self else { return }
             view.contentConfiguration = UIHostingConfiguration { LibraryRootFooter().environmentObject(self.model) }.margins(.all, 0)
         }
         dataSource.supplementaryViewProvider = { view, kind, indexPath in
             switch kind {
-            case Self.rootHeaderKind: return view.dequeueConfiguredReusableSupplementary(using: rootHeader, for: indexPath)
             case Self.rootFooterKind: return view.dequeueConfiguredReusableSupplementary(using: rootFooter, for: indexPath)
             default: return view.dequeueConfiguredReusableSupplementary(using: header, for: indexPath)
             }
@@ -249,12 +273,8 @@ extension UIResponder {
     private func layoutConfiguration() -> UICollectionViewCompositionalLayoutConfiguration {
         let configuration = UICollectionViewCompositionalLayoutConfiguration()
         if state.isLibraryRoot {
-            let header = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(1))
             let footer = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(state.layout == .list ? 92 : state.style.imageHeight + 90))
-            configuration.boundarySupplementaryItems = [
-                NSCollectionLayoutBoundarySupplementaryItem(layoutSize: header, elementKind: Self.rootHeaderKind, alignment: .top),
-                NSCollectionLayoutBoundarySupplementaryItem(layoutSize: footer, elementKind: Self.rootFooterKind, alignment: .bottom)
-            ]
+            configuration.boundarySupplementaryItems = [NSCollectionLayoutBoundarySupplementaryItem(layoutSize: footer, elementKind: Self.rootFooterKind, alignment: .bottom)]
         }
         return configuration
     }
@@ -387,6 +407,12 @@ extension UIResponder {
         state = new
         self.reduceMotion = reduceMotion
         if !painting, collectionView.isEditing != new.style.selecting { collectionView.isEditing = new.style.selecting }
+        // Covered or locked: no picture of a listing outlives what it showed.
+        if new.style.obscured { pictures = [] }
+        // Picking ended elsewhere (the passcode screen came up): the list scrolls again; the model has
+        // already cleared its picks, and is not changed during a view update.
+        if !new.holdPicks, holding { endHold(clearingPicks: false) }
+        collectionView.backgroundView?.isHidden = !new.showsEmpty
         let layoutChanged = appliedLayout != new.layout
         let rootChanged = old.isLibraryRoot != new.isLibraryRoot
         let geometryChanged = old.style.tileSize != new.style.tileSize || old.style.hideNames != new.style.hideNames
@@ -424,6 +450,7 @@ extension UIResponder {
         // Keep the root footer available in an empty library.
         if snapshot.sectionIdentifiers.isEmpty, state.isLibraryRoot { snapshot.appendSections(["root.empty"]) }
         let contextChanged = appliedContext != state.context
+        if contextChanged, let left = appliedContext { keepPicture(of: left) }
         let large = snapshot.numberOfItems > 5_000 || appliedItemCount > 5_000
         let reload = forceReload || contextChanged || large || appliedRevision < 0
         appliedRevision = listing.revision
@@ -437,12 +464,27 @@ extension UIResponder {
             if contextChanged, state.highlighted == nil {
                 collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
             }
+            if contextChanged { swipe?.listingShown(state.context) }
             return
         }
         dataSource.apply(snapshot, animatingDifferences: !reduceMotion)
         // Cells and headers keep their identity across a diff; their contents may have changed.
         reconfigureVisible()
     }
+
+    /// Keeps how the listing being left looks, for a swipe back to it. Pictures never cross libraries.
+    private func keepPicture(of context: String) {
+        if pictures.first.map({ Self.library($0.context) != Self.library(state.context) }) == true { pictures = [] }
+        guard Self.library(context) == Self.library(state.context), !state.style.obscured, collectionView.window != nil,
+              collectionView.bounds.width > 40, collectionView.bounds.height > 40,
+              let still = collectionView.snapshotView(afterScreenUpdates: false) else { return }
+        still.isUserInteractionEnabled = false
+        pictures.removeAll { $0.context == context }
+        pictures.append((context, still))
+        if pictures.count > 6 { pictures.removeFirst(pictures.count - 6) }
+    }
+    /// The library part of a listing context (see `AppModel.listingContext`).
+    private static func library(_ context: String) -> Substring { context.prefix { $0 != "|" } }
 
     private func scrollToHighlight() {
         guard let id = state.highlighted else { scrolledHighlight = nil; return }
@@ -457,7 +499,8 @@ extension UIResponder {
         !selectionRefused && (collectionView.isEditing || dropActive)
     }
     func collectionView(_ collectionView: UICollectionView, performPrimaryActionForItemAt indexPath: IndexPath) {
-        guard !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
+        // While a finger holds empty space, taps pick folders (see `HoldWatcher`) and open nothing.
+        guard !holding, !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
         collectionView.becomeFirstResponder()
         model.navigate(entry)
     }
@@ -480,7 +523,7 @@ extension UIResponder {
     /// together) spread it into a picture instead, and once a spread opened one, nothing selects
     /// until the fingers lift.
     func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
-        if spreading != nil || spreadHold { return false }
+        if spreading != nil || spreadHold || holding { return false }
         // The fingers as the list's own two-finger pan sees them, in case it asks before the
         // watcher heard of them.
         if spreadEntry == nil, let pan = collectionView.gestureRecognizers?.first(where: { $0 is UIPanGestureRecognizer && $0.numberOfTouches == 2 }) {
@@ -618,6 +661,34 @@ extension UIResponder {
         return true
     }
 
+    // MARK: Holding to pick folders
+
+    /// Whether a finger at `point` may hold: empty space (no item, header or footer) at the public top level.
+    fileprivate func mayHold(at point: CGPoint) -> Bool {
+        guard state.holdPicks, !model.selecting, swipe?.active != true, collectionView.indexPathForItem(at: point) == nil else { return false }
+        let kinds = [UICollectionView.elementKindSectionHeader, Self.rootFooterKind]
+        return !kinds.contains { kind in
+            collectionView.visibleSupplementaryViews(ofKind: kind).contains { $0.frame.contains(point) }
+        }
+    }
+    fileprivate func beginHold() {
+        guard state.holdPicks, !holding else { return }
+        holding = true
+        // The held finger does not scroll the list.
+        collectionView.panGestureRecognizer.isEnabled = false
+    }
+    fileprivate func endHold(clearingPicks: Bool = true) {
+        guard holding else { return }
+        holding = false
+        collectionView.panGestureRecognizer.isEnabled = true
+        if clearingPicks { model.endHold() }
+    }
+    /// Another finger tapped while holding: a folder there is picked.
+    fileprivate func holdTap(at point: CGPoint) {
+        guard holding, let indexPath = collectionView.indexPathForItem(at: point), let entry = entry(at: indexPath) else { return }
+        model.pickHeld(entry)
+    }
+
     // MARK: Pinch
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
@@ -656,7 +727,7 @@ extension UIResponder {
             } else if [.ended, .cancelled, .failed].contains(gesture.state) { spreadEntry = nil }
             return
         }
-        guard state.layout == .grid, !selectionRefused else { return }
+        guard state.layout == .grid, !selectionRefused, !holding else { return }
         switch gesture.state {
         case .began: pinchBase = model.tileSize
         case .changed:
@@ -731,5 +802,101 @@ private final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDeleg
         let travel = hypot((a.x + b.x - starts[0].x - starts[1].x) / 2, (a.y + b.y - starts[0].y - starts[1].y) / 2)
         return (spread, travel)
     }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+}
+
+/// One finger held still on empty space at the public top level turns taps of other fingers into picks
+/// (`AppModel.pickHeld`): the folders tapped are selected in order instead of opened. Never recognizes,
+/// so every other gesture runs as before; lifting the held finger returns to ordinary taps.
+private final class HoldWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private weak var coordinator: ExplorerCoordinator?
+    private var held: UITouch?
+    private var heldStart = CGPoint.zero
+    /// Every finger down on the list.
+    private var down = Set<ObjectIdentifier>()
+    private var holding = false
+    private var pending: Task<Void, Never>?
+    /// Taps of other fingers in progress: where and when each went down.
+    private var taps: [ObjectIdentifier: (start: CGPoint, time: TimeInterval)] = [:]
+    private static let delay: TimeInterval = 0.3
+    private static let slop: CGFloat = 12
+
+    init(coordinator: ExplorerCoordinator) {
+        self.coordinator = coordinator
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false; delaysTouchesBegan = false; delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard let view else { return }
+        for touch in touches {
+            down.insert(ObjectIdentifier(touch))
+            let point = touch.location(in: view)
+            if held == nil, !holding {
+                guard coordinator?.mayHold(at: point) == true else { continue }
+                held = touch; heldStart = point
+                pending = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(Self.delay))
+                    guard let self, !Task.isCancelled, self.held != nil else { return }
+                    self.holding = true
+                    self.coordinator?.beginHold()
+                }
+            } else if holding {
+                taps[ObjectIdentifier(touch)] = (point, touch.timestamp)
+            }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let view else { return }
+        for touch in touches {
+            let point = touch.location(in: view)
+            if touch === held, !holding, hypot(point.x - heldStart.x, point.y - heldStart.y) > Self.slop {
+                // It moved before it was held: a scroll, not a hold.
+                pending?.cancel(); pending = nil; held = nil
+            } else if let tap = taps[ObjectIdentifier(touch)], hypot(point.x - tap.start.x, point.y - tap.start.y) > Self.slop {
+                taps[ObjectIdentifier(touch)] = nil
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let view else { return }
+        for touch in touches where touch !== held {
+            if let tap = taps.removeValue(forKey: ObjectIdentifier(touch)), touch.timestamp - tap.time < 0.5 {
+                coordinator?.holdTap(at: touch.location(in: view))
+            }
+        }
+        lift(touches)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        for touch in touches { taps[ObjectIdentifier(touch)] = nil }
+        lift(touches)
+    }
+
+    private func lift(_ ended: Set<UITouch>) {
+        for touch in ended { down.remove(ObjectIdentifier(touch)) }
+        if let held, ended.contains(held) { release() }
+        if down.isEmpty { state = .failed }
+    }
+
+    private func release() {
+        pending?.cancel(); pending = nil
+        held = nil; taps = [:]
+        if holding { holding = false; coordinator?.endHold() }
+    }
+
+    override func reset() {
+        super.reset()
+        down = []
+        release()
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 }

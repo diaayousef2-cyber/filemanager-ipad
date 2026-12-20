@@ -59,9 +59,12 @@ struct FileCommands: Commands {
             Button("Recently Deleted") { model?.show(.trash) }.keyboardShortcut("2", modifiers: .command)
             Button("Browser") { model?.show(.browser) }.keyboardShortcut("3", modifiers: .command)
             Button("Settings") { model?.openSettings() }.keyboardShortcut(",", modifiers: .command)
-            Divider()
-            // Works from every screen, including full-screen media and the browser.
-            Button("Lock Private Library") { model?.panicLock() }.keyboardShortcut("l", modifiers: [.command, .shift]).disabled(model?.inVault != true && model?.unlockPrompt != true)
+            // Listed only while there is something to lock: the public area never names a private library.
+            if model?.inVault == true || model?.unlockPrompt == true {
+                Divider()
+                // Works from every screen, including full-screen media and the browser.
+                Button("Lock Private Library") { model?.panicLock() }.keyboardShortcut("l", modifiers: [.command, .shift])
+            }
         }
     }
 }

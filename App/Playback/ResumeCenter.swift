@@ -1,7 +1,7 @@
 import Foundation
 import FileManagerCore
 
-/// Where long videos and audio were left ("Continue Watching").
+/// Where long videos and audio were left, so they start there next time.
 ///
 /// Positions live in memory while playing. They reach disk only when playback pauses or
 /// closes, the app goes to the background, and at most once a minute during long playback:
@@ -52,18 +52,12 @@ import FileManagerCore
         return entry.vaultID?.uuidString ?? entry.publicPath
     }
 
-    /// Settings → Media → Resume Where I Left Off. Off, media start from the beginning unless
-    /// opened from Continue Watching.
+    /// Settings → Media → Resume Where I Left Off. Off, media start from the beginning.
     static let autoResumeKey = "autoResumeMedia"
-    private var explicit: String?
-    /// Continue Watching resumes the next opening of `entry` even with automatic resuming off.
-    func resumeNext(_ entry: ExplorerEntry) { explicit = entry.id }
 
-    /// Where the media should start: the remembered position when resuming is on (or asked for).
+    /// Where the media should start: the remembered position when resuming is on.
     func startPosition(for entry: ExplorerEntry) -> Double? {
-        let asked = explicit == entry.id
-        if asked { explicit = nil }
-        guard asked || UserDefaults.standard.object(forKey: Self.autoResumeKey) as? Bool ?? true else { return nil }
+        guard UserDefaults.standard.object(forKey: Self.autoResumeKey) as? Bool ?? true else { return nil }
         return position(for: entry)
     }
 
@@ -100,9 +94,7 @@ import FileManagerCore
         flush()
     }
 
-    func forget(_ entry: ExplorerEntry) { finished(entry) }
-
-    /// Continue Watching for the open library, most recent first.
+    /// The open library's positions, most recent first.
     func recent(privateLibrary: Bool, limit: Int = 24) -> [(key: String, point: ResumePoint)] {
         privateLibrary ? (privateBook?.recent(limit: limit) ?? []) : loadedPublic().recent(limit: limit)
     }
