@@ -169,6 +169,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var vlcSpare: VLCMediaPlayer?
     private var spareCue: Double?
     private var spareOpened = false
+    private var spareOpenedAtZero = false
     private var spareSettling = false
     private var spareReady = false
     private var spareAttempts = 0
@@ -746,7 +747,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                 vlc.rate = effectiveRate; vlc.play()
             }
             heldAt = nil
-            syncOwnLoop(vlc)
+            // Resume can be followed by a jump straight to the last seconds.
+            // Start warming now, without first arming a competing rewind.
+            syncLoop()
         } else { player?.playImmediately(atRate: effectiveRate) }
         MediaSession.shared.changed(self)
         if user { intent?(.play) }
@@ -925,6 +928,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         cancelTurn(); lastReport = nil
         if let vlc {
             pendingSeek = nil
+            if playing, !scrubbing, let loop = loopApplied, loop.full,
+               vlcSpare == nil, spareWanted(loop), seamlessAllowed { cueSpare(at: loop.start) }
             if !scrubbing, !wantsPlay, !resumeAfterSeek {
                 heldAt = target
                 syncOwnLoop(vlc)
@@ -1343,9 +1348,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let changed = wanted != loopApplied
         if changed { cancelTurn() }
         loopApplied = wanted
-        if let cue, seamlessAllowed, vlc.isSeekable {
+        if let cue, seamlessAllowed {
+            // Seekability may briefly disappear while the front player seeks or
+            // drains at EOF. It says nothing about the independent standby.
             if vlcSpare != nil { if spareCue != cue { cueSpare(at: cue) } }
-            else if spareWanted(wanted) { cueSpare(at: cue) }
+            else if vlc.isSeekable, spareWanted(wanted) { cueSpare(at: cue) }
         } else if vlcSpare != nil { dropSpare() }
         syncOwnLoop(vlc)
         if let spare = vlcSpare { syncOwnLoop(spare) }
@@ -1362,10 +1369,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard !stopped else { return }
         let id = ObjectIdentifier(player)
         // Only the foreground decoder needs an emergency loop. At EOF there
-        // is no room to put a safety cut after the handoff. Once a confirmed
-        // standby exists, the timed swap owns EOF, with .stopping as its backup.
+        // is no room for a safety cut after the handoff. Give the standby
+        // exclusive control from opening, before VLC can prebuffer a rewind.
         let managed = player === vlc && !scrubbing && heldAt == nil &&
-            !(spareReady && loopApplied?.full == true)
+            !(vlcSpare != nil && loopApplied?.full == true)
         let applied = (managed ? loopApplied : nil).map {
             LoopRange(start: $0.start, end: ownEnd($0), full: $0.full)
         }
@@ -1421,11 +1428,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         spare.audio?.isMuted = true
         vlcSlots[slot] = spare
         if let view = slotViews[slot]?.view { spare.drawable = view }
+        spareOpenedAtZero = start == 0
         vlcSpare = spare; spareCue = start; spareOpened = false; spareSettling = false; spareReady = false; spareAttempts = 0
         Self.spares += 1
         applyVLCColors(spare)
         spare.play()
         watchSpare()
+        if let vlc { syncOwnLoop(vlc) }
     }
 
     /// Puts the waiting player at the loop's start and shows that picture: a seek, then a frame
@@ -1476,7 +1485,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             // A pause from before it was started ahead of its turn: nothing to do.
             guard !rolling else { break }
             syncOwnLoop(spare)
-            if !spareOpened { spareOpened = true; settleSpare(spare) }
+            if !spareOpened {
+                spareOpened = true
+                // A fresh :start-paused decoder opened at zero already owns the
+                // first picture. Seeking to zero and stepping here can discard it
+                // and wait for a frame callback that never comes.
+                if spareCue == 0, spareOpenedAtZero {
+                    spareSettling = true
+                    confirmSpare(spare, start: 0, last: false, after: 0)
+                } else { settleSpare(spare) }
+            }
             // The player that just handed over has paused: it waits at the start next.
             else if !spareReady && !spareSettling { settleSpare(spare) }
         case .playing:
@@ -1520,7 +1538,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
         guard spare === vlcSpare, spareSettling, spareCue == start else { return }
         let at = spare.time.value.map { $0.doubleValue / 1000 }
-        if let at, LoopTiming.cued(at: at, start: start), at < (loopApplied?.end ?? duration) {
+        // Some demuxers have no timestamp until the first clock tick. Only a
+        // brand-new, unseeked zero-start decoder is unambiguous without one.
+        let firstPicture = spareOpenedAtZero && spareAttempts == 0 && start == 0 && spare.state == .paused &&
+            (file.entry.kind == .audio || spare.videoSize.width > 0)
+        if (at.map { LoopTiming.cued(at: $0, start: start) && $0 < (loopApplied?.end ?? duration) } ?? firstPicture) {
             spareSettling = false; spareReady = true; spareAttempts = 0
             spareWatch?.cancel(); spareWatch = nil
             spare.audio?.isMuted = true
@@ -1551,7 +1573,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if wantsPlay && !suspended && !alreadyRunning { spare.play() }
         let oldState = old.state
         if oldState == .playing { old.pause() }
-        vlc = spare; vlcSpare = old
+        vlc = spare; vlcSpare = old; spareOpenedAtZero = false
         setFront(slot)
         spareReady = false; spareSettling = false; spareAttempts = 0; spareOpened = true
         observedEnd = false; heldAt = nil; buffering = false
@@ -1808,13 +1830,20 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let reported = value / 1000
         guard report(reported), playing, !buffering else { return }
         if let previous = lastReport, reported < previous.seconds - 0.01 {
+            // The demuxer may already have buffered the old safety turn before
+            // resetABLoop. Hand off on that edge instead of waiting another pass.
+            if let loop = loopApplied, loop.full, spareReady, previous.seconds > loop.end - Double(effectiveRate),
+               reported < min(loop.end * 0.5, Double(effectiveRate)) {
+                loopTurn(now: false)
+                return
+            }
             cancelTurn()
             if loopApplied?.full == true { ResumeCenter.shared.finished(file.entry) }
             MediaSession.shared.timeChanged(self)
         }
         if lastReport?.seconds != reported { lastReport = (reported, CACurrentMediaTime()) }
         if let loop = loopApplied {
-            if ownLoops[id] == nil, !(loop.full && spareReady) { syncOwnLoop(vlc) }
+            if ownLoops[id] == nil, !(loop.full && vlcSpare != nil) { syncOwnLoop(vlc) }
             if !loop.full, reported >= loop.end + (ownLoops[id] == nil ? 0 : LoopTiming.overrun) { loopTurn(now: true); return }
             if vlcSpare == nil, canSeek, spareWanted(loop), seamlessAllowed { cueSpare(at: loop.start) }
             scheduleTurn()

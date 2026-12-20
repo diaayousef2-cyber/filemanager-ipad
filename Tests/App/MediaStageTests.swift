@@ -328,7 +328,11 @@ import FileManagerCore
         var highest = 0.0, last = 0.0, internalTurns = 0
         try await waitUntil("repeat one hands off near EOF") {
             if p.vlc != nil && p.vlc !== held && p.seconds < 1.5 { return true }
-            if last - p.seconds > 2 { internalTurns += 1 }
+            if last - p.seconds > 2 {
+                internalTurns += 1
+                let clocks = p.vlcPlayers.map { "\($0.state.rawValue)@\($0.time.value?.intValue ?? -1)" }
+                print("VLC_REPEAT rewind from=\(last) to=\(p.seconds) original=\(p.vlc === held) clocks=\(clocks)")
+            }
             last = p.seconds
             highest = max(highest, last)
             return false
