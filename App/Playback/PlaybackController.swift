@@ -205,9 +205,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// takes over, with no frozen picture), and when.
     private var rolledAt: CFTimeInterval?
     private var rollWork: DispatchWorkItem?
-    /// How long before the turn the waiting player starts: VLC's own start-up time here, learnt
-    /// from where the waiting player is at each turn.
-    private var rollLead = 0.12
+    /// How long before the turn the waiting player starts: about VLC's own start-up time. Fixed:
+    /// VLC's reported time of a player that just started is up to a quarter second old, so it
+    /// cannot tell how far the waiting player got (learning from it drifted with every pass).
+    private let rollLead = 0.1
     /// VLC failures after playing, recovered with a fresh player at the same place.
     private var recoveries = 0
     private var vlcRestored = false
@@ -1325,7 +1326,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard spareReady, let spare = vlcSpare, let old = vlc, let start = spareCue,
               let slot = vlcSlots.firstIndex(where: { $0 === spare }) else { return false }
         rollWork?.cancel(); rollWork = nil
-        if rolledAt != nil { learnRollLead(spare, start: start) }
         rolledAt = nil
         spare.rate = effectiveRate
         spare.audio?.isMuted = muted
@@ -1365,17 +1365,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + ahead, execute: roll)
     }
 
-    /// Seconds until the hand-over, from where VLC is now (its own clock runs between its reports),
-    /// or nil while it is farther than the horizon.
+    /// Seconds until the hand-over, from VLC's last report and its age, or nil while it is farther
+    /// than the horizon. (VLC's `time` is itself only refreshed with each report, four times a
+    /// second: read later it is behind by up to a quarter second.)
     private func turnDelay(_ loop: LoopRange) -> Double? {
-        let rate = Double(effectiveRate)
-        let now = vlc?.time.value.map { $0.doubleValue / 1000 } ?? lastReport.map { $0.seconds + (CACurrentMediaTime() - $0.at) * rate }
-        guard let now else { return nil }
-        return LoopTiming.turnDelay(end: turnEnd(loop), reported: now, age: 0, rate: rate)
+        guard let report = lastReport else { return nil }
+        return LoopTiming.turnDelay(end: turnEnd(loop), reported: report.seconds, age: CACurrentMediaTime() - report.at, rate: Double(effectiveRate))
     }
 
-    /// The timed hand-over: VLC is asked where it is once more, and a turn still a little ahead
-    /// waits for its moment (a dispatch can come a few milliseconds early or late).
+    /// The timed hand-over: a newer report may have come meanwhile, and a turn still a little
+    /// ahead waits for its moment (a dispatch can come a few milliseconds early or late).
     private func turnDue() {
         turnWork = nil
         // Far from B after all (it moved back): no turn; VLC's own loop stands behind anyway.
@@ -1396,16 +1395,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         spare.audio?.isMuted = true; spare.rate = effectiveRate
         rolledAt = CACurrentMediaTime()
         spare.play()
-    }
-
-    /// At the turn, where the waiting player is tells how early it should have started: still on
-    /// its cued picture, earlier next time; already past it, a little later.
-    private func learnRollLead(_ spare: VLCMediaPlayer, start: Double) {
-        guard let at = spare.time.value.map({ $0.doubleValue / 1000 }), at.isFinite else { return }
-        let frame = 1 / fps
-        let ahead = at - start - frame
-        if ahead < frame * 0.5 { rollLead = min(0.4, rollLead + 0.03) }
-        else { rollLead = max(0, rollLead - ahead / Double(max(0.25, effectiveRate)) * 0.5) }
     }
 
     private func cancelTurn() {

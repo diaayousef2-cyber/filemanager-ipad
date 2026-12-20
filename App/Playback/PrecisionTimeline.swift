@@ -100,6 +100,8 @@ final class PrecisionSlider: UIControl {
         let speed = rate.isFinite && rate > 0 && length > 0 ? rate : 0
         // A new report (or speed) starts the glide again from there; a redraw with the same one does not.
         if value != anchor || speed != self.rate { anchor = value; anchoredAt = CACurrentMediaTime(); self.rate = speed }
+        // A drag whose finger is gone (its end never came): the thumb follows the player again.
+        if dragging, !isTracking { finishDrag() }
         updateLink()
         guard !dragging else { return }
         show(anchor)

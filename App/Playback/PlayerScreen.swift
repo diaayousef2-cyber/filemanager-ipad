@@ -468,10 +468,10 @@ struct PlayerScreen: View {
 
     // MARK: Pull
 
-    /// Pulled down, the player shrinks around the finger and follows it. Let go: a quick flick down
-    /// (or two fingers pulled far enough) closes it; a slower pull leaves it as a picture where it
-    /// is, or in the dock under the finger. Swiped up, it becomes a picture's size at once under the
-    /// finger: let go, it is that picture; moved back down while still held, it is full screen again.
+    /// Pulled down, the player shrinks around the finger and follows it; let go far enough down (or
+    /// flicked down) it closes, else it springs back. Swiped up, it becomes a picture's size at once
+    /// under the finger: let go, it is that picture (or in the dock under the finger); moved back
+    /// down while still held, it is full screen again.
     private func pull(_ phase: SurfaceActions.Phase, _ motion: PullMotion) {
         switch phase {
         case .began:
@@ -486,22 +486,23 @@ struct PlayerScreen: View {
                 UIImpactFeedbackGenerator(style: lift.lifted ? .medium : .light).impactOccurred()
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) { live.lifted = lift.lifted }
             }
-            let target = motion.fingers == 1 && (lift.lifted || motion.translation.height > 40) ? dockTarget(motion) : nil
+            // Only a player lifted into a picture can go into a dock; pulled down it closes.
+            let target = motion.fingers == 1 && lift.lifted ? dockTarget(motion) : nil
             if target != pullDock { pullDock = target; live.pullTarget = target.flatMap(landing) }
         case .ended, .cancelled:
             let travel = motion.translation, speed = motion.velocity
             let lifted = lift.lifted
-            let target = phase == .ended && motion.fingers == 1 && (lifted || travel.height > 40) ? dockTarget(motion) : nil
+            let target = phase == .ended && motion.fingers == 1 && lifted ? dockTarget(motion) : nil
             pullDock = nil; live.pullTarget = nil; lift = PullLift()
             if phase == .ended {
                 if lifted { becomePicture(motion, target: target, scale: live.liftScale); return }
-                let closing = motion.fingers == 2 ? travel.height > 110 || speed.height > 800 : speed.height > 1000 && travel.height > 30
+                // Pulled down far enough, or flicked down: the player closes.
+                let closing = motion.fingers == 2 ? travel.height > 110 || speed.height > 800 : travel.height > 90 || (speed.height > 700 && travel.height > 20)
                 if closing {
                     close()
                     Task { try? await Task.sleep(for: .milliseconds(350)); live.pull = .zero; stage.revealing = false }
                     return
                 }
-                if motion.fingers == 1, travel.height > 70 || target != nil { becomePicture(motion, target: target); return }
             }
             withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero; live.lifted = false }
             Task { try? await Task.sleep(for: .milliseconds(380)); if live.pull == .zero { stage.revealing = false } }

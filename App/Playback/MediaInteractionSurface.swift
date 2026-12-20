@@ -136,8 +136,8 @@ struct MediaInteractionSurface: UIViewRepresentable {
         view.isAccessibilityElement = true; view.accessibilityLabel = name
         view.accessibilityIdentifier = "player.canvas." + name
         view.accessibilityValue = "\(viewport.zoom.formatted(.number.precision(.fractionLength(1)))) times"
-        view.accessibilityHint = actions.doubleTap == nil ? "Pinch to zoom, move with two fingers. Swipe sideways for the next photo. Pull down to close or make a picture; swipe up for a picture." :
-            "Double-tap a side to skip ten seconds. Swipe sideways to seek, slower higher up. Hold for double speed. Pull down to close or make a picture; swipe up for a picture."
+        view.accessibilityHint = actions.doubleTap == nil ? "Pinch to zoom, move with two fingers. Swipe sideways for the next photo. Pull down to close; swipe up for a picture." :
+            "Double-tap a side to skip ten seconds. Swipe sideways to seek, slower higher up. Hold for double speed. Pull down to close; swipe up for a picture."
     }
 
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
