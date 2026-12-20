@@ -1570,13 +1570,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if spareAttempts < 4 { settleSpare(spare) } else { spareFailed() }
     }
 
-    /// The stepped picture is for display only. A playing seek puts the
-    /// transport at A without leaving VLC in paused frame-step mode or
-    /// shortening every pass by the frame used to prepare the picture.
+    /// Leave frame-step mode before positioning the playback clock. A
+    /// playing seek presents the frame preceding the input cursor too, so
+    /// both requests must target the same edge of the first picture.
     private func startSpare(_ spare: VLCMediaPlayer, at start: Double) {
         if spare.rate != effectiveRate { spare.rate = effectiveRate }
         spare.play()
-        if start > 0 && file.entry.kind == .video { spare.time = Self.vlcTime(start) }
+        if start > 0 && file.entry.kind == .video { spare.time = cueTime(start) }
     }
 
     /// The loop's end: the waiting player plays on from the start in its own slot, and the one

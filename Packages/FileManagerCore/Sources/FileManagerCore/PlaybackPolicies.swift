@@ -93,8 +93,8 @@ public enum LoopTiming {
     }
 
     /// A stepped VLC output can retain the picture preceding the input cursor.
-    /// Stage the picture at the end of the first frame. The playback cursor
-    /// is reset independently to A when the prepared decoder starts.
+    /// Target the end of the first frame for both the step and the resume
+    /// seek. Keep the user-visible start at A.
     public static func videoCue(start: Double, end: Double, fps: Double) -> Double {
         guard start.isFinite, start > 0, end.isFinite, end > start else { return 0 }
         let frame = 1 / FrameMath.fps(fps)
