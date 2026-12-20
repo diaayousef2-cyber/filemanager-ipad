@@ -27,6 +27,10 @@ enum PlaybackChecks {
             let fps = [12.0, 23.976, 30.0, 60.0, 120.0][random.int(0...4)]
             let advance = LoopTiming.preroll(length: duration, rate: rate, fps: fps) * rate
             check(advance * fps <= 0.751, "a prepared video keeps its first frame")
+            let wake = Double(random.int(0...200)) / 1000
+            let warm = LoopTiming.preroll(length: duration, rate: rate, fps: fps, restart: wake)
+            check(warm <= duration / rate * 0.25 && warm >= min(wake, duration / rate * 0.25)
+                  && (warm - wake) * rate * fps <= 0.5001, "restart compensation is bounded")
             let b = a + duration
             let tail = min(duration / rate, 0.45)
             let due = LoopTiming.turnDelay(end: b, reported: b - tail * rate, age: 0,

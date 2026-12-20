@@ -211,6 +211,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// The muted standby is decoding ahead of the handoff.
     private var prerollStart: (seconds: Double, at: CFTimeInterval)?
     private var rolling: Bool { prerollStart != nil }
+    /// Time spent restarting a stepped decoder before its media clock advances.
+    private var resumeMeasurement: CFTimeInterval?
+    private var resumeLatency: Double?
     /// VLC failures after playing, recovered with a fresh player at the same place.
     private var recoveries = 0
     private var vlcRestored = false
@@ -629,7 +632,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func teardownVLC() {
-        dropSpare(); vlcStartedAt = nil
+        dropSpare(); vlcStartedAt = nil; resumeLatency = nil
         frameToken &+= 1; clockHold = nil; setWaiting(false)
         if let vlc { release(vlc) }
         teardownTracks()
@@ -1465,7 +1468,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private func dropSpare() {
         spareWatch?.cancel(); spareWatch = nil
-        disarmTurn(); prerollStart = nil
+        disarmTurn(); prerollStart = nil; resumeMeasurement = nil
         spareCue = nil; spareReady = false; spareSettling = false; spareOpened = false
         guard let spare = vlcSpare else { return }
         vlcSpare = nil; Self.spares = max(0, Self.spares - 1)
@@ -1554,12 +1557,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             applyVLCChoices(spare)
             if let vlc { syncOwnLoop(vlc) }
             scheduleTurn()
-        } else if last {
-            #if DEBUG
-            print("VLC_CUE rejected paused time=\(at ?? -1) target=\(start) fps=\(frameRate)")
-            #endif
-            retrySpare(spare)
-        }
+        } else if last { retrySpare(spare) }
         else { confirmSpare(spare, start: start, last: true, after: 0.12) }
     }
 
@@ -1587,6 +1585,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
         disarmTurn()
         let alreadyRunning = rolling
+        resumeMeasurement = start > 0 && file.entry.kind == .video ? prerollStart?.at : nil
         prerollStart = nil
         if spare.rate != effectiveRate { spare.rate = effectiveRate }
         old.audio?.isMuted = true
@@ -1631,8 +1630,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if rolling, let old = turnDeadline, due > old + 0.04 { cancelTurn(); return }
         disarmTurn()
         turnDeadline = due
+        let stepped = loop.start > 0 && file.entry.kind == .video
         let lead = LoopTiming.preroll(length: loop.end - loop.start, rate: Double(effectiveRate),
-                                      fps: loop.full && duration > 3 ? 0 : frameRate)
+                                      fps: loop.full && duration > 3 ? 0 : frameRate,
+                                      restart: stepped ? (resumeLatency ?? 0.115) : 0)
         armTurn(at: rolling ? due : due - lead)
     }
 
@@ -1686,6 +1687,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func cancelTurn() {
+        resumeMeasurement = nil
         disarmTurn()
         guard rolling else { return }
         prerollStart = nil
@@ -1872,6 +1874,15 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
               let value = milliseconds, value >= 0 else { return }
         let reported = value / 1000
         guard report(reported), playing, !buffering else { return }
+        if let began = resumeMeasurement, let loop = loopApplied, reported > loop.start {
+            resumeMeasurement = nil
+            // Subtract the time actually played from the wall time since play().
+            // A stall, user action or a stale sample must not train the next turn.
+            let delay = measuredAt - began - (reported - loop.start) / Double(effectiveRate)
+            if (0...0.2).contains(delay) {
+                resumeLatency = resumeLatency.map { ($0 + delay) / 2 } ?? delay
+            }
+        }
         if let previous = lastReport, reported < previous.seconds - 0.01 {
             // The demuxer may already have buffered the old safety turn before
             // resetABLoop. Hand off on that edge instead of waiting another pass.

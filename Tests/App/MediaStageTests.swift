@@ -1,4 +1,5 @@
 import XCTest
+import VLCKit
 import AVFoundation
 import SwiftUI
 import UIKit
@@ -324,15 +325,7 @@ import FileManagerCore
             XCTAssertEqual(p.duration, 2, accuracy: 0.01)
             p.repeatMode = .one
         } else { p.setLoop(ABLoop(start: start, end: end)) }
-        let recording = frames <= 60 && ProcessInfo.processInfo.environment["SIMULATOR_UDID"] != nil
-        let capturing = recording ? await loopCapture("start") != nil : false
         try await checkVLCBoundaries(p, start: start, end: end, label: label)
-        if capturing, let movie = await loopCapture("stop") {
-            let clip = XCTAttachment(data: movie, uniformTypeIdentifier: "com.apple.quicktime-movie")
-            clip.name = "VLC-\(label).mov"
-            clip.lifetime = .keepAlways
-            add(clip)
-        }
         guard frames == 120 else { return }
         XCTAssertTrue(p.playing)
         p.go(to: 3.15)
@@ -375,19 +368,32 @@ import FileManagerCore
         XCTAssertFalse(p.playing)
     }
 
-    private func loopCapture(_ action: String) async -> Data? {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:8765/loop-test/" + action)!)
-        request.httpMethod = "POST"
-        request.setValue("1", forHTTPHeaderField: "X-Loop-Fixture")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return data
+    /// Read the decoder output directly. A UIKit snapshot cannot see the
+    /// separate video surface. The fixture uses blue before A and red from B.
+    private func checkPicture(_ path: URL, first: Bool) async throws {
+        let deadline = CACurrentMediaTime() + 1
+        while !FileManager.default.fileExists(atPath: path.path), CACurrentMediaTime() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let image = try XCTUnwrap(UIImage(contentsOfFile: path.path)?.cgImage)
+        let pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                            bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        pixel.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let rgb = try XCTUnwrap(pixel.data?.assumingMemoryBound(to: UInt8.self))
+        print("VLC_PICTURE first=\(first) rgb=\(rgb[0]),\(rgb[1]),\(rgb[2])")
+        XCTAssertGreaterThan(Int(rgb[1]), max(Int(rgb[0]), Int(rgb[2])) + 20, "picture outside the green loop")
+        if first { XCTAssertLessThan(rgb[1], 140, "the incoming picture should be near A") }
+        else { XCTAssertGreaterThan(rgb[1], 170, "the outgoing picture should be near B") }
     }
 
-    /// Observe each exchange including the reused players. The two-second
-    /// fixtures are also recorded by the CI simulator for frame inspection.
     private func checkVLCBoundaries(_ p: PlaybackController, start: Double, end: Double, label: String) async throws {
         var previousCut: CFTimeInterval?
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let before = root.appendingPathComponent("before.png"), after = root.appendingPathComponent("after.png")
+        var requested = false
         for pass in 1...3 {
             let outgoing = try XCTUnwrap(p.vlc)
             let began = CACurrentMediaTime()
@@ -400,6 +406,11 @@ import FileManagerCore
                     trace.append("\(Int((CACurrentMediaTime() - began) * 1000))@\(Int(lastTime * 1000))")
                 }
                 if p.seconds > end - 0.75 { nearEnd = true }
+                if pass == 3, !requested, nearEnd, p.timelinePosition() >= end - 0.16,
+                   outgoing.isPlaying, outgoing.videoSize.width > 0 {
+                    requested = true
+                    outgoing.saveVideoSnapshot(at: before.path, withWidth: 48, andHeight: 32)
+                }
                 if nearEnd && (!p.playing || p.waiting) { waitingAtCut = true }
                 try await Task.sleep(for: .milliseconds(nearEnd ? 8 : 40))
             }
@@ -421,6 +432,13 @@ import FileManagerCore
                 XCTAssertEqual(interval, end - start, accuracy: 1.0 / 12 + 0.008, "a complete pass without a stop or skip")
             }
             previousCut = now
+            if pass == 3 {
+                guard incoming.videoSize.width > 0 else { XCTFail("No video at the cut"); return }
+                incoming.saveVideoSnapshot(at: after.path, withWidth: 48, andHeight: 32)
+                XCTAssertTrue(requested)
+                if requested { try await checkPicture(before, first: false) }
+                try await checkPicture(after, first: true)
+            }
         }
         try await Task.sleep(for: .milliseconds(200))
     }

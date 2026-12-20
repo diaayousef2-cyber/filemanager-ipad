@@ -39,10 +39,11 @@ enum WorkspaceDebugFixture {
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 96, kCVPixelBufferHeightKey as String: 64, kCVPixelBufferIOSurfacePropertiesKey as String: [:]])
         guard writer.canAdd(input) else { throw FMError.unsupported("The simulator cannot create the fixture video input.") }
         writer.add(input); guard writer.startWriting() else { throw writer.error ?? FMError.invalidData }; writer.startSession(atSourceTime: .zero)
+        let startupDeadline = Date().addingTimeInterval(45)
         for frame in 0..<frames {
-            // A newly booted simulator can initialize its first encoder slowly.
-            // Later frames should not require another full cold-start allowance.
-            let deadline = Date().addingTimeInterval(frame == 0 ? 30 : 10)
+            // The writer can accept three queued frames before a cold simulator
+            // finishes opening its encoder. Give that first batch one deadline.
+            let deadline = frame < 4 ? startupDeadline : Date().addingTimeInterval(10)
             while !input.isReadyForMoreMediaData {
                 try Task.checkCancellation()
                 guard Date() < deadline, writer.status == .writing else { throw writer.error ?? FMError.unsupported("Fixture encoder stalled before frame \(frame); writer status \(writer.status.rawValue).") }
