@@ -821,6 +821,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func targetFor(_ time: Double) -> Double {
         let target = min(duration, max(0, time))
         guard !scrubbing, let loop = loopApplied ?? wantedLoop() else { return target }
+        // Paused, the end of a repeating item stays its end (its last picture, just inside VLC's
+        // own loop, which would turn it): it starts over only when it plays.
+        if loop.full, !wantsPlay, !resumeAfterSeek { return min(target, max(loop.start, loop.end - 0.06)) }
         return LoopTiming.target(target, start: loop.start, end: loop.end, full: loop.full)
     }
 
