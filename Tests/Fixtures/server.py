@@ -32,8 +32,9 @@ class Handler(SimpleHTTPRequestHandler):
         with Handler.record_lock:
             process = Handler.recording
             if self.path == "/loop-test/start" and process is None:
-                process = subprocess.Popen(["xcrun", "simctl", "io", device, "recordVideo",
-                                            "--codec=h264", "--force", str(movie)])
+                simctl = subprocess.check_output(["xcrun", "--find", "simctl"], text=True).strip()
+                process = subprocess.Popen([simctl, "io", device, "recordVideo",
+                                            "--codec=h264", "--force", str(movie)], start_new_session=True)
                 Handler.recording = process
                 limit = Timer(25, process.send_signal, args=(signal.SIGINT,))
                 limit.daemon = True
@@ -41,13 +42,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_fixture(b"started", "text/plain", False)
             if self.path == "/loop-test/stop" and process is not None:
                 Handler.recording = None
-                process.send_signal(signal.SIGINT)
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGINT)
                 try:
-                    process.wait(timeout=10)
+                    process.wait(timeout=20)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-                if movie.is_file():
+                if movie.is_file() and movie.stat().st_size:
                     return self.send_fixture(movie.read_bytes(), "video/quicktime", False)
             return self.send_error(409)
 
@@ -531,6 +533,10 @@ if (mode === 'autoplay') {
 
 
 if __name__ == "__main__":
+    # A background job started by bash inherits SIG_IGN. The recorder needs
+    # SIGINT to finish writing its movie before the test can inspect it.
+    if os.environ.get("LOOP_TEST_SIMULATOR"):
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
     parser = argparse.ArgumentParser()
     parser.add_argument("--directory", default="Tests/Fixtures")
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1"])

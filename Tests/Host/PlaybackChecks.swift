@@ -28,6 +28,11 @@ enum PlaybackChecks {
             let advance = LoopTiming.preroll(length: duration, rate: rate, fps: fps) * rate
             check(advance * fps <= 0.751, "a prepared video keeps its first frame")
             let b = a + duration
+            let tail = min(duration / rate, 0.45)
+            let due = LoopTiming.turnDelay(end: b, reported: b - tail * rate, age: 0,
+                                           rate: rate, length: duration, fps: fps) ?? -1
+            check(due >= 0 && due <= tail && (tail - due + advance / rate) * fps * rate <= 1.0001,
+                  "video handoff stays within one frame at every speed")
             check(!LoopTiming.cued(at: a - 1 / fps, start: a, end: b, fps: fps, advance: advance),
                   "never show the frame before A")
             check(!LoopTiming.cued(at: b, start: a, end: b, fps: fps, advance: advance),

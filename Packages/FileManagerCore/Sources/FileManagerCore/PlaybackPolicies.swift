@@ -82,9 +82,11 @@ public enum LoopTiming {
 
     /// Seconds until the turn, from a time reported `age` seconds ago playing at `rate`, or nil while
     /// the end is still farther than `horizon` (or the report makes no sense).
-    public static func turnDelay(end: Double, reported: Double, age: Double, rate: Double, length: Double? = nil) -> Double? {
+    public static func turnDelay(end: Double, reported: Double, age: Double, rate: Double,
+                                 length: Double? = nil, fps: Double = 0) -> Double? {
         guard end.isFinite, reported.isFinite, age.isFinite, rate.isFinite, rate > 0, age >= 0, age < 5 else { return nil }
-        let advance = length.map { min(lead, max(0, $0 / rate * 0.05)) } ?? lead
+        let margin = fps.isFinite && fps > 0 ? min(1.0 / 120, 0.5 / (fps * rate)) : lead
+        let advance = length.map { min(margin, max(0, $0 / rate * 0.05)) } ?? margin
         let remaining = (end - reported) / rate - age - advance
         guard remaining < horizon else { return nil }
         return max(0, remaining)
@@ -114,7 +116,7 @@ public enum LoopTiming {
         guard length.isFinite, rate.isFinite, rate > 0 else { return 0 }
         // A stepped A–B video already has its first picture. Start it within
         // that frame, so warming the output cannot consume several pictures.
-        let budget = fps.isFinite && fps > 0 ? min(0.03, 0.75 / (fps * rate)) : 0.1
+        let budget = fps.isFinite && fps > 0 ? min(1.0 / 60, 0.5 / (fps * rate)) : 0.1
         return min(budget, max(0, length / rate * 0.25))
     }
 }

@@ -390,9 +390,15 @@ import FileManagerCore
         var previousCut: CFTimeInterval?
         for pass in 1...3 {
             let outgoing = try XCTUnwrap(p.vlc)
-            let deadline = CACurrentMediaTime() + end - start + 1
+            let began = CACurrentMediaTime()
+            let deadline = began + end - start + 1
             var nearEnd = false, waitingAtCut = false
+            var trace = [String](), lastTime = -1.0
             while p.vlc === outgoing && CACurrentMediaTime() < deadline {
+                if p.seconds != lastTime {
+                    lastTime = p.seconds
+                    trace.append("\(Int((CACurrentMediaTime() - began) * 1000))@\(Int(lastTime * 1000))")
+                }
                 if p.seconds > end - 0.75 { nearEnd = true }
                 if nearEnd && (!p.playing || p.waiting) { waitingAtCut = true }
                 try await Task.sleep(for: .milliseconds(nearEnd ? 8 : 40))
@@ -402,6 +408,7 @@ import FileManagerCore
             let clocks = p.vlcPlayers.map { "\($0.state.rawValue)@\($0.time.value?.intValue ?? -1)" }
             let interval = previousCut.map { now - $0 }
             print("VLC_AB \(label) pass=\(pass) interval=\(interval ?? 0) clocks=\(clocks) waiting=\(waitingAtCut)")
+            print("VLC_TIMING \(label) \(trace.joined(separator: " "))")
             guard incoming !== outgoing else { XCTFail("No prepared handoff on \(label) pass \(pass)"); return }
             XCTAssertFalse(waitingAtCut, "playback stalled at the handoff on pass \(pass)")
             XCTAssertTrue(nearEnd, "pass \(pass) played through the last second")

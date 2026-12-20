@@ -1371,14 +1371,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func syncOwnLoop(_ player: VLCMediaPlayer) {
         guard !stopped else { return }
         let id = ObjectIdentifier(player)
-        // A decoder rewind and a prepared handoff must not race. At EOF hand
-        // over from opening. For A–B keep the fallback until A is confirmed.
-        let managed = player === vlc && !scrubbing && heldAt == nil &&
-            !spareReady && !(vlcSpare != nil && loopApplied?.full == true)
+        // Installing an internal loop on each newly promoted decoder can
+        // seek again and invalidate its first picture. Only single-player
+        // playback uses that mechanism. A cold spare has a timed fallback.
+        let managed = player === vlc && !scrubbing && heldAt == nil && vlcSpare == nil
         let applied = (managed ? loopApplied : nil).map { loop in
             // B is exclusive. Moving the safety cut past B while the spare is
             // ready lets the next scene leak through if the main queue is late.
-            // Keep one stable cut even while the players trade places.
             guard loop.full else { return loop }
             let end = loop.end - min(0.02, (loop.end - loop.start) * 0.05)
             return LoopRange(start: loop.start, end: end, full: true)
@@ -1611,10 +1610,12 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// both the deadline and any silent playback started on its behalf.
     private func scheduleTurn() {
         let now = CACurrentMediaTime()
-        guard spareReady, let loop = loopApplied, playing, wantsPlay, !scrubbing, !suspended,
+        guard let loop = loopApplied, spareReady || (!loop.full && vlcSpare != nil),
+              playing, wantsPlay, !scrubbing, !suspended,
               !buffering, let sample = lastReport,
               let delay = LoopTiming.turnDelay(end: loop.end, reported: sample.seconds,
-                                               age: now - sample.at, rate: Double(effectiveRate), length: loop.end - loop.start) else {
+                                               age: now - sample.at, rate: Double(effectiveRate), length: loop.end - loop.start,
+                                               fps: loop.full && duration > 3 ? 0 : frameRate) else {
             if turnDeadline != nil || rolling { cancelTurn() }
             return
         }
@@ -1624,7 +1625,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         disarmTurn()
         turnDeadline = due
         let lead = LoopTiming.preroll(length: loop.end - loop.start, rate: Double(effectiveRate),
-                                      fps: loop.full ? 0 : frameRate)
+                                      fps: loop.full && duration > 3 ? 0 : frameRate)
         armTurn(at: rolling ? due : due - lead)
     }
 
@@ -1641,11 +1642,17 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func turnDue() {
         turnWork = nil
         guard let due = turnDeadline, !stopped, playing, wantsPlay, !scrubbing, !suspended,
-              !buffering, spareReady, let spare = vlcSpare, let loop = loopApplied,
+              !buffering, let spare = vlcSpare, let loop = loopApplied,
               let sample = lastReport else { cancelTurn(); return }
         let now = CACurrentMediaTime()
         guard now - sample.at < 0.7, now - due < min(0.15, (loop.end - loop.start) / Double(effectiveRate)) else {
             cancelTurn(); return
+        }
+        if !spareReady {
+            if due > now { armTurn(at: due) }
+            else if !loop.full { loopTurn(now: true) }
+            else { disarmTurn() }
+            return
         }
         if due - now > 0.004 {
             if !rolling {
@@ -1871,7 +1878,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
         if lastReport?.seconds != reported { lastReport = (reported, measuredAt) }
         if let loop = loopApplied {
-            if ownLoops[id] == nil, !spareReady, !(loop.full && vlcSpare != nil) { syncOwnLoop(vlc) }
+            if ownLoops[id] == nil, vlcSpare == nil { syncOwnLoop(vlc) }
             if !loop.full, reported >= loop.end { loopTurn(now: true); return }
             if vlcSpare == nil, canSeek, spareWanted(loop), seamlessAllowed { cueSpare(at: loop.start) }
             scheduleTurn()
