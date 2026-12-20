@@ -93,11 +93,12 @@ public enum LoopTiming {
     }
 
     /// A stepped VLC output can retain the picture preceding the input cursor.
-    /// Cue the end of the first frame, in milliseconds, without crossing B.
+    /// Aim inside the first frame. Seeking on its far boundary can advance
+    /// to the next picture, losing another frame on every pass.
     public static func videoCue(start: Double, end: Double, fps: Double) -> Double {
         guard start.isFinite, start > 0, end.isFinite, end > start else { return 0 }
         let frame = 1 / FrameMath.fps(fps)
-        let cursor = start + min(frame, (end - start) * 0.5)
+        let cursor = start + min(frame, end - start) * 0.5
         return min((cursor * 1000).rounded(.up) / 1000, end.nextDown)
     }
 
@@ -121,12 +122,14 @@ public enum LoopTiming {
 
     /// A short, fast loop can be shorter than VLC's normal preroll. Limit the
     /// hidden part to a fraction of a pass so it can't consume the next turn.
-    public static func preroll(length: Double, rate: Double, fps: Double = 0, restart: Double = 0) -> Double {
+    public static func preroll(length: Double, rate: Double, fps: Double = 0, restart: Double? = nil) -> Double {
         guard length.isFinite, rate.isFinite, rate > 0 else { return 0 }
         // Restart is spent waiting for the first picture. Only the time
         // beyond it advances the media, so keep that part below half a frame.
-        let wake = restart.isFinite ? min(0.2, max(0, restart)) : 0
-        let budget = fps.isFinite && fps > 0 ? min(0.045, 0.5 / (fps * rate)) : 0.1
+        let wake = restart.flatMap { $0.isFinite ? min(0.2, max(0, $0)) : nil } ?? 0
+        // A stepped input is already half a frame into the first picture.
+        let fraction = restart == nil ? 0.5 : 0.25
+        let budget = fps.isFinite && fps > 0 ? min(0.04, fraction / (fps * rate)) : 0.1
         return min(max(wake, budget), max(0, length / rate * 0.25))
     }
 }

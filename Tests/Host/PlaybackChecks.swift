@@ -36,8 +36,8 @@ enum PlaybackChecks {
             check(cue >= a && cue < b && LoopTiming.cued(at: cue, start: a, end: b, fps: fps),
                   "the prepared frame stays inside the selected segment")
             if a > 0 {
-                check(cue >= a + 1 / fps - 1e-9 && cue < a + 1 / fps + 0.00101,
-                      "the stepped decoder cannot expose the picture before A")
+                check(cue >= a + 0.5 / fps - 1e-9 && cue < a + 0.5 / fps + 0.00101,
+                      "seek inside the first frame, without crossing into the next one")
             } else { check(cue == 0, "no step at the beginning of the file") }
             let tail = min(duration / rate, 0.45)
             let due = LoopTiming.turnDelay(end: b, reported: b - tail * rate, age: 0,
