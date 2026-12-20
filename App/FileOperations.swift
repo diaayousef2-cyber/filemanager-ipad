@@ -83,7 +83,7 @@ extension AppModel {
                 var changes: [ReversibleChange] = []
                 if !replaced.isEmpty { changes.append(try await self.trashExisting(replaced, in: target)) }
                 let imported = try await self.importLocalFiles(sources, into: target) { done, total in job.report(done, total) }
-                changes.append(privateMode ? .vaultAdded(imported.compactMap(UUID.init(uuidString:))) : .publicAdded(imported))
+                if case .vaultFolder = target { changes.append(.vaultAdded(imported.compactMap(UUID.init(uuidString:)))) } else { changes.append(.publicAdded(imported)) }
                 let undo = self.recordUndo("Import", privateLibrary: privateMode, changes)
                 self.reveal(imported.last, of: job)
                 self.announce(job, "Imported " + Self.count(imported.count, "item"), symbol: "square.and.arrow.down.fill", undo: undo)
@@ -224,7 +224,7 @@ extension AppModel {
                 entry = ExplorerEntry(id: path, name: (path as NSString).lastPathComponent, kind: FileKind(extension: ExplorerArrangement.pathExtension(path)),
                                       size: 0, modified: Date(), publicPath: path)
             }
-            self.recordUndo("New Text File", privateLibrary: privateMode, [privateMode ? .vaultAdded(entry.vaultID.map { [$0] } ?? []) : .publicAdded([entry.id])])
+            self.recordUndo("New Text File", privateLibrary: privateMode, [entry.vaultID.map { ReversibleChange.vaultAdded([$0]) } ?? ReversibleChange.publicAdded([entry.id])])
             guard token == self.epoch, privateMode == self.inVault else { return }
             self.highlighted = entry.id
             self.presentPreview(try await self.open(entry))

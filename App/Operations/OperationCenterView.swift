@@ -218,7 +218,7 @@ private struct TransferDetails: View {
     }
 }
 
-enum TransferText {
+@MainActor enum TransferText {
     static func bytes(_ job: FileJob) -> String {
         ByteCountFormatter.string(fromByteCount: job.bytesDone, countStyle: .file) + " of " + ByteCountFormatter.string(fromByteCount: job.bytesTotal, countStyle: .file)
     }

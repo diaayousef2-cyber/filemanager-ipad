@@ -149,6 +149,8 @@ final class CrossingJournal: @unchecked Sendable {
     private let lock = NSLock()
     private var handle: FileHandle?
     private var sequence: UInt64 = 0
+    /// Where the intact records end: a failed append is cut back to here.
+    private var end: UInt64 = 0
     private(set) var state = State()
 
     static func key(_ master: SymmetricKey, _ id: UUID) -> SymmetricKey {
@@ -209,24 +211,32 @@ final class CrossingJournal: @unchecked Sendable {
         let opened = try FileHandle(forUpdating: url)
         if offset < data.count { try opened.truncate(atOffset: UInt64(offset)) }
         try opened.seek(toOffset: UInt64(offset))
-        handle = opened
+        handle = opened; end = UInt64(offset)
     }
-    /// Appends records and makes them durable before returning.
+    /// Appends records and makes them durable before returning. A failed append leaves the log
+    /// exactly as it was (or unusable, never with records after a torn one).
     func append(_ records: [Record]) throws {
         guard !records.isEmpty else { return }
         try lock.withLock {
             guard let handle else { throw FMError.locked }
-            var frame = Data()
+            var frame = Data(), next = sequence
             let encoder = JSONEncoder()
             for record in records {
-                let sealed = try KeyDerivation.seal(try encoder.encode(record), key: key, aad: recordAAD(sequence))
+                let sealed = try KeyDerivation.seal(try encoder.encode(record), key: key, aad: recordAAD(next))
                 var length = UInt32(sealed.count).littleEndian
                 withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
                 frame.append(sealed)
-                sequence += 1
+                next += 1
             }
-            try handle.write(contentsOf: frame)
-            try handle.synchronize()
+            do {
+                try handle.write(contentsOf: frame)
+                try handle.synchronize()
+            } catch {
+                do { try handle.truncate(atOffset: end); try handle.seek(toOffset: end) }
+                catch { try? handle.close(); self.handle = nil }
+                throw error
+            }
+            sequence = next; end += UInt64(frame.count)
             for record in records { state.apply(record) }
         }
     }
@@ -384,31 +394,51 @@ extension VaultStore {
         guard !activeCrossings.contains(id) else { throw FMError.unsupported("Pause the transfer before cancelling it.") }
         let folder = crossingFolder(id, s)
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
-        defer { try? FileManager.default.removeItem(at: folder) }
-        guard let plan = try? CrossingJournal.readPlan(folder, master: s.master, id: id), let journal = try? CrossingJournal(folder: folder, master: s.master, id: id) else { return }
+        guard let plan = try? CrossingJournal.readPlan(folder, master: s.master, id: id), let journal = try? CrossingJournal(folder: folder, master: s.master, id: id) else {
+            try? FileManager.default.removeItem(at: folder); return
+        }
+        // The journal goes only once everything worth keeping is kept; a failure leaves the
+        // transfer listed, to be resumed or cancelled again.
         defer { journal.close() }
+        try salvageCancelled(plan, journal: journal, folder: folder, publicRoot: publicRoot, s: s)
+        journal.close()
+        try FileManager.default.removeItem(at: folder)
+    }
+    private func salvageCancelled(_ plan: CrossingPlan, journal: CrossingJournal, folder: URL, publicRoot: URL, s: Session) throws {
         let fm = FileManager.default
         switch plan.direction {
         case .intoVault:
-            // Encrypted files that were moved into the library but not yet recorded.
+            // Encrypted files that were moved into the library but not yet recorded, and complete
+            // encrypted copies still in the transfer's folder: kept when their source went away
+            // meanwhile (they are the only copy now), discarded otherwise.
             var salvage: [Int] = []
             for (index, node) in plan.nodes.enumerated() where !node.folder && !journal.state.done.contains(index) {
                 guard let target = node.target, s.inventory[target] == nil else { continue }
                 let blob = Self.blob(target, in: s.directory)
-                guard fm.fileExists(atPath: blob.path) else { continue }
                 let sourceGone = node.source.flatMap { try? PathPolicy.child($0, of: publicRoot) }.map { !fm.fileExists(atPath: $0.path) } ?? true
-                if sourceGone { salvage.append(index) } else { try? fm.removeItem(at: blob) }
+                if fm.fileExists(atPath: blob.path) {
+                    if sourceGone { salvage.append(index) } else { try? fm.removeItem(at: blob) }
+                    continue
+                }
+                let partial = folder.appendingPathComponent(target.uuidString.lowercased() + ".dat")
+                if sourceGone, fm.fileExists(atPath: partial.path), Self.completeBlob(partial, master: s.master, id: target) {
+                    if (try? fm.moveItem(at: partial, to: blob)) != nil { salvage.append(index) }
+                }
             }
-            if !salvage.isEmpty { try recordArrivals(salvage, plan: plan, s: s) }
+            if !salvage.isEmpty { try recordArrivals(salvage, plan: plan, s: s, anywhere: true) }
         case .intoPublic:
-            // A decrypted file waiting for its rename whose private original is gone is published.
-            for (index, path) in journal.state.publishing where !journal.state.done.contains(index) {
+            // A complete decrypted copy whose private original went away meanwhile is published:
+            // at its journaled path, or else beside the transfer's destination.
+            for (index, node) in plan.nodes.enumerated() where !node.folder && !journal.state.done.contains(index) {
                 let part = folder.appendingPathComponent("\(index).part")
-                guard fm.fileExists(atPath: part.path), let source = plan.nodes[index].sourceID, s.inventory[source] == nil,
-                      let destination = try? PathPolicy.child(path, of: publicRoot) else { continue }
-                let free = (try? Self.freePublicName(destination.lastPathComponent, in: destination.deletingLastPathComponent(), folder: false)) ?? destination.lastPathComponent
-                try? fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? fm.moveItem(at: part, to: destination.deletingLastPathComponent().appendingPathComponent(free))
+                guard fm.fileExists(atPath: part.path), let source = node.sourceID, s.inventory[source] == nil,
+                      (try? fm.attributesOfItem(atPath: part.path))?[.size] as? NSNumber == NSNumber(value: node.size) else { continue }
+                let path = journal.state.publishing[index] ?? Self.join(plan.folder, node.name)
+                guard let destination = try? PathPolicy.child(path, of: publicRoot) else { continue }
+                let directory = destination.deletingLastPathComponent()
+                try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+                let free = (try? Self.freePublicName(destination.lastPathComponent, in: directory, folder: false)) ?? destination.lastPathComponent
+                try? fm.moveItem(at: part, to: directory.appendingPathComponent(free))
             }
         }
     }
@@ -581,12 +611,14 @@ extension VaultStore {
     }
 
     /// Records arrived nodes (files whose data is in the library, and folders) with the folders
-    /// above them, in one change. Top-level names are made unique against the destination.
-    private func recordArrivals(_ indices: [Int], plan: CrossingPlan, s: Session) throws {
+    /// above them, in one change. Top-level names are made unique against the destination. With
+    /// `anywhere` (salvage), a destination that is gone is replaced by the top level.
+    private func recordArrivals(_ indices: [Int], plan: CrossingPlan, s: Session, anywhere: Bool = false) throws {
         guard !indices.isEmpty else { return }
         let inventory = s.inventory
+        let destination = anywhere && !inventory.isLiveFolder(plan.parent) ? nil : plan.parent
         var upserts: [LibraryItem] = [], planned: [UUID: Int] = [:], taken: [UUID?: Set<String>] = [:]
-        func parentID(_ node: CrossingPlan.Node) -> UUID? { node.parent.flatMap { plan.nodes[$0].target } ?? (node.parent == nil ? plan.parent : nil) }
+        func parentID(_ node: CrossingPlan.Node) -> UUID? { node.parent.flatMap { plan.nodes[$0].target } ?? (node.parent == nil ? destination : nil) }
         func place(_ index: Int) throws {
             let node = plan.nodes[index]
             guard let target = node.target, inventory[target] == nil, planned[target] == nil else { return }
@@ -605,11 +637,10 @@ extension VaultStore {
             }
             planned[target] = upserts.count; upserts.append(item)
         }
-        guard parentIsLive(plan.parent, inventory) else { throw FMError.unsupported("The destination folder is no longer in the private library.") }
+        guard inventory.isLiveFolder(destination) else { throw FMError.unsupported("The destination folder is no longer in the private library.") }
         for index in indices { try place(index) }
         try commit(InventoryChange(upserts: upserts))
     }
-    private func parentIsLive(_ parent: UUID?, _ inventory: Inventory) -> Bool { inventory.isLiveFolder(parent) }
     /// After their records are durable: a move removes each source that is still the file that
     /// was encrypted; then the nodes are marked done.
     private func finishArrivals(_ indices: [Int], run: CrossingRun, s: Session, result: inout CrossingResult) throws {
@@ -834,6 +865,18 @@ extension VaultStore {
 
     // MARK: Helpers
 
+    /// True when every record of an encrypted file opens.
+    static func completeBlob(_ url: URL, master: SymmetricKey, id: UUID) -> Bool {
+        guard let reader = try? CryptoReader(url: url, master: master, expectedID: id) else { return false }
+        defer { reader.revoke() }
+        var offset: UInt64 = 0
+        while offset < reader.size {
+            guard let piece = try? reader.read(offset: offset, count: CryptoReader.chunkSize), !piece.isEmpty else { return false }
+            offset += UInt64(piece.count)
+        }
+        return true
+    }
+
     /// Items the journal left out, in plan order.
     static func journaledFailures(_ run: CrossingRun) -> [ItemFailure] {
         run.journal.state.failed.sorted { $0.key < $1.key }.map { ItemFailure(name: run.plan.nodes[$0.key].name, message: $0.value) }
@@ -866,11 +909,19 @@ extension VaultStore {
         for name in names { try? fm.removeItem(at: url.appendingPathComponent(name)) }
         return (try? FileSystemSupport.removeEmptyDirectory(url)) != nil
     }
-    /// Errors that belong to one item; the crossing goes on with the rest.
+    /// Errors that belong to one item; the crossing goes on with the rest. A full disk is not one:
+    /// every following item would fail the same way, so the crossing stops and can be resumed.
     static func itemProblem(_ error: Error) -> Bool {
-        if error is CancellationError { return false }
+        if error is CancellationError || outOfSpace(error) { return false }
         if let error = error as? FMError { return error != .locked }
         return error is CrossingItemError || error is CocoaError || error is POSIXError
+    }
+    static func outOfSpace(_ error: Error) -> Bool {
+        if let error = error as? CocoaError, error.code == .fileWriteOutOfSpace { return true }
+        if let error = error as? POSIXError, error.code == .ENOSPC { return true }
+        let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+        return (error as NSError).domain == NSPOSIXErrorDomain && (error as NSError).code == Int(ENOSPC)
+            || underlying.map { $0.domain == NSPOSIXErrorDomain && $0.code == Int(ENOSPC) } ?? false
     }
     static func describe(_ error: Error) -> String {
         if let error = error as? CrossingItemError { return error.message }

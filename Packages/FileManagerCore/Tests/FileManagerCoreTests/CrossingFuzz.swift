@@ -13,20 +13,22 @@ struct SimulatedCrash: Error {}
 final class CrashSwitch: @unchecked Sendable {
     private let lock = NSLock()
     private var remaining: Int
+    private let pause: Bool
     private(set) var points: [String: Int] = [:]
-    init(after limit: Int) { remaining = limit }
+    /// With `pause`, the step is a Pause (the task is cancelled) instead of the end of the process.
+    init(after limit: Int, pause: Bool = false) { remaining = limit; self.pause = pause }
     func hit(_ point: String) throws {
         let crash: Bool = lock.withLock {
             points[point, default: 0] += 1
             remaining -= 1
             return remaining == 0
         }
-        if crash { throw SimulatedCrash() }
+        if crash { if pause { throw CancellationError() } else { throw SimulatedCrash() } }
     }
 }
 
 /// Deterministic generator (SplitMix64), so every failure replays from its seed.
-struct CrossingRandom {
+struct CrossingRandom: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {
         state &+= 0x9E37_79B9_7F4A_7C15
@@ -60,21 +62,22 @@ enum CrossingFuzz {
         var random = CrossingRandom(state: seed)
         let savedCheckpoint = VaultStore.checkpointChunks
         defer { VaultStore.checkpointChunks = savedCheckpoint }
-        var crashes = 0, cancels = 0
+        var crashes = 0, cancels = 0, tampered = 0
         for round in 0..<rounds {
             VaultStore.checkpointChunks = random.pick([1, 2, 64])
             let root = base.appendingPathComponent("round-\(round)", isDirectory: true)
             do {
                 let outcome = try await oneRound(root, random: &random, label: "round \(round) seed 0x" + String(seed, radix: 16))
-                problems += outcome.problems; crashes += outcome.crashes; cancels += outcome.cancelled ? 1 : 0
+                problems += outcome.problems; crashes += outcome.crashes; cancels += outcome.cancelled ? 1 : 0; tampered += outcome.tampered
             } catch { problems.append("round \(round): \(error)") }
             try? FileManager.default.removeItem(at: root)
         }
         if crashes == 0, rounds >= 8 { problems.append("no crash was ever simulated") }
+        print("CROSSING_FUZZ rounds=\(rounds) crashes=\(crashes) cancels=\(cancels) tampered=\(tampered) problems=\(problems.count)")
         return problems
     }
 
-    private static func oneRound(_ root: URL, random: inout CrossingRandom, label: String) async throws -> (problems: [String], crashes: Int, cancelled: Bool) {
+    private static func oneRound(_ root: URL, random: inout CrossingRandom, label: String) async throws -> (problems: [String], crashes: Int, cancelled: Bool, tampered: Int) {
         let fm = FileManager.default
         var problems: [String] = []
         func check(_ condition: Bool, _ message: @autoclosure () -> String) { if !condition { problems.append(label + ": " + message()) } }
@@ -104,6 +107,8 @@ enum CrossingFuzz {
         }
         let topCount = random.int(1...3)
         var sourceIDs: [UUID] = [], sourcePaths: [String] = []
+        /// Every source file, for interference from outside: its public path or private record.
+        var handles: [(file: File, path: String?, id: UUID?)] = []
         for top in 0..<topCount {
             let name = top == 0 ? "Item" : "Item \(top)" + (random.chance(50) ? ".bin" : "")
             topNames.append(name)
@@ -119,6 +124,7 @@ enum CrossingFuzz {
                         let data = random.bytes(sizes())
                         try data.write(to: publicRoot.appendingPathComponent(path + "/" + nested + "file \(child).dat"))
                         expected.append(File(inner: "*/" + nested + "file \(child).dat", data: data))
+                        handles.append((expected.last!, path + "/" + nested + "file \(child).dat", nil))
                     }
                     if random.chance(30) { try Data([1]).write(to: publicRoot.appendingPathComponent(path + "/.DS_Store")) }
                 } else {
@@ -126,6 +132,7 @@ enum CrossingFuzz {
                     let data = random.bytes(sizes())
                     try data.write(to: publicRoot.appendingPathComponent(path))
                     expected.append(File(inner: "*", data: data))
+                    handles.append((expected.last!, path, nil))
                 }
             } else {
                 if folder {
@@ -140,13 +147,15 @@ enum CrossingFuzz {
                             parent = subs[key]!; nested = "Sub \(key)/"
                         }
                         let data = random.bytes(sizes())
-                        _ = try await store.importStream(length: Int64(data.count), name: "file \(child).dat", parent: parent, source: CrossingSource(data))
+                        let made = try await store.importStream(length: Int64(data.count), name: "file \(child).dat", parent: parent, source: CrossingSource(data))
                         expected.append(File(inner: "*/" + nested + "file \(child).dat", data: data))
+                        handles.append((expected.last!, nil, made.id))
                     }
                 } else {
                     let data = random.bytes(sizes())
                     sourceIDs.append(try await store.importStream(length: Int64(data.count), name: name, parent: nil, source: CrossingSource(data)).id)
                     expected.append(File(inner: "*", data: data))
+                    handles.append((expected.last!, nil, sourceIDs.last!))
                 }
             }
         }
@@ -160,12 +169,22 @@ enum CrossingFuzz {
             ? try await store.planIntoVault(sourcePaths, publicRoot: publicRoot, parent: destinationFolder, copy: copy, destination: "Dest")
             : try await store.planIntoPublic(sourceIDs, folder: destinationPath, copy: copy, destination: "Dest")
 
-        var crashes = 0, finished = false, cancelled = false
-        for attempt in 0..<6 {
-            let fault: CrashSwitch? = attempt < 5 && random.chance(85) ? CrashSwitch(after: random.int(1...60)) : nil
+        var crashes = 0, pauses = 0, finished = false, cancelled = false
+        /// Sources deleted or edited from outside between attempts (originals), and edited contents.
+        var touched: [File] = [], edits: [File] = []
+        for attempt in 0..<8 {
+            let limit = random.chance(70) ? random.int(1...20) : random.int(1...160)
+            let fault: CrashSwitch? = attempt < 7 && random.chance(85) ? CrashSwitch(after: limit, pause: random.chance(25)) : nil
             do {
-                _ = try await store.runCrossing(id, publicRoot: publicRoot, progress: { _ in }, fault: fault.map { switchboard in { try switchboard.hit($0) } })
+                var hook: CrossingFault?
+                if let fault { hook = { @Sendable point in try fault.hit(point) } }
+                _ = try await store.runCrossing(id, publicRoot: publicRoot, progress: { _ in }, fault: hook)
                 finished = true; break
+            } catch is CancellationError {
+                // Paused: the same library resumes it; it is offered while paused.
+                pauses += 1
+                let pending = await store.crossings()
+                check(pending.map(\.id) == [id], "a paused crossing stays listed")
             } catch is SimulatedCrash {
                 crashes += 1
                 // The process ends: the library never locks cleanly. Garbage may follow the log.
@@ -180,6 +199,21 @@ enum CrossingFuzz {
                 let pending = await store.crossings()
                 check(pending.map(\.id) == [id] || pending.isEmpty, "after a crash the crossing is offered again (\(pending.count))")
                 if pending.isEmpty { finished = true; break }
+                // Someone deletes or edits a source meanwhile (a computer, the Files app, the person).
+                if random.chance(25), let handle = handles.randomElement(using: &random), !touched.contains(handle.file) {
+                    if let path = handle.path, fm.fileExists(atPath: publicRoot.appendingPathComponent(path).path) {
+                        touched.append(handle.file)
+                        if random.chance(50) { try? fm.removeItem(at: publicRoot.appendingPathComponent(path)) }
+                        else {
+                            let edited = handle.file.data + random.bytes(random.int(1...40))
+                            try? edited.write(to: publicRoot.appendingPathComponent(path))
+                            edits.append(File(inner: handle.file.inner, data: edited))
+                        }
+                    } else if let id = handle.id, (try? await store.item(id)) != nil {
+                        touched.append(handle.file)
+                        try? await store.deletePermanently([id])
+                    }
+                }
                 if random.chance(12) {
                     try await store.cancelCrossing(id, publicRoot: publicRoot)
                     cancelled = true; break
@@ -200,17 +234,29 @@ enum CrossingFuzz {
 
         let arrived = after.destination.filter { !before.destination.contains($0) }
         let stayed = after.source
+        // Files nobody touched from outside must behave exactly; touched ones may be gone or edited.
+        var strict = expected
+        for file in touched { if let index = strict.firstIndex(of: file) { strict.remove(at: index) } }
+        let allowed = Set(expected + edits)
+        check(arrived.count <= expected.count, "no duplicates arrive (\(arrived.count) for \(expected.count))")
+        for file in arrived { check(allowed.contains(file), "\(file.inner) (\(file.data.count) B) arrived with contents that never existed") }
         if cancelled {
             // Every file survives somewhere: in its place, or arrived.
-            for file in expected { check(arrived.contains(file) || stayed.contains(file), "\(file.inner) (\(file.data.count) B) survives a cancel") }
-            check(arrived.count <= expected.count, "a cancel leaves no duplicates")
+            for file in strict { check(arrived.contains(file) || stayed.contains(file), "\(file.inner) (\(file.data.count) B) survives a cancel") }
         } else if finished {
-            check(arrived.sorted() == expected.sorted(), "arrived \(arrived.count) files, expected \(expected.count): " + describe(arrived, expected))
-            if copy { check(stayed.sorted() == before.source.sorted(), "a copy leaves its sources") }
-            else { check(stayed.isEmpty, "a move takes its sources away (\(stayed.count) left)") }
+            var missing = strict
+            for file in arrived { if let index = missing.firstIndex(of: file) { missing.remove(at: index) } }
+            check(missing.isEmpty, "arrived \(arrived.count) files, expected \(expected.count): " + describe(arrived, expected))
+            if touched.isEmpty {
+                check(arrived.sorted() == expected.sorted(), "exactly the sources arrive: " + describe(arrived, expected))
+                if copy { check(stayed.sorted() == before.source.sorted(), "a copy leaves its sources") }
+                else { check(stayed.isEmpty, "a move takes its sources away (\(stayed.count) left)") }
+            } else if !copy {
+                for file in stayed { check(edits.contains(file), "a move leaves only edited originals behind (\(file.inner))") }
+            }
         }
         await store.lock()
-        return (problems, crashes, cancelled)
+        return (problems, crashes, cancelled, touched.count)
     }
 
     private static func describe(_ arrived: [File], _ expected: [File]) -> String {
