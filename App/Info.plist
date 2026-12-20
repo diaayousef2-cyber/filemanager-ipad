@@ -38,7 +38,7 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<false/>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
@@ -47,7 +47,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>File Manager uses the camera to scan documents and to let websites you allow use it.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>File Manager uses Face ID to open your private library after the folder sequence.</string>
+	<string>File Manager uses Face ID to confirm it is you.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>File Manager connects to devices on your network only when you transfer files.</string>
 	<key>NSMicrophoneUsageDescription</key>

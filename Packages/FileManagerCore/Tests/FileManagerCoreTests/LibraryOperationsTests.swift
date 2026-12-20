@@ -162,7 +162,8 @@ final class LibraryOperationsTests: XCTestCase {
         _ = try await store.createFolder("Trip", in: "Pictures")
         _ = try await store.save(Data([0xFF, 0xD8]), named: "x.jpg", in: "Pictures/Trip")
         _ = try await store.save(Data([0, 0, 0, 0x18]), named: "clip.mp4", in: "Pictures/Trip")
-        try store.setPoster("Pictures/Trip/clip.mp4", seconds: 3.5)
+        let choice = ThumbnailChoice(mode: .live, start: 1, end: 5, frames: 5)
+        try store.setThumbnail("Pictures/Trip/clip.mp4", choice: choice)
         let ids = try await store.moveToTrash(["Pictures/Trip", "Pictures/Trip/x.jpg"])
         XCTAssertEqual(ids.count, 1, "items inside a deleted folder travel with it")
         let listed = try await store.trashedItems()
@@ -170,7 +171,7 @@ final class LibraryOperationsTests: XCTestCase {
         let restored = try await store.restoreFromTrash(ids)
         XCTAssertEqual(restored, ["Pictures/Trip"])
         let clip = try await store.list("Pictures/Trip").first { $0.name == "clip.mp4" }
-        XCTAssertEqual(clip?.poster, 3.5, "metadata kept with the item follows it through Recently Deleted")
+        XCTAssertEqual(clip?.thumbnail, choice, "metadata kept with the item follows it through Recently Deleted")
 
         // Restoring when the original folder is gone uses the top level.
         _ = try await store.createFolder("Old", in: "Projects")

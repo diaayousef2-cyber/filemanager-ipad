@@ -81,18 +81,18 @@ def public_store_helpers() -> str:
 VAULT_FILES = [
     "BrowserMediaKind.swift", "TimeText.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaPlaylist.swift", "VaultKeys.swift", "InventoryCodec.swift",
     "Inventory.swift", "FileSniffer.swift", "CryptoSupport.swift", "CryptoFile.swift", "StagingArea.swift", "BoundedIO.swift",
-    "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "TransferSpool.swift", "MediaBytes.swift",
-    "BackgroundWork.swift", "Checksum.swift", "MediaStagePolicy.swift", "PictureGroups.swift",
+    "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "VaultCrossing.swift", "TransferSpool.swift", "MediaBytes.swift",
+    "BackgroundWork.swift", "Checksum.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "Thumbnails.swift", "ThumbnailStore.swift",
 ]
 # Pure files that need nothing beyond Foundation.
-PURE_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Inventory.swift", "FileSniffer.swift",
+PURE_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Thumbnails.swift", "Inventory.swift", "FileSniffer.swift",
               "ShieldRegex.swift", "PublicSuffix.swift", "ShieldFilters.swift", "ShieldPolicy.swift", "ShieldRules.swift",
               "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "MediaPlaylist.swift", "ExportPlanning.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
               "RenamePlanner.swift", "HTTPPolicy.swift", "BrowserSettings.swift", "BrowserInterface.swift", "BrowserInput.swift", "BrowserLibrary.swift"]
 
 
 # The download engine's parsers, demuxers and muxer.
-MEDIA_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "HTTPPolicy.swift", "FileSniffer.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift",
+MEDIA_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "InventoryCodec.swift", "Thumbnails.swift", "HTTPPolicy.swift", "FileSniffer.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift",
                "Subtitles.swift", "SubtitleMerge.swift", "DownloadPolicy.swift", "TransferBlocks.swift", "MediaBytes.swift", "CodecConfig.swift",
                "TSDemuxer.swift", "FragmentedMP4.swift", "MP4Muxer.swift", "HLSManifest.swift", "DASHManifest.swift", "StreamResource.swift",
                "StreamCatalog.swift", "ExtractedMedia.swift"]
@@ -178,6 +178,7 @@ let package = Package(
     for name in VAULT_FILES:
         shutil.copy(CORE / "FileManagerCore" / name, vault / name)
     shutil.copy(ROOT / "Tests/Host/VaultChecks.swift", vault / "VaultChecks.swift")
+    shutil.copy(CORE.parent / "Tests/FileManagerCoreTests/CrossingFuzz.swift", vault / "CrossingFuzz.swift")
     media = OUT / "Sources/MediaChecks"
     write(media / "Models.swift", vault_models_source())
     for name in MEDIA_FILES:

@@ -61,7 +61,7 @@ public struct VaultRepair: Sendable, Equatable {
 }
 
 /// The private library: an encrypted catalog, inventory and file blobs in one folder
-/// (`System Resources/Index`). See `docs/VAULT-FORMAT.md`.
+/// (`Application Support/Index`, never in the Files-visible Documents). See `docs/VAULT-FORMAT.md`.
 ///
 /// The passcode is the only secret and works on any device. The folder always contains a
 /// second, separately keyed library in a subfolder; a second passcode opens it instead of
@@ -99,6 +99,9 @@ public actor VaultStore {
     /// Writers and spools of unfinished private downloads; they lose their keys at lock.
     var transferCredentials: [TransferCredential] = []
     private var readers: [(storage: UUID, reader: CryptoReader)] = []
+    /// Crossings running now (see `VaultCrossing.swift`), and the readers they decrypt with.
+    var activeCrossings = Set<UUID>()
+    var crossingReaders: [CryptoReader] = []
     /// Monotonic lock for the running process, so changing the clock does not help.
     private var uptimeLock: (until: TimeInterval, failures: Int)?
     /// What the last unlock repaired, reported once.
@@ -207,6 +210,7 @@ public actor VaultStore {
     public func lock() {
         readers.forEach { $0.reader.revoke() }; readers.removeAll()
         transferCredentials.forEach { $0.revoke() }; transferCredentials.removeAll()
+        crossingReaders.forEach { $0.revoke() }; crossingReaders.removeAll()
         if let open = session {
             // Housekeeping happens here, after the person has left the library.
             if open.ledger.needsCompaction { try? open.ledger.compact(open.inventory.items.values, count: open.inventory.count) }
@@ -425,6 +429,8 @@ public actor VaultStore {
         return result
     }
     public func allFiles() throws -> [LibraryItem] { try visible { !$0.folder } }
+    /// Every item the library has, Recently Deleted included (thumbnail cache sweeps).
+    public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
     /// Every visible folder, for destination pickers.
     public func folders() throws -> [LibraryItem] { try visible { $0.folder } }
     private func visible(_ include: (LibraryItem) -> Bool) throws -> [LibraryItem] {
@@ -591,7 +597,8 @@ public actor VaultStore {
     }
     private func orphanBlobs() throws -> [(url: URL, id: UUID, size: Int64)] {
         let s = try current()
-        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID))
+        // Data an unfinished crossing moved in belongs to that crossing until it is recorded.
+        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID)).union(Self.crossingClaims(in: s.directory, master: s.master))
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         var result: [(url: URL, id: UUID, size: Int64)] = []
         for url in try fm.contentsOfDirectory(at: s.directory, includingPropertiesForKeys: Array(keys), options: []) {
@@ -869,11 +876,14 @@ public actor VaultStore {
 
     // MARK: Metadata
 
-    public func setThumbnail(_ id: UUID, time: Double) throws {
-        guard time.isFinite, time >= 0, var item = try inventory[id] else { throw FMError.invalidData }
-        item.thumbnailTime = time
+    /// The video's thumbnail choice; nil returns it to the automatic still.
+    public func setThumbnail(_ id: UUID, choice: ThumbnailChoice?) throws {
+        guard choice?.valid ?? true, var item = try inventory[id], !item.folder else { throw FMError.invalidData }
+        item.thumbnail = choice
         try commit(InventoryChange(upserts: [item]))
     }
+    /// Seals the open library's thumbnail cache (see `ThumbnailSealer`).
+    public func thumbnailSealer() throws -> ThumbnailSealer { ThumbnailSealer(master: try current().master) }
 
     // MARK: Reading
 
@@ -1250,6 +1260,36 @@ public actor VaultStore {
         try fm.moveItem(at: staging, to: destination)
         return BackupReport(folder: destination, damaged: damaged)
     }
+    /// Copies the library folder exactly as it is, still encrypted and without needing the
+    /// passcode, into a new folder inside `parent`, for the Windows recovery tool. The library
+    /// lives where a computer cannot see it, so this is how it leaves the iPad when the passcode is
+    /// forgotten. Unfinished transfers stay behind (they may hold partial decrypted copies).
+    @discardableResult
+    public func copyEncryptedIndex(into parent: URL) throws -> URL {
+        guard exists else { throw FMError.unsupported("There is no private library on this iPad.") }
+        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd HH.mm"
+        let name = try FileNaming.unique("Private Library for Recovery " + formatter.string(from: Date()), folder: true) { self.fm.fileExists(atPath: parent.appendingPathComponent($0).path) }
+        let staging = parent.appendingPathComponent(".FileManager-recovery-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let index = staging.appendingPathComponent("Index", isDirectory: true)
+        func copy(_ source: URL, to target: URL) throws {
+            try fm.createDirectory(at: target, withIntermediateDirectories: true)
+            for name in try fm.contentsOfDirectory(atPath: source.path) where name != Self.crossingsName && name != Self.incomingName && name != Self.sessionMarker {
+                try Task.checkCancellation()
+                let item = source.appendingPathComponent(name)
+                var directory: ObjCBool = false
+                guard fm.fileExists(atPath: item.path, isDirectory: &directory) else { continue }
+                if directory.boolValue { try copy(item, to: target.appendingPathComponent(name)) }
+                else { try fm.copyItem(at: item, to: target.appendingPathComponent(name)) }
+            }
+        }
+        try copy(root, to: index)
+        let destination = parent.appendingPathComponent(name, isDirectory: true)
+        try fm.moveItem(at: staging, to: destination)
+        return destination
+    }
+
     /// The Index folder inside whatever the person picked: the Index itself, a backup
     /// folder that holds it, or the folder above.
     static func indexFolder(in chosen: URL) throws -> URL {
@@ -1391,7 +1431,7 @@ public actor VaultStore {
     /// Distinct items that are not inside another listed item, in their order: what a move,
     /// copy or deletion of `ids` acts on.
     public func topLevel(_ ids: [UUID]) throws -> [UUID] { topLevel(ids, in: try inventory) }
-    private func topLevel(_ ids: [UUID], in inventory: Inventory) -> [UUID] {
+    func topLevel(_ ids: [UUID], in inventory: Inventory) -> [UUID] {
         var seen = Set<UUID>()
         let unique = ids.filter { seen.insert($0).inserted }
         return unique.filter { id in

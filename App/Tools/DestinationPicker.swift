@@ -22,17 +22,29 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     private(set) var vaultParents: [String: String] = [:]
     let model: AppModel
     let privateLibrary: Bool
+    /// Inside the private library, public folders (its Public folder) carry this prefix, so their
+    /// identifiers never meet private ones.
+    static let publicPrefix = "public:"
     init(model: AppModel) { self.model = model; privateLibrary = model.inVault }
+    /// The picker identifier of a public path in this tree.
+    func publicID(_ path: String) -> String { privateLibrary ? Self.publicPrefix + path : path }
+    /// The public path behind an identifier, or nil for a private folder.
+    func publicPath(_ id: String) -> String? {
+        if !privateLibrary { return id }
+        return id.hasPrefix(Self.publicPrefix) ? String(id.dropFirst(Self.publicPrefix.count)) : nil
+    }
+    /// The Public folder's row inside the private library.
+    var publicRoot: PickerFolder { PickerFolder(id: Self.publicPrefix, name: "Public", target: .publicFolder("")) }
 
     func load(_ id: String) async {
         guard children[id] == nil, !loading.contains(id) else { return }
         loading.insert(id); defer { loading.remove(id) }
-        if privateLibrary {
+        if let path = publicPath(id) {
+            let folders = (try? await model.publicStore.folders(in: path)) ?? []
+            children[id] = folders.map { PickerFolder(id: publicID($0.path), name: $0.name, target: .publicFolder($0.path)) }
+        } else {
             if vaultChildren == nil { await loadVault() }
             children[id] = vaultChildren?[id] ?? []
-        } else {
-            let folders = (try? await model.publicStore.folders(in: id)) ?? []
-            children[id] = folders.map { PickerFolder(id: $0.path, name: $0.name, target: .publicFolder($0.path)) }
         }
     }
     private func loadVault() async {
@@ -48,24 +60,32 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     }
     /// Folders whose names contain `text`.
     func search(_ text: String) async -> [PickerFolder] {
+        let folders = (try? await model.publicStore.searchFolders(text)) ?? []
+        let publicResults = folders.map { folder in
+            PickerFolder(id: publicID(folder.path), name: folder.name, target: .publicFolder(folder.path),
+                         location: (privateLibrary ? "Public/" : "") + PublicStore.parent(of: folder.path))
+        }
         if privateLibrary {
             if vaultChildren == nil { await loadVault() }
             let all = (vaultChildren ?? [:]).values.joined()
             let names = Dictionary(all.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-            return all.filter { $0.name.localizedStandardContains(text) }.prefix(300).map { folder in
+            let vaultResults = all.filter { $0.name.localizedStandardContains(text) }.prefix(300).map { folder in
                 var found = folder
                 var chain: [String] = [], cursor = vaultParents[folder.id] ?? "", depth = 0
                 while !cursor.isEmpty, depth < 128 { chain.append(names[cursor] ?? ""); cursor = vaultParents[cursor] ?? ""; depth += 1 }
                 found.location = chain.reversed().joined(separator: "/")
                 return found
             }
+            return Array(vaultResults) + publicResults.prefix(300 - min(300, vaultResults.count))
         }
-        let folders = (try? await model.publicStore.searchFolders(text)) ?? []
-        return folders.map { PickerFolder(id: $0.path, name: $0.name, target: .publicFolder($0.path), location: PublicStore.parent(of: $0.path)) }
+        return publicResults
     }
     /// True for a folder that is, or is inside, one of `blocked`.
     func isInside(_ id: String, _ blocked: Set<String>) -> Bool {
         guard !blocked.isEmpty else { return false }
+        if privateLibrary, id.hasPrefix(Self.publicPrefix) {
+            return blocked.contains { $0.hasPrefix(Self.publicPrefix) && $0 != Self.publicPrefix && (id == $0 || id.hasPrefix($0 + "/")) }
+        }
         if privateLibrary {
             var cursor = id, depth = 0
             while !cursor.isEmpty, depth <= 128 { if blocked.contains(cursor) { return true }; cursor = vaultParents[cursor] ?? ""; depth += 1 }
@@ -176,7 +196,7 @@ struct DestinationPicker: View {
     /// Folders being moved or copied cannot receive themselves.
     private var blockedIDs: Set<String> {
         guard mode != .extract else { return [] }
-        return Set(request.items.filter(\.folder).compactMap { $0.vaultID?.uuidString ?? $0.publicPath })
+        return Set(request.items.filter(\.folder).compactMap { item in item.vaultID?.uuidString ?? item.publicPath.map { tree.publicID($0) } })
     }
     private var canConfirm: Bool {
         guard let selected, !tree.isInside(selected.id, blockedIDs) else { return false }
@@ -207,6 +227,9 @@ struct DestinationPicker: View {
             for child in tree.children[folder.id] ?? [] { visit(child, depth: depth + 1, blocked: inside) }
         }
         visit(root, depth: 0, blocked: false)
+        // Inside the private library, the public area is a destination too: items going there
+        // are decrypted, items coming from there are encrypted.
+        if model.inVault { visit(tree.publicRoot, depth: 0, blocked: false) }
         return rows
     }
     private func row(_ folder: PickerFolder, depth: Int, expandable: Bool, blocked: Bool) -> some View {
@@ -226,7 +249,7 @@ struct DestinationPicker: View {
                 .disabled(leaf)
                 .accessibilityLabel(open ? "Collapse " + folder.name : "Expand " + folder.name)
             }
-            Image(systemName: folder.id.isEmpty ? (model.inVault ? "lock.shield" : "house") : "folder.fill")
+            Image(systemName: folder.id.isEmpty ? (model.inVault ? "lock.shield" : "house") : folder.id == FolderTree.publicPrefix ? "rectangle.stack" : "folder.fill")
                 .foregroundStyle(blocked ? Color.secondary : Design.accent)
             VStack(alignment: .leading, spacing: 1) {
                 Text(folder.id.isEmpty ? model.rootName : folder.name).lineLimit(1)

@@ -113,13 +113,14 @@ final class SecurityTests: XCTestCase {
         let plain = Data("private content".utf8)
         try await store.importFile(source(plain, name: "secret.txt"), parent: folder.id)
         let imported = try await store.list(parent: folder.id)[0]
-        try await store.setThumbnail(imported.id, time: 2.5)
+        let choice = ThumbnailChoice(mode: .live, start: 2.5, end: 6.5, frames: 5, crop: ThumbnailCrop(x: 0.1, y: 0, width: 0.5625, height: 1))
+        try await store.setThumbnail(imported.id, choice: choice)
         await store.lock()
         // Another device needs nothing but the passcode.
         let report = try await restored.restore(from: root, passcode: "2468")
         XCTAssertEqual(report.missing, [])
         let item = try await restored.list(parent: folder.id)[0]
-        XCTAssertEqual(item.thumbnailTime, 2.5)
+        XCTAssertEqual(item.thumbnail, choice, "the thumbnail choice travels with the record")
         let reader = try await restored.reader(for: item.id)
         XCTAssertEqual(try reader.all(), plain)
         await restored.lock(); XCTAssertThrowsError(try reader.all())
@@ -234,7 +235,7 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(try remainingReader.all(), Data("updated".utf8)); await store.release(remainingReader)
     }
     func testProtectedFoldersAndTraversal() async throws {
-        let store = PublicStore(root: scratch.appendingPathComponent("public")); try await store.prepare()
+        let store = PublicStore(root: scratch.appendingPathComponent("public"), trash: scratch.appendingPathComponent("public-trash")); try await store.prepare()
         do { try await store.rename("Projects", to: "Elsewhere"); XCTFail("Renamed anchor") } catch {}
         do { try await store.delete(["Downloads"]); XCTFail("Removed anchor") } catch {}
         do { try await store.delete(["downloads"]); XCTFail("Accepted case-variant anchor mutation") } catch {}
@@ -249,7 +250,7 @@ final class SecurityTests: XCTestCase {
         XCTAssertFalse(indexed.contains { $0.path.contains("link.txt") || $0.name == "outside.txt" })
     }
     func testPublicCreationAndCancelledCopyPreserveExistingData() async throws {
-        let root = scratch.appendingPathComponent("public-copy"), store = PublicStore(root: root)
+        let root = scratch.appendingPathComponent("public-copy"), store = PublicStore(root: root, trash: scratch.appendingPathComponent("public-copy-trash"))
         try await store.prepare()
         try await store.createText("original", path: "Projects/note.txt")
         do { try await store.createText("replacement", path: "Projects/note.txt"); XCTFail("Overwrote existing note") } catch {}

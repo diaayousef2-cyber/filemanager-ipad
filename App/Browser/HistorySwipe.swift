@@ -159,8 +159,6 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
     private var reveal: Task<Void, Never>?
     private var known: WKBackForwardListItem?
     private var addresses: NSKeyValueObservation?
-    /// How far the page underneath moves compared with the one on top.
-    private static let parallax: CGFloat = 0.3
 
     init(area: @escaping () -> BrowserSwipeArea, focus: @escaping () -> Void, step: @escaping (Bool) -> PageStep?,
          preview: @escaping (PageStep) -> (title: String, picture: UIImage?), take: @escaping (PageStep) -> Void) {
@@ -291,12 +289,9 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
             if target != nil { update(x / max(1, container.bounds.width)) } else { pull(x) }
         case .ended, .cancelled, .failed:
             guard phase == .tracking else { return }
-            let velocity = direction * pan.velocity(in: container).x, width = max(1, container.bounds.width)
+            let velocity = direction * pan.velocity(in: container).x
             guard target != nil else { letGo(); return }
-            // Where the page would come to rest: a flick counts, a finger that stopped halfway does not.
-            let rest = x + velocity * 0.22
-            let flick = velocity > 420 && x > 24
-            settle(pan.state == .ended && (flick || rest > width * 0.5) && velocity > -150, velocity: velocity)
+            settle(pan.state == .ended && SwipeMotion.commits(distance: x, velocity: velocity, width: container.bounds.width), velocity: velocity)
         default: break
         }
     }
@@ -339,16 +334,16 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
         if direction > 0 {
             let edge = width * progress
             leaving.transform = CGAffineTransform(translationX: edge, y: 0)
-            let under = CGAffineTransform(translationX: -width * Self.parallax * (1 - progress), y: 0)
+            let under = CGAffineTransform(translationX: -width * SwipeMotion.parallax * (1 - progress), y: 0)
             incoming?.transform = under; dim.transform = under
-            dim.alpha = 0.16 * (1 - progress)
+            dim.alpha = SwipeMotion.dimming * (1 - progress)
             shade.transform = CGAffineTransform(translationX: edge, y: 0)
         } else {
             let edge = width * (1 - progress)
             incoming?.transform = CGAffineTransform(translationX: edge, y: 0)
-            let under = CGAffineTransform(translationX: -width * Self.parallax * progress, y: 0)
+            let under = CGAffineTransform(translationX: -width * SwipeMotion.parallax * progress, y: 0)
             leaving.transform = under; dim.transform = under
-            dim.alpha = 0.16 * progress
+            dim.alpha = SwipeMotion.dimming * progress
             shade.transform = CGAffineTransform(translationX: edge, y: 0)
         }
         // The shadow belongs to the page on top, and is gone once nothing lies under it.
@@ -373,10 +368,7 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
             }
             take(target)
         }
-        let distance = (commit ? 1 - progress : progress) * container.bounds.width
-        let speed = distance > 1 ? min(30, max(-30, (commit ? velocity : -velocity) / distance)) : 0
-        let timing = UISpringTimingParameters(duration: reduced ? 0.2 : 0.4, bounce: 0, initialVelocity: CGVector(dx: speed, dy: 0))
-        let motion = UIViewPropertyAnimator(duration: 0.4, timingParameters: timing)
+        let motion = SwipeMotion.settle(remaining: (commit ? 1 - progress : progress) * container.bounds.width, velocity: commit ? velocity : -velocity, reduced: reduced)
         motion.addAnimations { [weak self] in self?.update(commit ? 1 : 0) }
         motion.addCompletion { [weak self] _ in
             guard let self, self.phase == .settling else { return }
@@ -469,13 +461,13 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
 
     /// The page resists, further the more it is pulled.
     private func pull(_ x: CGFloat) {
-        if !reduced { web?.transform = CGAffineTransform(translationX: direction * 64 * (1 - 1 / (x / 150 + 1)), y: 0) }
+        if !reduced { web?.transform = CGAffineTransform(translationX: direction * SwipeMotion.resistance(x), y: 0) }
     }
 
     private func letGo() {
         UIAccessibility.post(notification: .announcement, argument: direction > 0 ? "No previous page" : "No next page")
         phase = .settling
-        let motion = UIViewPropertyAnimator(duration: 0.4, timingParameters: UISpringTimingParameters(duration: 0.4, bounce: 0.12))
+        let motion = SwipeMotion.springBack()
         motion.addAnimations { [weak self] in self?.web?.transform = .identity }
         motion.addCompletion { [weak self] _ in self?.animator = nil; self?.clear() }
         animator = motion
@@ -483,8 +475,34 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
     }
 }
 
+/// The motion both edge swipes share: pages in the browser, folders in the explorer.
+@MainActor enum SwipeMotion {
+    /// How far the side underneath moves compared with the one on top.
+    static let parallax: CGFloat = 0.3
+    /// How dark the side underneath starts.
+    static let dimming: CGFloat = 0.16
+    /// How far content follows a finger when there is nowhere to go: less and less the further it is pulled.
+    static func resistance(_ x: CGFloat) -> CGFloat { 64 * (1 - 1 / (max(0, x) / 150 + 1)) }
+    /// Whether letting go keeps the other side, from where the motion would come to rest: a flick counts,
+    /// a finger that stopped halfway does not.
+    static func commits(distance x: CGFloat, velocity: CGFloat, width: CGFloat) -> Bool {
+        let flick = velocity > 420 && x > 24
+        return (flick || x + velocity * 0.22 > max(1, width) * 0.5) && velocity > -150
+    }
+    /// Runs the rest of the motion from where the finger left it, keeping its speed.
+    static func settle(remaining distance: CGFloat, velocity: CGFloat, reduced: Bool) -> UIViewPropertyAnimator {
+        let speed = distance > 1 ? min(30, max(-30, velocity / distance)) : 0
+        let timing = UISpringTimingParameters(duration: reduced ? 0.2 : 0.4, bounce: 0, initialVelocity: CGVector(dx: speed, dy: 0))
+        return UIViewPropertyAnimator(duration: 0.4, timingParameters: timing)
+    }
+    /// Content pulled with nowhere to go springs back.
+    static func springBack() -> UIViewPropertyAnimator {
+        UIViewPropertyAnimator(duration: 0.4, timingParameters: UISpringTimingParameters(duration: 0.4, bounce: 0.12))
+    }
+}
+
 /// The soft shadow along the leading edge of the page on top.
-private final class EdgeShade: UIView {
+final class EdgeShade: UIView {
     static let width: CGFloat = 18
     override class var layerClass: AnyClass { CAGradientLayer.self }
 

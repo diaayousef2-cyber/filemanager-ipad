@@ -3,21 +3,26 @@ import AVFoundation
 import ImageIO
 import PDFKit
 import QuickLookThumbnailing
+import UniformTypeIdentifiers
 import FileManagerCore
 
 /// Work shared by everyone who asks for the same key: the work starts once and is cancelled
-/// when its last requester leaves (a cell scrolled away, a prefetch cancelled).
+/// when its last requester leaves (a cell scrolled away, a prefetch cancelled). Work started for
+/// a prefetch is promoted when a cell on screen starts waiting for it.
 @MainActor final class SharedJobs<Value: Sendable> {
     private final class Job {
         var task: Task<Value?, Never>?
         var requesters: Set<UUID> = []
+        var urgent: Bool
+        var promote: (@MainActor () -> Void)?
+        init(urgent: Bool, promote: (@MainActor () -> Void)?) { self.urgent = urgent; self.promote = promote }
     }
     private var jobs: [String: Job] = [:]
 
     /// Joins (or starts) the job for `key` and waits for it.
-    func value(_ key: String, work: @escaping @MainActor () async -> Value?) async -> Value? {
+    func value(_ key: String, urgent: Bool = true, promote: (@MainActor () -> Void)? = nil, work: @escaping @MainActor () async -> Value?) async -> Value? {
         let requester = UUID()
-        guard let task = attach(key, requester: requester, work: work) else { return nil }
+        guard let task = attach(key, requester: requester, urgent: urgent, promote: promote, work: work) else { return nil }
         let value = await withTaskCancellationHandler { await task.value } onCancel: {
             Task { @MainActor in self.detach(key, requester: requester) }
         }
@@ -25,9 +30,9 @@ import FileManagerCore
         return Task.isCancelled ? nil : value
     }
     /// Starts (or joins) the job without waiting. Pass the returned requester to `detach`.
-    func start(_ key: String, work: @escaping @MainActor () async -> Value?) -> UUID? {
+    func start(_ key: String, urgent: Bool = false, promote: (@MainActor () -> Void)? = nil, work: @escaping @MainActor () async -> Value?) -> UUID? {
         let requester = UUID()
-        return attach(key, requester: requester, work: work) == nil ? nil : requester
+        return attach(key, requester: requester, urgent: urgent, promote: promote, work: work) == nil ? nil : requester
     }
     func detach(_ key: String, requester: UUID) {
         guard let job = jobs[key], job.requesters.remove(requester) != nil, job.requesters.isEmpty else { return }
@@ -38,9 +43,13 @@ import FileManagerCore
         for job in jobs.values { job.task?.cancel() }
         jobs.removeAll()
     }
-    private func attach(_ key: String, requester: UUID, work: @escaping @MainActor () async -> Value?) -> Task<Value?, Never>? {
-        if let job = jobs[key] { job.requesters.insert(requester); return job.task }
-        let job = Job()
+    private func attach(_ key: String, requester: UUID, urgent: Bool, promote: (@MainActor () -> Void)?, work: @escaping @MainActor () async -> Value?) -> Task<Value?, Never>? {
+        if let job = jobs[key] {
+            job.requesters.insert(requester)
+            if urgent, !job.urgent { job.urgent = true; job.promote?() }
+            return job.task
+        }
+        let job = Job(urgent: urgent, promote: promote)
         job.requesters.insert(requester)
         jobs[key] = job
         job.task = Task { @MainActor in
@@ -51,34 +60,46 @@ import FileManagerCore
     }
 }
 
-/// The frames of an animated tile and how long each one shows.
+/// The frames of a live tile, small and decoded, and how long each one shows.
 final class FrameSet: NSObject, @unchecked Sendable {
-    let frames: [UIImage]
+    let frames: [CGImage]
     let interval: Double
-    init(frames: [UIImage], interval: Double) { self.frames = frames; self.interval = interval }
-    var cost: Int { frames.reduce(0) { $0 + ($1.cgImage.map { $0.bytesPerRow * $0.height } ?? 0) } }
+    init(frames: [CGImage], interval: Double) { self.frames = frames; self.interval = interval }
+    var cost: Int { frames.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 }
 
-/// Poster images and animated-tile frames, in memory only.
+/// Square thumbnails: in memory (sized by cost), on disk as small HEIC files at the cell's pixel
+/// size (sealed for the private library, see `ThumbnailStore`), and made from the file only when
+/// neither has them.
 ///
-/// Jobs are shared (a visible cell, the prefetcher and a context-menu preview asking for the
-/// same image share one job) and cancelled when nobody waits any more, so fast scrolling leaves
-/// no work behind. Every job queues on `ThumbnailGate` before reading bytes. Private images are
-/// keyed by the session (`presentationID`): a lock makes them unreachable even before `purge`.
+/// A cell shows a memory hit in the same frame it is configured, else a tiny copy of the last
+/// picture it had, while the disk or the file is read off the main actor. Jobs are shared (the
+/// visible cell, the prefetcher and a context-menu preview share one) and cancelled when nobody
+/// waits any more, so fast scrolling leaves no work behind; making from the file queues on
+/// `ThumbnailGate`, cells on screen first. Private images in memory are keyed by the session
+/// (`presentationID`): a lock makes them unreachable even before `purge`.
 ///
-/// Animated tiles are cheap on purpose: a video is never played in a tile. A few frames (8 by
-/// default) are decoded once at 360 pixels, near keyframes when spread across the video, and
-/// flipped in place a couple of times a second.
+/// Videos may have a chosen thumbnail (`ThumbnailChoice`): a still frame or a live loop of a few
+/// frames, each with its own square crop. Live frames are rendered once, small, and kept like
+/// stills; the tile flips them on one shared clock (`FlipbookClock`).
 @MainActor final class ThumbnailLoader {
     static let shared = ThumbnailLoader()
-    private let posters = NSCache<NSString, UIImage>()
+    let store: ThumbnailStore
+    private let images = NSCache<NSString, UIImage>()
+    /// Tiny copies (48 px) of recent pictures, kept longer than the pictures: what a cell shows
+    /// while its picture is read again.
+    private let placeholders = NSCache<NSString, UIImage>()
     private let flipbooks = NSCache<NSString, FrameSet>()
-    private let posterJobs = SharedJobs<UIImage>()
+    private let imageJobs = SharedJobs<UIImage>()
     private let frameJobs = SharedJobs<FrameSet>()
+    private var sealer: (session: UUID, value: ThumbnailSealer)?
 
     private init() {
-        posters.totalCostLimit = DeviceBudget.thumbnailBytes
-        posters.countLimit = 3_000
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        store = ThumbnailStore(root: caches.appendingPathComponent("Thumbnails", isDirectory: true))
+        images.totalCostLimit = DeviceBudget.thumbnailBytes
+        placeholders.totalCostLimit = DeviceBudget.thumbnailBytes / 8
+        placeholders.countLimit = 20_000
         flipbooks.totalCostLimit = DeviceBudget.thumbnailBytes / 2
     }
 
@@ -93,183 +114,345 @@ final class FrameSet: NSObject, @unchecked Sendable {
         case .folder, .audio, .archive, .text, .html: return false
         }
     }
-    static func animates(_ entry: ExplorerEntry) -> Bool { entry.kind == .video || (entry.kind == .image && entry.ext == "gif") }
+    /// A video whose chosen thumbnail is a live loop.
+    static func live(_ entry: ExplorerEntry) -> Bool { entry.kind == .video && entry.thumbnail?.mode == .live }
+    /// The item in memory: library, item and version. Lengths share it (`DurationStore`).
     static func key(_ entry: ExplorerEntry, session: UUID) -> String {
-        let space = entry.vaultID == nil ? (entry.trashedID == nil ? "public" : "trash") : "private." + session.uuidString
-        return space + "|" + entry.id + "|\(entry.modified.timeIntervalSinceReferenceDate)|\(entry.thumbnailTime)"
+        space(entry, session: session) + "|" + entry.id + "|\(entry.modified.timeIntervalSinceReferenceDate)"
     }
-    func cached(_ key: String) -> UIImage? { posters.object(forKey: key as NSString) }
-    func cachedFrames(_ key: String) -> FrameSet? { flipbooks.object(forKey: key as NSString) }
+    private static func space(_ entry: ExplorerEntry, session: UUID) -> String {
+        entry.vaultID == nil ? (entry.trashedID == nil ? "public" : "trash") : "private." + session.uuidString
+    }
+    /// The item on disk: private items by their ID; public items with a choice by the choice
+    /// (it moves with the file), otherwise by their place.
+    static func item(_ entry: ExplorerEntry) -> String {
+        if let id = entry.vaultID { return id.uuidString }
+        if let choice = entry.thumbnail, choice.revision != ThumbnailChoice.legacy { return "choice:" + choice.revision.uuidString }
+        return "path:" + (entry.publicPath ?? entry.id)
+    }
+    /// Everything that changes the picture: the file's content, the choice and the renderer.
+    /// Private content is named by its storage ID (a rename or move keeps it); public files by
+    /// their modification date and size.
+    static func variant(_ entry: ExplorerEntry) -> String {
+        let content = entry.storage.map { $0.uuidString } ?? "\(entry.modified.timeIntervalSinceReferenceDate)"
+        return "r1|" + content + "|\(entry.size)|" + (entry.kind == .video ? entry.thumbnail?.variant ?? "auto" : "file")
+    }
+    private static func slot(live: Bool, bucket: Int) -> String { (live ? "l" : "s") + String(bucket) }
+    private static func memoryKey(_ entry: ExplorerEntry, session: UUID, slot: String) -> String {
+        space(entry, session: session) + "|" + item(entry) + "|" + slot + "|" + variant(entry)
+    }
+    private static func placeholderKey(_ entry: ExplorerEntry, session: UUID) -> String {
+        space(entry, session: session) + "|" + item(entry) + "|" + variant(entry)
+    }
 
-    // MARK: Posters
+    // MARK: Asking
 
-    func image(for entry: ExplorerEntry, model: AppModel) async -> UIImage? {
-        let key = Self.key(entry, session: model.presentationID)
-        if let image = cached(key) { return image }
+    func cached(_ entry: ExplorerEntry, bucket: Int, session: UUID) -> UIImage? {
+        images.object(forKey: Self.memoryKey(entry, session: session, slot: Self.slot(live: false, bucket: bucket)) as NSString)
+    }
+    func placeholder(_ entry: ExplorerEntry, session: UUID) -> UIImage? { placeholders.object(forKey: Self.placeholderKey(entry, session: session) as NSString) }
+    func cachedFrames(_ entry: ExplorerEntry, bucket: Int, session: UUID) -> FrameSet? {
+        flipbooks.object(forKey: Self.memoryKey(entry, session: session, slot: Self.slot(live: true, bucket: ThumbnailPlan.liveBucket(pixels: Double(bucket)))) as NSString)
+    }
+
+    /// The square still of `entry` at `bucket` pixels. Cells on screen are urgent; prefetches not.
+    func image(for entry: ExplorerEntry, bucket: Int, model: AppModel, urgent: Bool = true) async -> UIImage? {
+        let session = model.presentationID
+        let slot = Self.slot(live: false, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
+        if let image = images.object(forKey: key as NSString) { return image }
         guard Self.supports(entry) else { return nil }
-        return await posterJobs.value(key) { [weak self, weak model] in
+        let ticket = UUID()
+        return await imageJobs.value(key, urgent: urgent, promote: { Task { await ThumbnailGate.shared.promote(ticket) } }) { [weak self, weak model] in
             guard let self, let model else { return nil }
-            return await self.makePoster(entry, key: key, model: model)
+            return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: urgent)
         }
     }
-    /// Starts poster work for items about to scroll into view.
-    func prefetch(_ entries: [ExplorerEntry], model: AppModel) -> [(key: String, requester: UUID)] {
-        var tokens: [(key: String, requester: UUID)] = []
-        for entry in entries where Self.supports(entry) {
-            let key = Self.key(entry, session: model.presentationID)
-            guard cached(key) == nil else { continue }
-            let requester = posterJobs.start(key) { [weak self, weak model] in
+    /// The live frames of `entry` (nil when it has none or they cannot be made).
+    func frames(for entry: ExplorerEntry, bucket: Int, model: AppModel, urgent: Bool = true) async -> FrameSet? {
+        guard Self.live(entry) else { return nil }
+        let session = model.presentationID, bucket = ThumbnailPlan.liveBucket(pixels: Double(bucket))
+        let slot = Self.slot(live: true, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
+        if let set = flipbooks.object(forKey: key as NSString) { return set }
+        let ticket = UUID()
+        return await frameJobs.value(key, urgent: urgent, promote: { Task { await ThumbnailGate.shared.promote(ticket) } }) { [weak self, weak model] in
+            guard let self, let model else { return nil }
+            return await self.makeFrames(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: urgent)
+        }
+    }
+
+    struct Token { let key: String; let requester: UUID; let live: Bool }
+    /// Starts work for items about to scroll into view (`pixels`: their side).
+    func prefetch(_ entry: ExplorerEntry, bucket: Int, model: AppModel) -> Token? {
+        guard Self.supports(entry) else { return nil }
+        let session = model.presentationID, ticket = UUID()
+        let promote: @MainActor () -> Void = { Task { await ThumbnailGate.shared.promote(ticket) } }
+        if Self.live(entry) {
+            let bucket = ThumbnailPlan.liveBucket(pixels: Double(bucket))
+            let slot = Self.slot(live: true, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
+            guard flipbooks.object(forKey: key as NSString) == nil else { return nil }
+            let requester = frameJobs.start(key, promote: promote) { [weak self, weak model] in
                 guard let self, let model else { return nil }
-                return await self.makePoster(entry, key: key, model: model)
+                return await self.makeFrames(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: false)
             }
-            if let requester { tokens.append((key, requester)) }
+            return requester.map { Token(key: key, requester: $0, live: true) }
         }
-        return tokens
-    }
-    func detach(_ key: String, requester: UUID) { posterJobs.detach(key, requester: requester) }
-
-    // MARK: Animated frames
-
-    static func framesKey(_ entry: ExplorerEntry, session: UUID, count: Int, seconds: Double) -> String {
-        key(entry, session: session) + "|frames|\(count)|\(seconds)"
-    }
-    func frames(for entry: ExplorerEntry, count: Int, seconds: Double, model: AppModel) async -> FrameSet? {
-        guard Self.animates(entry) else { return nil }
-        let key = Self.framesKey(entry, session: model.presentationID, count: count, seconds: seconds)
-        if let set = cachedFrames(key) { return set }
-        return await frameJobs.value(key) { [weak self, weak model] in
+        let slot = Self.slot(live: false, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
+        guard images.object(forKey: key as NSString) == nil else { return nil }
+        let requester = imageJobs.start(key, promote: promote) { [weak self, weak model] in
             guard let self, let model else { return nil }
-            let session = model.presentationID
-            guard let set = await Self.makeFrames(entry, count: count, seconds: seconds, model: model),
-                  !Task.isCancelled, session == model.presentationID else { return nil }
-            self.flipbooks.setObject(set, forKey: key as NSString, cost: set.cost)
-            return set
+            return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: false)
         }
+        return requester.map { Token(key: key, requester: $0, live: false) }
+    }
+    func detach(_ token: Token) {
+        if token.live { frameJobs.detach(token.key, requester: token.requester) } else { imageJobs.detach(token.key, requester: token.requester) }
     }
 
-    /// Memory warning, lock or "Clear thumbnail memory": drop every image and stop every job.
+    // MARK: Forgetting
+
+    /// Memory warning or lock: drop every image in memory, stop every job and forget the
+    /// private library's sealing key. The disk keeps its (sealed) files.
     func purge() {
-        posterJobs.cancelAll(); frameJobs.cancelAll()
-        posters.removeAllObjects(); flipbooks.removeAllObjects()
+        imageJobs.cancelAll(); frameJobs.cancelAll()
+        images.removeAllObjects(); placeholders.removeAllObjects(); flipbooks.removeAllObjects()
+        sealer = nil
+    }
+    /// Removes the rendered images of items whose choice changed or that were deleted for good.
+    /// Pass the entries as they were (their old choice names the public folder).
+    func forget(_ entries: [ExplorerEntry], model: AppModel) async {
+        let wanted = entries.filter { Self.supports($0) }
+        guard !wanted.isEmpty else { return }
+        let sealed = wanted.contains { $0.vaultID != nil } ? await space(private: true, model: model) : nil
+        let store = store
+        let work = wanted.compactMap { entry -> (String, ThumbnailSpace)? in
+            if entry.vaultID != nil { return sealed.map { (Self.item(entry), $0) } }
+            return (Self.item(entry), .shared)
+        }
+        _ = try? await BackgroundWork.run { for (item, space) in work { store.forget(item: item, in: space) } }
+    }
+    /// Removes the private library's images of items it no longer has. Run after unlocking and
+    /// after emptying Recently Deleted.
+    func sweepPrivate(model: AppModel) async {
+        guard model.inVault, let space = await space(private: true, model: model),
+              let ids = try? await model.vault.allItemIDs() else { return }
+        let store = store, kept = Set(ids.map(\.uuidString))
+        _ = try? await BackgroundWork.run { store.sweep(keeping: kept, in: space) }
+    }
+    /// Settings → Clear Thumbnail Cache: every rendered image of every library goes; the choices
+    /// stay with the files and the images are made again when shown.
+    func clearDisk() async {
+        purgeImages()
+        let store = store
+        _ = try? await BackgroundWork.run { store.clear() }
+    }
+    /// Memory only, keeping the sealing key.
+    private func purgeImages() {
+        imageJobs.cancelAll(); frameJobs.cancelAll()
+        images.removeAllObjects(); placeholders.removeAllObjects(); flipbooks.removeAllObjects()
+    }
+    func diskSize() async -> Int64 {
+        let store = store
+        return (try? await BackgroundWork.run { store.size() }) ?? 0
     }
 
     // MARK: Making
 
-    private func makePoster(_ entry: ExplorerEntry, key: String, model: AppModel) async -> UIImage? {
+    private func space(private isPrivate: Bool, model: AppModel) async -> ThumbnailSpace? {
+        guard isPrivate else { return .shared }
         let session = model.presentationID
-        guard let image = await Self.makePoster(entry, model: model), !Task.isCancelled, session == model.presentationID else { return nil }
-        posters.setObject(image, forKey: key as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
+        if let sealer, sealer.session == session { return .sealed(sealer.value) }
+        guard let made = try? await model.vault.thumbnailSealer(), session == model.presentationID else { return nil }
+        sealer = (session, made)
+        return .sealed(made)
+    }
+
+    private func makeImage(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, ticket: UUID, urgent: Bool) async -> UIImage? {
+        let session = model.presentationID
+        guard let space = await space(private: entry.vaultID != nil, model: model), !Task.isCancelled else { return nil }
+        let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
+        var picture = try? await BackgroundWork.run { store.read(disk, in: space).flatMap { $0.first.flatMap(ThumbnailCodec.decode) } }
+        if picture == nil, !Task.isCancelled, let made = await Self.withFile(entry, model: model, ticket: ticket, urgent: urgent, { file in await Self.renderStill(file, bucket: bucket) }) {
+            picture = made
+            Task.detached(priority: .utility) { if let data = ThumbnailCodec.encode(made) { store.write([data], key: disk, in: space) } }
+        }
+        guard let picture, !Task.isCancelled, session == model.presentationID else { return nil }
+        let image = UIImage(cgImage: picture)
+        images.setObject(image, forKey: key as NSString, cost: picture.bytesPerRow * picture.height)
+        rememberPlaceholder(picture, entry: entry, session: session)
         return image
     }
 
+    private func makeFrames(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, ticket: UUID, urgent: Bool) async -> FrameSet? {
+        guard let choice = entry.thumbnail, choice.mode == .live else { return nil }
+        let session = model.presentationID
+        guard let space = await space(private: entry.vaultID != nil, model: model), !Task.isCancelled else { return nil }
+        let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
+        var frames = (try? await BackgroundWork.run { store.read(disk, in: space)?.compactMap(ThumbnailCodec.decode) }) ?? []
+        if frames.count != choice.frames, !Task.isCancelled {
+            frames = await Self.withFile(entry, model: model, ticket: ticket, urgent: urgent) { file in
+                await Self.renderFrames(file, choice: choice, bucket: bucket, session: session)
+            } ?? []
+            if frames.count == choice.frames {
+                let made = frames
+                Task.detached(priority: .utility) {
+                    let encoded = made.compactMap(ThumbnailCodec.encode)
+                    if encoded.count == made.count { store.write(encoded, key: disk, in: space) }
+                }
+            }
+        }
+        guard frames.count >= LiveFramePlan.minimumFrames, !Task.isCancelled, session == model.presentationID else { return nil }
+        let set = FrameSet(frames: frames, interval: LiveFramePlan.interval(start: choice.start, end: choice.end, count: frames.count))
+        flipbooks.setObject(set, forKey: key as NSString, cost: set.cost)
+        rememberPlaceholder(frames[0], entry: entry, session: session)
+        return set
+    }
+
+    private func rememberPlaceholder(_ picture: CGImage, entry: ExplorerEntry, session: UUID) {
+        let key = Self.placeholderKey(entry, session: session) as NSString
+        guard placeholders.object(forKey: key) == nil, let tiny = SquareRenderer.render(picture, crop: nil, side: 48) else { return }
+        placeholders.setObject(UIImage(cgImage: tiny), forKey: key, cost: tiny.bytesPerRow * tiny.height)
+    }
+
     /// Opens the file for the duration of `body`, inside the thumbnail gate.
-    private static func withFile<T>(_ entry: ExplorerEntry, model: AppModel, _ body: (OpenFile) async -> T?) async -> T? {
-        do { try await ThumbnailGate.shared.acquire() } catch { return nil }
+    private static func withFile<T>(_ entry: ExplorerEntry, model: AppModel, ticket: UUID, urgent: Bool, _ body: (OpenFile) async -> T?) async -> T? {
+        do { try await ThumbnailGate.shared.acquire(ticket: ticket, urgent: urgent) } catch { return nil }
         defer { Task { await ThumbnailGate.shared.release() } }
         guard !Task.isCancelled, let file = try? await model.open(entry) else { return nil }
         defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
         guard !Task.isCancelled else { return nil }
         return await body(file)
     }
-    private static func asset(_ file: OpenFile) -> (AVURLAsset, EncryptedAssetLoader?)? {
-        if let url = file.url { return (AVURLAsset(url: url), nil) }
-        if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: file.entry.name); return (loader.asset, loader) }
+
+    private static func renderStill(_ file: OpenFile, bucket: Int) async -> CGImage? {
+        let entry = file.entry
+        switch entry.kind {
+        case .image:
+            if let url = file.url { return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithURL(url as CFURL, nil), side: bucket) } }
+            guard let data = try? await BackgroundWork.run({ try file.data(limit: DeviceBudget.imageBytes) }), !Task.isCancelled else { return nil }
+            return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithData(data as CFData, nil), side: bucket) }
+        case .video:
+            guard let source = VideoSource(file) else { return nil }
+            let choice = entry.thumbnail
+            let duration = await source.duration()
+            let time = choice.map { ThumbnailPlan.stillTime($0.start, duration: duration) } ?? ThumbnailPlan.defaultStillTime(duration: duration)
+            return await source.frames(at: [time], crop: choice?.crop, side: bucket, exact: choice != nil).first
+        case .pdf where file.url == nil:
+            guard let data = try? await BackgroundWork.run({ try file.data(limit: 64 * 1_048_576) }), !Task.isCancelled else { return nil }
+            return try? await BackgroundWork.run {
+                guard let page = PDFDocument(data: data)?.page(at: 0) else { return nil }
+                return SquareRenderer.top(page.thumbnail(of: CGSize(width: bucket * 2, height: bucket * 2), for: .cropBox).cgImage, side: bucket)
+            }
+        default:
+            guard let url = file.url else { return nil }
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: bucket, height: bucket), scale: 2, representationTypes: .thumbnail)
+            guard let picture = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage else { return nil }
+            return SquareRenderer.top(picture, side: bucket)
+        }
+    }
+
+    private static func renderFrames(_ file: OpenFile, choice: ThumbnailChoice, bucket: Int, session: UUID) async -> [CGImage]? {
+        guard let source = VideoSource(file) else { return nil }
+        let duration = await source.duration()
+        // The length is known now: tiles and sorting by length need not read it again.
+        if let duration { DurationStore.shared.record(duration, for: file.entry, session: session) }
+        let times = LiveFramePlan.times(start: choice.start, end: choice.end, count: choice.frames, duration: duration)
+        let frames = await source.frames(at: times, crop: choice.crop, side: bucket, exact: true)
+        return frames.count == times.count ? frames : nil
+    }
+}
+
+/// A video to take frames from: a plain file or a private one read through the encrypted loader.
+struct VideoSource {
+    let asset: AVURLAsset
+    private let loader: EncryptedAssetLoader?
+    init?(_ file: OpenFile) {
+        if let url = file.url { asset = AVURLAsset(url: url); loader = nil }
+        else if let reader = file.reader { let made = EncryptedAssetLoader(reader: reader, name: file.entry.name); loader = made; asset = made.asset }
+        else { return nil }
+    }
+    func duration() async -> Double? {
+        guard let seconds = try? await asset.load(.duration).seconds, seconds.isFinite, seconds > 0 else { return nil }
+        return seconds
+    }
+    /// The upright frame size.
+    func size() async -> CGSize? {
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let loaded = try? await track.load(.naturalSize, .preferredTransform) else { return nil }
+        let size = CGRect(origin: .zero, size: loaded.0).applying(loaded.1).size
+        return size.width > 0 && size.height > 0 ? CGSize(width: abs(size.width), height: abs(size.height)) : nil
+    }
+    /// Square frames at `times`, cropped and drawn at `side` pixels. `exact` decodes the very
+    /// frames asked for; otherwise the nearest keyframe within a second will do. A frame that
+    /// cannot be decoded repeats its neighbour, so a loop keeps its length; none when all fail.
+    func frames(at times: [Double], crop: ThumbnailCrop?, side: Int, exact: Bool) async -> [CGImage] {
+        let upright = await size() ?? CGSize(width: 16, height: 9)
+        let aspect = upright.width / upright.height
+        let crop = crop.flatMap { $0.valid ? $0 : nil } ?? ThumbnailCrop.centered(aspect: aspect)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        // Decode just large enough that the crop covers `side` pixels.
+        let scale = min(1, Double(side) / max(1, crop.width * upright.width))
+        generator.maximumSize = CGSize(width: ceil(upright.width * scale), height: ceil(upright.height * scale))
+        let tolerance = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = tolerance; generator.requestedTimeToleranceAfter = tolerance
+        var frames: [CGImage?] = []
+        for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
+            if Task.isCancelled { generator.cancelAllCGImageGeneration(); return [] }
+            frames.append((try? result.image).flatMap { SquareRenderer.render($0, crop: crop, side: side) })
+        }
+        withExtendedLifetime(loader) {}
+        guard frames.count == times.count, let first = frames.first(where: { $0 != nil }) ?? nil else { return [] }
+        var previous = first
+        return frames.map { frame in if let frame { previous = frame }; return frame ?? previous }
+    }
+}
+
+/// Draws a square part of a picture at an exact pixel size, decoded and ready to display.
+enum SquareRenderer {
+    static func render(_ image: CGImage, crop: ThumbnailCrop?, side: Int) -> CGImage? {
+        let width = Double(image.width), height = Double(image.height)
+        guard width > 0, height > 0, side > 0 else { return nil }
+        let crop = crop.flatMap { $0.valid ? $0 : nil } ?? ThumbnailCrop.centered(aspect: width / height)
+        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        let drawnWidth = Double(side) / crop.width, drawnHeight = Double(side) / crop.height
+        // Core Graphics counts y from the bottom; the crop counts from the top.
+        context.draw(image, in: CGRect(x: -crop.x * drawnWidth, y: -(1 - crop.y - crop.height) * drawnHeight, width: drawnWidth, height: drawnHeight))
+        return context.makeImage()
+    }
+    /// The top square (documents start at the top of the page).
+    static func top(_ image: CGImage?, side: Int) -> CGImage? {
+        guard let image, image.height > 0 else { return nil }
+        return render(image, crop: .top(aspect: Double(image.width) / Double(image.height)), side: side)
+    }
+    /// The middle square of a picture file, decoded at just the size needed.
+    static func image(_ source: CGImageSource?, side: Int) -> CGImage? {
+        guard let source, CGImageSourceGetCount(source) > 0 else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let width = (properties?[kCGImagePropertyPixelWidth] as? Double) ?? Double(side)
+        let height = (properties?[kCGImagePropertyPixelHeight] as? Double) ?? Double(side)
+        let longest = Int(ceil(Double(side) * max(width, height) / max(1, min(width, height))))
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: max(side, longest),
+                                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
+        guard let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return render(picture, crop: nil, side: side)
+    }
+}
+
+/// Small thumbnails on disk: HEIC (JPEG where HEIC cannot be written), decoded at once.
+enum ThumbnailCodec {
+    static func encode(_ image: CGImage) -> Data? {
+        for type in [UTType.heic, .jpeg] {
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { continue }
+            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+            if CGImageDestinationFinalize(destination), data.length > 0 { return data as Data }
+        }
         return nil
     }
-
-    private static func makePoster(_ entry: ExplorerEntry, model: AppModel) async -> UIImage? {
-        await withFile(entry, model: model) { file -> UIImage? in
-            switch entry.kind {
-            case .image:
-                if let url = file.url { return await ThumbnailWorker.shared.image(url: url) }
-                guard let data = try? await BackgroundWork.run({ try file.data(limit: DeviceBudget.imageBytes) }), !Task.isCancelled else { return nil }
-                return await ThumbnailWorker.shared.image(data: data)
-            case .video:
-                guard let (asset, loader) = asset(file) else { return nil }
-                let duration = try? await asset.load(.duration).seconds
-                let generator = AVAssetImageGenerator(asset: asset)
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: 640, height: 640)
-                let second = PreviewPlan.posterTime(duration: duration, chosen: entry.thumbnailTime)
-                let frame = try? await generator.image(at: CMTime(seconds: second, preferredTimescale: 600)).image
-                withExtendedLifetime(loader) {}
-                return frame.map { UIImage(cgImage: $0) }
-            case .pdf where file.url == nil:
-                guard let data = try? await BackgroundWork.run({ try file.data(limit: 64 * 1_048_576) }), !Task.isCancelled else { return nil }
-                return await BackgroundWork.pdfPoster(data)
-            default:
-                guard let url = file.url else { return nil }
-                let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 320, height: 320), scale: 2, representationTypes: .thumbnail)
-                return try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage
-            }
-        }
-    }
-
-    private static func makeFrames(_ entry: ExplorerEntry, count: Int, seconds: Double, model: AppModel) async -> FrameSet? {
-        await withFile(entry, model: model) { file -> FrameSet? in
-            if entry.kind == .image {
-                guard let data = try? await BackgroundWork.run({ try file.data(limit: 16 * 1_048_576) }), !Task.isCancelled else { return nil }
-                return await ThumbnailWorker.shared.gifFrames(data: data, limit: max(count, 12))
-            }
-            guard let (asset, loader) = asset(file) else { return nil }
-            let duration = (try? await asset.load(.duration).seconds) ?? .nan
-            // The length is known now: tiles and sorting by length need not read it again.
-            if duration.isFinite, duration > 0 { DurationStore.shared.record(duration, for: entry, session: model.presentationID) }
-            let chosen = entry.thumbnailTime.isFinite && entry.thumbnailTime > 0
-            let times = PreviewPlan.times(duration: duration, start: entry.thumbnailTime, segment: seconds, count: count)
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 360, height: 360)
-            // Spread frames snap to nearby keyframes (cheap to decode); a chosen segment is exact.
-            let tolerance = CMTime(seconds: chosen ? 0.1 : 2, preferredTimescale: 600)
-            generator.requestedTimeToleranceBefore = tolerance
-            generator.requestedTimeToleranceAfter = tolerance
-            var frames: [UIImage] = []
-            for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
-                if Task.isCancelled { generator.cancelAllCGImageGeneration(); return nil }
-                if let image = (try? result.image) { frames.append(UIImage(cgImage: image)) }
-            }
-            withExtendedLifetime(loader) {}
-            guard frames.count > 1 else { return nil }
-            let interval = chosen ? min(0.6, max(0.15, min(seconds, duration.isFinite ? duration : seconds) / Double(frames.count))) : 0.55
-            return FrameSet(frames: frames, interval: interval)
-        }
-    }
-}
-
-extension ThumbnailWorker {
-    /// Up to `limit` evenly chosen frames of an animated image at 360 pixels, with the interval
-    /// that keeps the original running time.
-    func gifFrames(data: Data, limit: Int) -> FrameSet? {
+    static func decode(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-        let total = CGImageSourceGetCount(source)
-        guard total > 1 else { return nil }
-        let picked = min(total, max(2, limit))
-        var duration = 0.0
-        for index in 0..<total {
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-            let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-            let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
-            duration += max(0.02, delay)
-        }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 360,
-                                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
-        var frames: [UIImage] = []
-        for step in 0..<picked {
-            let index = step * total / picked
-            if let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) { frames.append(UIImage(cgImage: image)) }
-        }
-        guard frames.count > 1 else { return nil }
-        return FrameSet(frames: frames, interval: min(0.5, max(0.05, duration / Double(frames.count))))
-    }
-}
-
-extension BackgroundWork {
-    /// First page of a PDF held in memory, rendered off the main actor.
-    static func pdfPoster(_ data: Data) async -> UIImage? {
-        try? await run {
-            guard let page = PDFDocument(data: data)?.page(at: 0) else { return nil }
-            return page.thumbnail(of: CGSize(width: 480, height: 480), for: .cropBox)
-        }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 }

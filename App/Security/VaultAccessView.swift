@@ -28,24 +28,24 @@ struct VaultAccessView: View {
     /// Looked up once: each lookup creates an LAContext.
     @State private var biometricKind = BiometricKind.none
     @State private var forgotHelp = false
+    @State private var choosingRecoveryFolder = false
     @AppStorage("shufflePasscodeKeys") private var shuffled = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 26) {
-                    header
-                    content
+            // Never scrolls: everything fits the height left to it (see `PasscodeLayout`).
+            PasscodeLayout(reserved: (330, 170)) { key, compact in
+                VStack(spacing: compact ? 14 : 26) {
+                    header(compact: compact)
+                    content(key: key)
                     if let message {
                         Text(message).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
                             .frame(maxWidth: 420).accessibilityIdentifier("vault.message")
                     }
-                    if working { ProgressView().controlSize(.large) }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 24).padding(.vertical, 36)
+                .padding(.horizontal, 24).padding(.vertical, compact ? 8 : 24)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .overlay(alignment: .bottom) { if working { ProgressView().controlSize(.large).padding(.bottom, Design.Space.l) } }
             .background(Design.canvas.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -65,9 +65,24 @@ struct VaultAccessView: View {
             }
         }
         .alert("Forgot your passcode?", isPresented: $forgotHelp) {
+            Button("Copy Encrypted Library…") { choosingRecoveryFolder = true }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Copy the Index folder (Documents › System Resources) to a computer and open it with File Manager Recovery for Windows. Its Find Passcode button tries every passcode: a 4-digit one is found in minutes, a 6-digit one within hours. Your files stay exactly as they are.")
+            Text("Copy the encrypted library to a folder in Files (a USB drive works), move it to a computer and open its Index folder with File Manager Recovery for Windows. Its Find Passcode button tries every passcode: a 4-digit one is found in minutes, a 6-digit one within hours. The copy stays encrypted and your files stay exactly as they are.")
+        }
+        .background {
+            // A second importer on its own view: one view presents one file importer.
+            Color.clear.fileImporter(isPresented: $choosingRecoveryFolder, allowedContentTypes: [.folder]) { result in
+                guard case .success(let folder) = result else { return }
+                working = true; message = nil
+                Task {
+                    let scoped = folder.startAccessingSecurityScopedResource()
+                    defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+                    do { let copied = try await model.vault.copyEncryptedIndex(into: folder); model.notice = "The encrypted library was copied to “" + copied.lastPathComponent + "”." }
+                    catch { message = error.localizedDescription }
+                    working = false
+                }
+            }
         }
     }
 
@@ -81,17 +96,20 @@ struct VaultAccessView: View {
 
     // MARK: Header
 
-    private var header: some View {
-        VStack(spacing: 12) {
-            Image(systemName: headerSymbol)
-                .font(.system(size: 44, weight: .regular))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Design.accent)
-                .frame(width: 84, height: 84)
-                .background(Circle().fill(Design.accent.opacity(0.12)))
-                .accessibilityHidden(true)
-            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
-            if let subtitle { Text(subtitle).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440) }
+    /// Compact (a short screen, or the keyboard is up): no large symbol, smaller type.
+    private func header(compact: Bool) -> some View {
+        VStack(spacing: compact ? 6 : 12) {
+            if !compact {
+                Image(systemName: headerSymbol)
+                    .font(.system(size: 44, weight: .regular))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(Design.accent)
+                    .frame(width: 84, height: 84)
+                    .background(Circle().fill(Design.accent.opacity(0.12)))
+                    .accessibilityHidden(true)
+            }
+            Text(title).font(compact ? .title3.bold() : .title2.bold()).multilineTextAlignment(.center)
+            if let subtitle { Text(subtitle).font(compact ? .callout : .body).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440) }
         }
     }
     private var headerSymbol: String {
@@ -120,11 +138,11 @@ struct VaultAccessView: View {
 
     // MARK: Steps
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(key: CGFloat) -> some View {
         switch step {
         case .unlock:
             PasscodePad(digits: $digits, shuffled: shuffled, biometric: biometricReady ? biometricKind : .none,
-                        disabled: working || (lockout?.remaining ?? 0) > 0, failures: failures,
+                        disabled: working || (lockout?.remaining ?? 0) > 0, failures: failures, key: key,
                         onBiometric: unlockWithBiometrics, onSubmit: unlock)
             if let lockout, lockout.remaining > 0 {
                 LockoutCountdown(seconds: lockout.remaining) { Task { await refreshLockout() } }.id(lockout.failures)
@@ -136,12 +154,12 @@ struct VaultAccessView: View {
             }
             Button("Forgot Passcode?") { forgotHelp = true }.font(.callout).disabled(working).accessibilityIdentifier("vault.forgot")
         case .create:
-            PasscodePad(digits: $digits, submitTitle: "Continue", shuffled: shuffled, disabled: working, failures: failures) {
+            PasscodePad(digits: $digits, submitTitle: "Continue", shuffled: shuffled, disabled: working, failures: failures, key: key) {
                 let first = digits; digits = ""; go(.confirm(first))
             }
             Button("Restore from a Backup…") { choosingBackup = true }.font(.callout).disabled(working).accessibilityIdentifier("vault.restore")
         case .confirm(let first):
-            PasscodePad(digits: $digits, submitTitle: "Create Library", shuffled: shuffled, disabled: working, failures: failures) {
+            PasscodePad(digits: $digits, submitTitle: "Create Library", shuffled: shuffled, disabled: working, failures: failures, key: key) {
                 guard digits == first else {
                     digits = ""; failures += 1; step = .create
                     message = "The passcodes did not match. Try again."
@@ -150,13 +168,15 @@ struct VaultAccessView: View {
                 create(first)
             }
         case .restore(let source):
-            PasscodePad(digits: $digits, submitTitle: "Restore", shuffled: shuffled, disabled: working, failures: failures) { restore(source) }
+            PasscodePad(digits: $digits, submitTitle: "Restore", shuffled: shuffled, disabled: working, failures: failures, key: key) { restore(source) }
         }
     }
 
     // MARK: Actions
 
     private func start() {
+        // The keypad needs no keyboard: one left up by a text field (the search field) goes.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         step = model.hasVault ? .unlock : .create
         biometricKind = model.biometricKind
         Task {

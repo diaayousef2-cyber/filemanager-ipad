@@ -15,7 +15,7 @@ extension AppModel {
     /// Moves the items being dragged into `target`. Returns false when nothing could move.
     func dropDragged(_ ids: [String], into target: FolderTarget) -> Bool {
         let wanted = Set(ids)
-        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && ($0.vaultID != nil) == inVault }
+        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && ofOpenLibrary($0) }
         guard !items.isEmpty else { return false }
         transfer(items, to: target, copy: false)
         return true
@@ -23,7 +23,7 @@ extension AppModel {
     /// Moves the items being dragged onto the Recently Deleted tile at the end of the root listing.
     func trashDragged(_ ids: [String]) -> Bool {
         let wanted = Set(ids)
-        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && !$0.inTrash && ($0.vaultID != nil) == inVault }
+        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && !$0.inTrash && ofOpenLibrary($0) }
         guard !items.isEmpty else { return false }
         delete(items)
         return true
@@ -38,13 +38,10 @@ struct ExplorerView: View {
         VStack(spacing: 0) {
             ExplorerHeader()
             Divider()
-            ZStack {
-                ExplorerCollectionView(model: model, state: collectionState)
-                    .ignoresSafeArea(.container, edges: .bottom)
-                // The root footer is available even when the library is empty.
-                if model.visible.isEmpty && !model.atLibraryRoot { emptyOverlay }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The empty state shows inside the collection, so it moves with a swipe back.
+            ExplorerCollectionView(model: model, state: collectionState)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Design.canvas)
         .navigationTitle(model.title)
@@ -84,7 +81,7 @@ struct ExplorerView: View {
         state.listing = model.listing
         state.layout = model.layout
         state.style = TileStyle(tileSize: model.tileSize, hideNames: model.hideNames, showExtensions: model.showExtensions, showsLocations: model.showsLocations,
-                                rootName: model.rootName, live: model.livePreviewsAllowed, frames: model.previewFrames, segment: model.previewSeconds,
+                                rootName: model.rootName,
                                 obscured: model.obscured, session: model.presentationID, selecting: model.selecting)
         state.gallery = model.groupByKind
         state.largeVideos = model.largeVideoTiles
@@ -93,23 +90,11 @@ struct ExplorerView: View {
         if let clipboard = model.clipboard, !clipboard.copy { state.cut = Set(clipboard.entries.map(\.id)) }
         state.collapsed = model.collapsedSections
         state.isLibraryRoot = model.atLibraryRoot
-        state.context = "\(model.inVault)|\(model.destination.rawValue)|\(model.breadcrumbs.last?.id ?? "")|\(model.searchingEverywhere)"
+        state.holdPicks = model.holdPicks
+        // The root footer is available even when the library is empty.
+        state.showsEmpty = model.visible.isEmpty && !model.atLibraryRoot
+        state.context = model.listingContext
         return state
-    }
-    @ViewBuilder private var emptyOverlay: some View {
-        if (model.loading && model.entries.isEmpty) || model.filtering || model.searching {
-            ProgressView(model.searching ? "Searching…" : "Loading…")
-        } else {
-            ExplorerEmptyState()
-                .padding(.top, 40)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .background(Design.canvas)
-                .dropDestination(for: URL.self) { urls, _ in
-                    let files = urls.filter(\.isFileURL)
-                    guard !files.isEmpty, model.canImport else { return false }
-                    model.importURLs(files); return true
-                }
-        }
     }
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if model.selecting {
@@ -257,6 +242,25 @@ private struct Crumb: View {
 
 // MARK: Empty state
 
+/// Behind the collection while it lists nothing: loading, searching, or an empty folder. Drops land on the
+/// collection itself.
+struct ExplorerEmptyOverlay: View {
+    @EnvironmentObject private var model: AppModel
+    var body: some View {
+        Group {
+            if (model.loading && model.entries.isEmpty) || model.filtering || model.searching {
+                ProgressView(model.searching ? "Searching…" : "Loading…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ExplorerEmptyState()
+                    .padding(.top, 40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+        }
+        .background(Design.canvas)
+    }
+}
+
 private struct ExplorerEmptyState: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
@@ -363,13 +367,6 @@ struct ViewOptionsMenu: View {
                 Toggle("Show File Extensions", isOn: $model.showExtensions)
                 Toggle("Names on Photos & Videos", isOn: Binding(get: { !model.hideNames }, set: { model.hideNames = !$0 }))
                 Toggle("Large Video Tiles", isOn: $model.largeVideoTiles)
-                Toggle("Animated Thumbnails", isOn: $model.liveThumbnails)
-                if model.liveThumbnails {
-                    Picker("Frames", selection: $model.previewFrames) {
-                        ForEach(PreviewPlan.frameChoices, id: \.self) { Text("\($0) frames").tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                }
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease.circle")
@@ -415,7 +412,7 @@ private struct SelectionActions: View {
                 Divider()
                 Button("Export to Files…", systemImage: "folder.badge.plus") { model.exportToFiles(items) }
                 if items.contains(where: \.photosCompatible) { Button("Save to Photos", systemImage: "photo.badge.arrow.down") { model.saveToPhotos(items) } }
-                if model.inVault { Button("Export Decrypted Copy to Downloads", systemImage: "lock.open") { model.confirmation = .exportDecrypted(items) } }
+                if items.contains(where: { $0.vaultID != nil }) { Button("Export Decrypted Copy to Downloads", systemImage: "lock.open") { model.confirmation = .exportDecrypted(items) } }
             } label: { Label("More", systemImage: "ellipsis.circle") }.disabled(none)
             Button(role: .destructive) { model.delete(items) } label: { Label("Delete", systemImage: "trash") }.disabled(none || !movable)
         }

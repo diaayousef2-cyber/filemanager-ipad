@@ -123,6 +123,54 @@ import FileManagerCore
         XCTAssertEqual(model.destination, .files); XCTAssertEqual(model.publicFolder, "Documents")
     }
 
+    func testSwipeBackGoesToTheEnclosingFolderAndStopsAtTheTop() async throws {
+        let model = AppModel.testing(root); await model.start()
+        XCTAssertNil(model.swipeBackTarget, "the top level springs back")
+        let top = model.listingContext
+        model.openStandardFolder("Documents"); try await settle(model)
+        model.newFolder("Inner"); try await settle(model)
+        let documents = model.listingContext
+        let inner = try XCTUnwrap(model.entries.first { $0.name == "Inner" })
+        model.navigate(inner); try await settle(model)
+        // The target names the listing the collection keeps a picture of.
+        XCTAssertEqual(model.swipeBackTarget?.name, "Documents"); XCTAssertEqual(model.swipeBackTarget?.context, documents)
+        model.swipeBack(); try await settle(model)
+        XCTAssertEqual(model.publicFolder, "Documents"); XCTAssertEqual(model.highlighted, inner.id)
+        XCTAssertEqual(model.swipeBackTarget?.name, "My Files"); XCTAssertEqual(model.swipeBackTarget?.context, top)
+        model.selecting = true; XCTAssertNil(model.swipeBackTarget, "selecting keeps the fingers"); model.selecting = false
+        model.swipeBack(); try await settle(model)
+        XCTAssertEqual(model.publicFolder, ""); XCTAssertNil(model.swipeBackTarget)
+        // Recently Deleted goes back to the top level.
+        model.show(.trash); try await settle(model)
+        XCTAssertEqual(model.swipeBackTarget?.context, top)
+        model.swipeBack(); try await settle(model)
+        XCTAssertEqual(model.destination, .files); XCTAssertEqual(model.listingContext, top)
+    }
+
+    func testHeldTapsPickFoldersInOrderAndOpenThePasscode() async throws {
+        let model = AppModel.testing(root); await model.start()
+        defer { model.lock() }
+        XCTAssertTrue(model.holdPicks)
+        let anchors = Dictionary(uniqueKeysWithValues: model.entries.filter(\.anchor).map { ($0.name, $0) })
+        // Picks select without opening anything; letting go clears them.
+        model.pickHeld(try XCTUnwrap(anchors["Pictures"]))
+        XCTAssertEqual(model.selection, ["Pictures"]); XCTAssertEqual(model.publicFolder, ""); XCTAssertFalse(model.selecting)
+        model.endHold(); XCTAssertTrue(model.selection.isEmpty)
+        // The whole sequence, tapped while holding, asks for the passcode and leaves nothing selected.
+        for name in FolderSequence.code.dropLast() { model.pickHeld(try XCTUnwrap(anchors[name])) }
+        XCTAssertFalse(model.unlockPrompt); XCTAssertEqual(model.publicFolder, "")
+        XCTAssertEqual(model.selection, Set(FolderSequence.code.dropLast()))
+        model.pickHeld(try XCTUnwrap(anchors[FolderSequence.code.last!]))
+        XCTAssertTrue(model.unlockPrompt); XCTAssertTrue(model.selection.isEmpty); XCTAssertEqual(model.publicFolder, "")
+        XCTAssertFalse(model.holdPicks, "nothing more to pick behind the passcode screen")
+        // Only the public top level picks.
+        model.unlockPrompt = false
+        model.openStandardFolder("Documents"); try await settle(model)
+        XCTAssertFalse(model.holdPicks)
+        try await model.openTestVault()
+        XCTAssertFalse(model.holdPicks)
+    }
+
     func testDroppedItemsMoveAndImportsRemoveTheirCopies() async throws {
         let model = AppModel.testing(root); await model.start()
         model.openStandardFolder("Documents"); try await settle(model)
@@ -167,9 +215,6 @@ import FileManagerCore
         jobs.detach("slow", requester: try XCTUnwrap(token))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(counter.cancelled)
-        // Preview frames: spread across the video by default, inside a chosen segment otherwise.
-        XCTAssertEqual(PreviewPlan.times(duration: 60, start: 30, segment: 4, count: 4), [30, 31, 32, 33])
-        XCTAssertEqual(PreviewPlan.times(duration: 60, start: 0, segment: 4, count: 8).count, 8)
     }
 }
 

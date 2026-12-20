@@ -79,7 +79,7 @@ public final class Inventory {
 
     static func validateFields(_ item: LibraryItem) throws {
         try PathPolicy.filename(item.name)
-        guard item.size >= 0, item.size <= 1 << 40, item.thumbnailTime.map({ $0.isFinite && $0 >= 0 }) ?? true,
+        guard item.size >= 0, item.size <= 1 << 40, item.thumbnail?.valid ?? true,
               item.modified.timeIntervalSinceReferenceDate.isFinite, item.trashed.map({ $0.timeIntervalSinceReferenceDate.isFinite }) ?? true,
               item.parent != item.id else { throw FMError.invalidData }
         if item.folder { guard item.contentID == nil else { throw FMError.invalidData } }

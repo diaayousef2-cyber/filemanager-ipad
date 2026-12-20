@@ -13,7 +13,7 @@ struct FileManagerApp: App {
                 .focusedSceneObject(model)
                 .tint(Design.accent)
                 .task { await model.start() }
-                .onOpenURL { url in if url.isFileURL { model.importURLs([url]) } }
+                .onOpenURL { url in if url.isFileURL { model.openIncoming(url) } }
                 .onChange(of: phase) { _, phase in
                     switch phase {
                     case .active: Task { await model.becomeActive() }
@@ -111,7 +111,10 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var anchor = false
     var publicPath: String?
     var vaultID: UUID?
-    var thumbnailTime: Double = 0
+    /// A video's chosen thumbnail (still or live, with its crop); nil is automatic.
+    var thumbnail: ThumbnailChoice?
+    /// Private files: where the content is stored (changes only when the content does).
+    var storage: UUID?
     /// Visible children, for folders.
     var childCount: Int?
     var created: Date?
@@ -190,7 +193,12 @@ final class AppModel: ObservableObject {
     private static var preparedTemporaryArea = false
     /// Items in Recently Deleted are removed automatically after this interval.
     nonisolated static let trashRetention: TimeInterval = 30 * 86_400
+    /// The public area's root: the app's Documents folder, shown in the Files app and to a
+    /// computer (Finder or iTunes file sharing). It holds nothing but the person's files.
     let documents: URL
+    /// Everything else the app keeps (the private library, Recently Deleted, settings, transfer
+    /// records): Application Support, out of sight of the Files app and a computer.
+    let support: URL
     let publicStore: PublicStore
     let publicPlaylists: PublicPlaylistStore
     let publicPictureGroups: PublicPictureGroupStore
@@ -229,7 +237,7 @@ final class AppModel: ObservableObject {
     @Published var opened: OpenFile?
     /// Every media window: the full-screen player, pictures, docks and the shelf.
     private(set) lazy var stage = MediaStage(app: self)
-    /// A full-screen player or a document covers the app: live thumbnails and web media rest.
+    /// A full-screen player or a document covers the app: live tiles and web media rest.
     private(set) var contentHidden = false
     @Published var playlists: [MediaPlaylist] = []
     @Published var playlistLoadFailed = false
@@ -293,24 +301,15 @@ final class AppModel: ObservableObject {
     @Published var layout = ExplorerLayout.grid { didSet { if oldValue != layout { UserDefaults.standard.set(layout.rawValue, forKey: "layout") } } }
     @Published var tileSize = 180.0 { didSet { if oldValue != tileSize { UserDefaults.standard.set(tileSize, forKey: "tileSize") } } }
     @Published var hideNames = false { didSet { if oldValue != hideNames { UserDefaults.standard.set(hideNames, forKey: "hideNames") } } }
-    /// Videos and GIFs animate in their tiles: a few small frames, decoded once (see `ThumbnailLoader.frames`).
-    @Published var liveThumbnails = true { didSet { if oldValue != liveThumbnails { UserDefaults.standard.set(liveThumbnails, forKey: "liveThumbnails"); updateLivePreviews() } } }
-    /// Frames per animated tile.
-    @Published var previewFrames = 8 { didSet { if oldValue != previewFrames { UserDefaults.standard.set(previewFrames, forKey: "previewFrames") } } }
-    /// Length of a chosen preview segment, in seconds.
-    @Published var previewSeconds = 4.0 { didSet { if oldValue != previewSeconds { UserDefaults.standard.set(previewSeconds, forKey: "previewSeconds") } } }
     /// Videos get wide, larger tiles in their own section.
     @Published var largeVideoTiles = true { didSet { if oldValue != largeVideoTiles { UserDefaults.standard.set(largeVideoTiles, forKey: "largeVideoTiles") } } }
-    /// The video whose preview segment is being chosen.
-    @Published var segmentCandidate: ExplorerEntry?
+    /// The video whose thumbnail is being chosen.
+    @Published var thumbnailCandidate: ExplorerEntry?
     /// Sections per kind (folders, videos, photos, …) in `kindOrder`.
     @Published var groupByKind = true { didSet { if oldValue != groupByKind { UserDefaults.standard.set(groupByKind, forKey: "groupByKind"); updateVisible() } } }
     @Published var kindOrder = KindOrder() { didSet { if oldValue != kindOrder { UserDefaults.standard.set(kindOrder.serialized, forKey: "kindOrder"); if groupByKind { updateVisible() } } } }
     /// Folded sections, by section identifier. Memory only.
     @Published var collapsedSections: Set<String> = []
-    /// Animated thumbnails are allowed now: the setting is on, Low Power Mode is off and the
-    /// device is not hot. One observer here instead of three per tile (B-22).
-    @Published private(set) var livePreviewsAllowed = false
     @Published var showExtensions = true { didSet { if oldValue != showExtensions { UserDefaults.standard.set(showExtensions, forKey: "showExtensions") } } }
     @Published var confirmDeletion = false { didSet { if oldValue != confirmDeletion { UserDefaults.standard.set(confirmDeletion, forKey: "confirmDeletion") } } }
 
@@ -357,46 +356,51 @@ final class AppModel: ObservableObject {
     @Published var backStack: [ExplorerLocation] = []
     @Published var forwardStack: [ExplorerLocation] = []
     private var systemObservers: [NSObjectProtocol] = []
+    /// Refreshes the public folder on screen when it changes from outside the app.
+    private lazy var folderWatcher = PublicFolderWatcher { [weak self] in
+        guard let self, self.destination == .files, !self.listsVault else { return }
+        Task { await self.refresh() }
+    }
 
-    init(documents testDocuments: URL? = nil, keys: DeviceKeyStore? = nil) {
+    /// `testRoot` places the public area in its `Library` folder and the app's data in its
+    /// `System Resources` folder (tests and UI fixtures).
+    init(documents testRoot: URL? = nil, keys: DeviceKeyStore? = nil) {
         if !Self.preparedTemporaryArea {
             Self.preparedTemporaryArea = true
             try? StagingArea.cleanInterruptedTransactions()
             try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
         }
-        var defaultDocuments = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var fixtureRoot = testRoot
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") { defaultDocuments = FileManager.default.temporaryDirectory.appendingPathComponent("Workspace-UI-" + UUID().uuidString) }
+        if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") { fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Workspace-UI-" + UUID().uuidString) }
         if ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") {
-            defaultDocuments = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-UI-" + UUID().uuidString)
+            fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-UI-" + UUID().uuidString)
             // UI tests start from the default download choices, whatever earlier runs saved.
             DownloadSettings().save()
         }
         #endif
-        documents = testDocuments ?? defaultDocuments
-        #if DEBUG
-        if testDocuments != nil || ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") || ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") {
-            browser = BrowserModel(snapshotURL: documents.appendingPathComponent("System Resources/Browser.json"))
-        } else { browser = BrowserModel() }
-        #else
-        browser = BrowserModel()
-        #endif
-        publicStore = PublicStore(root: documents.appendingPathComponent("Library", isDirectory: true),
-                                  trash: documents.appendingPathComponent("System Resources/Trash", isDirectory: true))
-        publicPlaylists = PublicPlaylistStore(url: documents.appendingPathComponent("System Resources/Public Playlists.json"))
-        publicPictureGroups = PublicPictureGroupStore(url: documents.appendingPathComponent("System Resources/Picture Groups.json"))
-        folderOrder = FolderOrderStore(publicURL: documents.appendingPathComponent("System Resources/Folder Order.json"))
-        vault = VaultStore(root: documents.appendingPathComponent("System Resources/Index", isDirectory: true), keys: keys ?? KeychainDeviceKeyStore())
-        downloads = DownloadCenter(documents: documents, publicStore: publicStore, vault: vault)
+        if let fixtureRoot {
+            documents = fixtureRoot.appendingPathComponent("Library", isDirectory: true)
+            support = fixtureRoot.appendingPathComponent("System Resources", isDirectory: true)
+            browser = BrowserModel(snapshotURL: support.appendingPathComponent("Browser.json"))
+        } else {
+            documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            support = URL.applicationSupportDirectory
+            browser = BrowserModel()
+        }
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        publicStore = PublicStore(root: documents, trash: support.appendingPathComponent("Trash", isDirectory: true))
+        publicPlaylists = PublicPlaylistStore(url: support.appendingPathComponent("Public Playlists.json"))
+        publicPictureGroups = PublicPictureGroupStore(url: support.appendingPathComponent("Picture Groups.json"))
+        folderOrder = FolderOrderStore(publicURL: support.appendingPathComponent("Folder Order.json"))
+        vault = VaultStore(root: support.appendingPathComponent("Index", isDirectory: true), keys: keys ?? KeychainDeviceKeyStore())
+        downloads = DownloadCenter(support: support, publicStore: publicStore, vault: vault)
         browser.downloads = downloads
         let defaults = UserDefaults.standard
         let saved = defaults.double(forKey: "tileSize")
         tileSize = saved.isFinite && (100...320).contains(saved) ? saved : 180
         hideNames = defaults.bool(forKey: "hideNames")
-        liveThumbnails = defaults.object(forKey: "liveThumbnails") as? Bool ?? true
-        previewFrames = PreviewPlan.frameChoices.contains(defaults.integer(forKey: "previewFrames")) ? defaults.integer(forKey: "previewFrames") : 8
-        let seconds = defaults.double(forKey: "previewSeconds")
-        previewSeconds = PreviewPlan.secondChoices.contains(seconds) ? seconds : 4
+        for retired in ["liveThumbnails", "previewFrames", "previewSeconds"] { defaults.removeObject(forKey: retired) }
         largeVideoTiles = defaults.object(forKey: "largeVideoTiles") as? Bool ?? true
         groupByKind = defaults.object(forKey: "groupByKind") as? Bool ?? true
         kindOrder = KindOrder(serialized: defaults.string(forKey: "kindOrder"))
@@ -406,37 +410,42 @@ final class AppModel: ObservableObject {
         sort = defaults.string(forKey: "sort").flatMap(SortKey.init(rawValue:)) ?? .name
         layout = defaults.string(forKey: "layout").flatMap(ExplorerLayout.init(rawValue:)) ?? .grid
         muteAllMedia = defaults.bool(forKey: "muteAllMedia"); browser.setGlobalMute(muteAllMedia); MediaSession.shared.globalMute = muteAllMedia
-        ResumeCenter.shared.configure(publicURL: documents.appendingPathComponent("System Resources/Playback Positions.json"))
+        ResumeCenter.shared.configure(publicURL: support.appendingPathComponent("Playback Positions.json"))
         lockFaceDown = defaults.bool(forKey: "lockFaceDown")
         if defaults.object(forKey: "privacyTimeout") != nil { privacyTimeout = PrivacyTimeout(rawValue: defaults.integer(forKey: "privacyTimeout")) ?? .seconds30 }
         observeSystemConditions()
         configureDownloads()
     }
-    /// Power, temperature and memory pressure, observed once for every tile.
+    /// Memory pressure drops the pictures in memory (power and heat are the live tiles' clock's).
     private func observeSystemConditions() {
-        let center = NotificationCenter.default
-        let update: @Sendable (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.updateLivePreviews() } }
         systemObservers = [
-            center.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main, using: update),
-            center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: update),
-            center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
                 Task { @MainActor in ThumbnailLoader.shared.purge() }
             }
         ]
-        updateLivePreviews()
     }
     func contentCovered(_ value: Bool) {
         guard contentHidden != value else { return }
-        contentHidden = value; updateLivePreviews()
+        contentHidden = value; FlipbookClock.shared.covered = value
         if value { browser.suspend(); privateBrowser?.suspend() }
-    }
-    func updateLivePreviews() {
-        let info = ProcessInfo.processInfo
-        let allowed = liveThumbnails && !contentHidden && !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
-        if allowed != livePreviewsAllowed { livePreviewsAllowed = allowed }
     }
     var publicFolder: String { breadcrumbs.last?.publicPath ?? "" }
     var vaultFolder: UUID? { breadcrumbs.last?.vaultID }
+    /// The private library's "Public" folder: the live public area, browsed and changed from
+    /// inside the private library. Its identifier can never be a library path.
+    nonisolated static let publicMirrorID = "/"
+    nonisolated var publicMirror: ExplorerEntry {
+        ExplorerEntry(id: Self.publicMirrorID, name: "Public", kind: .folder, size: 0, modified: .distantPast, anchor: true, publicPath: "")
+    }
+    /// True while the private library shows its Public folder (or a folder inside it).
+    var inPublicMirror: Bool { inVault && destination == .files && breadcrumbs.first?.id == Self.publicMirrorID }
+    /// The listing holds private items (as opposed to public ones, also inside the Public folder).
+    var listsVault: Bool { inVault && !inPublicMirror }
+    /// Items of the open library: public items belong to the private library too, through its
+    /// Public folder; private items never appear outside it.
+    func ofOpenLibrary(_ entry: ExplorerEntry) -> Bool { inVault || entry.vaultID == nil }
+    /// The breadcrumbs of a public folder in the library on screen.
+    func publicBreadcrumbs(_ path: String) -> [ExplorerEntry] { (inVault ? [publicMirror] : []) + Self.publicChain(path) }
     /// True while a folder is shown, as opposed to a collection or search results.
     var browsingFolder: Bool { destination == .files && !searchingEverywhere }
     var searchingEverywhere: Bool { searchEverywhere && (!search.trimmingCharacters(in: .whitespaces).isEmpty || !searchTokens.isEmpty) }
@@ -574,7 +583,7 @@ final class AppModel: ObservableObject {
             updateVisible(debounce: true); return
         }
         searching = true
-        let token = epoch, privateMode = inVault
+        let token = epoch, privateMode = listsVault
         searchTask = Task {
             defer { if token == epoch { searching = false } }
             do {
@@ -590,7 +599,7 @@ final class AppModel: ObservableObject {
                     let items = query.text.isEmpty ? try await publicStore.allFiles() : try await publicStore.search(query.text)
                     results = items.map { item in var entry = Self.entry(item); entry.location = PublicStore.parent(of: item.path); return entry }
                 }
-                try Task.checkCancellation(); guard token == epoch, privateMode == inVault else { return }
+                try Task.checkCancellation(); guard token == epoch, privateMode == listsVault else { return }
                 searchResults = results; updateVisible()
             } catch is CancellationError {} catch { if token == epoch { notice = error.localizedDescription } }
         }
@@ -621,7 +630,10 @@ final class AppModel: ObservableObject {
         let requestID = UUID(); refreshID = requestID
         loading = true
         defer { if refreshID == requestID { loading = false } }
-        let token = epoch, privateMode = inVault, folder = vaultFolder, path = publicFolder, collection = destination
+        let token = epoch, privateMode = listsVault, folder = vaultFolder, path = publicFolder, collection = destination
+        var watched: URL?
+        if !privateMode, collection == .files { watched = path.isEmpty ? publicStore.root : try? publicStore.fileURL(path) }
+        folderWatcher.watch(watched)
         guard collection.explorer else { return }
         let work = Task<[ExplorerEntry], Error> {
             if privateMode { return try await self.loadVault(collection: collection, folder: folder) }
@@ -659,11 +671,16 @@ final class AppModel: ObservableObject {
         switch collection {
         case .files:
             let counts = try await vault.childCounts()
-            return try await vault.list(parent: folder).map { item in
+            let items = try await vault.list(parent: folder).map { item in
                 var entry = Self.entry(item)
                 if item.folder { entry.childCount = counts[item.id] ?? 0 }
                 return entry
             }
+            guard folder == nil else { return items }
+            // The top level also holds the Public folder.
+            var mirror = publicMirror
+            mirror.childCount = try? await publicStore.names(in: "").count
+            return [mirror] + items
         case .trash:
             let items = try await vault.trashedItems()
             let locations = try await vault.locations(for: items.map(\.id))
@@ -722,11 +739,11 @@ final class AppModel: ObservableObject {
 
     nonisolated static func entry(_ item: FileManagerCore.LibraryItem) -> ExplorerEntry {
         ExplorerEntry(id: item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.modified, vaultID: item.id,
-                      thumbnailTime: item.thumbnailTime ?? 0, created: item.created, parentID: item.parent, added: item.added)
+                      thumbnail: item.thumbnail, storage: item.folder ? nil : item.storageID, created: item.created, parentID: item.parent, added: item.added)
     }
     nonisolated static func entry(_ item: PublicEntry) -> ExplorerEntry {
         ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path,
-                      thumbnailTime: item.poster ?? 0, childCount: item.childCount, created: item.created, added: item.added)
+                      thumbnail: item.thumbnail, childCount: item.childCount, created: item.created, added: item.added)
     }
 
     // MARK: Operations
@@ -785,6 +802,20 @@ final class AppModel: ObservableObject {
     }
     /// Progress for the running job, from any thread.
     nonisolated func report(_ completed: Int, _ total: Int) { JobContext.job?.report(completed, total) }
+    /// A file another app opened with File Manager. Files opened in place from the app's own
+    /// Documents (the Files app's "On My iPad › File Manager") are shown where they are, not copied.
+    func openIncoming(_ url: URL) {
+        let root = publicStore.root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        guard path.hasPrefix(root) else { importURLs([url]); return }
+        let relative = String(path.dropFirst(root.count))
+        guard !inVault, !unlockPrompt, (try? PathPolicy.validate(relative)) != nil else { return }
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+        let entry = ExplorerEntry(id: relative, name: url.lastPathComponent, kind: values?.isDirectory == true ? .folder : FileKind(extension: url.pathExtension),
+                                  size: Int64(values?.fileSize ?? 0), modified: values?.contentModificationDate ?? .distantPast, publicPath: relative)
+        show(.files)
+        if entry.folder { openFolder(entry) } else { reveal(entry); navigate(entry) }
+    }
     func saveGeneratedData(_ data: Data, name: String, source: ExplorerEntry) async throws {
         try Task.checkCancellation()
         if let id = source.vaultID {

@@ -187,7 +187,7 @@ struct ItemInfoView: View {
                 if let path = item.publicPath { location = PublicStore.parent(of: path) }
                 else if let id = item.vaultID { location = try? await model.vault.locations(for: [id])[id] }
             }
-            if ThumbnailLoader.supports(item) { picture = await ThumbnailLoader.shared.image(for: item, model: model) }
+            if ThumbnailLoader.supports(item) { picture = await ThumbnailLoader.shared.image(for: item, bucket: 512, model: model) }
             groups = await MetadataReader.groups(for: item, model: model)
         }
         guard items.contains(where: \.folder) else { return }

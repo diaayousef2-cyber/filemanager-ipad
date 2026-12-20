@@ -326,38 +326,3 @@ public enum ExplorerArrangement {
         return result
     }
 }
-
-/// Where the frames of an animated video tile come from. A tile shows a few small frames, not
-/// a playing video: frames spread across the whole video, or across a short segment the person
-/// chose (its start is stored as the item's thumbnail time; 0 means "not chosen").
-public enum PreviewPlan {
-    public static let frameChoices = [4, 6, 8, 12, 16]
-    public static let secondChoices: [Double] = [2, 4, 8, 15, 30]
-    public static let maximumFrames = 32
-
-    /// Frame times in seconds, ascending and inside the video.
-    public static func times(duration: Double, start: Double, segment: Double, count: Int) -> [Double] {
-        let count = min(max(1, count), maximumFrames)
-        guard duration.isFinite, duration > 0 else { return [0] }
-        let last = max(0, duration - 0.05)
-        let chosen = start.isFinite && start > 0
-        var result: [Double] = []
-        result.reserveCapacity(count)
-        if chosen {
-            let length = min(max(0.1, segment.isFinite ? segment : 4), duration)
-            let from = min(start, max(0, duration - length))
-            for index in 0..<count { result.append(min(last, from + length * Double(index) / Double(count))) }
-        } else if count == 1 {
-            result = [min(last, duration * 0.1)]
-        } else {
-            for index in 0..<count { result.append(min(last, duration * (0.05 + 0.9 * Double(index) / Double(count - 1)))) }
-        }
-        return result
-    }
-    /// The still poster: the chosen start, otherwise a moment in (opening frames are often black).
-    public static func posterTime(duration: Double?, chosen: Double) -> Double {
-        if chosen.isFinite, chosen > 0 { return duration.map { $0.isFinite && $0 > 0 ? min(chosen, max(0, $0 - 0.05)) : chosen } ?? chosen }
-        guard let duration, duration.isFinite, duration > 0 else { return 0 }
-        return min(duration * 0.1, 10)
-    }
-}

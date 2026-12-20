@@ -13,7 +13,6 @@ struct SettingsView: View {
         Form {
             Section("Browsing") {
                 Toggle("Mute all media", isOn: $model.muteAllMedia)
-                Text("Folders open with a single tap. Open the four standard folders in your sequence to reach the private library. The standard folders stay in place.").font(.caption).foregroundStyle(.secondary)
                 Toggle("Show file extensions", isOn: $model.showExtensions)
                 Toggle("Ask before moving items to Recently Deleted", isOn: $model.confirmDeletion)
                 Slider(value: $model.tileSize, in: 100...320, step: 20) { Text("Thumbnail size") }
@@ -22,14 +21,9 @@ struct SettingsView: View {
                 Toggle("Group by kind", isOn: $model.groupByKind)
                 NavigationLink { KindOrderEditor() } label: { LabeledContent("Kind order", value: model.kindOrder.kinds.prefix(3).map(\.groupTitle).joined(separator: ", ") + "…") }
                 Toggle("Large video tiles", isOn: $model.largeVideoTiles)
-                Toggle("Animated thumbnails", isOn: $model.liveThumbnails)
-                if model.liveThumbnails {
-                    Picker("Frames per thumbnail", selection: $model.previewFrames) { ForEach(PreviewPlan.frameChoices, id: \.self) { Text("\($0)").tag($0) } }
-                    Picker("Chosen preview length", selection: $model.previewSeconds) { ForEach(PreviewPlan.secondChoices, id: \.self) { Text("\(Int($0)) seconds").tag($0) } }
-                }
-                Text("Videos and GIFs animate with a few small frames, decoded once and kept in memory, never a playing video. Frames come from across the whole video, or from the part you choose with Choose Preview on a video. Low Power Mode and high device temperature stop the animation.").font(.caption).foregroundStyle(.secondary)
-                LabeledContent("Thumbnail RAM budget", value: "\(DeviceBudget.thumbnailBytes / 1_048_576) MB")
+                Text("Thumbnails are square. To choose a video's frame, its crop or a live loop, touch and hold the video and choose Thumbnail.").font(.caption).foregroundStyle(.secondary)
             }
+            ThumbnailCacheSection()
             MediaSettingsSection()
             if model.inVault {
                 Section {
@@ -46,8 +40,7 @@ struct SettingsView: View {
             Section("Storage & privacy") {
                 LabeledContent("Transient data", value: "Memory first")
                 LabeledContent("Browser website data", value: "Memory only")
-                Text("Imported files, downloads, notes, browser sessions/history/bookmarks, and preferences persist. Thumbnails stay in memory; browser website data is cleared on restart.").font(.caption).foregroundStyle(.secondary)
-                Button("Clear thumbnail memory") { ThumbnailLoader.shared.purge() }
+                Text("Imported files, downloads, notes, browser sessions/history/bookmarks, and preferences persist. Browser website data is cleared on restart.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Diagnostics") {
                 NavigationLink { DiagnosticsView() } label: { Label("Device Capabilities", systemImage: "stethoscope") }
@@ -108,6 +101,33 @@ struct SettingsView: View {
     }
 }
 
+/// The rendered thumbnails on disk: their size, and a way to make them all again. Choices made
+/// in the thumbnail editor live with the files and are kept.
+private struct ThumbnailCacheSection: View {
+    @State private var size: Int64?
+    @State private var clearing = false
+    @State private var confirm = false
+    var body: some View {
+        Section {
+            LabeledContent("Thumbnail cache") {
+                if let size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).monospacedDigit() } else { ProgressView().controlSize(.small) }
+            }
+            LabeledContent("Memory budget", value: "\(DeviceBudget.thumbnailBytes / 1_048_576) MB")
+            Button("Clear Thumbnail Cache", systemImage: "photo.stack", role: .destructive) { confirm = true }
+                .disabled(clearing || size == 0)
+                .confirmationDialog("Clear the thumbnail cache?", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("Clear Thumbnail Cache", role: .destructive) {
+                        clearing = true
+                        Task { await ThumbnailLoader.shared.clearDisk(); size = await ThumbnailLoader.shared.diskSize(); clearing = false }
+                    }
+                } message: { Text("Thumbnails are made again as they appear. Your chosen frames, crops and live thumbnails are kept.") }
+        } header: { Text("Thumbnails") } footer: {
+            Text("Small square pictures of your photos, videos and documents, kept on disk so folders open with their pictures at once. Private thumbnails are encrypted. The cache stays under 1.5 GB by removing the oldest.")
+        }
+        .task { size = await ThumbnailLoader.shared.diskSize() }
+    }
+}
+
 /// Player options. Private media stays inside the app's window by default: on the Lock Screen
 /// it shows only as "File Manager" and Picture in Picture is off.
 private struct MediaSettingsSection: View {
@@ -129,9 +149,12 @@ private struct MediaSettingsSection: View {
     @ObservedObject private var resume = ResumeCenter.shared
     var body: some View {
         Section {
-            Toggle("Show private media on the Lock Screen", isOn: $privateDetails)
-            Toggle("System Picture in Picture for private media", isOn: $privatePictureInPicture)
-            Toggle("AirPlay for private media", isOn: $privateAirPlay)
+            // Private-media options exist only inside the private library: the public area never hints at one.
+            if model.inVault {
+                Toggle("Show private media on the Lock Screen", isOn: $privateDetails)
+                Toggle("System Picture in Picture for private media", isOn: $privatePictureInPicture)
+                Toggle("AirPlay for private media", isOn: $privateAirPlay)
+            }
             Toggle("Always use VLC", isOn: $preferVLC)
             Toggle("Seamless VLC loops", isOn: $seamlessVLC)
                 .onChange(of: seamlessVLC) { _, _ in MediaSession.shared.refreshLoops(vlc: true) }
@@ -150,7 +173,7 @@ private struct MediaSettingsSection: View {
             Button("Forget \(count) Playback Positions", systemImage: "clock.badge.xmark", role: .destructive) { resume.forgetAll(privateLibrary: model.inVault) }
                 .disabled(count == 0)
         } header: { Text("Media") } footer: {
-            Text("Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. Always use VLC plays every video and audio file with VLC (more formats; no system Picture in Picture, AirPlay or saved frames); the player's menu switches a file back to Apple's decoder when it can play it. Seamless VLC loops keep a second copy of a VLC video decoded and waiting at the loop's start (an A–B loop, or the whole item on repeat), so the loop goes on without a pause; it uses a second decoder while the loop runs, at most four at a time. Off, VLC loops jump back instead, with a short pause. Apple's decoder loops without a pause. Videos edited after recording (trimmed in Photos, slow motion) loop by jumping back, with a short pause; Seamless loops for edited videos loops them without one, but on some of them the picture can stall while the time runs on. Hold the A–B button to fine-tune the loop's edges. With AirPlay off, private media never shows the AirPlay button or plays on another screen. New media start with the repeat, Play Next and shuffle chosen here; each player's repeat menu changes them for that item. With Play Next off, media stop at their end (or play again when repeating); pictures never stop. In the player: hold for 2×, double-tap a side to skip, swipe across to seek (slower higher up), two fingers to zoom and move, flick down to close, or pull down and let go to make a picture.")
+            Text((model.inVault ? "Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. " : "Videos and audio longer than two minutes continue where you stopped. ") + "Always use VLC plays every video and audio file with VLC (more formats; no system Picture in Picture, AirPlay or saved frames); the player's menu switches a file back to Apple's decoder when it can play it. Seamless VLC loops keep a second copy of a VLC video decoded and waiting at the loop's start (an A–B loop, or the whole item on repeat), so the loop goes on without a pause; it uses a second decoder while the loop runs, at most four at a time. Off, VLC loops jump back instead, with a short pause. Apple's decoder loops without a pause. Videos edited after recording (trimmed in Photos, slow motion) loop by jumping back, with a short pause; Seamless loops for edited videos loops them without one, but on some of them the picture can stall while the time runs on. Hold the A–B button to fine-tune the loop's edges. " + (model.inVault ? "With AirPlay off, private media never shows the AirPlay button or plays on another screen. " : "") + "New media start with the repeat, Play Next and shuffle chosen here; each player's repeat menu changes them for that item. With Play Next off, media stop at their end (or play again when repeating); pictures never stop. In the player: hold for 2×, double-tap a side to skip, swipe across to seek (slower higher up), two fingers to zoom and move, flick down to close, or pull down and let go to make a picture.")
         }
     }
 }

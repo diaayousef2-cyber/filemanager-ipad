@@ -6,10 +6,10 @@ import FileManagerCore
 extension AppModel {
     /// Where new items go when search results rather than a folder are shown.
     var creationTarget: FolderTarget {
-        if inVault { return .vaultFolder(browsingFolder ? vaultFolder : nil) }
+        if listsVault { return .vaultFolder(browsingFolder ? vaultFolder : nil) }
         return .publicFolder(browsingFolder ? publicFolder : "Downloads")
     }
-    var openFolderTarget: FolderTarget { inVault ? .vaultFolder(vaultFolder) : .publicFolder(publicFolder) }
+    var openFolderTarget: FolderTarget { listsVault ? .vaultFolder(vaultFolder) : .publicFolder(publicFolder) }
 
     // MARK: Prompts
 
@@ -23,9 +23,6 @@ extension AppModel {
         case .rename(let item): rename(item, to: text)
         case .compress(let items): compress(items, name: text)
         case .folderWithSelection(let items): newFolder(text, containing: items)
-        case .poster(let item):
-            guard let seconds = TimeText.parse(text) else { showToast("Enter a time such as 12, 12.5 or 1:05.", symbol: "exclamationmark.triangle.fill"); return }
-            setPoster(item, seconds: seconds)
         }
     }
 
@@ -83,7 +80,7 @@ extension AppModel {
                 var changes: [ReversibleChange] = []
                 if !replaced.isEmpty { changes.append(try await self.trashExisting(replaced, in: target)) }
                 let imported = try await self.importLocalFiles(sources, into: target) { done, total in job.report(done, total) }
-                changes.append(privateMode ? .vaultAdded(imported.compactMap(UUID.init(uuidString:))) : .publicAdded(imported))
+                if case .vaultFolder = target { changes.append(.vaultAdded(imported.compactMap(UUID.init(uuidString:)))) } else { changes.append(.publicAdded(imported)) }
                 let undo = self.recordUndo("Import", privateLibrary: privateMode, changes)
                 self.reveal(imported.last, of: job)
                 self.announce(job, "Imported " + Self.count(imported.count, "item"), symbol: "square.and.arrow.down.fill", undo: undo)
@@ -224,7 +221,7 @@ extension AppModel {
                 entry = ExplorerEntry(id: path, name: (path as NSString).lastPathComponent, kind: FileKind(extension: ExplorerArrangement.pathExtension(path)),
                                       size: 0, modified: Date(), publicPath: path)
             }
-            self.recordUndo("New Text File", privateLibrary: privateMode, [privateMode ? .vaultAdded(entry.vaultID.map { [$0] } ?? []) : .publicAdded([entry.id])])
+            self.recordUndo("New Text File", privateLibrary: privateMode, [entry.vaultID.map { ReversibleChange.vaultAdded([$0]) } ?? ReversibleChange.publicAdded([entry.id])])
             guard token == self.epoch, privateMode == self.inVault else { return }
             self.highlighted = entry.id
             self.presentPreview(try await self.open(entry))
@@ -292,7 +289,7 @@ extension AppModel {
         let privateMode = inVault
         startJob("Renaming " + Self.count(real.count, "item"), symbol: "character.cursor.ibeam", weight: .light) { job in
             let change: ReversibleChange
-            if privateMode {
+            if real.contains(where: { $0.entry.vaultID != nil }) {
                 var map: [UUID: String] = [:], names: [ReversibleChange.VaultName] = []
                 for change in real {
                     guard let id = change.entry.vaultID else { continue }
@@ -338,7 +335,7 @@ extension AppModel {
         let privateMode = inVault
         startJob("Moving " + Self.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light) { job in
             let change: ReversibleChange
-            if privateMode {
+            if items.contains(where: { $0.vaultID != nil }) {
                 let ids = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.moveToTrash($0); return $0 }
                 change = .vaultTrashed(ids)
             } else {
@@ -386,9 +383,13 @@ extension AppModel {
         guard !items.isEmpty else { return }
         let privateMode = inVault
         startJob("Deleting " + Self.count(items.count, "item"), symbol: "trash.slash", weight: .light) { job in
-            if privateMode { try await self.vault.deletePermanently(items.compactMap(\.trashedID)) }
-            else {
+            if privateMode {
+                try await self.vault.deletePermanently(items.compactMap(\.trashedID))
+                await ThumbnailLoader.shared.forget(items, model: self)
+            } else {
+                let rendered = self.renderedThumbnails(items.compactMap { item in item.trashedID.map { ($0, PublicStore.join(item.location ?? "", item.name)) } })
                 try await self.publicStore.deletePermanently(trashed: items.compactMap(\.trashedID))
+                await ThumbnailLoader.shared.forget(rendered, model: self)
                 for item in items { try await self.relocatePublicReferences(from: PublicStore.join(item.location ?? "", item.name), to: nil) }
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
@@ -398,10 +399,14 @@ extension AppModel {
     func emptyTrash() {
         let privateMode = inVault
         startJob("Emptying Recently Deleted", symbol: "trash.slash", weight: .light) { job in
-            if privateMode { try await self.vault.emptyTrash() }
-            else {
+            if privateMode {
+                try await self.vault.emptyTrash()
+                await ThumbnailLoader.shared.sweepPrivate(model: self)
+            } else {
                 let removed = try await self.publicStore.trashedItems()
+                let rendered = self.renderedThumbnails(removed.map { ($0.id, $0.originalPath) })
                 try await self.publicStore.emptyTrash()
+                await ThumbnailLoader.shared.forget(rendered, model: self)
                 for item in removed { try await self.relocatePublicReferences(from: item.originalPath, to: nil) }
             }
             if job.privateLibrary == self.inVault { self.selecting = false; self.trashCount = 0 }
@@ -434,13 +439,15 @@ extension AppModel {
 
     // MARK: Moving and copying
 
-    /// Moves or copies items into a folder of the open library, asking once about names already
-    /// used there. Each item succeeds or fails on its own.
+    /// Moves or copies items into a folder, asking once about names already used there. Each item
+    /// succeeds or fails on its own. Inside the private library, public items (from its Public
+    /// folder) going into a private folder are encrypted, and private items going into the Public
+    /// folder are decrypted: a journaled transfer that can pause and survives a restart.
     func transfer(_ entries: [ExplorerEntry], to target: FolderTarget, copy: Bool) {
         let privateTarget: Bool
         if case .vaultFolder = target { privateTarget = true } else { privateTarget = false }
-        let items = entries.filter { !$0.inTrash && (copy || !$0.anchor) && ($0.vaultID != nil) == privateTarget }
-        guard !items.isEmpty, privateTarget == inVault else { return }
+        let items = entries.filter { !$0.inTrash && $0.id != Self.publicMirrorID && (copy || !$0.anchor) && ofOpenLibrary($0) }
+        guard !items.isEmpty, !privateTarget || inVault else { return }
         let privateMode = inVault, token = epoch
         Task {
             var plan = items, replaced: [String] = []
@@ -461,7 +468,11 @@ extension AppModel {
                 }
             } catch { if token == epoch { notice = FileJob.message(error) }; return }
             guard !plan.isEmpty, token == epoch else { return }
-            startTransfer(plan, to: target, copy: copy, replacing: replaced, destination: await folderName(target))
+            let destination = await folderName(target)
+            let same = plan.filter { ($0.vaultID != nil) == privateTarget }, crossing = plan.filter { ($0.vaultID != nil) != privateTarget }
+            let crossingNames = Set(crossing.map(\.name))
+            if !same.isEmpty { startTransfer(same, to: target, copy: copy, replacing: replaced.filter { !crossingNames.contains($0) }, destination: destination) }
+            if !crossing.isEmpty { startCrossing(crossing, to: target, copy: copy, replacing: replaced.filter { crossingNames.contains($0) }, destination: destination) }
         }
     }
     private func startTransfer(_ items: [ExplorerEntry], to target: FolderTarget, copy: Bool, replacing replaced: [String], destination: String) {
@@ -525,7 +536,7 @@ extension AppModel {
         let privateMode = inVault
         startJob("Duplicating " + Self.count(items.count, "item"), symbol: "plus.square.on.square") { job in
             let change: ReversibleChange
-            if privateMode {
+            if items.contains(where: { $0.vaultID != nil }) {
                 let made = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.duplicate($0) }
                 change = .vaultAdded(made.map(\.id)); self.reveal(made.last?.id.uuidString, of: job)
             } else {
@@ -563,11 +574,26 @@ extension AppModel {
 
     // MARK: Metadata
 
-    func setPoster(_ entry: ExplorerEntry, seconds: Double) {
-        guard seconds.isFinite, seconds >= 0 else { return }
+    /// Public items in Recently Deleted as the thumbnail cache knows them (their old place and
+    /// their choice, read from the file before it goes), so their rendered images go with them.
+    func renderedThumbnails(_ trashed: [(id: UUID, path: String)]) -> [ExplorerEntry] {
+        trashed.compactMap { id, path in
+            let name = (path as NSString).lastPathComponent
+            var entry = ExplorerEntry(id: path, name: name, kind: FileKind(extension: (name as NSString).pathExtension), size: 0, modified: .distantPast, publicPath: path)
+            guard ThumbnailLoader.supports(entry) else { return nil }
+            if entry.kind == .video { entry.thumbnail = (try? publicStore.trashedURL(id)).flatMap { PublicStore.thumbnail(at: $0) } }
+            return entry
+        }
+    }
+    /// Stores a video's thumbnail choice with the file (nil: automatic) and drops the images
+    /// rendered for the old one.
+    func setThumbnail(_ entry: ExplorerEntry, choice: ThumbnailChoice?) {
+        guard entry.kind == .video, !entry.inTrash, choice?.valid ?? true else { return }
         startJob("Setting thumbnail", symbol: "photo", weight: .light) { _ in
-            if let id = entry.vaultID { try await self.vault.setThumbnail(id, time: seconds) }
-            else if let path = entry.publicPath { try self.publicStore.setPoster(path, seconds: seconds) }
+            if let id = entry.vaultID { try await self.vault.setThumbnail(id, choice: choice) }
+            else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice) }
+            else { return }
+            await ThumbnailLoader.shared.forget([entry], model: self)
         }
     }
 }

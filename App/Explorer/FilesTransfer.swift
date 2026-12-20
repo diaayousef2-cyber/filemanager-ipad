@@ -79,11 +79,12 @@ extension AppModel {
     func exportToFiles(_ entries: [ExplorerEntry], confirmed: Bool = false) {
         let items = entries.filter { !$0.inTrash }
         guard !items.isEmpty else { return }
-        if inVault && !confirmed { confirmation = .exportToFiles(items); return }
+        let encrypted = items.contains { $0.vaultID != nil }
+        if encrypted && !confirmed { confirmation = .exportToFiles(items); return }
         run("Preparing export") {
             var urls: [URL] = []
             var scratch: URL?
-            if self.inVault {
+            if encrypted {
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Preview/Export-" + UUID().uuidString, isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
                 scratch = directory

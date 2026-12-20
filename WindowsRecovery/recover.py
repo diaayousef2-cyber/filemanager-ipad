@@ -329,7 +329,7 @@ def _finite(value):
 
 def _decode_item(reader):
     flags = reader.unpack("<B")
-    if flags & ~(0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x80):
+    if flags & ~(0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80):
         raise UnsupportedInventoryError("This version cannot open the library's inventory format.")
     item_id = uuid.UUID(bytes=reader.take(16))
     parent = uuid.UUID(bytes=reader.take(16)) if flags & 0x04 else None
@@ -347,6 +347,13 @@ def _decode_item(reader):
         name = bytes(reader.take(length)).decode("utf-8")
     except UnicodeDecodeError as error:
         raise RecoveryError("Invalid inventory record.") from error
+    if flags & 0x40:
+        # The video's chosen thumbnail (37 or 69 bytes), not needed for recovery. Any other length
+        # is the retired color tag list once stored here, refused as before.
+        length = reader.unpack("<B")
+        if length not in (37, 69):
+            raise UnsupportedInventoryError("This version cannot open the library's inventory format.")
+        reader.take(length)
     if flags & 0x80:
         # Added and created dates (format v2, A02): read and checked, not needed for recovery.
         added = reader.unpack("<d")

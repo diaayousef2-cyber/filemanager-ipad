@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import random
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -85,9 +86,12 @@ class RecoveryV2Tests(unittest.TestCase):
 
     def test_unsupported_inventory_flags_abort_recovery(self):
         backup, output = self.copy("unsupported-inventory")
-        plain = bytearray(fx.snapshot_plain([fx.item(uid(1), "Old", folder=True)]))
-        for flag in (0x02, 0x40):
+        base = fx.snapshot_plain([fx.item(uid(1), "Old", folder=True)])
+        # 0x02 was the favorite flag; 0x40 once carried a color tag list right after the name
+        # (now the place of a thumbnail, which is 37 or 69 bytes long).
+        for flag, tail in ((0x02, b""), (0x40, b"\x01\x03red")):
             with self.subTest(flag=flag):
+                plain = bytearray(base) + tail
                 plain[16] = 0x01 | flag
                 snapshot = fx.chunked(fx.MASTER, fx.SNAPSHOT_ID, bytes(plain), b"inventory", f"unsupported-{flag}")
                 (backup / "inventory.dat").write_bytes(snapshot)
@@ -95,6 +99,17 @@ class RecoveryV2Tests(unittest.TestCase):
                     recover.recover(backup, output, PASSCODE)
                 self.assertEqual((backup / "inventory.dat").read_bytes(), snapshot)
                 self.assertFalse(output.exists())
+
+    def test_thumbnail_records_are_skipped(self):
+        backup, output = self.copy("thumbnail")
+        plain = bytearray(fx.snapshot_plain([fx.item(uid(1), "Clips", folder=True)]))
+        plain[16] |= 0x40
+        # A live choice: version 1, mode 2, no crop, revision, start 0, end 4, 5 frames.
+        choice = bytes([1, 2, 0]) + uuid.uuid4().bytes + struct.pack("<ddH", 0.0, 4.0, 5)
+        plain += bytes([len(choice)]) + choice
+        (backup / "inventory.dat").write_bytes(fx.chunked(fx.MASTER, fx.SNAPSHOT_ID, bytes(plain), b"inventory", "thumbnail"))
+        recover.recover(backup, output, PASSCODE)
+        self.assertTrue((output / "Clips").is_dir())
 
     def test_full_recovery_replays_journal_and_second_library(self):
         backup, output = self.copy("full")

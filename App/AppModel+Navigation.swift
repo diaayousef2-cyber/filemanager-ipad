@@ -41,7 +41,7 @@ extension AppModel {
     /// on `side` at `position`. Spreading two fingers on a file, or dropping one at an edge of the
     /// app or on a docked picture.
     func openLoopingPicture(_ entry: ExplorerEntry, dock side: StageDockSide? = nil, position: Int? = nil, id: UUID? = nil) {
-        guard MediaStage.supported(entry), !entry.inTrash, (entry.vaultID != nil) == inVault else {
+        guard MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else {
             if let id { stage.endSpread(id, close: true) }
             return
         }
@@ -56,7 +56,7 @@ extension AppModel {
     /// The one media file of this library being dragged, which a dock can take as a looping picture.
     var dockableDrag: ExplorerEntry? {
         guard draggedEntries.count == 1, let entry = draggedEntries.first, MediaStage.supported(entry), !entry.inTrash,
-              (entry.vaultID != nil) == inVault else { return nil }
+              ofOpenLibrary(entry) else { return nil }
         return entry
     }
     /// Media go to the stage (full screen, pictures floating over it); documents to the preview.
@@ -64,10 +64,15 @@ extension AppModel {
         if MediaStage.supported(file.entry) { stage.open(file, queue: queue) } else { presentPreview(file) }
     }
     func openFolder(_ entry: ExplorerEntry) {
-        guard entry.folder, !unlockPrompt, (entry.vaultID != nil) == inVault, !entry.inTrash else { return }
+        guard entry.folder, !unlockPrompt, ofOpenLibrary(entry), !entry.inTrash else { return }
         remember()
         clearSearch(); selecting = false
-        if entry.anchor { destination = .files; breadcrumbs = [entry]; Task { await refresh() }; return }
+        if entry.anchor {
+            // A standard folder, or the private library's Public folder.
+            destination = .files
+            breadcrumbs = entry.id == Self.publicMirrorID ? [entry] : publicBreadcrumbs(entry.publicPath ?? entry.name)
+            Task { await refresh() }; return
+        }
         if destination == .files, !searchingEverywhere, isDirectChild(entry) {
             breadcrumbs.append(entry); Task { await refresh() }; return
         }
@@ -76,13 +81,13 @@ extension AppModel {
     }
     /// Shows the folder that contains an item and highlights it.
     func reveal(_ entry: ExplorerEntry) {
-        guard !entry.inTrash, (entry.vaultID != nil) == inVault else { return }
+        guard !entry.inTrash, ofOpenLibrary(entry) else { return }
         remember()
         clearSearch(); selecting = false
         let token = epoch
         Task {
             if let path = entry.publicPath {
-                breadcrumbs = Self.publicChain(PublicStore.parent(of: path)); destination = .files
+                breadcrumbs = publicBreadcrumbs(PublicStore.parent(of: path)); destination = .files
             } else if let id = entry.vaultID {
                 guard let chain = try? await vault.ancestors(of: id), token == epoch, inVault else { return }
                 breadcrumbs = chain.map { Self.entry($0) }; destination = .files
@@ -93,7 +98,7 @@ extension AppModel {
     }
     private func openChain(to folder: ExplorerEntry, highlighting: String?) async {
         let token = epoch
-        if let path = folder.publicPath { breadcrumbs = Self.publicChain(path) }
+        if let path = folder.publicPath { breadcrumbs = publicBreadcrumbs(path) }
         else if let id = folder.vaultID {
             guard let chain = try? await vault.ancestors(of: id), token == epoch, inVault else { return }
             breadcrumbs = chain.map { Self.entry($0) } + [folder]
@@ -131,6 +136,48 @@ extension AppModel {
         Task { await refresh() }
     }
     func clearSearch() { search = ""; searchTokens = [] }
+
+    // MARK: Swiping back
+
+    /// Names a listing for the explorer's collection: another value is another folder, collection or
+    /// library. The library comes first (pictures of listings never cross libraries).
+    static func listingContext(inVault: Bool, destination: Destination, folder: String?, everywhere: Bool) -> String {
+        "\(inVault)|\(destination.rawValue)|\(folder ?? "")|\(everywhere)"
+    }
+    var listingContext: String {
+        Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: searchingEverywhere)
+    }
+    /// Where a swipe from the left edge goes: the enclosing folder, or the top level from Recently
+    /// Deleted. Nil at the top level and in results from every folder (the listing springs back).
+    var swipeBackTarget: (name: String, context: String)? {
+        guard !selecting, !unlockPrompt, !searchingEverywhere else { return nil }
+        switch destination {
+        case .trash:
+            return (rootName, Self.listingContext(inVault: inVault, destination: .files, folder: nil, everywhere: false))
+        case .files where !breadcrumbs.isEmpty:
+            let parent = breadcrumbs.dropLast().last
+            return (parent?.name ?? rootName, Self.listingContext(inVault: inVault, destination: .files, folder: parent?.id, everywhere: false))
+        default: return nil
+        }
+    }
+    func swipeBack() { if destination == .trash { goToBreadcrumb(-1) } else { up() } }
+
+    // MARK: Picking folders while holding
+
+    /// The public top level, where a finger held on empty space makes taps pick folders.
+    var holdPicks: Bool { !inVault && atLibraryRoot && !selecting && !unlockPrompt }
+    /// A folder tapped while a finger holds empty space at the public top level: selected (taps in
+    /// order count toward `FolderSequence`) instead of opened, so the sequence needs no going back
+    /// and forth. Completing it clears the picks and asks for the passcode.
+    func pickHeld(_ entry: ExplorerEntry) {
+        guard holdPicks, entry.folder, !entry.inTrash else { return }
+        selection.insert(entry.id)
+        guard entry.anchor, sequence.tap(entry.name) else { return }
+        selection = []
+        unlockPrompt = true
+    }
+    /// The held finger lifted: the picks go, and taps open again.
+    func endHold() { if !selecting { selection = [] } }
 
     // MARK: Back and Forward
 

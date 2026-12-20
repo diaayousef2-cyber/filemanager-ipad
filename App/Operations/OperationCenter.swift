@@ -8,9 +8,11 @@ enum JobContext {
 
 /// One file operation: its progress, the items that failed and how it ended. Jobs run side by
 /// side; nothing waits for another job except heavy work in the same library (see
-/// `OperationCenter.limit`). Memory only: nothing about a job is written to disk.
+/// `OperationCenter.limit`). Memory only: nothing about a job is written to disk, except for
+/// transfers between the public area and the private library, which keep a journal in the
+/// private library (`VaultCrossing.swift`) so they can pause and survive a restart.
 @MainActor final class FileJob: ObservableObject, Identifiable {
-    enum State: Equatable { case waiting, running, finished, failed, cancelled }
+    enum State: Equatable { case waiting, running, paused, finished, failed, cancelled }
     /// Light jobs (renames, new folders, Recently Deleted) start at once; heavy jobs (copies,
     /// imports, archives, exports) queue per library so they do not fight over the disk.
     enum Weight: Sendable { case light, heavy }
@@ -31,6 +33,19 @@ enum JobContext {
     @Published var outcome: String?
     /// Runs the job again for the items that failed.
     var retry: (@MainActor () -> Void)?
+    /// The journaled transfer this job runs, if any: it can pause and resume.
+    var crossingID: UUID?
+    /// Set by Pause: the job stops at its next step and keeps its journal.
+    private(set) var pauseRequested = false
+    /// Continues a paused transfer, and gives it up (keeping what already arrived).
+    var resumeAction: (@MainActor () -> Void)?
+    var discardAction: (@MainActor () -> Void)?
+    /// Bytes of a transfer, its recent speed (bytes per second) and when bytes last moved.
+    @Published private(set) var bytesDone: Int64 = 0
+    @Published private(set) var bytesTotal: Int64 = 0
+    @Published private(set) var speed: Double = 0
+    @Published private(set) var lastMoved = Date()
+    private var sample: (time: Date, bytes: Int64)?
     fileprivate var task: Task<Void, Never>?
     nonisolated let sink: ProgressSink
 
@@ -40,8 +55,44 @@ enum JobContext {
         sink.target = self
     }
     var active: Bool { state == .waiting || state == .running }
-    var fraction: Double? { total > 0 ? min(1, Double(completed) / Double(total)) : nil }
-    func cancel() { task?.cancel() }
+    var fraction: Double? {
+        if bytesTotal > 0 { return min(1, Double(bytesDone) / Double(bytesTotal)) }
+        return total > 0 ? min(1, Double(completed) / Double(total)) : nil
+    }
+    /// Seconds left at the recent speed.
+    var remaining: TimeInterval? { speed > 1 && bytesTotal > bytesDone ? Double(bytesTotal - bytesDone) / speed : nil }
+    /// No bytes moved for a while although the transfer runs.
+    func stalled(at now: Date) -> Bool { state == .running && crossingID != nil && bytesTotal > bytesDone && now.timeIntervalSince(lastMoved) >= 15 }
+    func cancel() {
+        if state == .paused { discardAction?(); return }
+        task?.cancel()
+    }
+    /// Stops a transfer where it is; Resume continues from there.
+    func pause() {
+        guard crossingID != nil, active else { return }
+        pauseRequested = true; task?.cancel()
+    }
+    /// Starts from a transfer journal's progress (a resumed or recovered transfer).
+    func restore(_ progress: CrossingProgress) { applyCrossing(progress); speed = 0; sample = nil }
+    nonisolated func report(_ progress: CrossingProgress) { sink.report(progress) }
+    fileprivate func applyCrossing(_ progress: CrossingProgress) {
+        let now = Date()
+        if progress.bytesDone != bytesDone || bytesTotal == 0 { lastMoved = now }
+        if let sample {
+            let elapsed = now.timeIntervalSince(sample.time)
+            if elapsed >= 0.5 {
+                let instant = Double(max(0, progress.bytesDone - sample.bytes)) / elapsed
+                speed = speed == 0 ? instant : speed * 0.7 + instant * 0.3
+                self.sample = (now, progress.bytesDone)
+            }
+        } else { sample = (now, progress.bytesDone) }
+        if bytesDone != progress.bytesDone { bytesDone = progress.bytesDone }
+        if bytesTotal != progress.bytesTotal { bytesTotal = progress.bytesTotal }
+        if current != progress.current { current = progress.current }
+        apply(progress.itemsDone, progress.itemsTotal)
+    }
+    /// A paused transfer listed after a restart (or a lock), waiting for Resume or Cancel.
+    func markPaused() { state = .paused; current = nil }
 
     /// Progress from any thread. Updates reach the screen at most ten times a second.
     nonisolated func report(_ completed: Int, _ total: Int) { sink.report(completed, total) }
@@ -61,8 +112,9 @@ enum JobContext {
         return error.localizedDescription
     }
     fileprivate func end(_ state: State) {
-        self.state = state; current = nil; task = nil
+        self.state = state; current = nil; task = nil; speed = 0
         if total > 0, state == .finished { completed = total }
+        if state == .finished, bytesTotal > 0 { bytesDone = bytesTotal }
     }
 }
 
@@ -70,25 +122,29 @@ enum JobContext {
 final class ProgressSink: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: (Int, Int)?
+    private var latestCrossing: CrossingProgress?
     private var scheduled = false
     /// Set once, on the main actor, before any report.
     @MainActor weak var target: FileJob?
-    func report(_ completed: Int, _ total: Int) {
-        let schedule = lock.withLock { () -> Bool in
-            latest = (completed, total)
+    func report(_ completed: Int, _ total: Int) { schedule { $0.latest = (completed, total) } }
+    func report(_ progress: CrossingProgress) { schedule { $0.latestCrossing = progress } }
+    private func schedule(_ update: (ProgressSink) -> Void) {
+        let start = lock.withLock { () -> Bool in
+            update(self)
             defer { scheduled = true }
             return !scheduled
         }
-        guard schedule else { return }
+        guard start else { return }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
             guard let self else { return }
-            let value = self.take()
-            if let value { self.target?.apply(value.0, value.1) }
+            let (counts, crossing) = self.take()
+            if let crossing { self.target?.applyCrossing(crossing) }
+            else if let counts { self.target?.apply(counts.0, counts.1) }
         }
     }
-    private func take() -> (Int, Int)? {
-        lock.withLock { scheduled = false; return latest }
+    private func take() -> ((Int, Int)?, CrossingProgress?) {
+        lock.withLock { scheduled = false; defer { latestCrossing = nil }; return (latest, latestCrossing) }
     }
 }
 
@@ -123,7 +179,7 @@ final class ProgressSink: @unchecked Sendable {
                 try await JobContext.$job.withValue(job) { try await body(job) }
                 try Task.checkCancellation()
             } catch { failure = error }
-            if failure is CancellationError { job.end(.cancelled) }
+            if failure is CancellationError { job.end(job.pauseRequested ? .paused : .cancelled) }
             else if failure != nil { job.end(.failed) }
             else { job.end(job.failures.isEmpty ? .finished : .failed) }
             ended(job, failure)
@@ -137,11 +193,14 @@ final class ProgressSink: @unchecked Sendable {
         waiting[privateLibrary] = []
     }
     func remove(_ job: FileJob) { jobs.removeAll { $0 === job } }
+    /// Lists a job that is not running (a transfer waiting to be resumed).
+    func list(_ job: FileJob) { jobs.insert(job, at: 0); trim() }
+    var paused: [FileJob] { jobs.filter { $0.state == .paused } }
     /// Removes private jobs from the list (after a lock) or every finished job.
     func clear(privateLibrary: Bool? = nil) {
         jobs.removeAll { job in
             if let privateLibrary { return job.privateLibrary == privateLibrary && !job.active }
-            return !job.active
+            return !job.active && job.state != .paused
         }
     }
 
@@ -187,7 +246,7 @@ final class ProgressSink: @unchecked Sendable {
     private func trim() {
         var finished = 0
         jobs.removeAll { job in
-            guard !job.active else { return false }
+            guard !job.active, job.state != .paused else { return false }
             finished += 1
             return finished > Self.keptFinished
         }

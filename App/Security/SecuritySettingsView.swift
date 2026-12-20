@@ -141,17 +141,17 @@ struct PasscodeSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 24) {
+            PasscodeLayout(reserved: (170, 130)) { key, compact in
+                VStack(spacing: compact ? 14 : 24) {
                     Text(prompt).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                     if let note, stage == firstNewStage { Text(note).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420) }
                     if stage == firstNewStage + 1, Passcode.isEasyToGuess(first) {
                         Text("This passcode is easy to guess.").font(.callout).foregroundStyle(.orange)
                     }
-                    PasscodePad(digits: $digits, submitTitle: "Continue", shuffled: shuffled, disabled: working, failures: failures, onSubmit: advance)
+                    PasscodePad(digits: $digits, submitTitle: "Continue", shuffled: shuffled, disabled: working, failures: failures, key: key, onSubmit: advance)
                     if let message { Text(message).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 420) }
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 32).padding(.horizontal, 20)
+                .padding(.vertical, compact ? 8 : 24).padding(.horizontal, 20)
             }
             .background(Design.canvas.ignoresSafeArea())
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)

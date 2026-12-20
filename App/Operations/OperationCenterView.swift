@@ -40,6 +40,9 @@ private struct JobCapsule: View {
             .buttonStyle(.plain)
             .accessibilityHint("Shows all operations.")
             .accessibilityIdentifier("operations.open")
+            if job.crossingID != nil, job.state == .running {
+                Button("Pause", systemImage: "pause.fill", action: job.pause).labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("progress.pause")
+            }
             Button("Cancel", action: job.cancel).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("progress.cancel")
         }
         .padding(.horizontal, 18).padding(.vertical, 12)
@@ -55,7 +58,8 @@ private struct JobCapsule: View {
     }
     private var detail: String {
         var parts: [String] = []
-        if job.total > 1 { parts.append("\(job.completed) of \(job.total)") }
+        if job.bytesTotal > 0 { parts.append(TransferText.bytes(job)) }
+        else if job.total > 1 { parts.append("\(job.completed) of \(job.total)") }
         if let current = job.current { parts.append(current) }
         if !job.failures.isEmpty { parts.append(AppModel.count(job.failures.count, "problem")) }
         if others > 0 { parts.append("+\(others) more") }
@@ -72,12 +76,20 @@ struct OperationCenterView: View {
         NavigationStack {
             List {
                 let active = center.active
-                let finished = center.jobs.filter { !$0.active }
+                let finished = center.jobs.filter { !$0.active && $0.state != .paused }
                 if center.jobs.isEmpty {
                     ContentUnavailableView("No operations", systemImage: "checkmark.circle", description: Text("Copies, imports and other file operations appear here while they run."))
                 }
                 if !active.isEmpty {
                     Section("Running") { ForEach(active) { JobRow(job: $0) } }
+                }
+                let paused = center.paused
+                if !paused.isEmpty {
+                    Section {
+                        ForEach(paused) { JobRow(job: $0) }
+                    } header: { Text("Paused") } footer: {
+                        Text("Paused transfers continue where they stopped, also after the app was closed. Cancel keeps the items that already arrived.")
+                    }
                 }
                 if !finished.isEmpty {
                     Section {
@@ -112,13 +124,20 @@ private struct JobRow: View {
                     Text(status).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: Design.Space.s)
-                if job.active {
+                if job.state == .paused {
+                    Button("Resume", systemImage: "play.fill") { job.resumeAction?() }.buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("job.resume")
+                    Button("Cancel", role: .destructive, action: job.cancel).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("job.discard")
+                } else if job.active {
+                    if job.crossingID != nil, job.state == .running {
+                        Button("Pause", systemImage: "pause.fill", action: job.pause).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("job.pause")
+                    }
                     Button("Cancel", role: .cancel, action: job.cancel).buttonStyle(.bordered).controlSize(.small)
                 } else if !job.failures.isEmpty, let retry = job.retry {
                     Button("Retry Failed", action: retry).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("job.retry")
                 }
             }
-            if job.active, let fraction = job.fraction { ProgressView(value: fraction).tint(Design.accent) }
+            if job.active || job.state == .paused, let fraction = job.fraction { ProgressView(value: fraction).tint(job.state == .paused ? .secondary : Design.accent) }
+            if job.crossingID != nil, job.active || job.state == .paused { TransferDetails(job: job) }
             if !job.failures.isEmpty {
                 DisclosureGroup(isExpanded: $expanded) {
                     ForEach(Array(job.failures.prefix(200).enumerated()), id: \.offset) { _, failure in
@@ -140,6 +159,7 @@ private struct JobRow: View {
         switch job.state {
         case .waiting: return "clock"
         case .running: return job.symbol
+        case .paused: return "pause.circle.fill"
         case .finished: return "checkmark.circle.fill"
         case .failed: return "exclamationmark.triangle.fill"
         case .cancelled: return "xmark.circle"
@@ -156,9 +176,11 @@ private struct JobRow: View {
     private var status: String {
         switch job.state {
         case .waiting: return "Waiting for another operation in this library"
+        case .paused: return job.total > 0 ? "\(job.completed) of \(job.total) files" : "Paused"
         case .running:
             var parts: [String] = []
-            if job.total > 1 { parts.append("\(job.completed) of \(job.total)") }
+            if job.bytesTotal > 0 { parts.append("\(job.completed) of \(job.total) files") }
+            else if job.total > 1 { parts.append("\(job.completed) of \(job.total)") }
             if let current = job.current { parts.append(current) }
             return parts.isEmpty ? "Working…" : parts.joined(separator: " · ")
         case .finished, .failed, .cancelled:
@@ -170,5 +192,41 @@ private struct JobRow: View {
             default: return "Done · " + time
             }
         }
+    }
+}
+
+/// Bytes, speed, time left and the current file of a transfer; "Stalled" when nothing moved for a while.
+private struct TransferDetails: View {
+    @ObservedObject var job: FileJob
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let stalled = job.stalled(at: context.date)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Design.Space.s) {
+                    Text(TransferText.bytes(job))
+                    if job.state == .running, job.speed > 0, !stalled { Text("· " + TransferText.speed(job.speed)) }
+                    if job.state == .running, !stalled, let left = job.remaining { Text("· " + TransferText.duration(left) + " left") }
+                    if stalled {
+                        Label("Stalled", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            .accessibilityLabel("Stalled: no data moved for " + TransferText.duration(context.date.timeIntervalSince(job.lastMoved)))
+                    }
+                }
+                if let current = job.current, job.state == .running { Text(current).lineLimit(1).truncationMode(.middle) }
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+}
+
+@MainActor enum TransferText {
+    static func bytes(_ job: FileJob) -> String {
+        ByteCountFormatter.string(fromByteCount: job.bytesDone, countStyle: .file) + " of " + ByteCountFormatter.string(fromByteCount: job.bytesTotal, countStyle: .file)
+    }
+    static func speed(_ value: Double) -> String { ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file) + "/s" }
+    static func duration(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds.rounded(.up))
+        if total < 60 { return "\(max(1, total)) s" }
+        if total < 3600 { return "\(total / 60) min" }
+        return "\(total / 3600) h \((total % 3600) / 60) min"
     }
 }

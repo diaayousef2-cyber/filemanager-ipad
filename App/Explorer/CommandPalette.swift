@@ -97,7 +97,6 @@ struct CommandPalette: View {
             Command(id: "icons", title: "View as Icons", symbol: "square.grid.2x2") { m.layout = .grid },
             Command(id: "list", title: "View as List", symbol: "list.bullet") { m.layout = .list },
             Command(id: "group", title: m.groupByKind ? "Stop Grouping by Kind" : "Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2") { m.groupByKind.toggle() },
-            Command(id: "animate", title: m.liveThumbnails ? "Turn Off Animated Thumbnails" : "Turn On Animated Thumbnails", symbol: "film.stack") { m.liveThumbnails.toggle() },
             Command(id: "extensions", title: m.showExtensions ? "Hide File Extensions" : "Show File Extensions", symbol: "textformat") { m.showExtensions.toggle() },
             Command(id: "select", title: "Select Items", symbol: "checkmark.circle") { m.selecting = true },
             Command(id: "playlists", title: "Playlists", symbol: "music.note.list") { m.playlistLibrary = true },

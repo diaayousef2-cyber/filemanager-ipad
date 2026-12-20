@@ -80,7 +80,7 @@ import FileManagerCore
         let trashed = try XCTUnwrap(model.entries.first { $0.name == "Reports" }); XCTAssertNotNil(trashed.daysLeft)
         model.deletePermanently([trashed]); try await settle(model)
         XCTAssertTrue(model.entries.isEmpty)
-        XCTAssertEqual(TimeText.parse("1:05.5"), 65.5); XCTAssertEqual(ExplorerPrompt.poster(trashed).initialText, "0")
+        XCTAssertEqual(TimeText.parse("1:05.5"), 65.5)
     }
     private func settle(_ model: AppModel) async throws {
         // Let refreshes scheduled by navigation start before waiting on them.

@@ -495,8 +495,11 @@ enum SleepTimer: Hashable {
     }
 
     /// Closes the private library's windows (it is locking); their readers end with them.
+    /// Closes every window of the private library's session, public files opened from its Public
+    /// folder too: after a lock nothing on screen may show where the person has been. (My Files'
+    /// own windows stepped aside when the library opened and come back with `stepBack`.)
     func closePrivate() {
-        for item in Array(items.values) where item.privateMedia { close(item.id, gracefully: false) }
+        for item in Array(items.values) { close(item.id, gracefully: false) }
     }
 
     /// Reopens sealed private windows where they were, playing if they were.

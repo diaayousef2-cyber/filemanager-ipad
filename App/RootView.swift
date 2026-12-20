@@ -27,7 +27,7 @@ struct RootView: View {
         .overlay(alignment: .bottom) { FeedbackOverlay() }
         // Owned here, above every screen, so a rebuilt explorer cannot drop the result.
         .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .sheet(item: $model.segmentCandidate) { entry in PreviewSegmentPicker(entry: entry) }
+        .sheet(item: $model.thumbnailCandidate) { entry in ThumbnailEditor(entry: entry) }
         .sheet(isPresented: $model.paletteShown) { CommandPalette() }
         .sheet(isPresented: $model.playlistLibrary) { PlaylistLibraryView() }
         .sheet(item: $model.playlistCandidate) { entry in PlaylistDestinationPicker(entry: entry) }

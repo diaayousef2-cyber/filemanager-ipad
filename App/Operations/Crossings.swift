@@ -1,0 +1,121 @@
+import SwiftUI
+import FileManagerCore
+
+/// Transfers between the public area and the private library: public items encrypted into a
+/// private folder, private items decrypted into the Public folder. Each runs from a journal in
+/// the private library (see `VaultCrossing.swift`): it can pause, stops safely when the library
+/// locks or the app ends, and is offered again (Resume or Cancel) the next time the library opens.
+extension AppModel {
+    /// Plans and runs a transfer of `items` (all from the other side of `target`).
+    func startCrossing(_ items: [ExplorerEntry], to target: FolderTarget, copy: Bool, replacing replaced: [String], destination: String) {
+        let intoVault: Bool
+        if case .vaultFolder = target { intoVault = true } else { intoVault = false }
+        let verb = intoVault ? (copy ? "Encrypting a copy of " : "Moving ") : (copy ? "Decrypting a copy of " : "Moving ")
+        let title = verb + (items.count == 1 ? "“" + items[0].name + "”" : Self.count(items.count, "item")) + " to “" + destination + "”"
+        let job = FileJob(title: title, symbol: intoVault ? "lock.doc" : "lock.open", privateLibrary: true, weight: .heavy)
+        runCrossingJob(job) {
+            if !replaced.isEmpty { _ = try await self.trashExisting(replaced, in: target) }
+            switch target {
+            case .vaultFolder(let parent):
+                return try await self.vault.planIntoVault(PublicStore.topLevel(items.compactMap(\.publicPath)), publicRoot: self.publicStore.root,
+                                                          parent: parent, copy: copy, destination: destination)
+            case .publicFolder(let folder):
+                return try await self.vault.planIntoPublic(items.compactMap(\.vaultID), folder: folder, copy: copy, destination: destination)
+            }
+        }
+        if !copy, let clipboard, Set(clipboard.entries.map(\.id)).isSubset(of: Set(items.map(\.id))) { self.clipboard = nil }
+        selecting = false
+    }
+
+    /// Runs a transfer as a job: `plan` makes its journal (a new transfer), or `job.crossingID`
+    /// names an existing one. Pause keeps the journal; Cancel removes it, keeping what arrived.
+    func runCrossingJob(_ job: FileJob, plan: (@MainActor () async throws -> UUID)? = nil) {
+        let token = epoch
+        installCrossingControls(job)
+        operations.start(job, body: { job in
+            guard token == self.epoch, self.inVault else { throw CancellationError() }
+            let id: UUID
+            if let existing = job.crossingID { id = existing }
+            else {
+                guard let plan else { return }
+                job.step("Preparing…", done: 0, of: 0)
+                id = try await plan(); job.crossingID = id
+            }
+            let result = try await self.vault.runCrossing(id, publicRoot: self.publicStore.root) { progress in job.report(progress) }
+            for path in result.removedSources { try? await self.relocatePublicReferences(from: path, to: nil) }
+            for failure in result.failures { job.fail(failure) }
+            let moved = job.total - result.failures.count
+            let verb = job.title.hasPrefix("Moving") ? "Moved " : job.symbol == "lock.doc" ? "Encrypted " : "Decrypted "
+            self.reveal(result.vaultItems.last?.uuidString ?? result.publicPaths.last, of: job)
+            self.announce(job, verb + Self.count(max(0, moved), "file"), symbol: "checkmark.circle.fill", undo: nil)
+        }, ended: { [weak self] job, error in
+            guard let self else { return }
+            // A transfer whose library locked leaves no trace here; its journal waits for the next unlock.
+            if !self.inVault || token != self.epoch { self.operations.remove(job); return }
+            if error is CancellationError {
+                if job.state == .paused { self.showToast("Transfer paused", symbol: "pause.circle") }
+                else { job.discardAction?() }
+            } else if let error {
+                // The journal stays: Resume tries again from where it stopped.
+                job.markPaused()
+                self.notice = "The transfer stopped: " + FileJob.message(error) + " It can be resumed from Operations."
+            }
+            self.refreshSoon()
+        })
+    }
+
+    /// Lists the open library's unfinished transfers as paused jobs and offers to resume them.
+    func offerInterruptedCrossings() async {
+        let token = epoch
+        let pending = await vault.crossings()
+        guard token == epoch, inVault else { return }
+        let listed = Set(operations.jobs.compactMap(\.crossingID))
+        var offered: [FileJob] = []
+        for crossing in pending where !listed.contains(crossing.id) {
+            let subject = crossing.topLevelCount == 1 ? "“" + crossing.firstName + "”" : Self.count(crossing.topLevelCount, "item")
+            let verb = crossing.copy ? (crossing.direction == .intoVault ? "Encrypting a copy of " : "Decrypting a copy of ") : "Moving "
+            let job = FileJob(title: verb + subject + " to “" + crossing.destination + "”", symbol: crossing.direction == .intoVault ? "lock.doc" : "lock.open",
+                              privateLibrary: true, weight: .heavy)
+            job.crossingID = crossing.id
+            job.restore(crossing.progress)
+            job.markPaused()
+            installCrossingControls(job)
+            operations.list(job)
+            offered.append(job)
+        }
+        guard !offered.isEmpty else { return }
+        let text = offered.count == 1 ? "A transfer did not finish." : "\(offered.count) transfers did not finish."
+        showToast(text + " Nothing was lost.", symbol: "arrow.clockwise.circle", actionTitle: "Resume") { [weak self] in
+            guard let self else { return }
+            for job in offered where job.state == .paused { job.resumeAction?() }
+        }
+    }
+    /// Resume and Cancel for a paused job that is not running yet.
+    private func installCrossingControls(_ job: FileJob) {
+        job.resumeAction = { [weak self, weak job] in
+            guard let self, let job, let id = job.crossingID else { return }
+            self.operations.remove(job)
+            let next = FileJob(title: job.title, symbol: job.symbol, privateLibrary: true, weight: .heavy)
+            next.crossingID = id
+            next.restore(CrossingProgress(bytesDone: job.bytesDone, bytesTotal: job.bytesTotal, itemsDone: job.completed, itemsTotal: job.total))
+            self.runCrossingJob(next)
+        }
+        job.discardAction = { [weak self, weak job] in
+            guard let self, let job else { return }
+            guard let id = job.crossingID else { self.operations.remove(job); return }
+            self.attempt {
+                try await self.vault.cancelCrossing(id, publicRoot: self.publicStore.root)
+                self.operations.remove(job)
+                self.showToast("Transfer cancelled. Items that already arrived stay.", symbol: "xmark.circle")
+                self.refreshSoon()
+            }
+        }
+    }
+}
+
+extension CrossingProgress {
+    init(bytesDone: Int64, bytesTotal: Int64, itemsDone: Int, itemsTotal: Int) {
+        self.init()
+        self.bytesDone = bytesDone; self.bytesTotal = bytesTotal; self.itemsDone = itemsDone; self.itemsTotal = itemsTotal
+    }
+}

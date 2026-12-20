@@ -1,3 +1,7 @@
 # Simulator tests run by CI for the next build (target/class[/test]); empty runs every test.
+FileManagerTests/ExplorerTests
+FileManagerTests/PlaylistTests
+FileManagerTests/OperationTests
+FileManagerTests/DownloadTests
 FileManagerTests/PlaybackTests
 FileManagerTests/MediaStageTests

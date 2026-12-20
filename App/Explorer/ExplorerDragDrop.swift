@@ -75,7 +75,7 @@ extension ExplorerCoordinator {
     /// The folder under the finger, when it can take the dragged items.
     private func folder(at session: UIDropSession, in collectionView: UICollectionView) -> ExplorerEntry? {
         guard let indexPath = collectionView.indexPathForItem(at: session.location(in: collectionView)),
-              let entry = entry(at: indexPath), entry.folder, !entry.inTrash, (entry.vaultID != nil) == model.inVault,
+              let entry = entry(at: indexPath), entry.folder, !entry.inTrash, model.ofOpenLibrary(entry),
               !model.dragging.contains(entry.id) else { return nil }
         return entry
     }
@@ -108,7 +108,7 @@ extension ExplorerCoordinator {
         if let dock = edgeDock(session, in: collectionView) { model.openLoopingPicture(dock.entry, dock: dock.side); return }
         let target: FolderTarget
         if let folder = folder(at: session, in: collectionView) { target = Self.target(of: folder) }
-        else if model.browsingFolder { target = model.inVault ? .vaultFolder(model.vaultFolder) : .publicFolder(model.publicFolder) }
+        else if model.browsingFolder { target = model.openFolderTarget }
         else { return }
         let local = coordinator.items.compactMap { $0.dragItem.localObject as? ExplorerEntry }
         if !local.isEmpty, folder(at: session, in: collectionView) == nil, model.browsingFolder, local.allSatisfy({ isInOpenFolder($0) }) {
@@ -116,7 +116,7 @@ extension ExplorerCoordinator {
             return
         }
         if !local.isEmpty {
-            let moving = local.filter { !$0.anchor && ($0.vaultID != nil) == model.inVault }
+            let moving = local.filter { !$0.anchor && model.ofOpenLibrary($0) }
             guard !moving.isEmpty else { return }
             model.transfer(moving, to: target, copy: false)
             return

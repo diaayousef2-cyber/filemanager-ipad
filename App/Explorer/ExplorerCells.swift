@@ -109,13 +109,8 @@ struct ExplorerSectionHeader: View {
 final class ItemPreviewController: UIHostingController<ItemPreview> {
     init(entry: ExplorerEntry, model: AppModel, session: UUID) {
         super.init(rootView: ItemPreview(entry: entry, model: model, session: session))
-        // A cached poster gives the preview its real shape; otherwise a square card.
-        if let poster = ThumbnailLoader.shared.cached(ThumbnailLoader.key(entry, session: session)), poster.size.width > 0, poster.size.height > 0 {
-            let scale = min(480 / poster.size.width, 480 / poster.size.height)
-            preferredContentSize = CGSize(width: (poster.size.width * scale).rounded(), height: (poster.size.height * scale).rounded())
-        } else {
-            preferredContentSize = entry.kind == .text ? CGSize(width: 420, height: 320) : CGSize(width: 380, height: 380)
-        }
+        // Thumbnails are square; text shows a page of its start.
+        preferredContentSize = entry.kind == .text ? CGSize(width: 420, height: 320) : CGSize(width: 384, height: 384)
     }
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
@@ -129,7 +124,7 @@ struct ItemPreview: View {
     var body: some View {
         ZStack {
             Design.color(entry.kind).opacity(0.08)
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
             else if let excerpt {
                 ScrollView { Text(excerpt).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(Design.Space.l) }
             } else {
@@ -151,7 +146,9 @@ struct ItemPreview: View {
             if let data { excerpt = String(decoding: data, as: UTF8.self) }
             return
         }
-        image = await ThumbnailLoader.shared.image(for: entry, model: model)
+        // The tile's picture shows at once while the larger one is read.
+        image = ThumbnailLoader.shared.placeholder(entry, session: session)
+        if let larger = await ThumbnailLoader.shared.image(for: entry, bucket: 768, model: model) { image = larger }
     }
     nonisolated static func prefix(_ file: OpenFile, count: Int) throws -> Data {
         if let reader = file.reader { return try reader.read(offset: 0, count: min(count, Int(reader.size))) }
