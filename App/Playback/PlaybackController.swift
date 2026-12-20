@@ -1543,6 +1543,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             spareSettling = false; spareReady = true; spareAttempts = 0
             spareWatch?.cancel(); spareWatch = nil
             spare.audio?.isMuted = true
+            // A frame step leaves a picture at A but can leave the input clock
+            // at a completely different decode position. As with a paused
+            // scrub, restore the playback cursor without stepping again. Do
+            // this while hidden so the seek settles well before the handoff.
+            if loopApplied?.full != true, file.entry.kind == .video, !firstPicture {
+                spare.time = Self.vlcTime(start)
+            }
             // Its tracks are known by now: the same subtitles and audio as the one in front.
             applyVLCChoices(spare)
             if let vlc { syncOwnLoop(vlc) }
@@ -1581,7 +1588,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         disarmTurn()
         let alreadyRunning = rolling
         prerollStart = nil
-        spare.rate = effectiveRate
+        if spare.rate != effectiveRate { spare.rate = effectiveRate }
         old.audio?.isMuted = true
         spare.audio?.isMuted = muted
         if wantsPlay && !suspended && !alreadyRunning { spare.play() }
@@ -1664,7 +1671,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                     return
                 }
                 prerollStart = (at, now)
-                spare.audio?.isMuted = true; spare.rate = effectiveRate
+                spare.audio?.isMuted = true
+                if spare.rate != effectiveRate { spare.rate = effectiveRate }
                 spare.play()
             }
             armTurn(at: due)

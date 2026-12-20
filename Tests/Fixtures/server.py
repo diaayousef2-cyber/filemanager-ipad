@@ -34,7 +34,7 @@ class Handler(SimpleHTTPRequestHandler):
             if self.path == "/loop-test/start" and process is None:
                 simctl = subprocess.check_output(["xcrun", "--find", "simctl"], text=True).strip()
                 process = subprocess.Popen([simctl, "io", device, "recordVideo",
-                                            "--codec=h264", "--force", str(movie)], start_new_session=True)
+                                            "--force", str(movie)], start_new_session=True)
                 Handler.recording = process
                 limit = Timer(25, process.send_signal, args=(signal.SIGINT,))
                 limit.daemon = True
