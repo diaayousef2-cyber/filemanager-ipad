@@ -387,7 +387,9 @@ extension AppModel {
                 try await self.vault.deletePermanently(items.compactMap(\.trashedID))
                 await ThumbnailLoader.shared.forget(items, model: self)
             } else {
+                let rendered = self.renderedThumbnails(items.compactMap { item in item.trashedID.map { ($0, PublicStore.join(item.location ?? "", item.name)) } })
                 try await self.publicStore.deletePermanently(trashed: items.compactMap(\.trashedID))
+                await ThumbnailLoader.shared.forget(rendered, model: self)
                 for item in items { try await self.relocatePublicReferences(from: PublicStore.join(item.location ?? "", item.name), to: nil) }
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
@@ -402,7 +404,9 @@ extension AppModel {
                 await ThumbnailLoader.shared.sweepPrivate(model: self)
             } else {
                 let removed = try await self.publicStore.trashedItems()
+                let rendered = self.renderedThumbnails(removed.map { ($0.id, $0.originalPath) })
                 try await self.publicStore.emptyTrash()
+                await ThumbnailLoader.shared.forget(rendered, model: self)
                 for item in removed { try await self.relocatePublicReferences(from: item.originalPath, to: nil) }
             }
             if job.privateLibrary == self.inVault { self.selecting = false; self.trashCount = 0 }
@@ -564,6 +568,17 @@ extension AppModel {
 
     // MARK: Metadata
 
+    /// Public items in Recently Deleted as the thumbnail cache knows them (their old place and
+    /// their choice, read from the file before it goes), so their rendered images go with them.
+    func renderedThumbnails(_ trashed: [(id: UUID, path: String)]) -> [ExplorerEntry] {
+        trashed.compactMap { id, path in
+            let name = (path as NSString).lastPathComponent
+            var entry = ExplorerEntry(id: path, name: name, kind: FileKind(extension: (name as NSString).pathExtension), size: 0, modified: .distantPast, publicPath: path)
+            guard ThumbnailLoader.supports(entry) else { return nil }
+            if entry.kind == .video { entry.thumbnail = (try? publicStore.trashedURL(id)).flatMap { PublicStore.thumbnail(at: $0) } }
+            return entry
+        }
+    }
     /// Stores a video's thumbnail choice with the file (nil: automatic) and drops the images
     /// rendered for the old one.
     func setThumbnail(_ entry: ExplorerEntry, choice: ThumbnailChoice?) {

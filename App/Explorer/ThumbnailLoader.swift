@@ -382,7 +382,8 @@ struct VideoSource {
         return size.width > 0 && size.height > 0 ? CGSize(width: abs(size.width), height: abs(size.height)) : nil
     }
     /// Square frames at `times`, cropped and drawn at `side` pixels. `exact` decodes the very
-    /// frames asked for; otherwise the nearest keyframe within a second will do.
+    /// frames asked for; otherwise the nearest keyframe within a second will do. A frame that
+    /// cannot be decoded repeats its neighbour, so a loop keeps its length; none when all fail.
     func frames(at times: [Double], crop: ThumbnailCrop?, side: Int, exact: Bool) async -> [CGImage] {
         let upright = await size() ?? CGSize(width: 16, height: 9)
         let aspect = upright.width / upright.height
@@ -394,14 +395,15 @@ struct VideoSource {
         generator.maximumSize = CGSize(width: ceil(upright.width * scale), height: ceil(upright.height * scale))
         let tolerance = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tolerance; generator.requestedTimeToleranceAfter = tolerance
-        var frames: [CGImage] = []
+        var frames: [CGImage?] = []
         for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
-            if Task.isCancelled { generator.cancelAllCGImageGeneration(); break }
-            guard let image = try? result.image, let square = SquareRenderer.render(image, crop: crop, side: side) else { continue }
-            frames.append(square)
+            if Task.isCancelled { generator.cancelAllCGImageGeneration(); return [] }
+            frames.append((try? result.image).flatMap { SquareRenderer.render($0, crop: crop, side: side) })
         }
         withExtendedLifetime(loader) {}
-        return frames
+        guard frames.count == times.count, let first = frames.first(where: { $0 != nil }) ?? nil else { return [] }
+        var previous = first
+        return frames.map { frame in if let frame { previous = frame }; return frame ?? previous }
     }
 }
 
