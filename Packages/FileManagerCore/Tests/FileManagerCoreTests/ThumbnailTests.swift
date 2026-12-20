@@ -61,6 +61,12 @@ final class ThumbnailTests: XCTestCase {
         let key = ThumbnailSlot(item: "path:Movies/a.mp4", slot: "s512", variant: "one")
         store.write([Data([1, 2]), Data([3])], key: key, in: .shared)
         XCTAssertEqual(store.read(key, in: .shared), [Data([1, 2]), Data([3])])
+        let file = store.file(.shared, key)
+        let before = try FileSystemSupport.Stamp(file)
+        let reopened = ThumbnailStore(root: root)
+        XCTAssertEqual(reopened.read(key, in: .shared), [Data([1, 2]), Data([3])])
+        reopened.write([Data([1, 2]), Data([3])], key: key, in: .shared)
+        XCTAssertEqual(try FileSystemSupport.Stamp(file), before)
         var newer = key; newer.variant = "two"
         XCTAssertNil(store.read(newer, in: .shared))
         store.write([Data([9])], key: newer, in: .shared)

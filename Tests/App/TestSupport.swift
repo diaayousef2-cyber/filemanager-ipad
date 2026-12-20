@@ -70,8 +70,8 @@ extension DownloadCenter {
     /// A download center on a scratch folder (public library plus an unopened private library).
     static func testing(_ root: URL) -> DownloadCenter {
         DownloadSettings().save()
-        let store = PublicStore(root: root.appendingPathComponent("Library", isDirectory: true), trash: root.appendingPathComponent("System Resources/Trash", isDirectory: true))
-        return DownloadCenter(support: root.appendingPathComponent("System Resources", isDirectory: true), publicStore: store, vault: VaultStore(root: root.appendingPathComponent("System Resources/Index", isDirectory: true), keys: MemoryDeviceKeyStore()))
+        let store = PublicStore(root: root.appendingPathComponent("Public", isDirectory: true), trash: root.appendingPathComponent("System Resources/Trash", isDirectory: true))
+        return DownloadCenter(support: root.appendingPathComponent("System Resources", isDirectory: true), publicStore: store, vault: VaultStore(root: root.appendingPathComponent("Private", isDirectory: true), keys: MemoryDeviceKeyStore()))
     }
     /// Waits until every download in the list has stopped (finished, failed or paused).
     func settle(timeout: TimeInterval = 60) async throws {

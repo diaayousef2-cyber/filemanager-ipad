@@ -37,7 +37,7 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         try await center.settle(timeout: 120)
         XCTAssertEqual(center.item(id)?.state, .completed)
         XCTAssertEqual(center.item(id)?.location, .publicPath("Downloads/Videos/lesson.mp4"))
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads/Videos/lesson.mp4")), expectedFile(size, seed: 21))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/Videos/lesson.mp4")), expectedFile(size, seed: 21))
         let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("System Resources/Transfers").path)) ?? []
         XCTAssertEqual(leftovers.filter { UUID(uuidString: $0) != nil }, [])
     }
@@ -54,8 +54,8 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         try await center.settle(timeout: 120)
         XCTAssertEqual(center.item(strict)?.state, .completed)
         XCTAssertEqual(center.item(packed)?.state, .completed)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads/strict.bin")), expectedFile(size, seed: 24))
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads/packed.bin")), expectedFile(size, seed: 25))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/strict.bin")), expectedFile(size, seed: 24))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/packed.bin")), expectedFile(size, seed: 25))
     }
 
     /// A download a page started goes back to WebKit when the server refuses the download engine
@@ -98,8 +98,8 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         try await center.settle(timeout: 120)
         XCTAssertEqual(center.item(plain)?.state, .completed)
         XCTAssertEqual(center.item(strict)?.state, .completed)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads/plain.bin")), expectedFile(size, seed: 26))
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads/strict-drops.bin")), expectedFile(size, seed: 27))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/plain.bin")), expectedFile(size, seed: 26))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/strict-drops.bin")), expectedFile(size, seed: 27))
     }
 
     /// A refreshed link keeps the saved pieces only for the same video: same tracks and pieces of
@@ -141,7 +141,7 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         relaunched.resume(id)
         try await relaunched.settle(timeout: 120)
         XCTAssertEqual(relaunched.item(id)?.state, .completed)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads/big.bin")), expectedFile(size, seed: 22))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/big.bin")), expectedFile(size, seed: 22))
     }
 
     /// A master playlist with two qualities, separate audio and subtitles, served with expiring
@@ -157,7 +157,7 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         let item = try XCTUnwrap(center.item(id))
         XCTAssertEqual(item.state, .completed, "\(item.state)")
         XCTAssertEqual(item.location, .publicPath("Downloads/Harbour Episode 1 (90p).mp4"))
-        let movie = root.appendingPathComponent("Library/Downloads/Harbour Episode 1 (90p).mp4")
+        let movie = root.appendingPathComponent("Public/Downloads/Harbour Episode 1 (90p).mp4")
         let asset = AVURLAsset(url: movie)
         let duration = try await asset.load(.duration).seconds
         XCTAssertEqual(duration, 4, accuracy: 0.25)
@@ -165,7 +165,7 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         XCTAssertEqual(video.count, 1); XCTAssertEqual(audio.count, 1)
         let size = try await video[0].load(.naturalSize)
         XCTAssertEqual(size.height, 90)
-        let subtitles = try String(contentsOf: root.appendingPathComponent("Library/Downloads/Harbour Episode 1 (90p).en.vtt"), encoding: .utf8)
+        let subtitles = try String(contentsOf: root.appendingPathComponent("Public/Downloads/Harbour Episode 1 (90p).en.vtt"), encoding: .utf8)
         XCTAssertTrue(subtitles.contains("Line 0") && subtitles.contains("Line 1"))
     }
 
@@ -192,8 +192,8 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         // Nothing public: no record, no data, no file; the encrypted part holds no plain bytes.
         let transfers = (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("System Resources/Transfers").path)) ?? []
         XCTAssertTrue(transfers.allSatisfy { UUID(uuidString: $0) == nil })
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Library/Downloads/secret-video.mp4").path))
-        let incoming = root.appendingPathComponent("System Resources/Index/Incoming")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Public/Downloads/secret-video.mp4").path))
+        let incoming = root.appendingPathComponent("Private/Incoming")
         let names = try FileManager.default.contentsOfDirectory(atPath: incoming.path)
         XCTAssertTrue(names.contains { $0.hasSuffix(".state") } && names.contains { $0.hasSuffix(".dat") })
         let part = try Data(contentsOf: incoming.appendingPathComponent(try XCTUnwrap(names.first { $0.hasSuffix(".dat") })))
@@ -210,7 +210,7 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         XCTAssertEqual(try reader.all(limit: 64 * 1_048_576), expectedFile(size, seed: 23))
         await model.vault.release(reader)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: incoming.path).count, 0)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Library/Downloads/secret-video.mp4").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Public/Downloads/secret-video.mp4").path))
         // Download Again stays in the private library.
         model.downloads.downloadAgain(id)
         let again = try XCTUnwrap(model.downloads.items.first { $0.id != id && $0.source == url })

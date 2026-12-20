@@ -70,7 +70,7 @@ import FileManagerCore
         browser.downloadMedia(clip)
         try await waitUntil { center.items.first?.state == .completed }
         XCTAssertEqual(center.items.first?.location, .publicPath("Downloads/signed-video.mp4"))
-        let saved = try Data(contentsOf: root.appendingPathComponent("Library/Downloads/signed-video.mp4"))
+        let saved = try Data(contentsOf: root.appendingPathComponent("Public/Downloads/signed-video.mp4"))
         let reference = URL(string: "http://127.0.0.1:8765/Streams/reference.mp4")!
         let expected = try await URLSession.shared.data(from: reference).0
         XCTAssertEqual(saved, expected)
@@ -79,7 +79,7 @@ import FileManagerCore
         browser.downloadMedia(blob)
         try await waitUntil { center.items.count == 2 && center.items.first?.state == .completed }
         let blobItem = try XCTUnwrap(center.items.first)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads").appendingPathComponent(blobItem.name)), expected)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads").appendingPathComponent(blobItem.name)), expected)
     }
 
     func testPackedIframeManifestUsesThePlayersReferrer() async throws {
@@ -99,7 +99,7 @@ import FileManagerCore
         browser.downloadMedia(link)
         try await waitUntil { center.items.first?.state == .completed }
         let item = try XCTUnwrap(center.items.first)
-        let movie = root.appendingPathComponent("Library/Downloads").appendingPathComponent(item.name)
+        let movie = root.appendingPathComponent("Public/Downloads").appendingPathComponent(item.name)
         let duration = try await AVURLAsset(url: movie).load(.duration).seconds
         XCTAssertEqual(duration, 4, accuracy: 0.3)
     }
@@ -126,7 +126,7 @@ import FileManagerCore
         try await waitUntil { center.item(id)?.state == .completed }
         let item = try XCTUnwrap(center.item(id))
         XCTAssertEqual(item.detail?.contains("1 part was missing"), true, item.detail ?? "no note")
-        let duration = try await AVURLAsset(url: root.appendingPathComponent("Library/Downloads").appendingPathComponent(item.name)).load(.duration).seconds
+        let duration = try await AVURLAsset(url: root.appendingPathComponent("Public/Downloads").appendingPathComponent(item.name)).load(.duration).seconds
         XCTAssertGreaterThan(duration, 3.5)
     }
 
@@ -141,7 +141,7 @@ import FileManagerCore
         let id = try XCTUnwrap(browser.startDownload(rejected, page: page, tab: nil, title: "Fresh stream", kind: .stream))
         try await waitUntil { center.item(id)?.state == .completed }
         let item = try XCTUnwrap(center.item(id))
-        let movie = root.appendingPathComponent("Library/Downloads").appendingPathComponent(item.name)
+        let movie = root.appendingPathComponent("Public/Downloads").appendingPathComponent(item.name)
         let asset = AVURLAsset(url: movie)
         let duration = try await asset.load(.duration).seconds
         XCTAssertEqual(duration, 4, accuracy: 0.3)
@@ -171,7 +171,7 @@ import FileManagerCore
         browser.navigate(single)
         try await waitUntil { center.items.contains { $0.name == "once.bin" && $0.state == .completed } }
         for (name, seed) in [("ranged.bin", 41), ("once.bin", 42)] {
-            let saved = try Data(contentsOf: root.appendingPathComponent("Library/Downloads/\(name)"))
+            let saved = try Data(contentsOf: root.appendingPathComponent("Public/Downloads/\(name)"))
             let expected = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8765/dl/file?key=check\(seed)&size=\(size)&seed=\(seed)")!).0
             XCTAssertEqual(saved, expected, name)
         }
@@ -192,7 +192,7 @@ import FileManagerCore
         defer { try? FileManager.default.removeItem(at: root) }
         let hls = try XCTUnwrap(browser.startDownload(URL(string: fixture + "opaque-hls")!, page: nil, tab: nil))
         try await waitUntil { center.item(hls)?.state == .completed }
-        let movie = root.appendingPathComponent("Library/Downloads/opaque-hls.mp4")
+        let movie = root.appendingPathComponent("Public/Downloads/opaque-hls.mp4")
         let duration = try await AVURLAsset(url: movie).load(.duration).seconds
         XCTAssertEqual(duration, 4, accuracy: 0.3)
         // The same address again is refused (already saved); Download Again fetches it anyway.
@@ -201,16 +201,16 @@ import FileManagerCore
         try await waitUntil { center.item(dash)?.state == .completed }
         // A stream with picture qualities is named with the one saved.
         XCTAssertEqual(center.item(dash)?.location, .publicPath("Downloads/opaque-dash (64p).mp4"))
-        let tracks = try await AVURLAsset(url: root.appendingPathComponent("Library/Downloads/opaque-dash (64p).mp4")).load(.tracks)
+        let tracks = try await AVURLAsset(url: root.appendingPathComponent("Public/Downloads/opaque-dash (64p).mp4")).load(.tracks)
         XCTAssertEqual(tracks.count, 2)
         let partial = try XCTUnwrap(browser.startDownload(URL(string: fixture + "fragment")!, page: nil, tab: nil))
         try await waitUntil { if case .failed = center.item(partial)?.state { return true }; return false }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Library/Downloads").path).sorted(), ["opaque-dash (64p).mp4", "opaque-hls.mp4"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Public/Downloads").path).sorted(), ["opaque-dash (64p).mp4", "opaque-hls.mp4"])
     }
 
     private func makeBrowser() throws -> (BrowserModel, DownloadCenter, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Library/Downloads"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Public/Downloads"), withIntermediateDirectories: true)
         // A scratch snapshot and a small list: never the app's own Browser.json or a full list compile.
         let browser = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: try BrowserShield.fixture(in: root))
         let center = DownloadCenter.testing(root)

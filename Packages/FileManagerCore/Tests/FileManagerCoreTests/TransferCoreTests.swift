@@ -78,6 +78,23 @@ final class TransferCoreTests: XCTestCase {
         XCTAssertThrowsError(try HLSDecryption.decrypt(cipher.dropLast(3), key: key, iv: iv))
     }
 
+    func testRepeatedCheckpointDoesNotRewriteAndRevocationStopsBufferedReads() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let spool = try SealedSpool(url: url, key: SymmetricKey(size: .bits256), identity: UUID())
+        try spool.append(Data(repeating: 91, count: 3 * SealedSpool.block + 77))
+        let first = try spool.commit()
+        let before = try Data(contentsOf: url)
+        let reader = try spool.reader()
+        XCTAssertEqual(try spool.commit(), first)
+        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(try reader.read(1), Data([91]))
+        spool.revoke()
+        XCTAssertThrowsError(try reader.read(1))
+        XCTAssertThrowsError(try spool.append(Data([1])))
+        XCTAssertThrowsError(try spool.commit())
+    }
+
     func testSealedSpoolResumesFromItsCommittedLengthAndRefusesTampering() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

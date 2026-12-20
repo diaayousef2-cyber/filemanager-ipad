@@ -118,11 +118,13 @@ final class CrossingJournal: @unchecked Sendable {
         var value: Int64?
         var text: String?
         var date: Date?
+        var inode: UInt64?
     }
     struct State: Sendable {
         var bytes: [Int: Int64] = [:]
         var named: [Int: String] = [:]
         var publishing: [Int: String] = [:]
+        var publishedIdentity: [Int: (UInt64, Date)] = [:]
         var done = Set<Int>()
         var failed: [Int: String] = [:]
         var changed: [Int: (size: Int64, modified: Date?)] = [:]
@@ -130,7 +132,9 @@ final class CrossingJournal: @unchecked Sendable {
             switch record.kind {
             case .bytes: bytes[record.node] = record.value ?? 0
             case .named: if let text = record.text { named[record.node] = text }
-            case .publishing: if let text = record.text { publishing[record.node] = text }
+            case .publishing:
+                if let text = record.text { publishing[record.node] = text }
+                if let inode = record.inode, let date = record.date { publishedIdentity[record.node] = (inode, date) }
             case .done: done.insert(record.node); bytes[record.node] = nil
             case .failed: failed[record.node] = record.text ?? "The item could not be transferred."; bytes[record.node] = nil
             case .changed: changed[record.node] = (record.value ?? 0, record.date); bytes[record.node] = nil
@@ -192,24 +196,28 @@ final class CrossingJournal: @unchecked Sendable {
         return plan
     }
     /// Opens the log for appending, after reading every intact record.
-    init(folder: URL, master: SymmetricKey, id: UUID) throws {
+    init(folder: URL, master: SymmetricKey, id: UUID, readOnly: Bool = false) throws {
         self.folder = folder; self.id = id; key = Self.key(master, id)
         let url = folder.appendingPathComponent(Self.logName)
-        if !FileManager.default.fileExists(atPath: url.path) { try Data().write(to: url) }
-        let data = try BoundedIO.read(url, limit: Self.logLimit)
+        let original = try FileSystemSupport.Stamp(url)
+        let input = try JournalInput(url, length: original.length, limit: UInt64(Self.logLimit))
         var offset = 0
         let decoder = JSONDecoder()
-        while offset + 4 <= data.count {
-            let start = data.startIndex + offset
-            let length = Int(data[start]) | Int(data[start + 1]) << 8 | Int(data[start + 2]) << 16 | Int(data[start + 3]) << 24
-            guard length >= 28, length <= 64 * 1024, offset + 4 + length <= data.count,
-                  let plain = try? KeyDerivation.open(data.subdata(in: (start + 4)..<(start + 4 + length)), key: key, aad: recordAAD(sequence)),
-                  let record = try? decoder.decode(Record.self, from: plain) else { break }
+        while input.remaining >= 4 {
+            let length = try input.length()
+            guard length <= input.remaining else { break }
+            guard length >= 28, length <= 64 * 1024 else { throw FMError.invalidData }
+            let plain = try KeyDerivation.open(input.take(length), key: key, aad: recordAAD(sequence))
+            let record = try decoder.decode(Record.self, from: plain)
             state.apply(record)
-            sequence += 1; offset += 4 + length
+            sequence += 1
+            offset = input.offset
         }
+        try input.handle.close()
+        if readOnly { return }
+        guard try FileSystemSupport.Stamp(url) == original else { throw FMError.conflict }
         let opened = try FileHandle(forUpdating: url)
-        if offset < data.count { try opened.truncate(atOffset: UInt64(offset)) }
+        if offset < input.size { try opened.truncate(atOffset: UInt64(offset)) }
         try opened.seek(toOffset: UInt64(offset))
         handle = opened; end = UInt64(offset)
     }
@@ -223,11 +231,13 @@ final class CrossingJournal: @unchecked Sendable {
             let encoder = JSONEncoder()
             for record in records {
                 let sealed = try KeyDerivation.seal(try encoder.encode(record), key: key, aad: recordAAD(next))
+                guard sealed.count <= 64 * 1024 else { throw FMError.tooLarge }
                 var length = UInt32(sealed.count).littleEndian
                 withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
                 frame.append(sealed)
                 next += 1
             }
+            guard end + UInt64(frame.count) <= UInt64(Self.logLimit) else { throw FMError.tooLarge }
             do {
                 try handle.write(contentsOf: frame)
                 try handle.synchronize()
@@ -252,16 +262,21 @@ extension VaultStore {
     /// Small files are recorded in groups of this many, or once a second.
     static let crossingBatch = 32
 
+    // In the app, plans, logs and protected unpublished output all live in
+    // Application Support, keyed by library ID. No decrypted prefix in Documents.
+    func transferDirectory(_ s: Session) -> URL {
+        transferRoot?.appendingPathComponent(s.catalog.vaultID.uuidString.lowercased(), isDirectory: true) ?? s.directory
+    }
     private func crossingsRoot(_ s: Session, create: Bool) throws -> URL {
-        let folder = s.directory.appendingPathComponent(Self.crossingsName, isDirectory: true)
+        let folder = transferDirectory(s).appendingPathComponent(Self.crossingsName, isDirectory: true)
         if create, !FileManager.default.fileExists(atPath: folder.path) {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
             FileSystemSupport.excludeFromBackup(folder)
         }
         return folder
     }
     private func crossingFolder(_ id: UUID, _ s: Session) -> URL {
-        s.directory.appendingPathComponent(Self.crossingsName, isDirectory: true).appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+        transferDirectory(s).appendingPathComponent(Self.crossingsName, isDirectory: true).appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
     }
     /// Records that unfinished crossings will create. Their encrypted data may already sit in the
     /// library without a record; it belongs to the crossing, not to "Recovered Files".
@@ -352,23 +367,16 @@ extension VaultStore {
 
     // MARK: Listing and cancelling
 
-    /// The open library's unfinished crossings. One whose plan cannot be read is removed: its
-    /// sources were never taken away before their copies were complete, so nothing is lost.
+    /// Listing never discards an unreadable transfer or truncates an active writer.
     public func crossings() -> [CrossingSummary] {
         guard let s = session, let root = try? crossingsRoot(s, create: false),
               let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return [] }
         var result: [CrossingSummary] = []
         for name in names {
             let folder = root.appendingPathComponent(name, isDirectory: true)
-            guard let id = UUID(uuidString: name) else {
-                if name.hasPrefix(".") && name.hasSuffix(".new") { try? FileManager.default.removeItem(at: folder) }
-                continue
-            }
-            guard let plan = try? CrossingJournal.readPlan(folder, master: s.master, id: id), let journal = try? CrossingJournal(folder: folder, master: s.master, id: id) else {
-                if !activeCrossings.contains(id) { try? FileManager.default.removeItem(at: folder) }
-                continue
-            }
-            journal.close()
+            guard let id = UUID(uuidString: name),
+                  let plan = try? CrossingJournal.readPlan(folder, master: s.master, id: id),
+                  let journal = try? CrossingJournal(folder: folder, master: s.master, id: id, readOnly: true) else { continue }
             let top = plan.nodes.filter { $0.parent == nil }
             result.append(CrossingSummary(id: id, direction: plan.direction, copy: plan.copy, destination: plan.destination, created: plan.created,
                                           firstName: top.first?.name ?? "", topLevelCount: top.count, progress: Self.progress(plan, journal.state)))
@@ -394,9 +402,8 @@ extension VaultStore {
         guard !activeCrossings.contains(id) else { throw FMError.unsupported("Pause the transfer before cancelling it.") }
         let folder = crossingFolder(id, s)
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
-        guard let plan = try? CrossingJournal.readPlan(folder, master: s.master, id: id), let journal = try? CrossingJournal(folder: folder, master: s.master, id: id) else {
-            try? FileManager.default.removeItem(at: folder); return
-        }
+        let plan = try CrossingJournal.readPlan(folder, master: s.master, id: id)
+        let journal = try CrossingJournal(folder: folder, master: s.master, id: id)
         // The journal goes only once everything worth keeping is kept; a failure leaves the
         // transfer listed, to be resumed or cancelled again.
         defer { journal.close() }
@@ -422,7 +429,8 @@ extension VaultStore {
                 }
                 let partial = folder.appendingPathComponent(target.uuidString.lowercased() + ".dat")
                 if sourceGone, fm.fileExists(atPath: partial.path), Self.completeBlob(partial, master: s.master, id: target) {
-                    if (try? fm.moveItem(at: partial, to: blob)) != nil { salvage.append(index) }
+                    try fm.moveItem(at: partial, to: blob)
+                    salvage.append(index)
                 }
             }
             if !salvage.isEmpty { try recordArrivals(salvage, plan: plan, s: s, anywhere: true) }
@@ -434,11 +442,11 @@ extension VaultStore {
                 guard fm.fileExists(atPath: part.path), let source = node.sourceID, s.inventory[source] == nil,
                       (try? fm.attributesOfItem(atPath: part.path))?[.size] as? NSNumber == NSNumber(value: node.size) else { continue }
                 let path = journal.state.publishing[index] ?? Self.join(plan.folder, node.name)
-                guard let destination = try? PathPolicy.child(path, of: publicRoot) else { continue }
+                let destination = try PathPolicy.child(path, of: publicRoot)
                 let directory = destination.deletingLastPathComponent()
                 try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
                 let free = (try? Self.freePublicName(destination.lastPathComponent, in: directory, folder: false)) ?? destination.lastPathComponent
-                try? fm.moveItem(at: part, to: directory.appendingPathComponent(free))
+                try fm.moveItem(at: part, to: directory.appendingPathComponent(free))
             }
         }
     }
@@ -496,6 +504,12 @@ extension VaultStore {
             run.current(node.name)
             if s.inventory[target] != nil || fm.fileExists(atPath: Self.blob(target, in: s.directory).path) {
                 // Recorded, or moved into the library just before an interruption.
+                let blob = Self.blob(target, in: s.directory)
+                let master = s.master
+                let valid = try await BackgroundWork.run { Self.completeBlob(blob, master: master, id: target) }
+                guard session === s else { throw FMError.locked }
+                try Task.checkCancellation()
+                guard valid, s.inventory[target].map({ $0.storageID == target }) ?? true else { throw FMError.invalidData }
                 arrived.append(index)
             } else {
                 do {
@@ -624,10 +638,12 @@ extension VaultStore {
             guard let target = node.target, inventory[target] == nil, planned[target] == nil else { return }
             if let parent = node.parent { try place(parent) }
             let parent = parentID(node)
-            var names = taken[parent] ?? inventory.liveNameKeys(in: parent)
             var item = LibraryItem(id: target, parent: parent, name: node.name, folder: node.folder)
-            item.name = try FileNaming.unique(node.name, folder: node.folder) { names.contains(FileNaming.key($0)) }
-            names.insert(FileNaming.key(item.name)); taken[parent] = names
+            item.name = try FileNaming.unique(node.name, folder: node.folder) {
+                let key = FileNaming.key($0)
+                return taken[parent]?.contains(key) == true || inventory.owner(ofName: key, in: parent) != nil
+            }
+            taken[parent, default: []].insert(FileNaming.key(item.name))
             if let modified = node.modified, modified.timeIntervalSinceReferenceDate.isFinite { item.modified = modified }
             item.created = node.created.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil } ?? item.modified
             if !node.folder {
@@ -710,7 +726,10 @@ extension VaultStore {
                 }
                 names.insert(FileNaming.key(name)); chosen[entry.directory] = names
                 let path = Self.join(entry.directory, name)
-                records.append(.init(kind: .publishing, node: entry.index, text: path)); paths.append((entry.index, path))
+                let part = run.folder.appendingPathComponent("\(entry.index).part")
+                let stamp = try FileSystemSupport.Stamp(part)
+                records.append(.init(kind: .publishing, node: entry.index, text: path, date: stamp.modified, inode: stamp.inode))
+                paths.append((entry.index, path))
             }
             try run.hit("publishing")
             try run.journal.append(records)
@@ -783,7 +802,7 @@ extension VaultStore {
         guard reader.size == UInt64(item.size) else { throw FMError.invalidData }
         try await BackgroundWork.run {
             let fm = FileManager.default
-            if durable == 0 || !fm.fileExists(atPath: partial.path) { try? fm.removeItem(at: partial); guard fm.createFile(atPath: partial.path, contents: nil) else { throw FMError.invalidPath } }
+            if durable == 0 || !fm.fileExists(atPath: partial.path) { try? fm.removeItem(at: partial); guard fm.createFile(atPath: partial.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else { throw FMError.invalidPath } }
             let output = try FileHandle(forUpdating: partial)
             defer { try? output.close() }
             let existing = try output.seekToEnd()
@@ -841,14 +860,17 @@ extension VaultStore {
     /// After decrypted files have their names: a move removes their private originals (one change
     /// for the group); then the nodes are marked done.
     private func finishPublished(_ indices: [Int], run: CrossingRun, s: Session, result: inout CrossingResult) throws {
-        let plan = run.plan, fm = FileManager.default
+        let plan = run.plan
         var removals: [UUID] = []
         for index in indices where !plan.copy {
             let node = plan.nodes[index]
             guard let id = node.sourceID, let item = s.inventory[id], item.storageID == node.storage, let path = run.journal.state.publishing[index] else { continue }
             // The original goes only when its decrypted copy is where the journal says.
-            guard let url = try? PathPolicy.child(path, of: run.publicRoot), fm.fileExists(atPath: url.path) else {
-                result.failures.append(ItemFailure(name: node.name, message: "The decrypted copy was removed elsewhere, so the private original was kept."))
+            guard let url = try? PathPolicy.child(path, of: run.publicRoot),
+                  let stamp = try? FileSystemSupport.Stamp(url),
+                  let (inode, modified) = run.journal.state.publishedIdentity[index],
+                  stamp.inode == inode, stamp.modified == modified, stamp.length == UInt64(item.size) else {
+                result.failures.append(ItemFailure(name: node.name, message: "The decrypted copy changed or was removed, so the private original was kept."))
                 continue
             }
             removals.append(id)
@@ -871,7 +893,7 @@ extension VaultStore {
         defer { reader.revoke() }
         var offset: UInt64 = 0
         while offset < reader.size {
-            guard let piece = try? reader.read(offset: offset, count: CryptoReader.chunkSize), !piece.isEmpty else { return false }
+            guard !Task.isCancelled, let piece = try? reader.read(offset: offset, count: CryptoReader.chunkSize), !piece.isEmpty else { return false }
             offset += UInt64(piece.count)
         }
         return true

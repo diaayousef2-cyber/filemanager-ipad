@@ -61,14 +61,14 @@ public struct VaultRepair: Sendable, Equatable {
 }
 
 /// The private library: an encrypted catalog, inventory and file blobs in one folder
-/// (`Application Support/Index`, never in the Files-visible Documents). See `docs/VAULT-FORMAT.md`.
+/// (Documents/Private in the app). Only ciphertext and operational metadata are shared.
 ///
 /// The passcode is the only secret and works on any device. The folder always contains a
 /// second, separately keyed library in a subfolder; a second passcode opens it instead of
 /// the main library, and every unlock derives both passcode keys so timing does not
 /// reveal whether a second passcode exists.
 ///
-/// Files are never lost to damaged metadata: an unreadable file list falls back to the
+/// Recovery of an unreadable file list falls back to the
 /// previous one, and file data without a record is rescued into "Recovered Files".
 public enum VaultBrowserPart: String, CaseIterable, Sendable {
     case sessions, history, library, websiteData
@@ -113,7 +113,12 @@ public actor VaultStore {
     /// locking (a crash or a kill), so files of unfinished imports are looked for.
     static let sessionMarker = ".open-session"
 
-    public init(root: URL, keys: DeviceKeyStore) { self.root = root; self.keys = keys }
+    let transferRoot: URL?
+    public init(root: URL, keys: DeviceKeyStore, transferRoot: URL? = nil) {
+        self.root = root
+        self.keys = keys
+        self.transferRoot = transferRoot
+    }
     public var exists: Bool { VaultCatalog.exists(in: root) }
     public var unlocked: Bool { session != nil }
 
@@ -122,7 +127,7 @@ public actor VaultStore {
     /// Creates the library. The passcode is the only thing needed to open it, anywhere.
     public func setup(passcode: String) throws {
         guard !exists else { throw FMError.unsupported("A private library already exists.") }
-        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Use a passcode of 4 to 6 digits.") }
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Use a passcode of 4 to 16 digits.") }
         lock()
         let staged = try stageForNewLibrary()
         defer { try? fm.removeItem(at: staged) }
@@ -157,7 +162,7 @@ public actor VaultStore {
         let attempts = keys.attempts(for: catalog.vaultID)
         let wait = remainingLock(attempts)
         guard wait <= 0 else { throw FMError.lockedOut(seconds: Int(wait.rounded(.up))) }
-        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Enter your 4 to 6 digit passcode.") }
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Enter your 4 to 16 digit passcode.") }
         // Both keys are always derived, so the time taken never depends on which exists.
         let main = attempt(catalog, digits)
         let second = attempt(spareCatalog, digits)
@@ -215,7 +220,8 @@ public actor VaultStore {
             // Housekeeping happens here, after the person has left the library.
             if open.ledger.needsCompaction { try? open.ledger.compact(open.inventory.items.values, count: open.inventory.count) }
             open.ledger.close()
-            try? fm.removeItem(at: open.directory.appendingPathComponent(Self.sessionMarker))
+            let marker = open.directory.appendingPathComponent(Self.sessionMarker)
+            if (try? FileSystemSupport.Stamp(marker)) != nil { try? fm.removeItem(at: marker) }
         }
         session = nil
         failuresBeforeUnlock = nil
@@ -252,41 +258,46 @@ public actor VaultStore {
         throw FMError.wrongPasscode
     }
     private func openMain(master: SymmetricKey, catalog: VaultCatalog) throws {
-        var catalog = catalog
-        try openSession(directory: root, master: master, catalog: catalog, main: true, mainID: catalog.vaultID)
+        // Validate the sealed spare reference before installing any session.
+        // A shared catalog's unauthenticated retired list must never authorize deletion.
         let spare = try catalog.openSpare(using: master)
+        try openSession(directory: root, master: master, catalog: catalog, main: true, mainID: catalog.vaultID)
         session?.spare = spare
-        // Only folders this library itself retired are ever deleted, and only when they
-        // are not the current second library.
-        if let retired = catalog.retired, !retired.isEmpty {
-            for folder in retired where folder != spare?.folder {
-                try? fm.removeItem(at: root.appendingPathComponent(folder.uuidString.lowercased(), isDirectory: true))
-            }
-            catalog.retired = nil
-            if (try? catalog.write(to: root, replacing: true)) != nil { session?.catalog = catalog }
-        }
     }
     private func openSession(directory: URL, master: SymmetricKey, catalog: VaultCatalog, main: Bool, mainID: UUID) throws {
         let marker = directory.appendingPathComponent(Self.sessionMarker)
-        let unclean = fm.fileExists(atPath: marker.path)
+        let unclean = try FileSystemSupport.Stamp.existing(marker) != nil
         var loaded = try VaultLedger.load(from: directory, master: master)
         var inventory: Inventory
         var rebuilt = loaded.rebuilt
         do { inventory = try Inventory(loaded.items, strictNames: false) }
-        catch {
-            // Records that no longer form a valid tree: start from nothing and rescue
-            // every file from its data. The old files were kept by the load.
+        catch let error as FMError {
+            switch error {
+            case .invalidData, .invalidPath, .conflict: break
+            default: throw error
+            }
+            try VaultLedger.preserveMetadata(in: directory)
             inventory = Inventory(); rebuilt = true
             loaded = VaultLedger.Loaded(ledger: try VaultLedger.create(in: directory, master: master, items: [], replacing: true),
                                         items: [], repaired: true, damaged: loaded.damaged, rebuilt: true, hints: loaded.hints)
         }
         let opened = Session(directory: directory, master: master, catalog: catalog, main: main, mainID: mainID, ledger: loaded.ledger, inventory: inventory)
+        try Task.checkCancellation()
+        if !unclean { try Data().write(to: marker, options: [.withoutOverwriting, .completeFileProtection]) }
+        pendingReplacement = nil
         session = opened
-        try? Data().write(to: marker, options: [.completeFileProtection])
         var result = VaultRepair(droppedChanges: loaded.damaged, rebuilt: rebuilt, recoveredFiles: 0)
-        // After damage or an unclean end, files written without their record are put back.
-        if unclean { settleSetAside() }
-        if rebuilt || loaded.damaged || unclean { result.recoveredFiles = (try? rescueFiles(hints: loaded.hints)) ?? 0 }
+        do {
+            if unclean { try settleSetAside(uncertain: rebuilt || loaded.damaged || loaded.repaired) }
+            if rebuilt || loaded.damaged || loaded.repaired || unclean {
+                result.recoveredFiles = try rescueFiles(hints: loaded.hints)
+            }
+        } catch {
+            // Keep the marker for retry. A failed unlock never leaves a usable session.
+            opened.ledger.close()
+            session = nil
+            throw error
+        }
         repair = result.droppedChanges || result.rebuilt || result.recoveredFiles > 0 ? result : nil
         if loaded.ledger.mustCompact { try? loaded.ledger.compact(inventory.items.values, count: inventory.count) }
     }
@@ -341,7 +352,7 @@ public actor VaultStore {
     }
     public func changePasscode(current: String, new: String) throws {
         let s = try self.current()
-        guard let digits = Passcode.normalize(new) else { throw FMError.unsupported("Use a passcode of 4 to 6 digits.") }
+        guard let digits = Passcode.normalize(new) else { throw FMError.unsupported("Use a passcode of 4 to 16 digits.") }
         _ = try verify(current, s)
         guard !opensOtherLibrary(digits, s) else { throw FMError.unsupported(s.main ? "Choose a passcode that is different from your second passcode." : "Choose a different passcode.") }
         var catalog = s.catalog
@@ -370,7 +381,7 @@ public actor VaultStore {
     public func setSecondPasscode(_ passcode: String) throws {
         let s = try current()
         guard s.main, let spare = s.spare else { throw FMError.unsupported("Open the main library to change this setting.") }
-        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Use a passcode of 4 to 6 digits.") }
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Use a passcode of 4 to 16 digits.") }
         guard s.catalog.open(digits) == nil else { throw FMError.unsupported("The second passcode must be different from your passcode.") }
         let directory = spare.directory(in: root)
         var catalog = try VaultCatalog.read(directory)
@@ -400,13 +411,9 @@ public actor VaultStore {
         try fm.moveItem(at: fresh.directory(in: staged), to: fresh.directory(in: root))
         var mainCatalog = s.catalog
         try mainCatalog.setSpare(master: fresh.master, folder: fresh.folder, vault: fresh.vault, using: s.master)
-        mainCatalog.retired = (mainCatalog.retired ?? []) + [spare.folder]
         try mainCatalog.write(to: root, replacing: true)
         s.catalog = mainCatalog; s.spare = fresh
-        if (try? fm.removeItem(at: directory)) != nil {
-            mainCatalog.retired = nil
-            if (try? mainCatalog.write(to: root, replacing: true)) != nil { s.catalog = mainCatalog }
-        }
+        try fm.removeItem(at: directory)
     }
 
     // MARK: Browsing
@@ -429,8 +436,6 @@ public actor VaultStore {
         return result
     }
     public func allFiles() throws -> [LibraryItem] { try visible { !$0.folder } }
-    /// Every item the library has, Recently Deleted included (thumbnail cache sweeps).
-    public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
     /// Every visible folder, for destination pickers.
     public func folders() throws -> [LibraryItem] { try visible { $0.folder } }
     private func visible(_ include: (LibraryItem) -> Bool) throws -> [LibraryItem] {
@@ -557,9 +562,11 @@ public actor VaultStore {
         for id in ordered {
             guard var item = inventory[id], item.trashed != nil else { continue }
             let parent = live(item.parent) ? item.parent : nil
-            var names = taken[parent] ?? inventory.liveNameKeys(in: parent)
-            item.name = try FileNaming.unique(item.name, folder: item.folder) { names.contains(FileNaming.key($0)) }
-            names.insert(FileNaming.key(item.name)); taken[parent] = names
+            item.name = try FileNaming.unique(item.name, folder: item.folder) {
+                let key = FileNaming.key($0)
+                return taken[parent]?.contains(key) == true || inventory.owner(ofName: key, in: parent) != nil
+            }
+            taken[parent, default: []].insert(FileNaming.key(item.name))
             item.parent = parent; item.trashed = nil
             restored[id] = item; order.append(id)
         }
@@ -598,7 +605,7 @@ public actor VaultStore {
     private func orphanBlobs() throws -> [(url: URL, id: UUID, size: Int64)] {
         let s = try current()
         // Data an unfinished crossing moved in belongs to that crossing until it is recorded.
-        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID)).union(Self.crossingClaims(in: s.directory, master: s.master))
+        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID)).union(Self.crossingClaims(in: transferDirectory(s), master: s.master))
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         var result: [(url: URL, id: UUID, size: Int64)] = []
         for url in try fm.contentsOfDirectory(at: s.directory, includingPropertiesForKeys: Array(keys), options: []) {
@@ -658,9 +665,11 @@ public actor VaultStore {
             }
             if !placed { parent = try recoveredFolder() }
             item.parent = parent
-            var names = taken[parent] ?? inventory.liveNameKeys(in: parent)
-            item.name = try FileNaming.unique(item.name, folder: false) { names.contains(FileNaming.key($0)) }
-            names.insert(FileNaming.key(item.name)); taken[parent] = names
+            item.name = try FileNaming.unique(item.name, folder: false) {
+                let key = FileNaming.key($0)
+                return taken[parent]?.contains(key) == true || inventory.owner(ofName: key, in: parent) != nil
+            }
+            taken[parent, default: []].insert(FileNaming.key(item.name))
             upserts.append(item); rescued += 1
             // Large rescues are recorded in steps, so progress survives an interruption.
             if upserts.count >= 5_000 {
@@ -703,30 +712,37 @@ public actor VaultStore {
     /// (`settleSetAside`), so a deleted file never comes back as "recovered" and a kept
     /// file never loses its data.
     private func commit(_ change: InventoryChange, discarding storages: Set<UUID>, in directory: URL) throws {
-        var setAside: [UUID] = [], inPlace: [UUID] = []
-        for id in storages {
-            try? fm.removeItem(at: aside(id, in: directory))
-            if (try? fm.moveItem(at: blob(id, in: directory), to: aside(id, in: directory))) != nil { setAside.append(id) } else { inPlace.append(id) }
+        try current().ledger.checkFiles()
+        var setAside: [UUID] = []
+        do {
+            for id in storages {
+                let source = blob(id, in: directory)
+                guard try FileSystemSupport.Stamp.existing(source) != nil else { continue }
+                try fm.moveItem(at: source, to: aside(id, in: directory))
+                setAside.append(id)
+            }
+            try commit(change)
         }
-        do { try commit(change) }
         catch {
             for id in setAside { try? fm.moveItem(at: aside(id, in: directory), to: blob(id, in: directory)) }
             throw error
         }
         for id in setAside { try? fm.removeItem(at: aside(id, in: directory)) }
-        for id in inPlace { try? fm.removeItem(at: blob(id, in: directory)) }
     }
     private func aside(_ id: UUID, in directory: URL) -> URL { directory.appendingPathComponent(id.uuidString.lowercased() + ".deleted") }
     /// After an unclean end: data set aside for a change that was recorded is deleted;
     /// data of a change that never was recorded goes back.
-    private func settleSetAside() {
-        guard let s = session, let names = try? fm.contentsOfDirectory(atPath: s.directory.path) else { return }
+    private func settleSetAside(uncertain: Bool) throws {
+        let s = try current()
+        let names = try fm.contentsOfDirectory(atPath: s.directory.path)
         let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID))
         for name in names where name.hasSuffix(".deleted") {
             guard let id = UUID(uuidString: String(name.dropLast(8))) else { continue }
             let file = s.directory.appendingPathComponent(name)
-            if referenced.contains(id), !fm.fileExists(atPath: blob(id, in: s.directory).path) { try? fm.moveItem(at: file, to: blob(id, in: s.directory)) }
-            else { try? fm.removeItem(at: file) }
+            _ = try FileSystemSupport.Stamp(file)
+            if referenced.contains(id) || uncertain {
+                try fm.moveItem(at: file, to: blob(id, in: s.directory))
+            } else { try fm.removeItem(at: file) }
         }
     }
 
@@ -879,11 +895,12 @@ public actor VaultStore {
     /// The video's thumbnail choice; nil returns it to the automatic still.
     public func setThumbnail(_ id: UUID, choice: ThumbnailChoice?) throws {
         guard choice?.valid ?? true, var item = try inventory[id], !item.folder else { throw FMError.invalidData }
+        guard item.thumbnail != choice else { return }
         item.thumbnail = choice
         try commit(InventoryChange(upserts: [item]))
     }
-    /// Seals the open library's thumbnail cache (see `ThumbnailSealer`).
     public func thumbnailSealer() throws -> ThumbnailSealer { ThumbnailSealer(master: try current().master) }
+    public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
 
     // MARK: Reading
 
@@ -942,10 +959,13 @@ public actor VaultStore {
             guard !pending.isEmpty else { return }
             guard session === s else { throw FMError.locked }
             guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The folder was deleted while files were being imported.") }
-            var taken = s.inventory.liveNameKeys(in: parent), items: [LibraryItem] = []
+            var taken = Set<String>(), items: [LibraryItem] = []
             for entry in pending {
                 var item = entry.item
-                item.name = try FileNaming.unique(entry.wanted, folder: false) { taken.contains(FileNaming.key($0)) }
+                item.name = try FileNaming.unique(entry.wanted, folder: false) {
+                    let key = FileNaming.key($0)
+                    return taken.contains(key) || s.inventory.owner(ofName: key, in: parent) != nil
+                }
                 taken.insert(FileNaming.key(item.name)); items.append(item)
             }
             try commit(InventoryChange(upserts: items))
@@ -1036,6 +1056,7 @@ public actor VaultStore {
         var upserts: [LibraryItem] = []
         for (id, name) in changes {
             guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+            guard item.name != name else { continue }
             try PathPolicy.filename(name)
             item.name = name; item.modified = Date(); upserts.append(item)
         }
@@ -1046,6 +1067,10 @@ public actor VaultStore {
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
         guard var item = s.inventory[id], !item.folder, item.kind == .text else { throw FMError.invalidPath }
         let data = Data(text.utf8), contentID = UUID(), old = item.storageID
+        if item.size == Int64(data.count), let reader = try? CryptoReader(url: blob(old, in: s.directory), master: s.master, expectedID: old) {
+            defer { reader.revoke() }
+            if try reader.read(offset: 0, count: data.count) == data { return }
+        }
         let target = blob(contentID, in: s.directory)
         try CryptoReader.write(data: data, to: target, master: s.master, id: contentID)
         item.contentID = contentID; item.size = Int64(data.count); item.modified = Date()
@@ -1198,6 +1223,12 @@ public actor VaultStore {
         try fm.moveItem(at: staging, to: destination)
     }
 
+    private static func isDamagedSource(_ error: Error) -> Bool {
+        if case FMError.invalidData = error { return true }
+        if let error = error as? CocoaError { return error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile }
+        return error is CryptoKitError
+    }
+
     /// Copies the open library, still encrypted, into a new folder inside `parent`, and
     /// authenticates every chunk on the way. The copy opens with the passcode on any device
     /// and in the Windows recovery tool. A damaged file does not stop the backup: it is
@@ -1209,7 +1240,8 @@ public actor VaultStore {
         let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
         guard canonicalParent != canonicalRoot, !canonicalParent.hasPrefix(canonicalRoot + "/") else { throw FMError.invalidPath }
         // A fresh snapshot makes the copied journal empty and the backup self-contained.
-        try s.ledger.compact(s.inventory.items.values, count: s.inventory.count)
+        try s.ledger.checkFiles()
+        if s.ledger.records > 0 { try s.ledger.compact(s.inventory.items.values, count: s.inventory.count) }
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd HH.mm"
         let name = try FileNaming.unique("Private Library Backup " + formatter.string(from: Date()), folder: true) { self.fm.fileExists(atPath: parent.appendingPathComponent($0).path) }
         let staging = parent.appendingPathComponent(".FileManager-backup-" + UUID().uuidString, isDirectory: true)
@@ -1233,7 +1265,7 @@ public actor VaultStore {
         let total = libraries.reduce(Int64(0)) { sum, library in library.items.reduce(sum) { $0 + ($1.folder ? 0 : $1.size) } }
         var done: Int64 = 0, damaged: [String] = []
         for library in libraries {
-            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "groups.dat", "resume.dat", "order.dat"] + VaultBrowserPart.allCases.map(\.filename) {
+            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat"] + VaultBrowserPart.allCases.map(\.filename) {
                 let source = library.source.appendingPathComponent(name)
                 guard fm.fileExists(atPath: source.path) else { continue }
                 try fm.copyItem(at: source, to: library.target.appendingPathComponent(name))
@@ -1250,7 +1282,10 @@ public actor VaultStore {
                     try CryptoReader.verifiedCopy(from: library.source.appendingPathComponent(file), to: library.target.appendingPathComponent(file),
                                                   master: library.master, id: item.storageID, expectedSize: UInt64(item.size))
                 } catch is CancellationError { throw CancellationError() }
-                catch { if library.main { damaged.append(item.name) } }
+                catch {
+                    guard Self.isDamagedSource(error) else { throw error }
+                    damaged.append(library.main ? item.name : "Second library file")
+                }
                 done += item.size; progress(done, total)
             }
         }
@@ -1261,12 +1296,14 @@ public actor VaultStore {
         return BackupReport(folder: destination, damaged: damaged)
     }
     /// Copies the library folder exactly as it is, still encrypted and without needing the
-    /// passcode, into a new folder inside `parent`, for the Windows recovery tool. The library
-    /// lives where a computer cannot see it, so this is how it leaves the iPad when the passcode is
-    /// forgotten. Unfinished transfers stay behind (they may hold partial decrypted copies).
+    /// passcode. Omit incomplete transfers and operational markers.
     @discardableResult
     public func copyEncryptedIndex(into parent: URL) throws -> URL {
         guard exists else { throw FMError.unsupported("There is no private library on this iPad.") }
+        try FileSystemSupport.requireDirectory(root)
+        let sourcePath = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let targetPath = parent.resolvingSymlinksInPath().standardizedFileURL.path
+        guard targetPath != sourcePath, !targetPath.hasPrefix(sourcePath + "/") else { throw FMError.invalidPath }
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd HH.mm"
         let name = try FileNaming.unique("Private Library for Recovery " + formatter.string(from: Date()), folder: true) { self.fm.fileExists(atPath: parent.appendingPathComponent($0).path) }
         let staging = parent.appendingPathComponent(".FileManager-recovery-" + UUID().uuidString, isDirectory: true)
@@ -1278,10 +1315,10 @@ public actor VaultStore {
             for name in try fm.contentsOfDirectory(atPath: source.path) where name != Self.crossingsName && name != Self.incomingName && name != Self.sessionMarker {
                 try Task.checkCancellation()
                 let item = source.appendingPathComponent(name)
-                var directory: ObjCBool = false
-                guard fm.fileExists(atPath: item.path, isDirectory: &directory) else { continue }
-                if directory.boolValue { try copy(item, to: target.appendingPathComponent(name)) }
-                else { try fm.copyItem(at: item, to: target.appendingPathComponent(name)) }
+                let flags = try item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey])
+                guard flags.isSymbolicLink != true else { throw FMError.invalidPath }
+                if flags.isDirectory == true { try copy(item, to: target.appendingPathComponent(name)) }
+                else if flags.isRegularFile == true { try fm.copyItem(at: item, to: target.appendingPathComponent(name)) }
             }
         }
         try copy(root, to: index)
@@ -1294,7 +1331,10 @@ public actor VaultStore {
     /// folder that holds it, or the folder above.
     static func indexFolder(in chosen: URL) throws -> URL {
         if VaultCatalog.exists(in: chosen) { return chosen }
-        for candidate in [chosen.appendingPathComponent("Index", isDirectory: true)] where VaultCatalog.exists(in: candidate) { return candidate }
+        for name in ["Private", "Index"] {
+            let candidate = chosen.appendingPathComponent(name, isDirectory: true)
+            if VaultCatalog.exists(in: candidate) { return candidate }
+        }
         if let names = try? FileManager.default.contentsOfDirectory(atPath: chosen.path) {
             for name in names.sorted().reversed() where name.hasPrefix("Private Library Backup") {
                 let candidate = chosen.appendingPathComponent(name, isDirectory: true).appendingPathComponent("Index", isDirectory: true)
@@ -1304,15 +1344,95 @@ public actor VaultStore {
         throw FMError.unsupported("This folder does not contain a private library backup. Choose the backup folder or its Index folder.")
     }
 
+    /// Owned staging directory. Dropping a cancelled preparation releases only its
+    /// unpublished copy. After an exchange the same path contains the retired vault.
+    public final class Replacement: Sendable {
+        fileprivate let staged: URL
+        fileprivate let original: UUID
+        fileprivate let previousSpare: UUID?
+        fileprivate let restored: UUID
+        fileprivate let restoredSpare: UUID?
+        public let report: RestoreReport
+
+        fileprivate init(staged: URL, original: UUID, previousSpare: UUID?, restored: UUID, restoredSpare: UUID?, report: RestoreReport) {
+            self.staged = staged
+            self.original = original
+            self.previousSpare = previousSpare
+            self.restored = restored
+            self.restoredSpare = restoredSpare
+            self.report = report
+        }
+        deinit { try? FileManager.default.removeItem(at: staged) }
+    }
+
+    /// Settings only. Verify into a separate library while the original remains
+    /// usable. A partial salvage is acceptable only for a fresh installation.
+    public func prepareReplacement(from chosen: URL, passcode: String, progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws -> Replacement {
+        let s = try current()
+        guard s.main, activeCrossings.isEmpty else { throw FMError.unsupported("Open the main library and pause transfers before restoring.") }
+        try s.ledger.checkFiles()
+        let source = try Self.indexFolder(in: chosen).resolvingSymlinksInPath().standardizedFileURL
+        let live = root.resolvingSymlinksInPath().standardizedFileURL.path
+        guard source.path != live, !source.path.hasPrefix(live + "/") else { throw FMError.invalidPath }
+        let stage = try StagingArea.freshURL()
+        let candidate = VaultStore(root: stage, keys: MemoryDeviceKeyStore())
+        do {
+            let report = try await candidate.restoreCopy(from: source, passcode: passcode, strict: true, progress: progress)
+            let restored = try await candidate.currentIDs()
+            await candidate.lock()
+            try Task.checkCancellation()
+            guard session === s, activeCrossings.isEmpty else { throw FMError.locked }
+            try s.ledger.checkFiles()
+            let result = Replacement(staged: stage, original: s.mainID, previousSpare: s.spare?.vault,
+                                     restored: restored.0, restoredSpare: restored.1, report: report)
+            pendingReplacement = result
+            return result
+        } catch {
+            await candidate.lock()
+            try? fm.removeItem(at: stage)
+            throw error
+        }
+    }
+
+    private weak var pendingReplacement: Replacement?
+    private func currentIDs() throws -> (UUID, UUID?) {
+        let s = try current()
+        return (s.mainID, s.spare?.vault)
+    }
+
+    /// The UI first closes players and downloads and waits for the lock barrier.
+    /// Consume the ticket once. A failed exchange leaves the original in place.
+    public func installReplacement(_ replacement: Replacement) throws {
+        guard session == nil, pendingReplacement === replacement, activeCrossings.isEmpty,
+              try VaultCatalog.read(root).vaultID == replacement.original,
+              try VaultCatalog.read(replacement.staged).vaultID == replacement.restored else { throw FMError.conflict }
+        try Task.checkCancellation()
+        pendingReplacement = nil
+        try FileSystemSupport.exchangeDirectories(root, replacement.staged)
+        let ids = Set([replacement.original, replacement.previousSpare, replacement.restored, replacement.restoredSpare].compactMap { $0 })
+        for id in ids {
+            keys.deleteBiometricKey(for: id)
+            try? keys.saveAttempts(UnlockAttempts(), for: id)
+            if let transferRoot { try? fm.removeItem(at: transferRoot.appendingPathComponent(id.uuidString.lowercased())) }
+        }
+        uptimeLock = nil
+        repair = nil
+        try? fm.removeItem(at: replacement.staged)
+    }
+
     /// Restores a backed-up Index folder into a fresh installation with its passcode, then
     /// opens it. Every chunk is authenticated before anything is published; files whose
     /// data is missing or damaged are reported and everything else is restored. Existing
     /// data is never replaced.
     @discardableResult
     public func restore(from chosen: URL, passcode: String, progress: @Sendable (Int64, Int64) -> Void = { _, _ in }) throws -> RestoreReport {
+        try restoreCopy(from: chosen, passcode: passcode, strict: false, progress: progress)
+    }
+
+    private func restoreCopy(from chosen: URL, passcode: String, strict: Bool, progress: @Sendable (Int64, Int64) -> Void) throws -> RestoreReport {
         guard !exists else { throw FMError.unsupported("Restore is available before a private library is created. Existing libraries are never replaced.") }
         try requireVacantRoot()
-        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Enter the backup's 4 to 6 digit passcode.") }
+        guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Enter the backup's 4 to 16 digit passcode.") }
         let source = try Self.indexFolder(in: chosen)
         // A wrong passcode fails before creating or copying any data.
         let catalog = try VaultCatalog.read(source)
@@ -1324,8 +1444,11 @@ public actor VaultStore {
         /// Copies one library into the staged restore.
         func copyLibrary(from directory: URL, to target: URL, master: SymmetricKey, counted: Bool) throws {
             let loaded = try VaultLedger.load(from: directory, master: master, readOnly: true)
-            var items = (try? Inventory(loaded.items, strictNames: false)).map { Array($0.items.values) } ?? []
-            let damagedList = loaded.rebuilt || loaded.damaged
+            var items = loaded.items
+            do { _ = try Inventory(items, strictNames: false) }
+            catch is FMError { items = [] }
+            let damagedList = loaded.rebuilt || loaded.damaged || loaded.repaired || items.count != loaded.items.count
+            if strict && damagedList { throw FMError.unsupported("The backup inventory is incomplete. Your current library was kept.") }
             if counted { report.incomplete = report.incomplete || damagedList; hints = loaded.hints }
             let total = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) }
             var done: Int64 = 0, lost = Set<UUID>()
@@ -1336,7 +1459,11 @@ public actor VaultStore {
                     try CryptoReader.verifiedCopy(from: directory.appendingPathComponent(name), to: target.appendingPathComponent(name), master: master, id: item.storageID, expectedSize: UInt64(item.size))
                     if counted { report.files += 1 }
                 } catch is CancellationError { throw CancellationError() }
-                catch { lost.insert(item.id); if counted { report.missing.append(item.name) } }
+                catch {
+                    if strict || !Self.isDamagedSource(error) { throw error }
+                    lost.insert(item.id)
+                    if counted { report.missing.append(item.name) }
+                }
                 done += item.size; if counted { progress(done, total) }
             }
             items.removeAll { lost.contains($0.id) }
@@ -1351,6 +1478,28 @@ public actor VaultStore {
             }
             if counted { report.bytes = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) } }
             try VaultLedger.create(in: target, master: master, items: items)
+            if strict {
+                // An existing but invalid sidecar must not silently disappear in a reset.
+                for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat"] + VaultBrowserPart.allCases.map(\.filename) {
+                    let url = directory.appendingPathComponent(name)
+                    guard try FileSystemSupport.Stamp.existing(url) != nil else { continue }
+                    switch name {
+                    case "playlists.dat": _ = try Self.decodePlaylists(at: url, key: master)
+                    case "groups.dat": _ = try Self.decodePictureGroups(at: url, key: master)
+                    case "resume.dat":
+                        let sealed = try BoundedIO.read(url, limit: 4 * 1_048_576 + 28)
+                        _ = try ResumeBook.decode(KeyDerivation.open(sealed, key: master, aad: Data("FileManager/resume/v2".utf8)))
+                    case "order.dat": guard Self.decodeOrders(at: url, key: master) != nil else { throw FMError.invalidData }
+                    case "downloads.dat":
+                        _ = try KeyDerivation.open(BoundedIO.read(url, limit: 1_048_576), key: master, aad: Data("FileManager/downloads/v1".utf8))
+                    default:
+                        guard let part = VaultBrowserPart.allCases.first(where: { $0.filename == name }) else { throw FMError.invalidData }
+                        _ = try Self.readBrowserPart(part, at: url, key: master)
+                    }
+                    try fm.copyItem(at: url, to: target.appendingPathComponent(name))
+                }
+                return
+            }
             let playlists = directory.appendingPathComponent("playlists.dat")
             if fm.fileExists(atPath: playlists.path), let lists = try? Self.decodePlaylists(at: playlists, key: master) {
                 let sealed = try KeyDerivation.seal(JSONEncoder().encode(lists), key: master, aad: Data("FileManager/playlists/v1".utf8))
@@ -1382,7 +1531,6 @@ public actor VaultStore {
         }
         try copyLibrary(from: source, to: staged, master: master, counted: true)
         var restoredCatalog = catalog
-        restoredCatalog.retired = nil
         // The second library comes along when it is readable; otherwise a new empty one.
         var spareRestored = false
         if let reference = try? catalog.openSpare(using: master), let spareCatalog = try? VaultCatalog.read(reference.directory(in: source)), spareCatalog.vaultID == reference.vault {
@@ -1393,13 +1541,14 @@ public actor VaultStore {
                 try copyLibrary(from: reference.directory(in: source), to: target, master: reference.master, counted: false)
                 copied = true
             } catch FMError.unsupported(let message) { throw FMError.unsupported(message) }
-            catch { copied = false }
+            catch { if strict || !Self.isDamagedSource(error) { throw error }; copied = false }
             if copied {
                 try spareCatalog.write(to: target, replacing: false)
                 spareRestored = true
             } else { try? fm.removeItem(at: target) }
         }
         if !spareRestored {
+            if strict && catalog.spare != nil { throw FMError.unsupported("The second library is missing or damaged. Your current library was kept.") }
             let fresh = try createSpare(in: staged)
             try restoredCatalog.setSpare(master: fresh.master, folder: fresh.folder, vault: fresh.vault, using: master)
         }
@@ -1410,7 +1559,7 @@ public actor VaultStore {
         try? keys.saveAttempts(UnlockAttempts(), for: restoredCatalog.vaultID)
         lock()
         try openMain(master: master, catalog: restoredCatalog)
-        if report.incomplete { report.files += (try? rescueFiles(hints: hints)) ?? 0 }
+        if report.incomplete { report.files += try rescueFiles(hints: hints) }
         return report
     }
 
@@ -1444,8 +1593,8 @@ public actor VaultStore {
         }
     }
     private func uniqueName(_ name: String, folder: Bool, parent: UUID?) throws -> String {
-        let taken = try inventory.liveNameKeys(in: parent)
-        return try FileNaming.unique(name, folder: folder) { taken.contains(FileNaming.key($0)) }
+        let index = try inventory
+        return try FileNaming.unique(name, folder: folder) { index.owner(ofName: FileNaming.key($0), in: parent) != nil }
     }
     private func check(name: String, parent: UUID?, excluding: UUID? = nil) throws {
         let inventory = try inventory

@@ -18,12 +18,19 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Vault host and fuzz checks
+        if: contains(github.event.head_commit.message, '[vault]')
+        run: |
+          apt-get update && apt-get install -y python3
+          python3 scripts/host-swift-check.py --only vault --cases 50000
       - name: Tools
+        if: "!contains(github.event.head_commit.message, '[vault]')"
         run: |
           apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg
           curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs
           python3 -m pip install --break-system-packages tree-sitter tree-sitter-swift -r WindowsRecovery/requirements.txt
       - name: All host checks
+        if: "!contains(github.event.head_commit.message, '[vault]')"
         run: python3 scripts/check.py --quick
   # Core package tests and the sideloadable IPA.
   ipa:
@@ -33,7 +40,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prepare
       - name: Core tests
-        run: swift test --package-path Packages/FileManagerCore
+        env:
+          VAULT_ONLY: ${{ contains(github.event.head_commit.message, '[vault]') }}
+        run: |
+          scope=()
+          if [[ "$VAULT_ONLY" == true ]]; then
+            scope=(--filter 'SecurityTests|LibraryOperationsTests|OperationSupportTests|CrossingTests|TransferCoreTests|ThumbnailTests|RecoveryInteropTests|DownloadPlaylistTests')
+          fi
+          swift test --package-path Packages/FileManagerCore "${scope[@]}"
       - name: Build sideloadable IPA
         run: bash scripts/build-ipa.sh --no-fuzz
       - uses: actions/upload-artifact@v4

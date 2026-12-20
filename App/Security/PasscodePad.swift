@@ -1,12 +1,12 @@
 import SwiftUI
 import FileManagerCore
 
-/// Numeric keypad for the private library's 4–6 digit passcode.
+/// Numeric keypad for the private library's 4–16 digit passcode.
 ///
 /// - No system keyboard, so nothing is learned by QuickType or offered by AutoFill.
 /// - Keys are 80 pt, smaller where the screen is short (see `PasscodeLayout`); a hardware
 ///   keyboard's digits, Delete and Return work too.
-/// - Six slots fill as digits are typed. Six digits submit at once; four or five submit
+/// - The maximum length submits automatically. Shorter passcodes submit
 ///   with Open or Return.
 /// - VoiceOver reads key labels and how many digits are entered, never the digits.
 struct PasscodePad: View {
@@ -86,18 +86,18 @@ struct PasscodePad: View {
     private var canSubmit: Bool { !disabled && Passcode.lengths.contains(digits.count) }
 
     private var dots: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 6) {
             ForEach(0..<Passcode.lengths.upperBound, id: \.self) { index in
                 Circle()
                     .strokeBorder(failures > 0 && digits.isEmpty && reduceMotion ? Color.red : Color.primary.opacity(index < Passcode.lengths.lowerBound ? 0.7 : 0.35), lineWidth: 1.5)
                     .background(Circle().fill(index < digits.count ? Color.primary : Color.clear))
-                    .frame(width: 16, height: 16)
+                    .frame(width: 10, height: 10)
             }
         }
         .modifier(Shake(amount: reduceMotion ? 0 : 12, phase: CGFloat(failures)))
         .animation(reduceMotion ? nil : .linear(duration: 0.4), value: failures)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(digits.isEmpty ? "No digits entered" : "\(digits.count) of 4 to 6 digits entered")
+        .accessibilityLabel(digits.isEmpty ? "No digits entered" : "\(digits.count) of 4 to 16 digits entered")
         .accessibilityIdentifier("passcode.dots")
     }
 

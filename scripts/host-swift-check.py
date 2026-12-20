@@ -187,7 +187,8 @@ let package = Package(
         write(media / name, "#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n" + text)
     shutil.copy(ROOT / "Tests/Host/MediaChecks.swift", media / "MediaChecks.swift")
     shutil.copy(ROOT / "Extractor/Tests/ExtractionChecks.swift", media / "ExtractionChecks.swift")
-    build = subprocess.run([swift, "build", "-c", "release", "--package-path", str(OUT)], cwd=OUT)
+    product = ["--product", args.only.title() + "Checks"] if args.only else []
+    build = subprocess.run([swift, "build", "-c", "release", "--package-path", str(OUT), *product], cwd=OUT)
     if build.returncode:
         return build.returncode
     bin_path = subprocess.run([swift, "build", "-c", "release", "--package-path", str(OUT), "--show-bin-path"],

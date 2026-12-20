@@ -455,7 +455,7 @@ import FileManagerCore
 
     private func makeBrowser() throws -> (BrowserModel, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Library/Downloads"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Public/Downloads"), withIntermediateDirectories: true)
         let browser = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: try BrowserShield.fixture(in: root))
         return (browser, root)
     }

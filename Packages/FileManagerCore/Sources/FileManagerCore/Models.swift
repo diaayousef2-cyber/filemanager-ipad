@@ -39,6 +39,10 @@ public enum PathPolicy {
     }
     public static func child(_ path: String, of root: URL) throws -> URL {
         try validate(path)
+        var info = stat()
+        if root.path.withCString({ lstat($0, &info) }) == 0 {
+            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { throw FMError.invalidPath }
+        } else if errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
         let result = canonicalRoot.appendingPathComponent(path).standardizedFileURL
         guard result.path.hasPrefix(canonicalRoot.path + "/") else { throw FMError.invalidPath }

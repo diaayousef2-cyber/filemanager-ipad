@@ -1,10 +1,10 @@
 import Foundation
 
-/// Rules for the short numeric passcode that opens a private library. The passcode is the
+/// Rules for the numeric passcode that opens a private library. The passcode is the
 /// only secret: it opens the library on any device, from a backup and in the Windows
 /// recovery tool. Guessing through the app is slowed by `UnlockAttempts`.
 public enum Passcode {
-    public static let lengths = 4...6
+    public static let lengths = 4...16
     /// The digits of a valid passcode, or nil. Only ASCII digits are accepted, so the
     /// same passcode always produces the same bytes (full-width or Arabic-Indic digits
     /// would look identical on screen and derive a different key).

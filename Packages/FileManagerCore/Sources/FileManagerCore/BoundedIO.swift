@@ -8,3 +8,48 @@ public enum BoundedIO {
         guard data.count <= limit else { throw FMError.tooLarge }; return data
     }
 }
+
+/// Read small frames in batches. Memory is bounded by one record plus a read-ahead
+/// window, even for a gigabyte journal. A short OS read is never a repair signal.
+final class JournalInput {
+    let handle: FileHandle
+    let size: Int
+    private(set) var offset = 0
+    var remaining: Int { size - offset }
+    private var buffer = Data()
+    private var cursor = 0
+
+    init(_ url: URL, length: UInt64, limit: UInt64) throws {
+        guard length <= limit, length <= UInt64(Int.max) else { throw FMError.tooLarge }
+        size = Int(length)
+        handle = try FileHandle(forReadingFrom: url)
+    }
+    deinit { try? handle.close() }
+    func take(_ count: Int) throws -> Data {
+        guard count >= 0, count <= remaining else { throw FMError.invalidData }
+        var result = Data()
+        while result.count < count {
+            if cursor == buffer.count {
+                try Task.checkCancellation()
+                let request = min(remaining, max(128 * 1024, count - result.count))
+                guard let bytes = try handle.read(upToCount: request), !bytes.isEmpty else { throw CocoaError(.fileReadUnknown) }
+                buffer = bytes
+                cursor = 0
+            }
+            let amount = min(buffer.count - cursor, count - result.count)
+            let start = buffer.startIndex + cursor
+            if amount == count {
+                cursor += amount
+                offset += amount
+                return buffer[start..<(start + amount)]
+            }
+            result.append(buffer[start..<(start + amount)])
+            cursor += amount
+            offset += amount
+        }
+        return result
+    }
+    func length() throws -> Int {
+        try take(4).withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
+    }
+}

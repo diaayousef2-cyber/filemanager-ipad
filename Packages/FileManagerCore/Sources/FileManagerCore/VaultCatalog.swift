@@ -15,8 +15,7 @@ import Crypto
 /// ```
 /// The passcode alone opens the library anywhere. A main library also holds `spare`: the
 /// second library's master key and folder, sealed with its own master key (AAD
-/// "FileManager/spare/v2" ‖ vault ID), and `retired`: second-library folders it replaced,
-/// which are the only folders it ever deletes.
+/// "FileManager/spare/v2" ‖ vault ID).
 ///
 /// The catalog is written twice, to `catalog.dat` and a hidden `.catalog-copy.dat`, and
 /// read from whichever copy is intact.
@@ -36,7 +35,6 @@ struct VaultCatalog: Codable, Equatable {
     var created: Date
     var passcode: Slot?
     var spare: Data?
-    var retired: [UUID]?
 
     init(vaultID: UUID = UUID()) { self.vaultID = vaultID; created = Date() }
 
@@ -47,6 +45,7 @@ struct VaultCatalog: Codable, Equatable {
     /// The intact copy of the catalog. Damage to one copy is repaired from the other the
     /// next time the catalog is written.
     static func read(_ directory: URL) throws -> VaultCatalog {
+        try FileSystemSupport.requireDirectory(directory)
         var failure: Error = FMError.invalidData
         for name in [fileName, copyName] {
             do { return try readFile(directory.appendingPathComponent(name)) } catch { if name == fileName { failure = error } }
@@ -69,26 +68,24 @@ struct VaultCatalog: Codable, Equatable {
             guard passcode.salt.count == 16, passcode.wrappedKey.count == 60, (100_000...10_000_000).contains(passcode.iterations) else { throw FMError.invalidData }
         }
         if let spare { guard spare.count == 12 + 64 + 16 else { throw FMError.invalidData } }
-        if let retired { guard retired.count <= 64 else { throw FMError.invalidData } }
     }
     /// Both copies, each through a complete staged file and an atomic swap.
     func write(to directory: URL, replacing: Bool) throws {
         try validate()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(self)
-        for name in [Self.fileName, Self.copyName] {
-            let target = directory.appendingPathComponent(name)
-            if replacing || FileManager.default.fileExists(atPath: target.path) {
-                let staged = try StagingArea.freshURL()
-                defer { try? FileManager.default.removeItem(at: staged) }
-                try data.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
-                // The copy is best effort: the main file alone keeps the library working.
-                if name == Self.fileName { try FileSystemSupport.replace(target, with: staged) } else { try? FileSystemSupport.replace(target, with: staged) }
-            } else if name == Self.fileName {
-                try data.write(to: target, options: [.withoutOverwriting, .completeFileProtection])
-            } else {
-                try? data.write(to: target, options: [.withoutOverwriting, .completeFileProtection])
-            }
+        try FileSystemSupport.requireDirectory(directory)
+        // Publish the fallback first. If the primary fails, callers still have the
+        // old primary. Never report success with an obsolete fallback passcode.
+        let copy = directory.appendingPathComponent(Self.copyName)
+        let primary = directory.appendingPathComponent(Self.fileName)
+        if replacing, !FileManager.default.fileExists(atPath: primary.path) {
+            // The fallback could be the only surviving wrap of the master key.
+            try FileSystemSupport.publish(data, to: primary, replacing: false)
+            try FileSystemSupport.publish(data, to: copy, replacing: true)
+        } else {
+            try FileSystemSupport.publish(data, to: copy, replacing: replacing)
+            try FileSystemSupport.publish(data, to: primary, replacing: replacing)
         }
     }
 

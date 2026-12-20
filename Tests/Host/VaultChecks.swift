@@ -76,7 +76,8 @@ struct VaultChecks {
         expect(Passcode.normalize("1234") == "1234", "4 digits")
         expect(Passcode.normalize("123456") == "123456", "6 digits")
         expect(Passcode.normalize("123") == nil, "3 digits rejected")
-        expect(Passcode.normalize("1234567") == nil, "7 digits rejected")
+        expect(Passcode.normalize("0739164208573186") == "0739164208573186", "16 digits preserved")
+        expect(Passcode.normalize("12345678901234567") == nil, "17 digits rejected")
         expect(Passcode.normalize("12a4") == nil, "letters rejected")
         expect(Passcode.normalize("１２３４") == nil, "full-width digits rejected")
         expect(Passcode.normalize("١٢٣٤") == nil, "Arabic-Indic digits rejected")
@@ -670,7 +671,7 @@ struct VaultChecks {
             if cut > 0 { data.removeLast(cut) } else { data[data.count - 3] ^= 0x10 }
             try? data.write(to: journal)
             let result = await reopen(label)
-            expect(result?.records == states[11] && result?.damaged == false, label + ": state before the last change")
+            expect(result?.records == states[11] && result?.damaged == (cut == 0), label + ": state before the last change")
             restoreJournal()
         }
         // Damage in the middle: the library opens in the last consistent state and says so.

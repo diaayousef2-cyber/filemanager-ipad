@@ -388,13 +388,13 @@ import XCTest
         XCTAssertEqual(relaunched.item(second)?.state, .expired)
         relaunched.remove(first)
         XCTAssertNil(relaunched.item(first))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Library/Downloads/signed-video.mp4").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Public/Downloads/signed-video.mp4").path))
         center.change { $0.activeDownloads = 3 }
     }
 
     private func makeBrowser() throws -> (BrowserModel, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let downloads = root.appendingPathComponent("Library/Downloads")
+        let downloads = root.appendingPathComponent("Public/Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         let browser = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: try BrowserShield.fixture(in: root))
         return (browser, root)

@@ -13,6 +13,107 @@ final class SecurityTests: XCTestCase {
     private func source(_ data: Data, name: String = "source.bin") throws -> URL {
         let url = scratch.appendingPathComponent(name); try data.write(to: url); return url
     }
+    func testRestoreReplacementRefusesPartialAndExchangesOnce() async throws {
+        let backup = VaultStore(root: scratch.appendingPathComponent("Backup"), keys: MemoryDeviceKeyStore())
+        let active = VaultStore(root: scratch.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+        let code = "0369246810294817"
+        try await backup.setup(passcode: code)
+        let item = try await backup.createText(name: "saved.txt", text: "restored", parent: nil)
+        try await backup.setSecondPasscode("7328")
+        await backup.lock()
+        try await active.setup(passcode: "2468")
+        let original = try await active.createText(name: "original.txt", text: "unchanged", parent: nil)
+        let file = VaultStore.blob(item.storageID, in: backup.root)
+        let ciphertext = try Data(contentsOf: file)
+        try ciphertext.dropLast().write(to: file)
+        do { _ = try await active.prepareReplacement(from: backup.root, passcode: code); XCTFail("accepted damaged backup") } catch {}
+        try ciphertext.write(to: file)
+        do { _ = try await active.prepareReplacement(from: backup.root, passcode: "9999"); XCTFail("accepted wrong passcode") } catch {}
+        let before = try await active.item(original.id)
+        XCTAssertEqual(before, original)
+        let prepared = try await active.prepareReplacement(from: backup.root, passcode: code)
+        do { try await active.installReplacement(prepared); XCTFail("replaced a live session") } catch {}
+        await active.lock()
+        try await active.installReplacement(prepared)
+        do { try await active.installReplacement(prepared); XCTFail("reused exchange ticket") } catch {}
+        try await active.unlock(passcode: code)
+        let files = try await active.allFiles()
+        XCTAssertEqual(files.map(\.name), ["saved.txt"])
+        let reader = try await active.reader(for: item.id)
+        XCTAssertEqual(try reader.all(), Data("restored".utf8))
+        await active.lock()
+        try await active.unlock(passcode: "7328")
+        let security = try await active.security()
+        XCTAssertFalse(security.mainLibrary)
+        await active.lock()
+    }
+
+    func testStreamingReplayAndExternalReplacement() throws {
+        let key = SymmetricKey(size: .bits256)
+        let ledger = try VaultLedger.create(in: scratch, master: key, items: [])
+        // Include records larger than the read-ahead window, split across boundaries.
+        var all = Set<UUID>()
+        for count in [17, 3_000, 5, 6_000, 1] {
+            let items = (0..<count).map { LibraryItem(name: "row-\(all.count + $0)", folder: true) }
+            try ledger.append(InventoryChange(upserts: items))
+            all.formUnion(items.map(\.id))
+        }
+        let loaded = try VaultLedger.load(from: scratch, master: key, readOnly: true)
+        XCTAssertEqual(Set(loaded.items.map(\.id)), all)
+        let old = try Data(contentsOf: ledger.journalURL)
+        try old.write(to: ledger.journalURL, options: .atomic)
+        XCTAssertThrowsError(try ledger.append(InventoryChange(upserts: [LibraryItem(name: "lost", folder: true)])))
+        XCTAssertThrowsError(try ledger.compact(loaded.items, count: loaded.items.count))
+        XCTAssertEqual(try Data(contentsOf: ledger.journalURL), old)
+    }
+
+    func testNoOpEditsAndMissingJournalRecovery() async throws {
+        let vault = VaultStore(root: scratch.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "1234")
+        let item = try await vault.createText(name: "file.txt", text: "unchanged", parent: nil)
+        let journal = vault.root.appendingPathComponent(VaultLedger.journalName)
+        let stamp = try FileSystemSupport.Stamp(journal)
+        try await vault.saveText(item.id, text: "unchanged")
+        try await vault.rename([item.id: item.name])
+        try await vault.setThumbnail(item.id, choice: nil)
+        XCTAssertEqual(try FileSystemSupport.Stamp(journal), stamp)
+        await vault.lock()
+        try FileManager.default.removeItem(at: journal)
+        try await vault.unlock(passcode: "1234")
+        let files = try await vault.allFiles()
+        XCTAssertEqual(files.map(\.storageID), [item.storageID])
+        await vault.lock()
+    }
+
+    func testInterruptedPublicMoveNeverPublishesPlaintextInsidePrivateOrDeletesOriginalForChangedCopy() async throws {
+        let privateRoot = scratch.appendingPathComponent("Private")
+        let publicRoot = scratch.appendingPathComponent("Public")
+        let support = scratch.appendingPathComponent("Support")
+        try FileManager.default.createDirectory(at: publicRoot, withIntermediateDirectories: true)
+        let vault = VaultStore(root: privateRoot, keys: MemoryDeviceKeyStore(), transferRoot: support)
+        try await vault.setup(passcode: "1357")
+        let item = try await vault.createText(name: "move.txt", text: "original", parent: nil)
+        let id = try await vault.planIntoPublic([item.id], folder: "", copy: false, destination: "Public")
+        for fault in ["rename", "removeVault"] {
+            do {
+                _ = try await vault.runCrossing(id, publicRoot: publicRoot, progress: { _ in }) { point in
+                    if point == fault { throw CancellationError() }
+                }
+                XCTFail("missed interruption")
+            } catch is CancellationError {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: privateRoot.appendingPathComponent("Transfers").path))
+            await vault.lock()
+            try await vault.unlock(passcode: "1357")
+        }
+        let destination = publicRoot.appendingPathComponent(item.name)
+        try Data("replaced".utf8).write(to: destination, options: .atomic)
+        let result = try await vault.runCrossing(id, publicRoot: publicRoot)
+        XCTAssertEqual(result.failures.count, 1)
+        let reader = try await vault.reader(for: item.id)
+        XCTAssertEqual(try reader.all(), Data("original".utf8))
+        await vault.lock()
+    }
+
     func testRandomAccessAcrossAuthenticatedRecords() throws {
         let data = Data((0..<(3 * CryptoReader.chunkSize + 53)).map { UInt8(truncatingIfNeeded: $0 &* 37) })
         let key = SymmetricKey(size: .bits256), encrypted = scratch.appendingPathComponent("encrypted")

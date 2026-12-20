@@ -19,9 +19,9 @@ extension SealedSpool: TransferCredential {}
 extension VaultStore {
     static let incomingName = "Incoming"
 
-    private func incoming(_ s: Session) throws -> URL {
+    private func incoming(_ s: Session, create: Bool = true) throws -> URL {
         let folder = s.directory.appendingPathComponent(Self.incomingName, isDirectory: true)
-        if !FileManager.default.fileExists(atPath: folder.path) {
+        if create, !FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             FileSystemSupport.excludeFromBackup(folder)
         }
@@ -75,9 +75,9 @@ extension VaultStore {
         try sealed.write(to: try incoming(s).appendingPathComponent(Self.incomingFile(id, "state")), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    /// States of the open library's unfinished downloads. Unreadable ones are removed with their data.
+    /// States of the open library's unfinished downloads. A transient read error must not erase resumable data.
     public func transferStates() -> [UUID: Data] {
-        guard let s = session, let folder = try? incoming(s), let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [:] }
+        guard let s = session, let folder = try? incoming(s, create: false), let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [:] }
         var result: [UUID: Data] = [:]
         for name in names where name.hasSuffix(".state") {
             guard let id = UUID(uuidString: String(name.dropLast(6))), result.count < 2000 else { continue }
@@ -85,19 +85,14 @@ extension VaultStore {
             if let sealed = try? BoundedIO.read(url, limit: 32 * 1_048_576 + 28),
                let data = try? KeyDerivation.open(sealed, key: s.master, aad: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id)) {
                 result[id] = data
-            } else { discardTransfer(id) }
-        }
-        // Data without a state belongs to nothing.
-        for name in names where !name.hasSuffix(".state") {
-            guard let id = UUID(uuidString: String(name.split(separator: ".").first ?? "")), result[id] == nil else { continue }
-            if !names.contains(Self.incomingFile(id, "state")) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+            }
         }
         return result
     }
 
     /// Removes a download's encrypted data and state.
     public func discardTransfer(_ id: UUID) {
-        guard let s = session, let folder = try? incoming(s), let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+        guard let s = session, let folder = try? incoming(s, create: false), let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
         let prefix = id.uuidString.lowercased() + "."
         for name in names where name.hasPrefix(prefix) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
     }
@@ -139,8 +134,7 @@ extension VaultStore {
         guard s.inventory[id] == nil else { throw FMError.conflict }
         let target = Self.blob(id, in: s.directory)
         guard !FileManager.default.fileExists(atPath: target.path) else { throw FMError.conflict }
-        let taken = s.inventory.liveNameKeys(in: parent)
-        item.name = try FileNaming.unique(name, folder: false) { taken.contains(FileNaming.key($0)) }
+        item.name = try FileNaming.unique(name, folder: false) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
         try FileManager.default.moveItem(at: source, to: target)
         do { try commit(InventoryChange(upserts: [item])) }
         catch { try? FileManager.default.moveItem(at: target, to: source); throw error }
@@ -154,6 +148,7 @@ extension VaultStore {
         try PathPolicy.filename(name)
         var item = LibraryItem(parent: parent, name: name, size: length)
         let target = Self.blob(item.storageID, in: s.directory), master = s.master, id = item.storageID
+        guard length >= 0, length <= 1 << 40 else { throw FMError.tooLarge }
         let reader = SendableSource(source)
         do {
             try await BackgroundWork.run {
@@ -165,8 +160,7 @@ extension VaultStore {
             }
         } catch { try? FileManager.default.removeItem(at: target); throw error }
         guard session === s, s.inventory.isLiveFolder(parent) else { try? FileManager.default.removeItem(at: target); throw FMError.locked }
-        let taken = s.inventory.liveNameKeys(in: parent)
-        item.name = try FileNaming.unique(name, folder: false) { taken.contains(FileNaming.key($0)) }
+        item.name = try FileNaming.unique(name, folder: false) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
         do { try commit(InventoryChange(upserts: [item])) }
         catch { try? FileManager.default.removeItem(at: target); throw error }
         return item

@@ -68,7 +68,7 @@ struct VaultAccessView: View {
             Button("Copy Encrypted Library…") { choosingRecoveryFolder = true }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Copy the encrypted library to a folder in Files (a USB drive works), move it to a computer and open its Index folder with File Manager Recovery for Windows. Its Find Passcode button tries every passcode: a 4-digit one is found in minutes, a 6-digit one within hours. The copy stays encrypted and your files stay exactly as they are.")
+            Text("Lock the library before copying the entire Private folder from Files or a computer. Keep its files together. Editing or deleting them can cause permanent loss. Save your passcode separately. A copy can be opened with the passcode without this iPad.")
         }
         .background {
             // A second importer on its own view: one view presents one file importer.
@@ -130,7 +130,7 @@ struct VaultAccessView: View {
     private var subtitle: String? {
         switch step {
         case .unlock: return nil
-        case .create: return "4 to 6 digits. The passcode opens your private library on this iPad and opens its backups anywhere."
+        case .create: return "Use 4 to 16 digits. Choose at least 12 random digits. Anyone with a copy of Private can try passcodes offline. Keep a separate backup and save your passcode."
         case .confirm(let first): return Passcode.isEasyToGuess(first) ? "This passcode is easy to guess. You can still use it, or go back and choose another." : nil
         case .restore: return "Enter the passcode the backed-up library used."
         }

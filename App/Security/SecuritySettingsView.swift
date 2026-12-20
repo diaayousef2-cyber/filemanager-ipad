@@ -127,6 +127,7 @@ struct SecuritySettingsView: View {
 struct PasscodeSheet: View {
     enum Mode { case verify(title: String), new(title: String, note: String), change }
     let mode: Mode
+    var restoring = false
     /// Receives the current passcode (verify, change) and the new one (new, change).
     let action: (_ current: String, _ new: String) async throws -> Void
     @Environment(\.dismiss) private var dismiss
@@ -138,6 +139,7 @@ struct PasscodeSheet: View {
     @State private var failures = 0
     @State private var message: String?
     @State private var working = false
+    @State private var running: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -148,14 +150,18 @@ struct PasscodeSheet: View {
                     if stage == firstNewStage + 1, Passcode.isEasyToGuess(first) {
                         Text("This passcode is easy to guess.").font(.callout).foregroundStyle(.orange)
                     }
-                    PasscodePad(digits: $digits, submitTitle: "Continue", shuffled: shuffled, disabled: working, failures: failures, key: key, onSubmit: advance)
+                    if restoring && working {
+                        ProgressView("Checking and copying the backup…")
+                    } else {
+                        PasscodePad(digits: $digits, submitTitle: restoring ? "Reset and Restore" : "Continue", shuffled: shuffled, disabled: working, failures: failures, key: key, onSubmit: advance)
+                    }
                     if let message { Text(message).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 420) }
                 }
                 .padding(.vertical, compact ? 8 : 24).padding(.horizontal, 20)
             }
             .background(Design.canvas.ignoresSafeArea())
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { running?.cancel(); dismiss() }.disabled(working && !restoring) } }
         }
         .interactiveDismissDisabled(working)
     }
@@ -167,6 +173,7 @@ struct PasscodeSheet: View {
     /// Stage index of the first new-passcode entry.
     private var firstNewStage: Int { if case .new = mode { return 0 }; return 1 }
     private var prompt: String {
+        if restoring { return "Enter the backup passcode to replace both private libraries" }
         if case .verify = mode { return "Enter your passcode" }
         if stage < firstNewStage { return "Enter your current passcode" }
         return stage == firstNewStage ? "Enter a new passcode" : "Enter the new passcode again"
@@ -184,7 +191,7 @@ struct PasscodeSheet: View {
     }
     private func perform(current: String, new: String) {
         working = true
-        Task {
+        running = Task {
             do { try await action(current, new); dismiss() }
             catch {
                 failures += 1; message = error.localizedDescription

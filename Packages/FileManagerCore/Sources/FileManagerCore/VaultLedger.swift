@@ -17,13 +17,9 @@ import Crypto
 ///   "FileManager/journal/v2" ‖ snapshot ID ‖ UInt64 record number. Plaintext:
 ///   `InventoryCodec` change.
 ///
-/// Crash safety: replay stops at the first record that cannot be read. When everything
-/// from there to the end could come from an interrupted append (an incomplete record,
-/// zero bytes, or a final record that fails authentication), it is a crash tail: the
-/// file is truncated to the last complete record. Anything else is damage: the library
-/// opens in the last consistent state, the journal is kept beside it for recovery, and
-/// the caller is told. A journal naming another snapshot is left over from a compaction
-/// that finished writing the new snapshot, which already holds every change.
+/// Incomplete appends stop at the last whole frame. Authentication failures are
+/// damage, including the last frame. Preserve damaged metadata before rebuilding.
+/// Cancellation, protection errors and I/O failures must never initiate repair.
 final class VaultLedger {
     static let snapshotName = "inventory.dat"
     static let journalName = "journal.dat"
@@ -46,8 +42,17 @@ final class VaultLedger {
     /// The journal on disk does not belong to the current snapshot; it must be replaced
     /// before the next record.
     private var journalStale = false
-    /// A failed write left bytes after `journalBytes`; truncate before the next record.
-    private var dirtyTail = false
+    private var snapshotStamp: FileSystemSupport.Stamp?
+    private var journalStamp: FileSystemSupport.Stamp?
+
+    func checkFiles() throws {
+        try FileSystemSupport.requireDirectory(directory)
+        guard let snapshotStamp, let journalStamp,
+              try FileSystemSupport.Stamp(snapshotURL) == snapshotStamp,
+              try FileSystemSupport.Stamp(journalURL) == journalStamp else {
+            throw FMError.unsupported("The private library changed outside the app. Lock and reopen it before making changes.")
+        }
+    }
 
     var snapshotURL: URL { directory.appendingPathComponent(Self.snapshotName) }
     var journalURL: URL { directory.appendingPathComponent(Self.journalName) }
@@ -99,64 +104,100 @@ final class VaultLedger {
         let hints: [UUID: LibraryItem]
     }
     enum Stop { case crashTail, damage }
-    /// Where replay of `data` must stop, given that the record at `offset` is unreadable.
-    static func classify(_ data: Data, offset: Int, length: Int?, authenticationFailed: Bool) -> Stop {
-        let tail = data[(data.startIndex + offset)...]
-        if tail.allSatisfy({ $0 == 0 }) { return .crashTail }
-        guard let length else { return .crashTail }                 // fewer than 4 bytes left
-        if length > data.count - offset - 4 { return .crashTail }     // runs past the end
-        if authenticationFailed && offset + 4 + length == data.count { return .crashTail }
-        return .damage
-    }
     static let previousName = "inventory-previous.dat"
     /// A readable snapshot and its ID, or nil when it is missing or damaged. Unsupported
     /// authenticated records must abort the load before repair can rewrite them.
     private static func readSnapshot(_ url: URL, master: SymmetricKey) throws -> (items: [LibraryItem], id: UUID)? {
-        guard let flags = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
-              let reader = try? CryptoReader(url: url, master: master, domain: domain) else { return nil }
-        defer { reader.revoke() }
-        guard reader.size <= UInt64(maximumSnapshot), let data = try? reader.all(limit: maximumSnapshot) else { return nil }
+        guard try FileSystemSupport.Stamp.existing(url) != nil else { return nil }
+        let reader: CryptoReader
+        let data: Data
+        do {
+            reader = try CryptoReader(url: url, master: master, domain: domain)
+            defer { reader.revoke() }
+            data = try reader.all(limit: maximumSnapshot)
+        } catch FMError.invalidData { return nil }
+        catch CryptoKitError.authenticationFailure { return nil }
+        catch let error as CryptoKitError {
+            #if !canImport(CryptoKit)
+            if case .underlyingCoreCryptoError = error { return nil }
+            #endif
+            throw error
+        }
         let items: [LibraryItem]
         do { items = try InventoryCodec.decodeSnapshot(data) }
         catch FMError.invalidData { return nil }
         guard Set(items.map(\.id)).count == items.count else { return nil }
         return (items, reader.id)
     }
-    /// Journal records in order until the first one that cannot be used.
-    private static func records(_ data: Data, snapshot: UUID, master: SymmetricKey) throws -> (changes: [InventoryChange], end: Int, stop: Stop?) {
+    /// Consume each authenticated change immediately instead of retaining a second
+    /// copy of the library and the complete history of all edits.
+    private static func replay(_ input: JournalInput, snapshot: UUID, master: SymmetricKey,
+                               apply: (InventoryChange) throws -> Void) throws -> (end: Int, stop: Stop?) {
         let key = journalKey(master, snapshot: snapshot)
-        var changes: [InventoryChange] = [], offset = headerLength, sequence: UInt64 = 0
-        while offset < data.count {
-            guard data.count - offset >= 4 else { return (changes, offset, classify(data, offset: offset, length: nil, authenticationFailed: false)) }
-            let base = data.startIndex + offset
-            let length = Int(data[base]) | Int(data[base + 1]) << 8 | Int(data[base + 2]) << 16 | Int(data[base + 3]) << 24
-            guard length >= 28, length <= maximumRecord, length <= data.count - offset - 4 else {
-                return (changes, offset, classify(data, offset: offset, length: length, authenticationFailed: false))
+        var sequence: UInt64 = 0
+        while input.remaining > 0 {
+            let start = input.offset
+            if sequence & 1023 == 0 { try Task.checkCancellation() }
+            guard input.remaining >= 4 else { return (start, .crashTail) }
+            let length = try input.length()
+            if length == 0 {
+                while input.remaining > 0 {
+                    guard try input.take(min(input.remaining, 128 * 1024)).allSatisfy({ $0 == 0 }) else { return (start, .damage) }
+                }
+                return (start, .crashTail)
             }
-            let sealed = data.subdata(in: (base + 4)..<(base + 4 + length))
-            guard let plain = try? KeyDerivation.open(sealed, key: key, aad: aad(snapshot: snapshot, sequence: sequence)) else {
-                return (changes, offset, classify(data, offset: offset, length: length, authenticationFailed: true))
+            guard length >= 28, length <= maximumRecord else { return (start, .damage) }
+            guard length <= input.remaining else { return (start, .crashTail) }
+            let sealed = try input.take(length)
+            do {
+                let plain = try KeyDerivation.open(sealed, key: key, aad: aad(snapshot: snapshot, sequence: sequence))
+                try apply(InventoryCodec.decodeChange(plain))
+            } catch CryptoKitError.authenticationFailure { return (start, .damage) }
+            catch let error as CryptoKitError {
+                #if !canImport(CryptoKit)
+                if case .underlyingCoreCryptoError = error { return (start, .damage) }
+                #endif
+                throw error
             }
-            do { changes.append(try InventoryCodec.decodeChange(plain)) }
-            catch FMError.invalidData { return (changes, offset, .damage) }
-            sequence += 1; offset += 4 + length
+            catch FMError.invalidData { return (start, .damage) }
+            sequence += 1
         }
-        return (changes, offset, nil)
+        return (input.offset, nil)
     }
+
+    static func preserveMetadata(in directory: URL) throws {
+        let fm = FileManager.default
+        let kept = directory.appendingPathComponent("damaged-" + UUID().uuidString.lowercased(), isDirectory: true)
+        try fm.createDirectory(at: kept, withIntermediateDirectories: false)
+        for name in [snapshotName, journalName, previousName] {
+            let source = directory.appendingPathComponent(name)
+            if try FileSystemSupport.Stamp.existing(source) != nil {
+                try fm.copyItem(at: source, to: kept.appendingPathComponent(name))
+            }
+        }
+    }
+
     /// Reads the snapshot and replays the journal. It never refuses to open for damaged
     /// metadata: it falls back to the previous snapshot, then to an empty base with
     /// naming hints, so the caller can rescue every file from its blob. With `readOnly`,
     /// nothing in `directory` changes (backups being restored).
     static func load(from directory: URL, master: SymmetricKey, readOnly: Bool = false) throws -> Loaded {
-        let fm = FileManager.default
+        try Task.checkCancellation()
+        try FileSystemSupport.requireDirectory(directory)
+        let snapshotURL = directory.appendingPathComponent(snapshotName)
         let journalURL = directory.appendingPathComponent(journalName)
-        var journal: (data: Data, id: UUID)?
-        if let flags = try? journalURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
-           let data = try? BoundedIO.read(journalURL, limit: Int(maximumJournal)), data.count >= headerLength,
-           Array(data.prefix(8)) == journalMagic + [1, 0, 0, 0] {
-            var raw: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-            withUnsafeMutableBytes(of: &raw) { $0.copyBytes(from: data.subdata(in: 8..<24)) }
-            journal = (data, UUID(uuid: raw))
+        let snapshotStamp = try FileSystemSupport.Stamp.existing(snapshotURL)
+        let journalStamp = try FileSystemSupport.Stamp.existing(journalURL)
+        var journal: (input: JournalInput, id: UUID)?
+        if let journalStamp, journalStamp.length >= headerLength {
+            let input = try JournalInput(journalURL, length: journalStamp.length, limit: maximumJournal)
+            let data = try input.take(headerLength)
+            if data.prefix(4).elementsEqual(journalMagic) {
+                guard data[4..<8].elementsEqual([1, 0, 0, 0]) else { throw FMError.unsupported("Unknown private journal format.") }
+                var raw: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                withUnsafeMutableBytes(of: &raw) { $0.copyBytes(from: data[8..<24]) }
+                journal = (input, UUID(uuid: raw))
+            }
         }
         var usedPrevious = false, rebuilt = false
         var base = try readSnapshot(directory.appendingPathComponent(snapshotName), master: master)
@@ -172,27 +213,31 @@ final class VaultLedger {
         for item in snapshot.items { map[item.id] = item }
         // A journal that exists but cannot be read lost its changes: their files are rescued.
         var good = UInt64(headerLength), sequence: UInt64 = 0, stale = journal == nil, truncate = false
-        var damaged = journal == nil && fm.fileExists(atPath: journalURL.path)
+        var damaged = journal == nil
         var hints: [UUID: LibraryItem] = [:]
         if let journal, journal.id == snapshot.id {
-            let replay = try records(journal.data, snapshot: snapshot.id, master: master)
-            for change in replay.changes {
-                // A removal of an unknown record means the journal does not fit the snapshot.
-                guard change.removals.allSatisfy({ map[$0] != nil }) else { damaged = true; break }
+            let result = try replay(journal.input, snapshot: snapshot.id, master: master) { change in
+                guard change.removals.allSatisfy({ map[$0] != nil }) else { throw FMError.invalidData }
                 for id in change.removals { map.removeValue(forKey: id) }
                 for item in change.upserts { map[item.id] = item }
+                guard map.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
                 sequence += 1
             }
-            if !damaged {
-                good = UInt64(replay.end)
-                switch replay.stop { case .crashTail?: truncate = true; case .damage?: damaged = true; case nil: break }
-            }
+            good = UInt64(result.end)
+            switch result.stop { case .crashTail?: truncate = true; case .damage?: damaged = true; case nil: break }
         } else if let journal {
             stale = true
-            if rebuilt {
+            // A successful compaction leaves the old snapshot alongside its
+            // matching journal. An unrelated journal may contain missing files.
+            if !rebuilt {
+                let prior = try? CryptoReader(url: directory.appendingPathComponent(previousName), master: master, domain: domain)
+                damaged = prior?.id != journal.id
+                prior?.revoke()
+            }
+            if rebuilt || damaged {
                 // The journal belongs to a snapshot that is gone; its records still name files.
                 var storageOf: [UUID: UUID] = [:]
-                for change in try records(journal.data, snapshot: journal.id, master: master).changes {
+                _ = try replay(journal.input, snapshot: journal.id, master: master) { change in
                     for item in change.upserts where !item.folder {
                         if let old = storageOf[item.id], old != item.storageID { hints.removeValue(forKey: old) }
                         hints[item.storageID] = item; storageOf[item.id] = item.storageID
@@ -200,31 +245,32 @@ final class VaultLedger {
                     for id in change.removals {
                         if let storage = storageOf.removeValue(forKey: id) { hints.removeValue(forKey: storage) }
                         // Deletions apply to the older base too: removed files stay removed.
-                        map.removeValue(forKey: id)
+                        if rebuilt { map.removeValue(forKey: id) }
                     }
                 }
             }
         }
-        let snapshotSize = UInt64((try? directory.appendingPathComponent(snapshotName).resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-        var ledger = VaultLedger(directory: directory, master: master, snapshotID: snapshot.id, snapshotBytes: snapshotSize, sequence: sequence, journalBytes: good)
+        try journal?.input.handle.close()
+        try Task.checkCancellation()
+        var ledger = VaultLedger(directory: directory, master: master, snapshotID: snapshot.id, snapshotBytes: snapshotStamp?.length ?? 0, sequence: sequence, journalBytes: good)
         if !readOnly {
+            guard try FileSystemSupport.Stamp.existing(snapshotURL) == snapshotStamp,
+                  try FileSystemSupport.Stamp.existing(journalURL) == journalStamp else { throw FMError.conflict }
             if rebuilt || usedPrevious || damaged {
-                // Keep everything that could not be used for the recovery tool, then start a
-                // clean snapshot of the consistent state. If that cannot be written, the
-                // journal is cut at the last good record before the next change instead.
-                let kept = directory.appendingPathComponent("damaged-" + UUID().uuidString.lowercased().prefix(8), isDirectory: true)
-                try? fm.createDirectory(at: kept, withIntermediateDirectories: false)
-                for name in [snapshotName, journalName] where fm.fileExists(atPath: directory.appendingPathComponent(name).path) {
-                    try? fm.copyItem(at: directory.appendingPathComponent(name), to: kept.appendingPathComponent(name))
+                try preserveMetadata(in: directory)
+                ledger = try create(in: directory, master: master, items: Array(map.values), replacing: true)
+            } else {
+                ledger.snapshotStamp = snapshotStamp
+                ledger.journalStamp = journalStamp
+                if stale {
+                    try ledger.writeEmptyJournal(replacing: true)
+                } else if truncate {
+                    let handle = try FileHandle(forUpdating: journalURL)
+                    defer { try? handle.close() }
+                    try handle.truncate(atOffset: good)
+                    try handle.synchronize()
+                    ledger.journalStamp = try FileSystemSupport.Stamp(journalURL)
                 }
-                if rebuilt || usedPrevious { ledger = try create(in: directory, master: master, items: Array(map.values), replacing: true) }
-                else { do { try ledger.compact(map.values, count: map.count) } catch { ledger.dirtyTail = true } }
-            } else if stale {
-                try ledger.writeEmptyJournal(replacing: true)
-            } else if truncate {
-                let handle = try FileHandle(forUpdating: journalURL)
-                defer { try? handle.close() }
-                try handle.truncate(atOffset: good); try handle.synchronize()
             }
         }
         return Loaded(ledger: ledger, items: Array(map.values), repaired: truncate || stale || usedPrevious, damaged: damaged, rebuilt: rebuilt, hints: hints)
@@ -235,25 +281,37 @@ final class VaultLedger {
     /// Appends one change durably. On failure nothing is recorded and the file is left
     /// ready for the next record.
     func append(_ change: InventoryChange) throws {
+        try checkFiles()
         if journalStale { try writeEmptyJournal(replacing: true) }
         let payload = InventoryCodec.encodeChange(change)
+        guard payload.count <= Self.maximumRecord - 28 else { throw FMError.tooLarge }
         let sealed = try KeyDerivation.seal(payload, key: key, aad: Self.aad(snapshot: snapshotID, sequence: sequence))
         guard sealed.count <= Self.maximumRecord, journalBytes + UInt64(sealed.count) + 4 <= Self.maximumJournal else { throw FMError.tooLarge }
-        var record = ByteWriter(capacity: sealed.count + 4)
-        record.u32(UInt32(sealed.count)); record.bytes(sealed)
         let file = try openHandle()
+        let next = journalBytes + UInt64(sealed.count) + 4
+        guard try file.seekToEnd() == journalBytes else { throw FMError.conflict }
         do {
-            if dirtyTail { try file.truncate(atOffset: journalBytes); dirtyTail = false }
-            try file.seek(toOffset: journalBytes)
-            try file.write(contentsOf: record.data)
+            var length = UInt32(sealed.count).littleEndian
+            try file.write(contentsOf: withUnsafeBytes(of: &length) { Data($0) })
+            try file.write(contentsOf: sealed)
             try file.synchronize()
+            let stamp = try FileSystemSupport.Stamp(journalURL)
+            guard stamp.inode == journalStamp?.inode, stamp.length == next else { throw FMError.conflict }
+            journalStamp = stamp
         } catch {
-            dirtyTail = true
-            if (try? file.truncate(atOffset: journalBytes)) != nil { dirtyTail = false }
+            let original = journalStamp
+            journalStamp = nil
+            do {
+                try file.truncate(atOffset: journalBytes)
+                try file.synchronize()
+                let now = try FileSystemSupport.Stamp(journalURL)
+                if now.inode == original?.inode && now.length == journalBytes { journalStamp = now }
+            } catch { /* An uncertain rollback blocks further writes until reload. */ }
             closeHandle()
             throw error
         }
-        journalBytes += UInt64(record.data.count); sequence += 1
+        journalBytes = next
+        sequence += 1
     }
     /// Smallest journal worth compacting (tests lower it).
     nonisolated(unsafe) static var compactionFloor: UInt64 = 4 * 1_048_576
@@ -266,19 +324,24 @@ final class VaultLedger {
     }
     /// Writes a new snapshot of the whole inventory and starts an empty journal.
     func compact<S: Sequence>(_ items: S, count: Int) throws where S.Element == LibraryItem {
+        try checkFiles()
         closeHandle()
-        let previous = (snapshotID, snapshotBytes, key, sequence, journalBytes)
-        snapshotID = UUID(); key = Self.journalKey(master, snapshot: snapshotID)
-        // The current snapshot becomes the previous one: a fallback if the new one is ever
-        // damaged, and with the journal it still describes the whole library until the
-        // new snapshot is in place.
-        let previousURL = directory.appendingPathComponent(Self.previousName)
-        let kept = (try? FileSystemSupport.replace(previousURL, with: snapshotURL)) != nil
+        // Retain the old inode without ever moving the live snapshot out of
+        // place. The new snapshot is installed by a single atomic rename.
+        let link = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: link) }
+        #if os(Windows)
+        try FileManager.default.copyItem(at: snapshotURL, to: link)
+        #else
+        try FileManager.default.linkItem(at: snapshotURL, to: link)
+        #endif
+        try FileSystemSupport.replace(directory.appendingPathComponent(Self.previousName), with: link)
+        let previous = (snapshotID, snapshotBytes, key)
+        snapshotID = UUID()
+        key = Self.journalKey(master, snapshot: snapshotID)
         do { try writeSnapshot(items, count: count, replacing: true) }
         catch {
-            if kept { try? FileSystemSupport.replace(snapshotURL, with: previousURL) }
-            // The old snapshot and journal are untouched.
-            (snapshotID, snapshotBytes, key, sequence, journalBytes) = previous
+            (snapshotID, snapshotBytes, key) = previous
             throw error
         }
         // From here the new snapshot holds everything. If the journal cannot be replaced
@@ -294,21 +357,14 @@ final class VaultLedger {
         try CryptoReader.write(length: UInt64(data.count), to: snapshotURL, master: master, id: snapshotID, domain: Self.domain, replacing: replacing) { offset, amount in
             data.subdata(in: Int(offset)..<(Int(offset) + amount))
         }
-        let chunks = (data.count + CryptoReader.chunkSize - 1) / CryptoReader.chunkSize
-        snapshotBytes = UInt64(64 + data.count + chunks * 28)
+        snapshotStamp = try FileSystemSupport.Stamp(snapshotURL)
+        snapshotBytes = snapshotStamp?.length ?? 0
     }
     private func writeEmptyJournal(replacing: Bool) throws {
         closeHandle()
-        let header = Self.journalHeader(snapshotID)
-        if replacing {
-            let staged = try StagingArea.freshURL()
-            defer { try? FileManager.default.removeItem(at: staged) }
-            try header.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
-            try FileSystemSupport.replace(journalURL, with: staged)
-        } else {
-            try header.write(to: journalURL, options: [.withoutOverwriting, .completeFileProtection])
-        }
-        sequence = 0; journalBytes = UInt64(Self.headerLength); journalStale = false; dirtyTail = false
+        try FileSystemSupport.publish(Self.journalHeader(snapshotID), to: journalURL, replacing: replacing)
+        journalStamp = try FileSystemSupport.Stamp(journalURL)
+        sequence = 0; journalBytes = UInt64(Self.headerLength); journalStale = false
     }
     private func openHandle() throws -> FileHandle {
         if let handle { return handle }

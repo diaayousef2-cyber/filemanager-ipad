@@ -44,6 +44,26 @@ extension AppModel {
         try await enterVault(token: token)
         return report
     }
+    func replaceVault(from source: URL, passcode: String) async throws {
+        guard inVault, !operations.hasActive else { throw FMError.unsupported("Finish or pause current file operations first.") }
+        let token = epoch
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let replacement = try await vault.prepareReplacement(from: source, passcode: passcode)
+        try Task.checkCancellation()
+        guard token == epoch, inVault, !operations.hasActive else { throw FMError.locked }
+        lock()
+        await pendingLock?.value
+        do {
+            try await vault.installReplacement(replacement)
+            sealedWorkspaces.removeAll()
+            hasVault = true
+            notice = "Restore complete. Open the private library using the backup passcode."
+        } catch {
+            notice = "Restore stopped. The original library was kept. " + error.localizedDescription
+        }
+    }
+
     private func prepareAccess() async throws -> UUID {
         let token = epoch
         await pendingLock?.value
@@ -67,12 +87,6 @@ extension AppModel {
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
         _ = try? await vault.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
-        // A little later, off the way of opening: rendered thumbnails of items deleted since go.
-        Task(priority: .background) { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard let self, self.epoch == token else { return }
-            await ThumbnailLoader.shared.sweepPrivate(model: self)
-        }
         await loadPlaylists()
         forgetPictureGroups()
         await ResumeCenter.shared.openPrivate(vault: vault)

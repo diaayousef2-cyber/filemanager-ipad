@@ -61,6 +61,45 @@ enum KeyDerivation {
 
 /// File operations the vault needs with exact semantics on every platform.
 enum FileSystemSupport {
+    /// Capture identity and length without following a link supplied through Files.
+    struct Stamp: Equatable {
+        let device: UInt64
+        let inode: UInt64
+        let length: UInt64
+        let modified: Date
+        init(_ url: URL) throws {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular,
+                  let size = attrs[.size] as? NSNumber, let date = attrs[.modificationDate] as? Date else { throw FMError.invalidPath }
+            device = (attrs[.systemNumber] as? NSNumber)?.uint64Value ?? 0
+            inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            length = size.uint64Value
+            modified = date
+        }
+        static func existing(_ url: URL) throws -> Stamp? {
+            do { return try Stamp(url) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+        }
+    }
+
+    static func requireDirectory(_ url: URL) throws {
+        let flags = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard flags.isDirectory == true, flags.isSymbolicLink != true else { throw FMError.invalidPath }
+    }
+
+    /// Flush the new bytes before publishing a small, irreplaceable metadata file.
+    static func publish(_ data: Data, to destination: URL, replacing: Bool) throws {
+        let staged = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: staged) }
+        try data.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
+        let handle = try FileHandle(forWritingTo: staged)
+        defer { try? handle.close() }
+        try handle.synchronize()
+        try handle.close()
+        if replacing { try replace(destination, with: staged) }
+        else { try FileManager.default.moveItem(at: staged, to: destination) }
+    }
+
     /// Atomically replaces `destination` with `source` (both on the same volume).
     static func replace(_ destination: URL, with source: URL) throws {
         #if os(Windows)
@@ -77,6 +116,18 @@ enum FileSystemSupport {
         guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         #endif
     }
+    /// APFS exchanges both directory names in one operation, including after a crash.
+    static func exchangeDirectories(_ first: URL, _ second: URL) throws {
+        #if canImport(Darwin)
+        let status = first.withUnsafeFileSystemRepresentation { one in
+            second.withUnsafeFileSystemRepresentation { two in renamex_np(one!, two!, UInt32(RENAME_SWAP)) }
+        }
+        guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        #else
+        throw FMError.unsupported("Replacing a library requires atomic directory exchange.")
+        #endif
+    }
+
     /// Removes a directory only when it is empty. Never deletes content that appeared
     /// after a check.
     static func removeEmptyDirectory(_ url: URL) throws {

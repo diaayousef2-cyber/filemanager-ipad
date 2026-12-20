@@ -193,11 +193,9 @@ final class AppModel: ObservableObject {
     private static var preparedTemporaryArea = false
     /// Items in Recently Deleted are removed automatically after this interval.
     nonisolated static let trashRetention: TimeInterval = 30 * 86_400
-    /// The public area's root: the app's Documents folder, shown in the Files app and to a
-    /// computer (Finder or iTunes file sharing). It holds nothing but the person's files.
+    /// Only Documents/Public belongs to the public explorer and its folder watcher.
     let documents: URL
-    /// Everything else the app keeps (the private library, Recently Deleted, settings, transfer
-    /// records): Application Support, out of sight of the Files app and a computer.
+    /// Preferences, trash and unpublished transfers live outside shared Documents.
     let support: URL
     let publicStore: PublicStore
     let publicPlaylists: PublicPlaylistStore
@@ -362,8 +360,7 @@ final class AppModel: ObservableObject {
         Task { await self.refresh() }
     }
 
-    /// `testRoot` places the public area in its `Library` folder and the app's data in its
-    /// `System Resources` folder (tests and UI fixtures).
+    /// Fixtures use the same sibling folders as the app.
     init(documents testRoot: URL? = nil, keys: DeviceKeyStore? = nil) {
         if !Self.preparedTemporaryArea {
             Self.preparedTemporaryArea = true
@@ -379,12 +376,12 @@ final class AppModel: ObservableObject {
             DownloadSettings().save()
         }
         #endif
+        let shared = fixtureRoot ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        documents = shared.appendingPathComponent("Public", isDirectory: true)
         if let fixtureRoot {
-            documents = fixtureRoot.appendingPathComponent("Library", isDirectory: true)
             support = fixtureRoot.appendingPathComponent("System Resources", isDirectory: true)
             browser = BrowserModel(snapshotURL: support.appendingPathComponent("Browser.json"))
         } else {
-            documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             support = URL.applicationSupportDirectory
             browser = BrowserModel()
         }
@@ -393,7 +390,8 @@ final class AppModel: ObservableObject {
         publicPlaylists = PublicPlaylistStore(url: support.appendingPathComponent("Public Playlists.json"))
         publicPictureGroups = PublicPictureGroupStore(url: support.appendingPathComponent("Picture Groups.json"))
         folderOrder = FolderOrderStore(publicURL: support.appendingPathComponent("Folder Order.json"))
-        vault = VaultStore(root: support.appendingPathComponent("Index", isDirectory: true), keys: keys ?? KeychainDeviceKeyStore())
+        vault = VaultStore(root: shared.appendingPathComponent("Private", isDirectory: true), keys: keys ?? KeychainDeviceKeyStore(),
+                           transferRoot: support.appendingPathComponent("Vault Transfers", isDirectory: true))
         downloads = DownloadCenter(support: support, publicStore: publicStore, vault: vault)
         browser.downloads = downloads
         let defaults = UserDefaults.standard
@@ -807,6 +805,8 @@ final class AppModel: ObservableObject {
     func openIncoming(_ url: URL) {
         let root = publicStore.root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let privateRoot = vault.root.standardizedFileURL.resolvingSymlinksInPath().path
+        guard path != privateRoot, !path.hasPrefix(privateRoot + "/") else { return }
         guard path.hasPrefix(root) else { importURLs([url]); return }
         let relative = String(path.dropFirst(root.count))
         guard !inVault, !unlockPrompt, (try? PathPolicy.validate(relative)) != nil else { return }

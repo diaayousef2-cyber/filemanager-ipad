@@ -39,7 +39,7 @@ targets:
         # Public audio and Picture in Picture keep playing in the background (A07).
         UIBackgroundModes: [audio]
         UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: false
+        LSSupportsOpeningDocumentsInPlace: true
         UISupportsDocumentBrowser: false
         CFBundleDocumentTypes:
           - CFBundleTypeName: Files

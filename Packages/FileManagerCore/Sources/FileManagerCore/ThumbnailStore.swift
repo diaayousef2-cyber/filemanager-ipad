@@ -129,6 +129,9 @@ public final class ThumbnailStore: @unchecked Sendable {
     public func write(_ parts: [Data], key: ThumbnailSlot, in space: ThumbnailSpace) {
         guard !parts.isEmpty, parts.count <= Self.maximumParts, parts.reduce(0, { $0 + $1.count }) <= Self.maximumBytes else { return }
         let url = file(space, key)
+        // Concurrent prefetch and re-open can both finish encoding after a miss.
+        // Avoid replacing a valid slot, especially one sealed with a fresh nonce.
+        if FileManager.default.fileExists(atPath: url.path), read(key, in: space) == parts { return }
         var data = Self.pack(parts, variant: key.variant)
         if case .sealed(let sealer) = space {
             guard let sealed = try? sealer.seal(data, label: url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent) else { return }

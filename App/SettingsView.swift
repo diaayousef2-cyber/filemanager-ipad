@@ -9,6 +9,14 @@ struct SettingsView: View {
     @State private var exporting = false
     @State private var confirmExport = false
     @State private var backingUp = false
+    @State private var mainLibrary = false
+    @State private var confirmRestore = false
+    @State private var choosingRestore = false
+    @State private var restoreSource: RestoreSource?
+    private struct RestoreSource: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
     var body: some View {
         Form {
             Section("Browsing") {
@@ -31,6 +39,10 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.security")
                     Button("Back Up Private Library…", systemImage: "externaldrive.badge.plus") { backingUp = true }
                         .accessibilityIdentifier("settings.backup")
+                    if mainLibrary {
+                        Button("Restore from a Backup…", systemImage: "arrow.counterclockwise", role: .destructive) { confirmRestore = true }
+                            .accessibilityIdentifier("settings.restore")
+                    }
                     Button("Backup & Recovery Guide", systemImage: "questionmark.circle") { instructions = true }
                     Button("Export Entire Library Without Encryption…", systemImage: "lock.open") { confirmExport = true }
                 } header: { Text("Private Library") } footer: {
@@ -51,6 +63,27 @@ struct SettingsView: View {
                 Text("Built for iPad. No analytics, account, or server. Websites and downloads connect directly to the addresses you open.").font(.caption).foregroundStyle(.secondary)
             }
         }.navigationTitle("Settings")
+        .task(id: model.presentationID) {
+            mainLibrary = false
+            if model.inVault { mainLibrary = (try? await model.vault.security())?.mainLibrary == true }
+        }
+        .alert("Reset both private libraries?", isPresented: $confirmRestore) {
+            Button("Choose Backup…", role: .destructive) { choosingRestore = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Restoring replaces everything in both private libraries, including files, Recently Deleted, passcodes and unfinished transfers. This cannot be undone. Public files and app preferences stay. Keep a separate backup first. Enough free space for the restored copy is required.")
+        }
+        .background {
+            Color.clear.fileImporter(isPresented: $choosingRestore, allowedContentTypes: [.folder]) { result in
+                do { restoreSource = RestoreSource(url: try result.get()) }
+                catch { libraryMessage = error.localizedDescription }
+            }
+        }
+        .sheet(item: $restoreSource) { source in
+            PasscodeSheet(mode: .verify(title: "Restore Private Library"), restoring: true) { code, _ in
+                try await model.replaceVault(from: source.url, passcode: code)
+            }
+        }
         .fileImporter(isPresented: $backingUp, allowedContentTypes: [.folder]) { result in
             switch result {
             case .success(let parent):
@@ -91,9 +124,10 @@ struct SettingsView: View {
                         Image(systemName: "externaldrive.badge.checkmark").font(.system(size: 44)).foregroundStyle(Design.accent)
                         Text("A backup you can carry.").font(.largeTitle.bold())
                         Text("Choose Back Up Private Library and pick a folder outside the app, such as a USB drive. File Manager copies the library still encrypted and checks every chunk while copying. A backup made while the main library is open also contains the second library.")
-                        Text("Your passcode is all a backup needs. On a new iPad, open the standard folders in your sequence, choose Restore from a Backup and select the backup folder. Every chunk is authenticated before anything is published, and an existing library is never replaced. A damaged file in a backup does not stop the restore: everything else comes back and the damaged file is named.")
-                        Text("On Windows, open File Manager Recovery, choose the backup's Index folder and enter the passcode. It writes ordinary, unencrypted copies and never changes the backup. If you forget the passcode, its Find Passcode button tries every one: a 4-digit passcode is found in minutes.")
-                        Text("The library repairs itself: a crash or damage never hides your files. Files that lose their record come back in “Recovered Files”, and Passcode & Security → Find Lost Files looks again at any time.").font(.callout).foregroundStyle(.secondary)
+                        Text("Lock the private library before copying Documents/Private from Files or a computer. Copy the whole folder. Changing individual files can damage the library. Documents/Public is unencrypted and separate.")
+                        Text("To replace an existing library, open the main private library and choose Restore from a Backup in Settings. Both private libraries will be reset. The app checks the backup before switching and rejects incomplete backups. On a fresh installation, restore can also salvage files from a damaged backup.")
+                        Text("Save the backup passcode separately. On Windows, choose the backup’s Index or Private folder in File Manager Recovery and enter the passcode.")
+                        Text("Passcode & Security → Find Lost Files checks for encrypted files missing from the inventory.").font(.callout).foregroundStyle(.secondary)
                     }.padding(28)
                 }.navigationTitle("Backup & Recovery").toolbar { Button("Done") { instructions = false } }
             }

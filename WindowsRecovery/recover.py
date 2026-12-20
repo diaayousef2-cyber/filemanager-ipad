@@ -1,7 +1,7 @@
 """Offline, read-only recovery for File Manager's private library.
 
-Format v2 (current) opens with the library's 4-6 digit passcode; a forgotten passcode is
-found by trying them all (--find-passcode). Format v1 (older backups) opens with its
+Format v2 opens with the library's 4-16 digit passcode. Keep your passcode safe.
+Format v1 (older backups) opens with its
 passphrase. No device key, Apple service,
 network request or original installation is needed. Secrets are prompted, never accepted
 as command-line arguments or saved.
@@ -127,13 +127,13 @@ def windows_name(name):
 # ---------------------------------------------------------------------------
 # Passcode (format v2)
 
-PASSCODE_LENGTHS = (4, 5, 6)
+PASSCODE_LENGTHS = range(4, 17)
 TOTAL_PASSCODES = 10_000 + 100_000 + 1_000_000
 
 
 def normalize_passcode(text):
     if not isinstance(text, str) or not text.isascii() or not text.isdigit() or len(text) not in PASSCODE_LENGTHS:
-        raise RecoveryError("The passcode has 4 to 6 digits.")
+        raise RecoveryError("The passcode has 4 to 16 digits.")
     return text
 
 
@@ -766,7 +766,7 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
     cannot be read is listed in recovery-map.json, a damaged one is saved with its intact
     parts, and file data without a record is recovered into "Recovered Without Names".
 
-    `secret` is the 4-6 digit passcode for format v2 backups or the passphrase for v1.
+    `secret` is the 4-16 digit passcode for format v2 backups or the passphrase for v1.
     """
     chosen_output = Path(output).absolute()
     source, output = native_path(source), native_path(output)

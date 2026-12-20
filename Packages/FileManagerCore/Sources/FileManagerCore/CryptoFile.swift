@@ -25,6 +25,7 @@ public final class CryptoReader: @unchecked Sendable {
     public static let chunkSize = 1_048_576
 
     public init(url: URL, master: SymmetricKey, expectedID: UUID? = nil, domain: String = "blob") throws {
+        _ = try FileSystemSupport.Stamp(url)
         let openedHandle = try FileHandle(forReadingFrom: url); handle = openedHandle
         var accepted = false
         defer { if !accepted { try? openedHandle.close() } }
@@ -55,7 +56,7 @@ public final class CryptoReader: @unchecked Sendable {
         guard offset <= size, count >= 0, count <= 8 * Self.chunkSize else { throw FMError.tooLarge }
         let length = Int(min(UInt64(count), size - offset))
         if length == 0 { return Data() }
-        var result = Data(); result.reserveCapacity(length)
+        var result = Data()
         var cursor = offset
         while result.count < length {
             let index = cursor / UInt64(Self.chunkSize)
@@ -71,6 +72,10 @@ public final class CryptoReader: @unchecked Sendable {
             }
             let local = Int(cursor % UInt64(Self.chunkSize))
             let amount = min(plain.count - local, length - result.count)
+            // Aligned streaming reads can hand the immutable CryptoKit buffer straight
+            // to their consumer. Only a range spanning chunks needs an assembly buffer.
+            if amount == length && local == 0 && amount == plain.count { return plain }
+            if result.isEmpty { result.reserveCapacity(length) }
             result.append(plain[local..<(local + amount)]); cursor += UInt64(amount)
         }
         return result
@@ -99,16 +104,14 @@ public final class CryptoReader: @unchecked Sendable {
         }
     }
     public static func write(from source: URL, to destination: URL, master: SymmetricKey, id: UUID = UUID()) throws {
-        let attributes = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else { throw FMError.invalidPath }
-        guard let sourceSize = attributes.fileSize, sourceSize >= 0 else { throw FMError.invalidData }
-        let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
-        try writeStream(length: UInt64(sourceSize), to: destination, master: master, id: id) { _, amount in
-            let plain = try input.read(upToCount: amount) ?? Data()
-            guard plain.count == amount else { throw FMError.invalidData }; return plain
-        }
-        guard (try input.read(upToCount: 1) ?? Data()).isEmpty else {
-            try? FileManager.default.removeItem(at: destination); throw FMError.invalidData
+        let original = try FileSystemSupport.Stamp(source)
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        try writeStream(length: original.length, to: destination, master: master, id: id, validate: {
+            guard try FileSystemSupport.Stamp(source) == original,
+                  try (input.read(upToCount: 1) ?? Data()).isEmpty else { throw FMError.invalidData }
+        }) { _, amount in
+            try input.read(upToCount: amount) ?? Data()
         }
     }
     public static func copy(reader: CryptoReader, to destination: URL, master: SymmetricKey, id: UUID) throws {
@@ -144,9 +147,9 @@ public final class CryptoReader: @unchecked Sendable {
             _ = try AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: aad(reader.header, index))
             try output.write(contentsOf: record)
         }
-        try output.synchronize(); complete = true
+        try output.synchronize(); try output.close(); complete = true
     }
-    private static func writeStream(length: UInt64, to destination: URL, master: SymmetricKey, id: UUID, domain: String = "blob", replacing: Bool = false, read: (UInt64, Int) throws -> Data) throws {
+    private static func writeStream(length: UInt64, to destination: URL, master: SymmetricKey, id: UUID, domain: String = "blob", replacing: Bool = false, validate: () throws -> Void = {}, read: (UInt64, Int) throws -> Data) throws {
         try Task.checkCancellation()
         guard length <= 1 << 40 else { throw FMError.tooLarge }
         guard replacing || !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
@@ -172,6 +175,7 @@ public final class CryptoReader: @unchecked Sendable {
             guard let combined = box.combined else { throw FMError.invalidData }
             try output.write(contentsOf: combined); cursor += UInt64(amount); index += 1
         }
+        try validate()
         try output.synchronize(); try output.close(); try Task.checkCancellation()
         if replacing { try FileSystemSupport.replace(destination, with: pending) }
         else { try FileManager.default.moveItem(at: pending, to: destination) }

@@ -28,6 +28,24 @@ import FileManagerCore
         return ExplorerEntry(id: name, name: name, kind: resolved, size: size, modified: modified, publicPath: name)
     }
 
+    func testSharedDocumentRootsAndPublicMirror() async throws {
+        let model = AppModel.testing(root)
+        await model.start()
+        XCTAssertEqual(model.publicStore.root.path, root.appendingPathComponent("Public").path)
+        XCTAssertEqual(model.vault.root.path, root.appendingPathComponent("Private").path)
+        _ = try await model.publicStore.save(Data("plain".utf8), named: "visible.txt", in: "")
+        try await model.openTestVault()
+        try await settle(model)
+        XCTAssertTrue(model.entries.contains { $0.id == AppModel.publicMirrorID })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Private/catalog.dat").path))
+        let list = try await model.publicStore.list()
+        XCTAssertTrue(list.contains { $0.name == "visible.txt" })
+        XCTAssertFalse(list.contains { $0.name == "Private" })
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/visible.txt")), Data("plain".utf8))
+        model.lock()
+        await model.pendingLock?.value
+    }
+
     func testKindSectionsFollowTheChosenOrderAndFold() async throws {
         let model = AppModel.testing(root); await model.start()
         model.groupByKind = true

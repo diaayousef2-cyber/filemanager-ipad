@@ -21,7 +21,7 @@ import WebKit
             while center.items.count(where: { $0.state == .completed }) < index + 1, Date() < finish { try await Task.sleep(for: .milliseconds(50)) }
             XCTAssertEqual(center.items.first?.state, .completed)
         }
-        let saved = root.appendingPathComponent("Library/Downloads")
+        let saved = root.appendingPathComponent("Public/Downloads")
         let html = try String(contentsOf: saved.appendingPathComponent("Export fixture.html"), encoding: .utf8)
         XCTAssertTrue(html.contains("A captured page")); XCTAssertFalse(html.contains("secret-password")); XCTAssertFalse(html.contains("onclick=")); XCTAssertFalse(html.contains("<script"))
         let pdf = try Data(contentsOf: saved.appendingPathComponent("Export fixture.pdf")); XCTAssertTrue(pdf.starts(with: Data("%PDF".utf8)))

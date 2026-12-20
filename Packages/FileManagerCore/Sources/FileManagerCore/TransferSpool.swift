@@ -39,6 +39,7 @@ public final class PlainSpool: TransferSpool, @unchecked Sendable {
     }
     public func append(_ data: Data) throws {
         try lock.withLock {
+            guard handle != nil else { throw FMError.locked }
             buffer.append(data)
             if buffer.count >= 1_048_576 { try flush() }
         }
@@ -51,8 +52,9 @@ public final class PlainSpool: TransferSpool, @unchecked Sendable {
     }
     public func commit() throws -> Int64 {
         try lock.withLock {
+            guard let handle else { throw FMError.locked }
             try flush()
-            try handle?.synchronize()
+            try handle.synchronize()
             return written
         }
     }
@@ -66,8 +68,8 @@ public final class PlainSpool: TransferSpool, @unchecked Sendable {
         }
     }
     public func reader() throws -> MediaByteSource {
-        _ = try commit()
-        return LimitedSource(try FileByteSource(url: url), limit: written)
+        let limit = try commit()
+        return LimitedSource(try FileByteSource(url: url), limit: limit)
     }
     public func close() { lock.withLock { try? flush(); try? handle?.close(); handle = nil } }
 }
@@ -87,6 +89,7 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
     private var slots: Int64 = 0
     /// Bytes after the last complete slot, in memory.
     private var tail = Data()
+    private var dirty = false
     public var length: Int64 { lock.withLock { slots * Int64(Self.block) + Int64(tail.count) } }
 
     /// Opens or creates the spool. An existing file's committed length is read back.
@@ -97,6 +100,7 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
         if !FileManager.default.fileExists(atPath: url.path) {
             guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw FMError.invalidPath }
         }
+        _ = try FileSystemSupport.Stamp(url)
         handle = try FileHandle(forUpdating: url)
         let size = Int64(try handle?.seekToEnd() ?? 0)
         let count = (size + Int64(Self.slot) - 1) / Int64(Self.slot)
@@ -130,26 +134,41 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
     }
     public func append(_ data: Data) throws {
         try lock.withLock {
-            tail.append(data)
-            while tail.count >= Self.block {
-                try writeSlot(slots, tail.prefix(Self.block))
-                slots += 1
-                tail = Data(tail.dropFirst(Self.block))
+            guard handle != nil, key != nil else { throw FMError.locked }
+            var position = data.startIndex
+            while position < data.endIndex {
+                let amount = min(Self.block - tail.count, data.endIndex - position)
+                tail.append(data[position..<(position + amount)])
+                dirty = true
+                position += amount
+                if tail.count == Self.block {
+                    try writeSlot(slots, tail)
+                    slots += 1
+                    tail.removeAll(keepingCapacity: true)
+                }
             }
         }
     }
     public func commit() throws -> Int64 {
         try lock.withLock {
-            if !tail.isEmpty { try writeSlot(slots, tail) }
-            try handle?.truncate(atOffset: UInt64(slots) * UInt64(Self.slot) + (tail.isEmpty ? 0 : UInt64(32 + tail.count)))
-            try handle?.synchronize()
+            guard let handle, key != nil else { throw FMError.locked }
+            if dirty {
+                if !tail.isEmpty { try writeSlot(slots, tail) }
+                // Only a rollback needs to shorten the file.
+                let end = UInt64(slots) * UInt64(Self.slot) + UInt64(tail.isEmpty ? 0 : 32 + tail.count)
+                if try handle.seekToEnd() > end { try handle.truncate(atOffset: end) }
+                try handle.synchronize()
+                dirty = false
+            }
             return slots * Int64(Self.block) + Int64(tail.count)
         }
     }
     public func truncate(to length: Int64) throws {
         try lock.withLock {
+            guard handle != nil, key != nil else { throw FMError.locked }
             let current = slots * Int64(Self.block) + Int64(tail.count)
             guard length >= 0, length <= current else { throw FMError.invalidData }
+            if length == current { return }
             let keep = length / Int64(Self.block), rest = Int(length % Int64(Self.block))
             if keep < slots {
                 tail = rest > 0 ? try readSlot(keep).prefix(rest) : Data()
@@ -157,16 +176,16 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
             } else {
                 tail = tail.prefix(rest)
             }
-            try handle?.truncate(atOffset: UInt64(slots) * UInt64(Self.slot))
+            dirty = true
         }
     }
     public func reader() throws -> MediaByteSource {
-        _ = try commit()
-        return Reader(self, slots: slots + (tail.isEmpty ? 0 : 1))
+        let size = try commit()
+        return Reader(self, slots: (size + Int64(Self.block) - 1) / Int64(Self.block))
     }
     public func close() { lock.withLock { try? handle?.close(); handle = nil } }
     /// Forgets the key: nothing more can be read or written.
-    public func revoke() { lock.withLock { key = nil; try? handle?.close(); handle = nil } }
+    public func revoke() { lock.withLock { key = nil; tail = Data(); try? handle?.close(); handle = nil } }
 
     private final class Reader: MediaByteSource {
         private let spool: SealedSpool
@@ -175,16 +194,23 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
         private var buffer = Data()
         init(_ spool: SealedSpool, slots: Int64) { self.spool = spool; count = slots }
         func read(_ amount: Int) throws -> Data {
+            guard amount >= 0 else { throw FMError.invalidData }
+            return try spool.lock.withLock {
+                guard spool.key != nil, spool.handle != nil else { throw FMError.locked }
+                return try pull(amount)
+            }
+        }
+        private func pull(_ amount: Int) throws -> Data {
             var result = Data()
             while result.count < amount {
                 if buffer.isEmpty {
                     guard index < count else { break }
-                    buffer = try spool.lock.withLock { try spool.readSlot(index) }
+                    buffer = try spool.readSlot(index)
                     index += 1
                 }
                 let take = min(amount - result.count, buffer.count)
                 result.append(buffer.prefix(take))
-                buffer = Data(buffer.dropFirst(take))
+                buffer.removeFirst(take)
             }
             return result
         }
@@ -241,9 +267,10 @@ public final class CryptoBlobWriter: @unchecked Sendable {
         let count = (size + UInt64(CryptoReader.chunkSize) - 1) / UInt64(CryptoReader.chunkSize)
         let total = 64 + size + count * 28
         if create {
-            try? FileManager.default.removeItem(at: url)
+            if try FileSystemSupport.Stamp.existing(url) != nil { try FileManager.default.removeItem(at: url) }
             guard FileManager.default.createFile(atPath: url.path, contents: header + mac, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw FMError.invalidPath }
         }
+        _ = try FileSystemSupport.Stamp(url)
         let opened = try FileHandle(forUpdating: url)
         let existing = try opened.read(upToCount: 64) ?? Data()
         guard existing == header + mac else { try? opened.close(); throw FMError.invalidData }
@@ -254,6 +281,7 @@ public final class CryptoBlobWriter: @unchecked Sendable {
 
     /// The plain length of chunk `index`.
     public func length(of index: Int) -> Int {
+        guard index >= 0, index < chunks else { return 0 }
         let start = UInt64(index) * UInt64(Self.chunkSize)
         return Int(min(UInt64(Self.chunkSize), size - start))
     }
@@ -276,6 +304,11 @@ public final class CryptoBlobWriter: @unchecked Sendable {
             return try? AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: CryptoReader.aad(header, UInt64(index)))
         }
     }
-    public func synchronize() throws { try lock.withLock { try handle?.synchronize() } }
+    public func synchronize() throws {
+        try lock.withLock {
+            guard let handle else { throw FMError.locked }
+            try handle.synchronize()
+        }
+    }
     public func revoke() { lock.withLock { key = nil; try? handle?.close(); handle = nil } }
 }
