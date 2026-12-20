@@ -129,6 +129,9 @@ extension UIResponder {
     private var spreading: (id: UUID, tile: CGSize)?
     /// A spread opened a picture: the list takes these fingers for nothing else until they lift.
     private var spreadHold = false
+    /// iPadOS may start its two-finger selection even when told not to: while these fingers may
+    /// still spread a picture, it selects nothing and the list stays as it is.
+    private var selectionRefused = false
     /// The fingers came back together (letting go would close the picture).
     private var spreadClosing = false
     private weak var watcher: FingerWatcher?
@@ -144,7 +147,15 @@ extension UIResponder {
               let cell = collectionView.layoutAttributesForItem(at: first)?.frame else { spreadEntry = nil; return }
         spreadEntry = (entry, cell.size)
     }
-    fileprivate func fingersLifted() { spreadEntry = nil; spreadHold = false }
+    fileprivate func fingersLifted() { spreadEntry = nil; spreadHold = false; selectionRefused = false }
+
+    /// Fingers on one media file that are not clearly moving together (a swipe selects).
+    private var spreadPossible: Bool {
+        if spreading != nil || spreadHold { return true }
+        guard spreadEntry != nil else { return false }
+        guard let motion = watcher?.motion() else { return true }
+        return !(motion.travel >= 8 && motion.travel > abs(motion.spread) * 1.5)
+    }
     private static let rootHeaderKind = "explorer.rootHeader"
     private static let rootFooterKind = "explorer.rootFooter"
 
@@ -443,7 +454,7 @@ extension UIResponder {
     // MARK: Selection and opening
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
-        collectionView.isEditing || dropActive
+        !selectionRefused && (collectionView.isEditing || dropActive)
     }
     func collectionView(_ collectionView: UICollectionView, performPrimaryActionForItemAt indexPath: IndexPath) {
         guard !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
@@ -475,14 +486,16 @@ extension UIResponder {
         if spreadEntry == nil, let pan = collectionView.gestureRecognizers?.first(where: { $0 is UIPanGestureRecognizer && $0.numberOfTouches == 2 }) {
             noteFingers((0..<2).map { pan.location(ofTouch: $0, in: collectionView) })
         }
-        guard spreadEntry != nil else { return true }
         // On one media file: only fingers clearly moving together (a swipe) select; anything
         // like a spread is left to the pinch.
-        guard let motion = watcher?.motion() else { return false }
-        return motion.travel >= 8 && motion.travel > abs(motion.spread) * 1.5
+        return !spreadPossible
     }
     func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
-        guard spreading == nil, !spreadHold else { return }
+        if spreadPossible {
+            selectionRefused = true
+            if collectionView.isEditing, !model.selecting { collectionView.isEditing = false }
+            return
+        }
         // Selecting now: these fingers no longer spread a picture.
         spreadEntry = nil
         painting = true
@@ -490,6 +503,7 @@ extension UIResponder {
         if !model.selecting { model.selecting = true }
     }
     func collectionViewDidEndMultipleSelectionInteraction(_ collectionView: UICollectionView) {
+        selectionRefused = false
         painting = false
         for indexPath in collectionView.indexPathsForSelectedItems ?? [] { collectionView.deselectItem(at: indexPath, animated: false) }
     }
@@ -642,7 +656,7 @@ extension UIResponder {
             } else if [.ended, .cancelled, .failed].contains(gesture.state) { spreadEntry = nil }
             return
         }
-        guard state.layout == .grid else { return }
+        guard state.layout == .grid, !selectionRefused else { return }
         switch gesture.state {
         case .began: pinchBase = model.tileSize
         case .changed:

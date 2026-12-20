@@ -198,6 +198,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// (letting go on that picture needs no seek of its own).
     private var scrubTarget: Double?
     private var scrubLanded: Double?
+    /// The place a paused VLC player was sought to and shows: playing starts from exactly there
+    /// (after frame steps VLC itself would resume a little later).
+    private var heldAt: Double?
     /// The waiting player was started a moment before the loop's turn (so it is moving when it
     /// takes over, with no frozen picture), and when.
     private var rolledAt: CFTimeInterval?
@@ -590,7 +593,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         cancelTurn(); dropSpare(); vlcStartedAt = nil
         if let vlc { release(vlc) }
         vlc = nil; loopApplied = nil; lastReport = nil
-        frameBusy = false; scrubTarget = nil; scrubLanded = nil
+        frameBusy = false; scrubTarget = nil; scrubLanded = nil; heldAt = nil
         vlcStreams.values.forEach { $0.retire() }; vlcStreams.removeAll(); relays.removeAll(); ownLoops.removeAll()
         vlcSlots = [nil, nil]; frontSlot = 0
         loadVLCTracksReset()
@@ -674,7 +677,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if let vlc {
             // Stopped at the end: VLC plays on only by opening the file again.
             if vlcHasPlayed, vlc.state == .stopped { reopenVLC(vlc, at: seconds < duration - 0.05 ? seconds : 0) }
-            else { vlc.rate = effectiveRate; vlc.play() }
+            else {
+                if let held = heldAt { vlc.time = Self.vlcTime(held) }
+                vlc.rate = effectiveRate; vlc.play()
+            }
+            heldAt = nil
         } else { player?.playImmediately(atRate: effectiveRate) }
         MediaSession.shared.changed(self)
         if user { intent?(.play) }
@@ -802,7 +809,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     func step(_ direction: Int, user: Bool = true) {
-        pause(user: false); resumeAfterSeek = false
+        pause(user: false); resumeAfterSeek = false; heldAt = nil
         if let vlc { if direction > 0 { vlc.gotoNextFrame() } else { vlc.gotoPreviousFrame() } }
         else if let item = player?.currentItem, direction > 0 ? item.canStepForward : item.canStepBackward { item.step(byCount: direction) }
         if user { intent?(.step(direction)) }
@@ -836,7 +843,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                 if !wantsPlay && !resumeAfterSeek {
                     if vlc.isPlaying { vlc.pause() }
                     if !landed { showFrame(vlc) }
-                }
+                    heldAt = target
+                } else if !landed { heldAt = nil }
                 finishSeek()
             }
             return
@@ -865,7 +873,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard let target = scrubTarget, !frameBusy else { return }
         scrubTarget = nil
         if let landed = scrubLanded, sameFrame(landed, target) { return }
-        scrubLanded = target
+        scrubLanded = target; heldAt = target
         if vlc.isPlaying { vlc.pause() }
         vlc.time = Self.vlcTime(target)
         showFrame(vlc)
@@ -1137,25 +1145,37 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// VLC takes the file's end through it as well, so a looping player never stops there (a stop
     /// drops its picture). Behind the waiting player, it is what turns when that one is not ready.
     private func syncOwnLoop(_ player: VLCMediaPlayer) {
+        guard !stopped else { return }
         let id = ObjectIdentifier(player)
         // Off for the player in front while a finger drags it.
-        let loop = scrubbing && player === vlc ? nil : loopApplied
-        guard ownLoops[id] != loop else { return }
-        if let wanted = loop {
-            // A whole item turns a moment before its end (the file's end itself is taken through
-            // the loop anyway). Refused until the media is open: tried again at the next report.
-            let to = wanted.full ? max(wanted.start + ABLoop.minimumLength, wanted.end - 0.02) : wanted.end
+        let applied = (scrubbing && player === vlc ? nil : loopApplied).map { LoopRange(start: $0.start, end: ownEnd($0, player), full: $0.full) }
+        guard ownLoops[id] != applied else { return }
+        if let applied {
             // VLC goes to A when it does not know where it is (paused after a seek, not yet
             // playing): a player in front that is not running stays where the picture and the
-            // clock are. A running one knows its place.
+            // clock are. A running one knows its place. Refused until the media is open: tried
+            // again at the next report.
             let at = player === vlc && positionTrusted && !player.isPlaying ? seconds : nil
-            guard player.setABLoopFrom(Self.vlcTime(wanted.start), to: Self.vlcTime(to)) else { return }
-            ownLoops[id] = wanted
-            if let at, at > wanted.start + 0.02, at < to - 0.02 { player.time = Self.vlcTime(at) }
+            guard player.setABLoopFrom(Self.vlcTime(applied.start), to: Self.vlcTime(applied.end)) else { return }
+            ownLoops[id] = applied
+            if let at, at > applied.start + 0.02, at < applied.end - 0.02 { player.time = Self.vlcTime(at) }
         } else {
             _ = player.resetABLoop(); ownLoops[id] = nil
         }
     }
+
+    /// Where VLC's own loop of `player` turns. A whole item turns a moment before the file's end
+    /// (a stop there drops the picture). An A–B loop turns at B; but while a waiting player takes
+    /// over there, the one in front turns only a little past B, so its own seek back (a visible
+    /// stall) never beats the hand-over.
+    private func ownEnd(_ loop: LoopRange, _ player: VLCMediaPlayer) -> Double {
+        if loop.full { return max(loop.start + ABLoop.minimumLength, loop.end - 0.02) }
+        guard player === vlc, vlcSpare != nil else { return loop.end }
+        return max(loop.end, min(duration - 0.02, loop.end + 0.15))
+    }
+
+    /// Where the hand-over happens: at B, or for a whole item a little before VLC's own turn.
+    private func turnEnd(_ loop: LoopRange) -> Double { loop.full ? loop.end - 0.025 : loop.end }
 
     /// A waiting player costs a second decoder: an A–B loop (or its A alone) gets one as soon as the
     /// file plays; a whole item that repeats only near its end, after a moment of playing — an item
@@ -1163,7 +1183,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func spareWanted(_ wanted: LoopRange?) -> Bool {
         guard let started = vlcStartedAt else { return false }
         guard let wanted, wanted.full else { return true }
-        return CACurrentMediaTime() - started > 1 && duration - seconds < 10 * Double(max(1, effectiveRate))
+        // A short item starts its waiting player almost at once: its first turn comes soon.
+        return CACurrentMediaTime() - started > (duration < 12 ? 0.2 : 1) && duration - seconds < 10 * Double(max(1, effectiveRate))
     }
 
     /// The waiting player, paused at `start` with that picture shown. Opened once and reused: after
@@ -1187,6 +1208,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         applyVLCColors(spare)
         spare.play()
         watchSpare()
+        // The one in front now leaves the turn at B to it.
+        if let vlc { syncOwnLoop(vlc) }
     }
 
     /// Puts the waiting player at the loop's start and shows that picture: a seek, then a frame
@@ -1226,6 +1249,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard let spare = vlcSpare else { return }
         vlcSpare = nil; Self.spares = max(0, Self.spares - 1)
         release(spare)
+        // Without a waiting player, VLC's own loop turns exactly at B again.
+        if let vlc { syncOwnLoop(vlc) }
     }
 
     private func spareState(_ spare: VLCMediaPlayer, _ state: VLCMediaPlayerState) {
@@ -1326,10 +1351,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// It starts playing (hidden, silent) VLC's start-up time before that, so it is already moving
     /// when it is shown: no frozen picture at the turn.
     private func scheduleTurn() {
-        guard spareReady, let loop = loopApplied, playing, !scrubbing, !suspended, let report = lastReport,
-              let delay = LoopTiming.turnDelay(end: loop.end, reported: report.seconds, age: CACurrentMediaTime() - report.at, rate: Double(effectiveRate)) else { return }
+        guard spareReady, let loop = loopApplied, playing, !scrubbing, !suspended, let delay = turnDelay(loop) else { return }
         turnWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.loopTurn(now: false) } }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.turnDue() } }
         turnWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         guard rolledAt == nil else { return }
@@ -1339,6 +1363,30 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let roll = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.rollSpare() } }
         rollWork = roll
         DispatchQueue.main.asyncAfter(deadline: .now() + ahead, execute: roll)
+    }
+
+    /// Seconds until the hand-over, from where VLC is now (its own clock runs between its reports),
+    /// or nil while it is farther than the horizon.
+    private func turnDelay(_ loop: LoopRange) -> Double? {
+        let rate = Double(effectiveRate)
+        let now = vlc?.time.value.map { $0.doubleValue / 1000 } ?? lastReport.map { $0.seconds + (CACurrentMediaTime() - $0.at) * rate }
+        guard let now else { return nil }
+        return LoopTiming.turnDelay(end: turnEnd(loop), reported: now, age: 0, rate: rate)
+    }
+
+    /// The timed hand-over: VLC is asked where it is once more, and a turn still a little ahead
+    /// waits for its moment (a dispatch can come a few milliseconds early or late).
+    private func turnDue() {
+        turnWork = nil
+        // Far from B after all (it moved back): no turn; VLC's own loop stands behind anyway.
+        guard !stopped, let loop = loopApplied, let left = turnDelay(loop) else { return }
+        if left > 0.008 {
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.loopTurn(now: false) } }
+            turnWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + left, execute: work)
+            return
+        }
+        loopTurn(now: false)
     }
 
     /// The waiting player starts, still hidden and silent, ahead of its turn.
@@ -1523,7 +1571,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             if at.map({ abs($0 - restoreSeconds) > 1 }) ?? true {
                 let target = min(restoreSeconds, duration)
                 vlc.time = Self.vlcTime(target); clockHold = (target, CACurrentMediaTime() + 2.5)
-                if !wantsPlay { showFrame(vlc) }
+                if !wantsPlay { showFrame(vlc); heldAt = target }
             }
         }
         positionTrusted = true
