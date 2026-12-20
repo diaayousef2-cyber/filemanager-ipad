@@ -92,6 +92,15 @@ public enum LoopTiming {
         return max(0, remaining)
     }
 
+    /// A stepped VLC output can retain the picture preceding the input cursor.
+    /// Cue the end of the first frame, in milliseconds, without crossing B.
+    public static func videoCue(start: Double, end: Double, fps: Double) -> Double {
+        guard start.isFinite, start > 0, end.isFinite, end > start else { return 0 }
+        let frame = 1 / FrameMath.fps(fps)
+        let cursor = start + min(frame, (end - start) * 0.5)
+        return min((cursor * 1000).rounded(.up) / 1000, end.nextDown)
+    }
+
     /// VLC reports milliseconds. Allow rounding at A, never an earlier picture or B itself.
     /// A paused frame step can already have advanced one or two frames. The silent
     /// decoder may advance a little more between preparation and the visible cut.
@@ -117,7 +126,7 @@ public enum LoopTiming {
         // Restart is spent waiting for the first picture. Only the time
         // beyond it advances the media, so keep that part below half a frame.
         let wake = restart.isFinite ? min(0.2, max(0, restart)) : 0
-        let budget = fps.isFinite && fps > 0 ? min(1.0 / 60, 0.5 / (fps * rate)) : 0.1
+        let budget = fps.isFinite && fps > 0 ? min(0.045, 0.5 / (fps * rate)) : 0.1
         return min(max(wake, budget), max(0, length / rate * 0.25))
     }
 }

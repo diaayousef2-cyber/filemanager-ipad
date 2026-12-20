@@ -32,6 +32,13 @@ enum PlaybackChecks {
             check(warm <= duration / rate * 0.25 && warm >= min(wake, duration / rate * 0.25)
                   && (warm - wake) * rate * fps <= 0.5001, "restart compensation is bounded")
             let b = a + duration
+            let cue = LoopTiming.videoCue(start: a, end: b, fps: fps)
+            check(cue >= a && cue < b && LoopTiming.cued(at: cue, start: a, end: b, fps: fps),
+                  "the prepared frame stays inside the selected segment")
+            if a > 0 {
+                check(cue >= a + 1 / fps - 1e-9 && cue < a + 1 / fps + 0.00101,
+                      "the stepped decoder cannot expose the picture before A")
+            } else { check(cue == 0, "no step at the beginning of the file") }
             let tail = min(duration / rate, 0.45)
             let due = LoopTiming.turnDelay(end: b, reported: b - tail * rate, age: 0,
                                            rate: rate, length: duration, fps: fps) ?? -1

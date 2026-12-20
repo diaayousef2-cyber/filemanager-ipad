@@ -1458,11 +1458,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         watchSpare()
     }
 
-    /// VLC accepts integer milliseconds. Never round a video cut down into
-    /// the preceding picture. Stay just inside the first requested frame.
     private func cueTime(_ start: Double) -> VLCTime {
         guard start > 0, file.entry.kind == .video else { return Self.vlcTime(start) }
-        return Self.vlcTime(min(duration, (start * 1000).rounded(.up) / 1000 + 0.001))
+        return Self.vlcTime(LoopTiming.videoCue(start: start, end: loopApplied?.end ?? duration, fps: frameRate))
     }
 
     /// A waiting player that does not get ready in time is let go: VLC's own loop turns instead
