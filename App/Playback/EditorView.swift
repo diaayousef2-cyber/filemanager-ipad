@@ -145,18 +145,20 @@ import FileManagerCore
     private var thumbnailer: VLCMediaThumbnailer?
     private var relay: ThumbnailRelay?
     private let duration: Double
-    init(playback: PlaybackController) {
-        duration = playback.duration
+    private let width: Int32
+    init(playback: PlaybackController, width: Int32 = 1280) {
+        duration = playback.duration; self.width = width
         if let reader = playback.file.reader { make = { VLCMedia(stream: EncryptedInputStream(reader: reader)) } }
         else if let url = playback.file.url { make = { VLCMedia(url: url) } }
         else { make = { nil } }
     }
-    func frame(at time: Double) async -> CIImage? {
+    func frame(at time: Double) async -> CIImage? { await image(at: time).map { CIImage(cgImage: $0) } }
+    func image(at time: Double) async -> CGImage? {
         guard let media = make() else { return nil }
         return await withCheckedContinuation { continuation in
-            let relay = ThumbnailRelay { image in continuation.resume(returning: image.map { CIImage(cgImage: $0) }) }
+            let relay = ThumbnailRelay { image in continuation.resume(returning: image) }
             let thumbnailer = VLCMediaThumbnailer(media: media, delegate: relay, andVLCLibrary: nil)
-            thumbnailer.thumbnailWidth = 1280; thumbnailer.thumbnailHeight = 0
+            thumbnailer.thumbnailWidth = width; thumbnailer.thumbnailHeight = 0
             thumbnailer.snapshotPosition = Float(duration > 0 ? min(0.98, max(0.02, time / duration)) : 0.1)
             self.relay = relay; self.thumbnailer = thumbnailer
             thumbnailer.fetchThumbnail()

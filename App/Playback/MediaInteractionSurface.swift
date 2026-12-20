@@ -136,8 +136,8 @@ struct MediaInteractionSurface: UIViewRepresentable {
         view.isAccessibilityElement = true; view.accessibilityLabel = name
         view.accessibilityIdentifier = "player.canvas." + name
         view.accessibilityValue = "\(viewport.zoom.formatted(.number.precision(.fractionLength(1)))) times"
-        view.accessibilityHint = actions.doubleTap == nil ? "Pinch to zoom, move with two fingers. Swipe sideways for the next photo. Pull down to close or make a picture." :
-            "Double-tap a side to skip ten seconds. Swipe sideways to seek, slower higher up. Hold for double speed. Pull down to close or make a picture."
+        view.accessibilityHint = actions.doubleTap == nil ? "Pinch to zoom, move with two fingers. Swipe sideways for the next photo. Pull down to close or make a picture; swipe up for a picture." :
+            "Double-tap a side to skip ten seconds. Swipe sideways to seek, slower higher up. Hold for double speed. Pull down to close or make a picture; swipe up for a picture."
     }
 
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -313,6 +313,14 @@ struct PictureActions {
     var resize: ((Phase, CGSize) -> Void)?
     var tap: () -> Void = {}
     var doubleTap: () -> Void = {}
+    /// A file dragged from the explorer over this picture: whether it can go here (the point is
+    /// in stage points), the drag leaving, and the drop.
+    struct DockDrop {
+        var update: (CGPoint) -> Bool
+        var exit: () -> Void
+        var perform: (CGPoint) -> Void
+    }
+    var dockDrop: DockDrop?
 }
 
 /// Gestures of a picture: drag to move (or out of its dock), two fingers to resize and move it at
@@ -336,6 +344,7 @@ struct PictureGestureSurface: UIViewRepresentable {
         let double = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.doubleTap(_:))); double.numberOfTapsRequired = 2
         tap.require(toFail: double)
         for gesture in [pan, two, corner, tap, double] as [UIGestureRecognizer] { gesture.delegate = coordinator; view.addGestureRecognizer(gesture) }
+        view.addInteraction(UIDropInteraction(delegate: coordinator))
         view.isAccessibilityElement = true
         view.accessibilityIdentifier = "picture.canvas." + name
         view.accessibilityLabel = name + ", picture"
@@ -344,9 +353,11 @@ struct PictureGestureSurface: UIViewRepresentable {
     }
     func updateUIView(_ view: UIView, context: Context) { context.coordinator.actions = actions }
 
-    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate, UIDropInteractionDelegate {
         var actions: PictureActions
         weak var panRecognizer: UIPanGestureRecognizer?
+        /// A drop went here: its preview stays for the window that comes.
+        private var dropped = false
         /// A one-finger move is under way (and was reported as begun).
         private var moving = false
         private var transforming = false
@@ -427,6 +438,27 @@ struct PictureGestureSurface: UIViewRepresentable {
         /// The one-finger move and the two-finger gesture run together so a second finger can join.
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             (gestureRecognizer is TwoFingerGesture && otherGestureRecognizer is UIPanGestureRecognizer) || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is TwoFingerGesture)
+        }
+
+        // MARK: Files dropped on a docked picture
+
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+            actions.dockDrop != nil && session.localDragSession != nil
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) { dropped = false }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+            guard let drop = actions.dockDrop, let space = StageTouchSpace.space(of: interaction.view) else { return UIDropProposal(operation: .cancel) }
+            return UIDropProposal(operation: drop.update(session.location(in: space)) ? .copy : .forbidden)
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+            guard let drop = actions.dockDrop, let space = StageTouchSpace.space(of: interaction.view) else { return }
+            dropped = true
+            drop.perform(session.location(in: space))
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) { actions.dockDrop?.exit() }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+            if !dropped { actions.dockDrop?.exit() }
+            dropped = false
         }
     }
 }

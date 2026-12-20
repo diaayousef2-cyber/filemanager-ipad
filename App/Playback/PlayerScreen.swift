@@ -34,6 +34,10 @@ struct PlayerScreen: View {
     private var size: CGSize { frame.size }
     /// The dock a slow pull would leave the player in, while it is pulled.
     @State private var pullDock: StageDockTarget?
+    /// Swiped up: lifted to a picture's size under the finger.
+    @State private var lift = PullLift()
+    /// Asked whether to write an edited recording out as a full video.
+    @State private var flattening = false
     @State private var hud: PlayerHUD?
     @State private var hudTask: Task<Void, Never>?
     @State private var taps = TapSeekAccumulator()
@@ -91,7 +95,7 @@ struct PlayerScreen: View {
             if let level = note.userInfo?["level"] as? Float { show(.volume(level), for: 0.9) }
         }
         .onChange(of: item.playback?.playing) { _, playing in if playing == false { live.keepControls() } else { live.showControls() } }
-        .onChange(of: tools || combining || upNext || info || subtitleStyle || goTo || range) { _, open in live.modalOpen = open; if !open { live.showControls() } }
+        .onChange(of: tools || combining || upNext || info || subtitleStyle || goTo || range || flattening) { _, open in live.modalOpen = open; if !open { live.showControls() } }
         .onChange(of: frameMode) { _, on in
             playback?.exactSeeking = on
             if on { playback?.pause(); live.keepControls(); live.flash("Frame by frame: double-tap a side to step, swipe higher up to seek slower") }
@@ -106,7 +110,7 @@ struct PlayerScreen: View {
         .sheet(isPresented: $tools) { if let playback { EditorView(playback: playback, file: item.file) } }
         .sheet(isPresented: $combining) { ClipEditorView(model: model, clips: [item.file.entry]).environmentObject(model) }
         .alert("Player", isPresented: Binding(get: { !tools && (playback?.error != nil || message != nil) }, set: { if !$0 { playback?.error = nil; message = nil } })) {
-            if let playback, !playback.usingVLC, playback.error != nil { Button("Try VLC", action: playback.switchDecoder) }
+            if let playback, !playback.usingVLC, !playback.editedRecording, playback.error != nil { Button("Try VLC", action: playback.switchDecoder) }
             Button("OK") { playback?.error = nil; message = nil }
         } message: { Text(playback?.error ?? message ?? "") }
     }
@@ -123,6 +127,23 @@ struct PlayerScreen: View {
             .padding(.leading, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             if let playback {
+                // Only for recordings edited after they were made (trimmed in Photos, slow motion).
+                if playback.editedRecording, playback.asset != nil {
+                    Button { flattening = true; live.keepControls() } label: {
+                        Label("Full Video", systemImage: "film.stack").font(.subheadline.weight(.semibold)).labelStyle(.titleAndIcon)
+                            .padding(.horizontal, 12).frame(minHeight: 34).background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1))
+                    }
+                    .buttonStyle(.press).padding(.horizontal, 4)
+                    .accessibilityLabel("Make a full video of this edit").accessibilityIdentifier("player.flatten")
+                    .confirmationDialog("Make “\((item.name as NSString).deletingPathExtension)” a full video?", isPresented: $flattening, titleVisibility: .visible) {
+                        Button("Replace the Original") { model.makeFullVideo(item, keepOriginal: false) }
+                        Button("Keep the Original Too") { model.makeFullVideo(item, keepOriginal: true) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This recording was edited after it was made (trimmed or slowed in Photos): its file still holds what the edit hides, and some players show all of it. The edit is encoded as a video of its own. Replaced, the original goes to Recently Deleted.")
+                    }
+                }
                 if playback.subtitleChoices.count > 1 || playback.subtitleText != nil { subtitleMenu(playback) }
                 if !playback.audioChoices.isEmpty { audioMenu(playback) }
                 if playback.airPlayAllowed { RoutePicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay") }
@@ -352,7 +373,8 @@ struct PlayerScreen: View {
                     if item.kind == .video, !playback.usingVLC, !playback.streamed {
                         Button("Clip Studio: Join, GIF, Compress…", systemImage: "film.stack") { playback.pause(); combining = true }
                     }
-                    if !playback.usingVLC { Button("Play with VLC (More Formats)", systemImage: "arrow.triangle.2.circlepath", action: playback.switchDecoder) }
+                    // An edited recording plays its edit only with Apple's decoder.
+                    if !playback.usingVLC, !playback.editedRecording { Button("Play with VLC (More Formats)", systemImage: "arrow.triangle.2.circlepath", action: playback.switchDecoder) }
                     else if playback.applePlayable { Button("Play with Apple Decoder", systemImage: "arrow.triangle.2.circlepath", action: playback.switchToApple) }
                 }
                 Button("Show in Folder", systemImage: "folder") { let entry = item.file.entry; stage.close(item.id); model.show(.files); model.reveal(entry) }
@@ -446,24 +468,33 @@ struct PlayerScreen: View {
 
     // MARK: Pull
 
-    /// Pulled, the player shrinks around the finger and follows it. Let go: a quick flick down (or
-    /// two fingers pulled far enough) closes it; a slower pull leaves it as a picture where it is,
-    /// or in the dock under the finger; a pull up shows what comes next.
+    /// Pulled down, the player shrinks around the finger and follows it. Let go: a quick flick down
+    /// (or two fingers pulled far enough) closes it; a slower pull leaves it as a picture where it
+    /// is, or in the dock under the finger. Swiped up, it becomes a picture's size at once under the
+    /// finger: let go, it is that picture; moved back down while still held, it is full screen again.
     private func pull(_ phase: SurfaceActions.Phase, _ motion: PullMotion) {
         switch phase {
         case .began:
             stage.revealing = true; live.keepControls()
+            lift = PullLift()
             live.pullAnchor = UnitPoint(x: motion.start.x / max(1, size.width), y: motion.start.y / max(1, size.height))
             live.pull = motion.translation
         case .changed:
             live.pull = motion.translation
-            let target = motion.fingers == 1 && motion.translation.height > 40 ? dockTarget(motion) : nil
+            if motion.fingers == 1, lift.update(dy: Double(motion.translation.height)) {
+                if lift.lifted { live.liftScale = liftScale }
+                UIImpactFeedbackGenerator(style: lift.lifted ? .medium : .light).impactOccurred()
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) { live.lifted = lift.lifted }
+            }
+            let target = motion.fingers == 1 && (lift.lifted || motion.translation.height > 40) ? dockTarget(motion) : nil
             if target != pullDock { pullDock = target; live.pullTarget = target.flatMap(landing) }
         case .ended, .cancelled:
             let travel = motion.translation, speed = motion.velocity
-            let target = phase == .ended && motion.fingers == 1 && travel.height > 40 ? dockTarget(motion) : nil
-            pullDock = nil; live.pullTarget = nil
+            let lifted = lift.lifted
+            let target = phase == .ended && motion.fingers == 1 && (lifted || travel.height > 40) ? dockTarget(motion) : nil
+            pullDock = nil; live.pullTarget = nil; lift = PullLift()
             if phase == .ended {
+                if lifted { becomePicture(motion, target: target, scale: live.liftScale); return }
                 let closing = motion.fingers == 2 ? travel.height > 110 || speed.height > 800 : speed.height > 1000 && travel.height > 30
                 if closing {
                     close()
@@ -471,14 +502,18 @@ struct PlayerScreen: View {
                     return
                 }
                 if motion.fingers == 1, travel.height > 70 || target != nil { becomePicture(motion, target: target); return }
-                if travel.height < -60 || speed.height < -900 {
-                    if stage.queueContext(for: item).0.count > 1 { upNext = true } else if playback != nil { info = true }
-                }
             }
-            withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero }
+            withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero; live.lifted = false }
             Task { try? await Task.sleep(for: .milliseconds(380)); if live.pull == .zero { stage.revealing = false } }
             live.showControls()
         }
+    }
+
+    /// The scale that shows the player's media at a new picture's size.
+    private var liftScale: Double {
+        let area = safe
+        let picture = StageLayout.floating(StageState.defaultFrame.placed(in: area), aspect: item.aspect, area: area, minimum: 140)
+        return StageSnap.liftScale(width: size.width, height: size.height, aspect: item.aspect, target: picture.width)
     }
 
     /// The dock under the finger of a pull, if any.
@@ -496,11 +531,12 @@ struct PlayerScreen: View {
         return StageLayout.make(next, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140).frames[item.id]?.cgRect
     }
 
-    /// Let go mid-screen: a picture just where the shrunk player is (or in the dock under the finger).
-    private func becomePicture(_ motion: PullMotion, target: StageDockTarget?) {
-        let pulled = StageSnap.pulled(StageRect(frame), anchorX: live.pullAnchor.x, anchorY: live.pullAnchor.y, dx: motion.translation.width, dy: motion.translation.height)
+    /// Let go mid-screen: a picture just where the shrunk (or lifted) player is, or in the dock
+    /// under the finger.
+    private func becomePicture(_ motion: PullMotion, target: StageDockTarget?, scale: Double? = nil) {
+        let pulled = StageSnap.pulled(StageRect(frame), anchorX: live.pullAnchor.x, anchorY: live.pullAnchor.y, dx: motion.translation.width, dy: motion.translation.height, scale: scale)
         let place = StageSnap.fitted(pulled, aspect: item.aspect).normalized(in: safe)
-        withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero }
+        withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero; live.lifted = false }
         if expanded {
             stage.collapse()
             if let target { stage.place(item.id, at: target) } else { stage.float(item.id, frame: place) }

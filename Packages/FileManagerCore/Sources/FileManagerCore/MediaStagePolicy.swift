@@ -613,10 +613,6 @@ public enum StageSnap {
         return velocityY >= putAwaySpeed && velocityY >= 1.6 * abs(velocityX)
     }
 
-    /// How long a thrown picture keeps going (seconds): it travels its speed times this, slowing
-    /// smoothly the way a scrolled list does.
-    public static let coast = 0.32
-
     /// The dock whose edge zone holds the finger: the nearest edge within `edge` points.
     public static func dockZone(x: Double, y: Double, bounds: StageRect, edge: Double) -> StageDockSide? {
         guard x.isFinite, y.isFinite, bounds.finite, bounds.contains(x: x, y: y), edge.isFinite, edge > 0 else { return nil }
@@ -657,21 +653,6 @@ public enum StageSnap {
         return StageRect(x: x, y: y, width: frame.width, height: frame.height)
     }
 
-    /// Where a released picture comes to rest: a throw carries on the way it went at the finger's
-    /// speed and slows to a stop (`coast`), and enough of it stays on the stage to pull it back.
-    public static func release(_ frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect, keep: Double) -> StageRect {
-        guard frame.finite, bounds.finite else { return frame.finite ? frame : .zero }
-        let vx = MediaGeometry.bound(velocityX, -8000...8000, fallback: 0), vy = MediaGeometry.bound(velocityY, -8000...8000, fallback: 0)
-        // Speeds under 60 points a second are a finger lifted in place.
-        guard (vx * vx + vy * vy).squareRoot() >= 60 else { return keepVisible(frame, bounds, keep: keep) }
-        var dx = vx * coast, dy = vy * coast
-        let distance = (dx * dx + dy * dy).squareRoot(), limit = 2 * max(bounds.width, bounds.height)
-        if distance > limit { dx *= limit / distance; dy *= limit / distance }
-        var projected = frame
-        projected.x += dx; projected.y += dy
-        return keepVisible(projected, bounds, keep: keep)
-    }
-
     /// Two fingers on a picture: it scales by `factor` (keeping the media's shape, between
     /// `minimum` and `area`'s size) and moves with the fingers' midpoint by `dx`, `dy`.
     public static func pinch(_ frame: StageRect, by factor: Double, dx: Double, dy: Double, aspect: Double?, area: StageRect, minimum: Double, keep: Double) -> StageRect {
@@ -703,11 +684,20 @@ public enum StageSnap {
         return max(0.3, min(1, 1 - max(0, dy) / (height * 1.1)))
     }
 
+    /// The scale that shows a full-screen player (`width` × `height`, its media of `aspect` fitted
+    /// in it) with its media `target` points wide: a picture's size, for a player swiped up.
+    public static func liftScale(width: Double, height: Double, aspect: Double?, target: Double) -> Double {
+        guard width.isFinite, height.isFinite, width > 0, height > 0, target.isFinite, target > 0 else { return 1 }
+        let shown = fitted(StageRect(x: 0, y: 0, width: width, height: height), aspect: aspect).width
+        return max(0.05, min(1, target / max(1, shown)))
+    }
+
     /// Where a player in `frame`, pulled by (`dx`, `dy`) from a point at `anchorX`, `anchorY`
     /// (fractions of the frame), shows: shrunk around that point, which stays under the finger.
-    public static func pulled(_ frame: StageRect, anchorX: Double, anchorY: Double, dx: Double, dy: Double) -> StageRect {
+    /// `scale` overrides the pull's own shrinking (a player lifted to picture size).
+    public static func pulled(_ frame: StageRect, anchorX: Double, anchorY: Double, dx: Double, dy: Double, scale override: Double? = nil) -> StageRect {
         guard frame.finite, anchorX.isFinite, anchorY.isFinite, dx.isFinite, dy.isFinite else { return frame.finite ? frame : .zero }
-        let scale = pullScale(dy: dy, height: frame.height)
+        let scale = override.flatMap { $0.isFinite && $0 > 0 ? min(1, $0) : nil } ?? pullScale(dy: dy, height: frame.height)
         let ax = min(1, max(0, anchorX)), ay = min(1, max(0, anchorY))
         return StageRect(x: frame.x + ax * frame.width * (1 - scale) + dx, y: frame.y + ay * frame.height * (1 - scale) + dy,
                          width: frame.width * scale, height: frame.height * scale)
@@ -726,5 +716,151 @@ public enum StageSnap {
         guard frame.finite, bounds.finite else { return frame.finite ? frame : .zero }
         let width = min(frame.width, bounds.width), height = min(frame.height, bounds.height)
         return StageRect(x: min(max(frame.x, bounds.minX), bounds.maxX - width), y: min(max(frame.y, bounds.minY), bounds.maxY - height), width: width, height: height)
+    }
+}
+
+/// Swiping the full-screen player up lifts it to a picture's size at once, under the finger;
+/// moving back down while still holding sets it down full screen again. Each change needs a
+/// clear move the other way, so it never flickers at the threshold.
+public struct PullLift: Equatable, Sendable {
+    /// Points up (from the farthest point down since the last change, and above where the finger
+    /// went down) that lift; points down from the highest point that set it down.
+    public static let lift = 36.0, drop = 56.0, floor = -24.0
+    public private(set) var lifted = false
+    private var extreme = 0.0
+    public init() {}
+
+    /// `dy`: the finger's travel since it went down (negative is up). Returns whether `lifted` changed.
+    public mutating func update(dy: Double) -> Bool {
+        guard dy.isFinite else { return false }
+        if lifted {
+            extreme = min(extreme, dy)
+            guard dy - extreme >= Self.drop else { return false }
+            lifted = false; extreme = dy
+        } else {
+            extreme = max(extreme, dy)
+            guard dy <= min(Self.floor, extreme - Self.lift) else { return false }
+            lifted = true; extreme = dy
+        }
+        return true
+    }
+}
+
+/// A thrown picture's flight. It leaves at the finger's speed and slows quickly; past an edge of
+/// `bounds` a spring takes over, so it runs on beyond the edge a little and comes back to rest
+/// against it, whole. Each axis moves on its own: a diagonal throw stays diagonal until an edge
+/// turns it. Pure, and stepped by its caller (once a display frame).
+public struct StageGlide: Equatable, Sendable {
+    /// Seconds over which friction takes the speed down by e: on open ground a throw travels its
+    /// speed times this (a quick flick of 2000 points a second about 260 points).
+    public static let friction = 0.13
+    /// The edges' spring (per second², per second), critically damped: a picture comes back in
+    /// one smooth move and settles against the edge without bouncing.
+    public static let stiffness = 160.0, damping = 2 * 160.0.squareRoot()
+    /// Under this speed (points a second), at its place, it is at rest.
+    public static let rest = 8.0
+    /// At most this far past an edge (and never more than half the picture).
+    public static let overshoot = 150.0
+    /// A flight never lasts longer than this (seconds); it then lands where it rests.
+    public static let longest = 3.0
+
+    public private(set) var frame: StageRect
+    public private(set) var vx: Double
+    public private(set) var vy: Double
+    public let bounds: StageRect
+    public private(set) var elapsed = 0.0
+    public private(set) var settled = false
+
+    public init(frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect) {
+        self.frame = frame.finite ? frame : .zero
+        self.bounds = bounds.finite ? bounds : .zero
+        vx = MediaGeometry.bound(velocityX, -8000...8000, fallback: 0)
+        vy = MediaGeometry.bound(velocityY, -8000...8000, fallback: 0)
+        if !frame.finite || !bounds.finite { settled = true }
+    }
+
+    /// The range of the frame's origin that keeps it whole inside `bounds` on one axis (centered
+    /// when it is larger).
+    static func range(_ size: Double, _ low: Double, _ length: Double) -> ClosedRange<Double> {
+        let high = low + length - size
+        return high >= low ? low...high : (low + (length - size) / 2)...(low + (length - size) / 2)
+    }
+
+    /// Where the frame rests: the nearest place whole inside `bounds`.
+    public var resting: StageRect {
+        let x = Self.range(frame.width, bounds.x, bounds.width), y = Self.range(frame.height, bounds.y, bounds.height)
+        return StageRect(x: min(max(frame.x, x.lowerBound), x.upperBound), y: min(max(frame.y, y.lowerBound), y.upperBound), width: frame.width, height: frame.height)
+    }
+
+    /// Moves the flight on by `dt` seconds; returns whether it has come to rest.
+    @discardableResult
+    public mutating func step(_ dt: Double) -> Bool {
+        guard !settled else { return true }
+        let dt = MediaGeometry.bound(dt, 0...0.1, fallback: 0)
+        elapsed += dt
+        let xs = Self.range(frame.width, bounds.x, bounds.width), ys = Self.range(frame.height, bounds.y, bounds.height)
+        let limitX = min(Self.overshoot, frame.width / 2), limitY = min(Self.overshoot, frame.height / 2)
+        var left = dt
+        while left > 1e-9 {
+            let h = min(left, 1.0 / 240)
+            left -= h
+            Self.advance(&frame.x, &vx, xs, limit: limitX, h)
+            Self.advance(&frame.y, &vy, ys, limit: limitY, h)
+        }
+        let inX = xs.contains(frame.x) || abs(frame.x - min(max(frame.x, xs.lowerBound), xs.upperBound)) < 0.5
+        let inY = ys.contains(frame.y) || abs(frame.y - min(max(frame.y, ys.lowerBound), ys.upperBound)) < 0.5
+        if (inX && inY && abs(vx) < Self.rest && abs(vy) < Self.rest) || elapsed >= Self.longest {
+            frame = resting; vx = 0; vy = 0; settled = true
+        }
+        return settled
+    }
+
+    /// The largest speed at an edge that carries a picture at most `limit` past it (the spring's
+    /// greatest stretch for a speed v is v times this factor).
+    static let reach: Double = {
+        let omega = stiffness.squareRoot(), zeta = damping / (2 * omega)
+        guard zeta < 1 else { return 1 / (omega * exp(1.0)) }
+        let root = (1 - zeta * zeta).squareRoot()
+        return exp(-zeta / root * atan(root / zeta)) / omega
+    }()
+
+    private static func advance(_ p: inout Double, _ v: inout Double, _ range: ClosedRange<Double>, limit: Double, _ h: Double) {
+        if range.contains(p) {
+            v *= exp(-h / friction)
+            p += v * h
+            // Leaving over an edge: no faster than what carries it `limit` past it.
+            if !range.contains(p) {
+                let cap = max(0, limit) / reach
+                v = min(max(v, -cap), cap)
+            }
+        } else {
+            let edge = p < range.lowerBound ? range.lowerBound : range.upperBound
+            v += (-stiffness * (p - edge) - damping * v) * h
+            p += v * h
+            // Back over the edge: it rests against it (a step may carry it a hair too far).
+            if range.contains(p) { p = edge; v = 0 }
+        }
+    }
+}
+
+/// How a video track's edit list maps its file: one piece played as recorded is a plain recording;
+/// a recording trimmed in Photos (a window of the file), slowed in places (slow motion) or cut in
+/// pieces is an edited one. A short offset at the start is only the encoder's own delay.
+public struct TrackSegmentTimes: Equatable, Sendable {
+    public var sourceStart: Double, sourceDuration: Double, targetStart: Double, targetDuration: Double
+    public var empty: Bool
+    public init(sourceStart: Double, sourceDuration: Double, targetStart: Double, targetDuration: Double, empty: Bool) {
+        self.sourceStart = sourceStart; self.sourceDuration = sourceDuration; self.targetStart = targetStart; self.targetDuration = targetDuration; self.empty = empty
+    }
+}
+
+public enum EditedRecording {
+    public static let encoderDelay = 0.25
+    /// Whether these segments play the file as it was recorded.
+    public static func plain(_ segments: [TrackSegmentTimes]) -> Bool {
+        guard segments.count == 1, let only = segments.first, !only.empty else { return segments.isEmpty }
+        let values = [only.sourceStart, only.sourceDuration, only.targetStart, only.targetDuration]
+        guard values.allSatisfy(\.isFinite) else { return false }
+        return only.targetStart == 0 && only.sourceStart <= encoderDelay && abs(only.sourceDuration - only.targetDuration) < 0.001
     }
 }

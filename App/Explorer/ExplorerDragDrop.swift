@@ -66,8 +66,7 @@ extension ExplorerCoordinator {
     /// One media file of this library dragged to an edge of the app: the side it would dock on,
     /// as a picture that plays it over and over.
     private func edgeDock(_ session: UIDropSession, in collectionView: UICollectionView) -> (entry: ExplorerEntry, side: StageDockSide)? {
-        guard session.localDragSession != nil, model.draggedEntries.count == 1, let entry = model.draggedEntries.first,
-              MediaStage.supported(entry), !entry.inTrash, (entry.vaultID != nil) == model.inVault else { return nil }
+        guard session.localDragSession != nil, let entry = model.dockableDrag else { return nil }
         let point = session.location(in: collectionView), visible = collectionView.bounds
         guard let side = StageSnap.dockZone(x: point.x, y: point.y, bounds: StageRect(visible), edge: 56) else { return nil }
         return (entry, side)

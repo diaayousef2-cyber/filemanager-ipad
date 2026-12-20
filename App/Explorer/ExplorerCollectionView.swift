@@ -121,16 +121,22 @@ extension UIResponder {
     private var typed = ""
     private var typedAt = Date.distantPast
     private var pinchBase: Double?
-    /// The media file both fingers of a spread landed on.
-    private var spreadEntry: ExplorerEntry?
+    /// The media file both fingers of a spread landed on, and its tile's size.
+    private var spreadEntry: (entry: ExplorerEntry, tile: CGSize)?
+    /// The picture a spread opened: it follows the fingers (moved and sized by them) until they
+    /// lift, and closes if they come back together. Meanwhile the list neither scrolls, resizes its
+    /// tiles nor starts selecting.
+    private var spreading: (id: UUID, tile: CGSize)?
 
     /// The video, audio, photo or GIF under both fingers where they went down, if they share one:
     /// noted the moment the second finger lands, before any gesture of the list moves.
     fileprivate func noteFingers(_ points: [CGPoint]) {
+        guard spreading == nil else { return }
         guard points.count == 2, !collectionView.isEditing, !model.selecting,
               let first = collectionView.indexPathForItem(at: points[0]), first == collectionView.indexPathForItem(at: points[1]),
-              let entry = entry(at: first), MediaStage.supported(entry), !entry.inTrash else { spreadEntry = nil; return }
-        spreadEntry = entry
+              let entry = entry(at: first), MediaStage.supported(entry), !entry.inTrash,
+              let cell = collectionView.layoutAttributesForItem(at: first)?.frame else { spreadEntry = nil; return }
+        spreadEntry = (entry, cell.size)
     }
     fileprivate func fingersLifted() { spreadEntry = nil }
     private static let rootHeaderKind = "explorer.rootHeader"
@@ -447,7 +453,7 @@ extension UIResponder {
         guard painting, let entry = entry(at: indexPath) else { return }
         model.selection.remove(entry.id)
     }
-    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool { spreadEntry == nil }
+    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool { spreadEntry == nil && spreading == nil }
     func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
         painting = true
         collectionView.isEditing = true
@@ -571,16 +577,35 @@ extension UIResponder {
     // MARK: Pinch
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        // A picture opened by this spread follows the fingers until they lift.
+        if let spreading {
+            switch gesture.state {
+            case .changed:
+                if let frame = spreadFrame(gesture, tile: spreading.tile, id: spreading.id) { model.stage.spread(spreading.id, frame: frame.points, place: frame.place) }
+            case .ended, .cancelled, .failed:
+                self.spreading = nil
+                // Fingers back together (closer than where they began): the picture closes.
+                let closing = gesture.state == .ended && gesture.scale < 1
+                if closing { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                model.stage.endSpread(spreading.id, close: closing)
+            default: break
+            }
+            return
+        }
         // Two fingers spread on one media file open it as a picture that plays it over and over;
         // pinched in on it, nothing happens (the tiles keep their size).
-        if let entry = spreadEntry {
+        if let spread = spreadEntry {
             if gesture.state == .changed, gesture.scale > 1.18 {
                 spreadEntry = nil; pinchBase = nil
-                // Measured in the stage when it is up, else in the window.
-                let space: UIView? = StageTouchSpace.space(of: gesture.view).map { $0 as UIView } ?? gesture.view?.window
-                let center = space.map { (point: gesture.location(in: $0), size: $0.bounds.size) }
+                let id = UUID()
+                // The tile's size, as wide as it shows its media (a list row by its height).
+                let tile = CGSize(width: min(spread.tile.width, spread.tile.height * 16 / 9), height: spread.tile.height)
+                spreading = (id, tile)
+                // The list stops scrolling under the fingers.
+                collectionView.panGestureRecognizer.isEnabled = false; collectionView.panGestureRecognizer.isEnabled = true
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                model.openLoopingPicture(entry, center: center)
+                if let frame = spreadFrame(gesture, tile: tile, id: id) { model.stage.spread(id, frame: frame.points, place: frame.place) }
+                model.openLoopingPicture(spread.entry, id: id)
             } else if [.ended, .cancelled, .failed].contains(gesture.state) { spreadEntry = nil }
             return
         }
@@ -594,6 +619,22 @@ extension UIResponder {
             if next != model.tileSize { model.tileSize = next }
         default: pinchBase = nil
         }
+    }
+
+    /// Where a spread's picture shows: centered between the fingers, its tile's width times their
+    /// spread, in its media's shape, on the stage (measured in the stage when it is up, else in the
+    /// window, whose safe area it keeps to).
+    private func spreadFrame(_ gesture: UIPinchGestureRecognizer, tile: CGSize, id: UUID) -> (points: CGRect, place: StageRect)? {
+        guard let space: UIView = StageTouchSpace.space(of: collectionView) ?? collectionView.window, space.bounds.width > 0, space.bounds.height > 0 else { return nil }
+        let insets = space.safeAreaInsets
+        let safe = StageRect(x: insets.left, y: insets.top, width: max(1, space.bounds.width - insets.left - insets.right), height: max(1, space.bounds.height - insets.top - insets.bottom))
+        let aspect = model.stage.aspects[id] ?? 16.0 / 9
+        let width = Double(tile.width) * Double(gesture.scale)
+        let sized = StageLayout.floating(StageRect(x: 0, y: 0, width: width, height: width / aspect), aspect: aspect, area: safe, minimum: 140)
+        let center = gesture.location(in: space)
+        let placed = StageSnap.keepVisible(StageRect(x: Double(center.x) - sized.width / 2, y: Double(center.y) - sized.height / 2, width: sized.width, height: sized.height),
+                                           safe, keep: StageLayout.visible)
+        return (placed.cgRect, placed.normalized(in: safe))
     }
 }
 

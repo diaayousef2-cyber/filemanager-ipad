@@ -36,23 +36,28 @@ extension AppModel {
             self.stage.open(file, queue: queue, asPicture: true)
         }
     }
-    /// Opens a video, photo, GIF or audio file as a picture that plays it over and over: centered
-    /// on `center` (stage points) or docked on `side`. Spreading two fingers on a file, or
-    /// dropping one at an edge of the app.
-    func openLoopingPicture(_ entry: ExplorerEntry, center: (point: CGPoint, size: CGSize)? = nil, dock side: StageDockSide? = nil) {
-        guard MediaStage.supported(entry), !entry.inTrash, (entry.vaultID != nil) == inVault else { return }
+    /// Opens a video, photo, GIF or audio file as a picture that plays it over and over: in the
+    /// window `id` (two fingers spread on a file move and size it from before it opens), or docked
+    /// on `side` at `position`. Spreading two fingers on a file, or dropping one at an edge of the
+    /// app or on a docked picture.
+    func openLoopingPicture(_ entry: ExplorerEntry, dock side: StageDockSide? = nil, position: Int? = nil, id: UUID? = nil) {
+        guard MediaStage.supported(entry), !entry.inTrash, (entry.vaultID != nil) == inVault else {
+            if let id { stage.endSpread(id, close: true) }
+            return
+        }
         attempt {
             let token = self.epoch
             let file = try await self.open(entry)
             guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
             var state = PreviewWorkspace.fresh; state.repeatMode = .one
-            let frame = center.map { center -> StageRect in
-                let width = StageState.defaultFrame.width, height = StageState.defaultFrame.height
-                let x = Double(center.point.x) / max(1, Double(center.size.width)), y = Double(center.point.y) / max(1, Double(center.size.height))
-                return StageRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
-            }
-            self.stage.open(file, queue: [entry], state: state, asPicture: true, frame: frame, dock: side)
+            self.stage.open(file, queue: [entry], state: state, asPicture: true, dock: side, position: position, id: id)
         }
+    }
+    /// The one media file of this library being dragged, which a dock can take as a looping picture.
+    var dockableDrag: ExplorerEntry? {
+        guard draggedEntries.count == 1, let entry = draggedEntries.first, MediaStage.supported(entry), !entry.inTrash,
+              (entry.vaultID != nil) == inVault else { return nil }
+        return entry
     }
     /// Media go to the stage (full screen, pictures floating over it); documents to the preview.
     func present(_ file: OpenFile, queue: [ExplorerEntry] = []) {

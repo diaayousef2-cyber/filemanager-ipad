@@ -47,6 +47,7 @@ struct MediaStageSnapshot: Codable {
     var slideElapsed = 0.0
     private var task: Task<Void, Never>?
     private var posterTask: Task<Void, Never>?
+    private var posterMaker: VLCStillMaker?
     private(set) var stopped = false
 
     init(id: UUID = UUID(), file: OpenFile, state: PreviewWorkspace, vault: VaultStore, queue: [ExplorerEntry], playlistID: UUID?, saved: MediaItemSnapshot? = nil) {
@@ -88,7 +89,7 @@ struct MediaStageSnapshot: Codable {
 
     func stop() {
         guard !stopped else { return }; stopped = true
-        task?.cancel(); task = nil; posterTask?.cancel(); posterTask = nil
+        task?.cancel(); task = nil; posterTask?.cancel(); posterTask = nil; posterMaker?.cancel(); posterMaker = nil
         playback?.stop(); image = nil; gif = nil; poster = nil
     }
 
@@ -102,22 +103,34 @@ struct MediaStageSnapshot: Codable {
         if let playback { playback.play(user: false) } else { imagePaused = false }
     }
 
-    /// The current frame, small, for the shelf (Apple's decoder and photos; VLC shows the icon).
+    /// The current frame, small, for the shelf: read by Apple's decoder where it can (also while
+    /// VLC plays), else by VLC's thumbnailer, in memory.
     func makePoster() {
-        guard !stopped, kind == .video, let playback, !playback.usingVLC, let asset = playback.asset else {
+        guard !stopped, kind == .video, let playback else {
             if let image, poster == nil { poster = image }
             return
         }
         let seconds = playback.seconds, edits = playback.edits
-        posterTask?.cancel()
-        posterTask = Task { [weak self] in
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 320, height: 320)
-            generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600); generator.requestedTimeToleranceAfter = .zero
-            if !edits.visualIdentity { generator.videoComposition = try? await VideoRendering.composition(asset: asset, edits: edits, maxSide: 320) }
-            let frame = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
-            guard let self, !Task.isCancelled, !self.stopped, let frame else { return }
-            self.poster = UIImage(cgImage: frame)
+        posterTask?.cancel(); posterMaker?.cancel(); posterMaker = nil
+        if let asset = playback.asset, !playback.usingVLC || playback.applePlayable {
+            posterTask = Task { [weak self] in
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 320, height: 320)
+                generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600); generator.requestedTimeToleranceAfter = .zero
+                if !edits.visualIdentity { generator.videoComposition = try? await VideoRendering.composition(asset: asset, edits: edits, maxSide: 320) }
+                let frame = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+                guard let self, !Task.isCancelled, !self.stopped, let frame else { return }
+                self.poster = UIImage(cgImage: frame)
+            }
+        } else if playback.usingVLC {
+            let maker = VLCStillMaker(playback: playback, width: 320)
+            posterMaker = maker
+            posterTask = Task { [weak self] in
+                let frame = await maker.image(at: seconds)
+                guard let self, !Task.isCancelled, !self.stopped, self.posterMaker === maker else { return }
+                self.posterMaker = nil
+                if let frame { self.poster = UIImage(cgImage: frame) }
+            }
         }
     }
 
@@ -169,8 +182,21 @@ enum SleepTimer: Hashable {
     @Published var pullAnchor = UnitPoint.center
     /// The dock a pulled player would join, as the frame it would take (stage points).
     @Published var pullTarget: CGRect?
+    /// The full-screen player swiped up: lifted to a picture's size under the finger (`liftScale`
+    /// of its size), becoming that picture when the finger lifts.
+    @Published var lifted = false
+    var liftScale = 1.0
     /// A sheet or menu from the player is open: plain-key shortcuts pause.
     @Published var modalOpen = false
+    /// Pictures in flight after a throw (stage points), each on its own: a touch on another
+    /// picture never stops or moves them.
+    @Published private(set) var glides: [UUID: CGRect] = [:]
+    private var flights: [UUID: (glide: StageGlide, safe: StageRect)] = [:]
+    private var link: CADisplayLink?
+    private var linkTarget: DisplayLinkTarget?
+    private var lastTick: CFTimeInterval?
+    /// A flight came to rest at this frame (fractions of the safe area): the stage takes it.
+    var landed: (UUID, StageRect) -> Void = { _, _ in }
     private var hideTask: Task<Void, Never>?
     private var pictureTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
@@ -210,6 +236,56 @@ enum SleepTimer: Hashable {
         if pictureControls == id { pictureTask?.cancel(); Design.Motion.run(Design.Motion.fade) { pictureControls = nil } } else { showPictureControls(id) }
     }
 
+    // MARK: Throws
+
+    /// Sends a released picture on its way from `frame` at the finger's speed; it comes to rest
+    /// whole inside `safe` (a margin from its edges), and `landed` gives the stage its place.
+    func throwPicture(_ id: UUID, from frame: CGRect, velocity: CGSize, safe: StageRect) {
+        let margin = 8.0
+        let bounds = StageRect(x: safe.x + margin, y: safe.y + margin, width: max(1, safe.width - 2 * margin), height: max(1, safe.height - 2 * margin))
+        flights[id] = (StageGlide(frame: StageRect(frame), velocityX: Double(velocity.width), velocityY: Double(velocity.height), bounds: bounds), safe)
+        glides[id] = frame
+        guard link == nil else { return }
+        let target = DisplayLinkTarget { [weak self] link in self?.tick(link) }
+        let link = CADisplayLink(target: target, selector: #selector(DisplayLinkTarget.fire(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link; linkTarget = target; lastTick = nil
+    }
+
+    /// A finger takes a picture in flight: it stops where it is, which is returned.
+    @discardableResult
+    func catchPicture(_ id: UUID) -> CGRect? {
+        guard flights.removeValue(forKey: id) != nil else { return nil }
+        let frame = glides.removeValue(forKey: id)
+        if flights.isEmpty { stopLink() }
+        return frame
+    }
+
+    /// Ends the flights of windows `gone` says left (closed, docked, put away), where they are.
+    func endGlides(_ gone: (UUID) -> Bool) {
+        for id in flights.keys where gone(id) { flights[id] = nil; glides[id] = nil }
+        if flights.isEmpty { stopLink() }
+    }
+
+    private func tick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt = lastTick.map { min(0.05, max(0, now - $0)) } ?? 1.0 / 120
+        lastTick = now
+        for id in Array(flights.keys) {
+            // A landing below may end other flights (its window changed the stage).
+            guard var flight = flights[id] else { continue }
+            if flight.glide.step(dt) {
+                flights[id] = nil
+                landed(id, flight.glide.frame.normalized(in: flight.safe))
+            } else { flights[id] = flight }
+        }
+        glides = flights.mapValues { $0.glide.frame.cgRect }
+        if flights.isEmpty { stopLink() }
+    }
+
+    private func stopLink() { link?.invalidate(); link = nil; linkTarget = nil; lastTick = nil }
+
     func flash(_ text: String) {
         Design.Motion.run(Design.Motion.fade) { banner = text }
         bannerTask?.cancel()
@@ -232,6 +308,17 @@ enum SleepTimer: Hashable {
     @Published var state: StageState?
     /// The side a file dragged from the explorer would dock on.
     @Published var dropZone: StageDockSide?
+    /// A file dragged over a docked picture: the dock place it would take. `slot` stands for it
+    /// in `state` (nothing is drawn there but the box that says so).
+    @Published var dropTarget: StageDockTarget?
+    static let slot = UUID()
+}
+
+/// A display link's target that does not keep its owner alive.
+final class DisplayLinkTarget: NSObject {
+    private let body: @MainActor (CADisplayLink) -> Void
+    init(_ body: @escaping @MainActor (CADisplayLink) -> Void) { self.body = body }
+    @objc func fire(_ link: CADisplayLink) { MainActor.assumeIsolated { body(link) } }
 }
 
 @MainActor final class MediaStage: ObservableObject {
@@ -270,6 +357,11 @@ enum SleepTimer: Hashable {
     init(app: AppModel) {
         self.app = app; vault = app.vault
         live.canHide = { [weak self] in self?.fullItem?.running ?? false }
+        // A thrown picture at rest: the stage takes its place (where it already shows, so nothing moves).
+        live.landed = { [weak self] id, frame in
+            guard let self, self.state.window(id)?.mode.floating == true else { return }
+            withAnimation(nil) { self.apply(animated: false) { $0.float(id, frame: frame) } }
+        }
     }
 
     static func supported(_ entry: ExplorerEntry) -> Bool { [.video, .audio, .image].contains(entry.kind) }
@@ -282,20 +374,32 @@ enum SleepTimer: Hashable {
     // MARK: Opening and closing
 
     /// Shows `file` full screen (or as a picture). The stage owns the file's reader from here on.
+    /// `id` names the window (a spread of two fingers follows it from before it opens); `position`
+    /// is its place in the dock on `side`.
     @discardableResult
     func open(_ file: OpenFile, queue: [ExplorerEntry] = [], playlist: UUID? = nil, state playbackState: PreviewWorkspace = .fresh, asPicture: Bool = false,
-              frame: StageRect? = nil, dock side: StageDockSide? = nil) -> Bool {
-        guard Self.supported(file.entry), app != nil else { revoke(file); return false }
+              frame: StageRect? = nil, dock side: StageDockSide? = nil, position: Int? = nil, id: UUID? = nil) -> Bool {
+        guard Self.supported(file.entry), app != nil, id.map({ items[$0] == nil }) ?? true else { revoke(file); return false }
+        var frame = frame, following: CGRect?
+        if let id, let spread = spreads[id] {
+            // Fingers closed again before the file opened: it never shows.
+            if spread.ended == .close { spreads[id] = nil; revoke(file); return false }
+            frame = spread.place
+            if spread.ended == nil { following = spread.frame } else { spreads[id] = nil }
+        }
         var playbackState = playbackState
         // A picture opened beside audible media starts quiet; its speaker button gives it sound.
         if asPicture, items.values.contains(where: { $0.playback?.playing == true && $0.playback?.audible == true }) { playbackState.edits.muted = true }
-        let item = MediaItem(file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: playlist)
+        let item = MediaItem(id: id ?? UUID(), file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: playlist)
         items[item.id] = item
         if asPicture {
             apply { state in
                 state.openPicture(item.id, frame: frame)
-                if let side { state.dock(item.id, side: side) }
+                if let side { state.place(item.id, at: .dock(side, position ?? Int.max)) }
             }
+            if let following { live.drag = StageLive.Drag(id: item.id, frame: following) }
+            // A file dropped on a dock has taken the place its preview showed.
+            if side != nil { clearDrop() }
         }
         else {
             var replaced: UUID?
@@ -321,6 +425,7 @@ enum SleepTimer: Hashable {
     }
 
     func closeAll() {
+        spreads = [:]
         for item in Array(items.values) { close(item.id) }
         if let away { self.away = nil; away.items.values.forEach(teardown) }
     }
@@ -500,16 +605,18 @@ enum SleepTimer: Hashable {
     // MARK: Windows
 
     /// Runs a change of the stage and pauses what it hides, resuming what comes back.
-    private func apply(_ change: (inout StageState) -> Void) {
+    private func apply(animated: Bool = true, _ change: (inout StageState) -> Void) {
         let before = visible(state)
         var next = state
         change(&next)
         guard next != state else { return }
         let after = visible(next)
-        withAnimation(Design.Motion.resolved(Design.Motion.move)) { state = next }
+        if animated { withAnimation(Design.Motion.resolved(Design.Motion.move)) { state = next } } else { state = next }
         for id in before.subtracting(after) {
             guard let item = items[id] else { continue }
             item.resumeWhenShown = item.pause() || item.resumeWhenShown
+            // On the shelf it shows the picture it was put away at.
+            if next.window(id)?.mode.minimized == true { item.makePoster() }
         }
         for id in after.subtracting(before) {
             guard let item = items[id] else { continue }
@@ -521,6 +628,8 @@ enum SleepTimer: Hashable {
         for item in items.values { item.playback?.syncLoop() }
         // A finger's frame left over for a window that is gone or no longer afloat.
         if let drag = live.drag, next.window(drag.id)?.mode.placement == nil { live.drag = nil }
+        // A throw in flight ends with its window leaving the floating pictures.
+        live.endGlides { next.window($0)?.mode.floating != true }
     }
 
     private func visible(_ state: StageState) -> Set<UUID> {
@@ -565,6 +674,58 @@ enum SleepTimer: Hashable {
         if value { live.flash("Touches pass through: drag the handle to move it") }
     }
     func setDock(_ side: StageDockSide, size: Double) { apply { $0.setDock(side, size: size) } }
+
+    // MARK: Two fingers spread on a file
+
+    /// A picture opened by spreading two fingers on a file follows them until they lift: `frame`
+    /// in stage points, `place` the same as fractions of the safe area. Its window may still be
+    /// opening (it then opens there).
+    private enum SpreadEnd { case close, keep }
+    private var spreads: [UUID: (frame: CGRect, place: StageRect, ended: SpreadEnd?)] = [:]
+
+    func spread(_ id: UUID, frame: CGRect, place: StageRect) {
+        spreads[id] = (frame, place, nil)
+        guard items[id] != nil, state.window(id)?.mode.floating == true else { return }
+        live.drag = StageLive.Drag(id: id, frame: frame)
+    }
+
+    /// The fingers lifted: the picture stays where they left it, or (`close`: they came back
+    /// together) closes.
+    func endSpread(_ id: UUID, close closing: Bool) {
+        guard let spread = spreads[id] else { return }
+        guard items[id] != nil else { spreads[id]?.ended = closing ? .close : .keep; return }
+        spreads[id] = nil
+        if closing { close(id); return }
+        if live.drag?.id == id {
+            float(id, frame: spread.place)
+            withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.drag = nil }
+        }
+    }
+
+    // MARK: A file dragged over a dock
+
+    /// Shows the dock making room at `target` for a file dragged from the explorer.
+    func previewDrop(_ target: StageDockTarget) {
+        guard preview.dropTarget != target else { return }
+        var next = state
+        next.openPicture(StagePreview.slot)
+        guard next.place(StagePreview.slot, at: target) else { clearDrop(); return }
+        preview.dropTarget = target; preview.state = next
+    }
+    func clearDrop() {
+        guard preview.dropTarget != nil else { return }
+        preview.dropTarget = nil; preview.state = nil
+    }
+    /// Dropped: the room stays until the file's window takes it (a moment while it opens), or
+    /// goes if it never does.
+    func holdDrop() {
+        let target = preview.dropTarget
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, self.preview.dropTarget == target else { return }
+            self.clearDrop()
+        }
+    }
 
     // MARK: Playback across windows
 
@@ -671,6 +832,20 @@ enum SleepTimer: Hashable {
         guard items[item.id] === item, !replacing.contains(item.id), entry.id != item.file.entry.id, (entry.vaultID != nil) == item.privateMedia, let app else { return }
         let (_, mode, shuffle) = queueContext(for: item)
         load(entry, into: item, mode: mode, shuffle: shuffle, app: app)
+    }
+
+    /// A file that took the place of the one in window `id` (an edited recording written out as a
+    /// full video) plays on there from `seconds`, as it was set up.
+    func reopen(_ id: UUID, with entry: ExplorerEntry, at seconds: Double, playing: Bool) async {
+        guard let item = items[id], let app, let file = try? await app.open(entry) else { return }
+        guard items[id] === item, !replacing.contains(id) else { await release(file); return }
+        var state = item.playback?.stateSnapshot() ?? PreviewWorkspace()
+        state.seconds = seconds; state.wasPlaying = playing; state.usingVLC = false
+        let queue = item.queue.map { $0.id == item.file.entry.id ? entry : $0 }
+        let replacement = MediaItem(id: id, file: file, state: state, vault: vault, queue: queue, playlistID: item.playlistID)
+        replacement.viewport = item.viewport
+        replace(item, with: replacement)
+        replacement.playback?.setCovered(covers(replacement)); replacement.start()
     }
 
     private func load(_ entry: ExplorerEntry, into item: MediaItem, mode: PlaybackRepeat, shuffle: Bool, app: AppModel) {

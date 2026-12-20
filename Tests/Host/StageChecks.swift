@@ -200,14 +200,71 @@ enum StageChecks {
         check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 0, velocityY: -6000, bounds: bounds), "nor a throw up")
         check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 0, velocityY: 1200, bounds: bounds), "a slow one down stays")
         check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 3000, velocityY: 3000, bounds: bounds), "a diagonal one stays")
-        let coasted = StageSnap.release(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 1000, velocityY: 0, bounds: bounds, keep: 60)
-        check(abs(coasted.x - (300 + 1000 * StageSnap.coast)) < 0.001 && coasted.y == 300, "a throw carries on at the finger's speed \(coasted)")
-        let still = StageSnap.release(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 30, velocityY: 0, bounds: bounds, keep: 60)
-        check(still.x == 300, "lifted in place it stays")
+        glideExamples(bounds)
+        liftExamples()
+        editExamples()
         let resized = StageSnap.resize(StageRect(x: 100, y: 100, width: 320, height: 180), corner: .bottomTrailing, dx: 160, dy: 0, aspect: 16.0 / 9, bounds: bounds, minimum: 120)
         check(abs(resized.width - 480) < 0.001 && abs(resized.height - 270) < 0.001 && resized.x == 100 && resized.y == 100, "corner resize \(resized)")
         let fromTop = StageSnap.resize(StageRect(x: 300, y: 300, width: 320, height: 180), corner: .topLeading, dx: -160, dy: 0, aspect: 16.0 / 9, bounds: bounds, minimum: 120)
         check(abs(fromTop.maxX - 620) < 0.001 && abs(fromTop.maxY - 480) < 0.001, "opposite corner fixed \(fromTop)")
+    }
+
+    /// Throws: friction, the edge's overshoot and return, diagonals, flights that end.
+    static func glideExamples(_ bounds: StageRect) {
+        func fly(_ frame: StageRect, _ vx: Double, _ vy: Double) -> (glide: StageGlide, minX: Double, maxX: Double, minY: Double, maxY: Double, time: Double) {
+            var glide = StageGlide(frame: frame, velocityX: vx, velocityY: vy, bounds: bounds)
+            var minX = frame.x, maxX = frame.x, minY = frame.y, maxY = frame.y
+            while !glide.step(1.0 / 120) { minX = min(minX, glide.frame.x); maxX = max(maxX, glide.frame.x); minY = min(minY, glide.frame.y); maxY = max(maxY, glide.frame.y) }
+            return (glide, minX, maxX, minY, maxY, glide.elapsed)
+        }
+        let open = fly(StageRect(x: 300, y: 300, width: 180, height: 100), 1000, 0)
+        check(abs(open.glide.frame.x - (300 + 1000 * StageGlide.friction)) < 5 && open.glide.frame.y == 300, "a throw on open ground travels speed × friction \(open.glide.frame)")
+        check(open.time < 1.2, "and stops soon \(open.time)")
+        let side = fly(StageRect(x: 700, y: 300, width: 180, height: 100), 3000, 0)
+        check(side.maxX > bounds.maxX - 180 + 20, "thrown at the side it runs past the edge \(side.maxX)")
+        check(side.maxX <= bounds.maxX - 180 + 90 + 0.5, "but at most half the picture \(side.maxX)")
+        check(abs(side.glide.frame.maxX - bounds.maxX) < 0.001, "and comes back to rest whole, against it \(side.glide.frame)")
+        let diagonal = fly(StageRect(x: 300, y: 300, width: 160, height: 90), 600, 600)
+        check(abs((diagonal.glide.frame.x - 300) - (diagonal.glide.frame.y - 300)) < 0.5 && diagonal.glide.frame.x > 340, "a diagonal stays diagonal \(diagonal.glide.frame)")
+        let corner = fly(StageRect(x: 600, y: 500, width: 200, height: 120), 4000, 4000)
+        check(abs(corner.glide.frame.maxX - bounds.maxX) < 0.001 && abs(corner.glide.frame.maxY - bounds.maxY) < 0.001, "into a corner it rests in it \(corner.glide.frame)")
+        let off = fly(StageRect(x: -150, y: 300, width: 200, height: 120), 0, 0)
+        check(off.glide.frame.x == bounds.minX && off.time < 1.5, "hanging off an edge, a throw brings it whole \(off.glide.frame)")
+        let huge = fly(StageRect(x: 0, y: 0, width: 2000, height: 100), -500, 0)
+        check(abs(huge.glide.frame.midX - bounds.midX) < 0.001, "larger than the bounds it centers \(huge.glide.frame)")
+        var broken = StageGlide(frame: StageRect(x: .nan, y: 0, width: 10, height: 10), velocityX: 1, velocityY: 1, bounds: bounds)
+        check(broken.step(0.01), "a broken frame never flies")
+    }
+
+    /// Swiping the player up lifts it; moving back down sets it down; small moves change nothing.
+    static func liftExamples() {
+        var lift = PullLift()
+        check(!lift.update(dy: -10) && !lift.lifted, "a little up is nothing")
+        check(lift.update(dy: -40) && lift.lifted, "up lifts")
+        check(!lift.update(dy: -200) && lift.lifted, "further up stays lifted")
+        check(!lift.update(dy: -160) && lift.lifted, "a little back down stays lifted")
+        check(lift.update(dy: -140) && !lift.lifted, "back down sets it down")
+        check(!lift.update(dy: -150) && !lift.lifted, "a wobble does not lift again")
+        check(lift.update(dy: -180) && lift.lifted, "up again lifts again")
+        var down = PullLift()
+        check(!down.update(dy: 200) && !down.update(dy: 10) && !down.lifted, "pulling down and back to the start is no lift")
+        check(down.update(dy: -30) && down.lifted, "above the start it is")
+        check(!down.update(dy: .nan), "nan ignored")
+        let scale = StageSnap.liftScale(width: 1000, height: 800, aspect: 16.0 / 9, target: 250)
+        check(abs(scale - 0.25) < 0.0001, "lift scale \(scale)")
+        check(StageSnap.liftScale(width: 1000, height: 800, aspect: nil, target: 5000) == 1 && StageSnap.liftScale(width: 0, height: 800, aspect: nil, target: 10) == 1, "lift scale bounds")
+        let lifted = StageSnap.pulled(StageRect(x: 0, y: 0, width: 1000, height: 800), anchorX: 0.5, anchorY: 0.5, dx: 0, dy: -100, scale: 0.25)
+        check(lifted.width == 250 && abs(lifted.midY - 300) < 0.001, "lifted frame \(lifted)")
+    }
+
+    static func editExamples() {
+        func piece(_ s: Double, _ d: Double, _ t: Double, _ td: Double, empty: Bool = false) -> TrackSegmentTimes {
+            TrackSegmentTimes(sourceStart: s, sourceDuration: d, targetStart: t, targetDuration: td, empty: empty)
+        }
+        check(EditedRecording.plain([]) && EditedRecording.plain([piece(0, 10, 0, 10)]) && EditedRecording.plain([piece(0.1, 10, 0, 10)]), "plain recordings")
+        check(!EditedRecording.plain([piece(4, 6, 0, 6)]), "trimmed")
+        check(!EditedRecording.plain([piece(0, 2, 0, 2), piece(2, 2, 2, 8), piece(4, 2, 10, 2)]), "slow motion")
+        check(!EditedRecording.plain([piece(0, 0, 0, 1, empty: true)]) && !EditedRecording.plain([piece(.nan, 1, 0, 1)]), "empty or broken")
     }
 
     static func invariants(_ state: StageState, _ context: String) {
@@ -350,8 +407,17 @@ enum StageChecks {
                 check(visible(kept) && kept.width == frame.width && kept.height == frame.height, "kept visible \(kept) \(bounds)")
             }
             let vx = Double(random.int(-9000...9000)), vy = random.chance(5) ? .nan : Double(random.int(-9000...9000))
-            let released = StageSnap.release(frame, velocityX: vx, velocityY: vy, bounds: bounds, keep: keep)
-            if frame.finite { check(visible(released), "release keeps it on the stage") }
+            // A throw from anywhere, at any speed, lands whole inside the bounds (centered when larger).
+            var glide = StageGlide(frame: frame, velocityX: vx, velocityY: vy, bounds: bounds)
+            var steps = 0
+            while !glide.step(1.0 / 120) { steps += 1; if steps > 2000 { break } }
+            if frame.finite {
+                let landed = glide.frame
+                check(glide.settled && landed.width == frame.width && landed.height == frame.height, "glide lands \(landed)")
+                let fitsX = frame.width <= bounds.width, fitsY = frame.height <= bounds.height
+                check(!fitsX || (landed.minX >= bounds.minX - 0.001 && landed.maxX <= bounds.maxX + 0.001), "glide whole on x \(landed) \(bounds)")
+                check(!fitsY || (landed.minY >= bounds.minY - 0.001 && landed.maxY <= bounds.maxY + 0.001), "glide whole on y \(landed) \(bounds)")
+            }
             _ = StageSnap.thrownAway(frame, velocityX: vx, velocityY: vy, bounds: bounds)
             let aspect: Double? = random.chance(30) ? nil : (random.chance(5) ? .infinity : Double(random.int(1...500)) / 100)
             let minimum = Double(random.int(0...400))

@@ -223,6 +223,103 @@ import FileManagerCore
         XCTAssertEqual(image?.size, CGSize(width: 96, height: 64))
     }
 
+    /// Two fingers spread on a file: the picture follows them from before it opens, stays where
+    /// they lift, and never opens when they came back together first. A thrown picture flies on its
+    /// own (catching another changes nothing) and lands whole on the screen.
+    func testSpreadPicturesFollowTheFingersAndThrowsLandWhole() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage, live = stage.live
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let url = try model.publicStore.fileURL("Projects/fixture.mp4"); try await WorkspaceDebugFixture.makeVideo(url)
+        let entry = ExplorerEntry(id: "Projects/fixture.mp4", name: "fixture.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/fixture.mp4")
+        let safe = StageRect(x: 0, y: 24, width: 1000, height: 700)
+
+        let id = UUID()
+        stage.spread(id, frame: CGRect(x: 100, y: 100, width: 300, height: 170), place: StageRect(x: 0.1, y: 0.1, width: 0.3, height: 0.24))
+        model.openLoopingPicture(entry, id: id)
+        try await waitUntil("spread picture opens") { stage.item(id) != nil }
+        XCTAssertEqual(stage.state.window(id)?.mode, .shown(.floating))
+        XCTAssertEqual(live.drag?.id, id, "it follows the fingers")
+        stage.spread(id, frame: CGRect(x: 200, y: 150, width: 400, height: 225), place: StageRect(x: 0.2, y: 0.18, width: 0.4, height: 0.32))
+        XCTAssertEqual(live.drag?.frame.width, 400)
+        stage.endSpread(id, close: false)
+        XCTAssertNil(live.drag)
+        XCTAssertEqual(stage.state.window(id)?.frame.x ?? 0, 0.2, accuracy: 0.0001, "it stays where the fingers lifted")
+        XCTAssertEqual(stage.item(id)?.playback?.repeatMode, .one, "it plays over and over")
+
+        let closed = UUID()
+        stage.spread(closed, frame: CGRect(x: 0, y: 0, width: 200, height: 120), place: StageRect(x: 0, y: 0, width: 0.2, height: 0.2))
+        stage.endSpread(closed, close: true)
+        model.openLoopingPicture(entry, id: closed)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertNil(stage.item(closed), "fingers closed before it opened: it never shows")
+
+        let second = UUID()
+        stage.spread(second, frame: CGRect(x: 500, y: 400, width: 200, height: 112), place: StageRect(x: 0.5, y: 0.54, width: 0.2, height: 0.16))
+        model.openLoopingPicture(entry, id: second)
+        try await waitUntil("second picture opens") { stage.item(second) != nil }
+        stage.endSpread(second, close: true)
+        XCTAssertNil(stage.item(second), "fingers closed again: it closes")
+
+        // Thrown hard at the trailing edge: it runs past it, comes back and rests whole against it.
+        let start = CGRect(x: 600, y: 300, width: 240, height: 135)
+        live.throwPicture(id, from: start, velocity: CGSize(width: 4000, height: 900), safe: safe)
+        var furthest = 0.0
+        try await waitUntil("the throw lands") {
+            if let frame = live.glides[id] { furthest = max(furthest, Double(frame.maxX)) }
+            return live.glides[id] == nil
+        }
+        XCTAssertGreaterThan(furthest, safe.maxX - 8, "it went past the edge")
+        let landed = try XCTUnwrap(stage.state.window(id)).frame.placed(in: safe)
+        XCTAssertEqual(landed.maxX, safe.maxX - 8, accuracy: 0.5, "it rests against the edge")
+        XCTAssertGreaterThanOrEqual(landed.minY, safe.minY + 8 - 0.5); XCTAssertLessThanOrEqual(landed.maxY, safe.maxY - 8 + 0.5)
+        XCTAssertGreaterThan(landed.minY, Double(start.minY) / 1 - 1, "a diagonal throw kept its way down")
+
+        // Caught mid-flight, it stops where it is.
+        live.throwPicture(id, from: start, velocity: CGSize(width: -3000, height: 0), safe: safe)
+        try await Task.sleep(for: .milliseconds(60))
+        let caught = try XCTUnwrap(live.catchPicture(id))
+        XCTAssertLessThan(caught.minX, start.minX, "it had flown")
+        XCTAssertNil(live.glides[id])
+    }
+
+    /// VLC dragging: the picture holds still where the finger rests (it never plays on by itself)
+    /// and letting go there leaves it paused at that place.
+    func testVLCScrubHoldsStillAndStaysPaused() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let url = try model.publicStore.fileURL("Projects/scrub.mp4"); try await WorkspaceDebugFixture.makeVideo(url, frames: 240)
+        let entry = ExplorerEntry(id: "Projects/scrub.mp4", name: "scrub.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/scrub.mp4")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model)); window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        model.present(try await model.open(entry))
+        let playback = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("ready") { playback.duration > 0 }
+        playback.switchDecoder()
+        try await waitUntil("VLC draws") { (playback.vlc?.videoSize.width ?? 0) > 0 && playback.duration > 0 }
+        playback.pause()
+        playback.beginScrub()
+        for target in [1.0, 2.0, 2.5, 3.0] { playback.scrub(to: target, rate: 1); try await Task.sleep(for: .milliseconds(40)) }
+        try await Task.sleep(for: .milliseconds(900))
+        let vlc = try XCTUnwrap(playback.vlc)
+        XCTAssertFalse(vlc.isPlaying, "held still, VLC is paused")
+        let held = (vlc.time.value?.doubleValue ?? -1000) / 1000
+        XCTAssertEqual(held, 3.0, accuracy: 0.4, "it shows where the finger is")
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual((vlc.time.value?.doubleValue ?? -1000) / 1000, held, accuracy: 0.001, "and does not creep on")
+        playback.endScrub()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(playback.playing); XCTAssertFalse(vlc.isPlaying, "let go, it stays paused")
+        XCTAssertEqual(playback.seconds, 3.0, accuracy: 0.05)
+    }
+
     private func ready(_ stage: MediaStage) async throws {
         try await waitUntil("players initialize") { stage.items.values.allSatisfy { ($0.playback?.duration ?? 1) > 0 } }
         for item in stage.items.values { XCTAssertNil(item.playback?.error) }
