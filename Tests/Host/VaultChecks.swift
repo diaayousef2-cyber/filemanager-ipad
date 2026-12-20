@@ -150,9 +150,16 @@ struct VaultChecks {
         // A thumbnail that does not decode costs only the thumbnail, never the record or the library.
         var poster = LibraryItem(name: "clip.mp4", size: 10); poster.thumbnail = .still(at: 3)
         var damaged = [UInt8](InventoryCodec.encodeSnapshot([poster], count: 1))
-        damaged[damaged.count - 37] = 9  // the choice's version byte
+        damaged[damaged.count - 16 - 37] = 9  // the choice's version byte (the dates follow it)
         let opened = try? InventoryCodec.decodeSnapshot(Data(damaged))
         expect(opened?.count == 1 && opened?.first?.thumbnail == nil && opened?.first?.name == "clip.mp4", "a damaged thumbnail leaves the record readable")
+        // 0x40 once marked a color tag list in the same place: such records stay refused, never repaired.
+        var tagged = [UInt8](InventoryCodec.encodeSnapshot([LibraryItem(name: "tagged.txt", size: 1)], count: 1))
+        tagged[16] |= 0x40
+        tagged.insert(contentsOf: [1, 3] + Array("red".utf8), at: tagged.count - 16)
+        var refusal: Error?
+        do { _ = try InventoryCodec.decodeSnapshot(Data(tagged)) } catch { refusal = error }
+        if case FMError.unsupported? = refusal {} else { expect(false, "a legacy color tag list is refused as unsupported: \(String(describing: refusal))") }
         var legacy = [UInt8](InventoryCodec.encodeSnapshot([LibraryItem(name: "old.mp4", size: 10)], count: 1))
         // Hand-made record with the old 0x10 poster time: flags at 16, size and modified follow the ID.
         let flagsAt = 16

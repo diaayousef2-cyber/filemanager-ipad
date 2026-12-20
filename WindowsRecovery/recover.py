@@ -347,16 +347,19 @@ def _decode_item(reader):
         name = bytes(reader.take(length)).decode("utf-8")
     except UnicodeDecodeError as error:
         raise RecoveryError("Invalid inventory record.") from error
+    if flags & 0x40:
+        # The video's chosen thumbnail (37 or 69 bytes), not needed for recovery. Any other length
+        # is the retired color tag list once stored here, refused as before.
+        length = reader.unpack("<B")
+        if length not in (37, 69):
+            raise UnsupportedInventoryError("This version cannot open the library's inventory format.")
+        reader.take(length)
     if flags & 0x80:
         # Added and created dates (format v2, A02): read and checked, not needed for recovery.
         added = reader.unpack("<d")
         created = reader.unpack("<d")
         if not (_finite(added) and _finite(created)):
             raise RecoveryError("Invalid inventory record.")
-    if flags & 0x40:
-        # The video's chosen thumbnail (still or live, and its crop): not needed for recovery.
-        # Skipped by its length, whatever it holds: a thumbnail never stops a recovery.
-        reader.take(reader.unpack("<B"))
     folder = bool(flags & 0x01)
     if folder and content is not None:
         raise RecoveryError("Invalid inventory record.")

@@ -48,7 +48,7 @@ final class ThumbnailTests: XCTestCase {
         item.thumbnail = ThumbnailChoice(mode: .live, start: 0, end: 4, frames: 5)
         XCTAssertEqual(try InventoryCodec.decodeSnapshot(InventoryCodec.encodeSnapshot([item], count: 1)), [item])
         var bytes = [UInt8](InventoryCodec.encodeSnapshot([item], count: 1))
-        bytes[bytes.count - 37] = 0xEE
+        bytes[bytes.count - 16 - 37] = 0xEE  // the choice's version byte (the dates follow it)
         let opened = try InventoryCodec.decodeSnapshot(Data(bytes))
         XCTAssertEqual(opened.first?.name, "clip.mp4")
         XCTAssertNil(opened.first?.thumbnail, "a damaged thumbnail costs only the thumbnail")

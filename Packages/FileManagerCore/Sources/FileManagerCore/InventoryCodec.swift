@@ -23,8 +23,8 @@ public struct InventoryChange: Sendable, Equatable {
 /// | poster time | 8 (Float64) | 0x10, finite and ≥ 0 |
 /// | deleted date | 8 (Float64, seconds since 2001) | 0x20, finite |
 /// | name length | 2 (UInt16) then UTF-8 name | always, 1…255 bytes |
+/// | thumbnail | 1 (UInt8 length, 37 or 69) then `ThumbnailChoice` | 0x40: the video's chosen still or live thumbnail and its square crop (formerly a color tag list here, refused) |
 /// | added date, created date | 8 + 8 (Float64, seconds since 2001) | 0x80, both finite: when the item entered the library, and the original's creation date |
-/// | thumbnail | 1 (UInt8 length) then `ThumbnailChoice` (37 or 69 bytes) | 0x40: the video's chosen still or live thumbnail and its square crop |
 ///
 /// A snapshot is `FMI2`, UInt32 version 1, UInt64 count, then the records. A journal
 /// entry is UInt32 upsert count, records, UInt32 removal count, then 16-byte IDs.
@@ -72,8 +72,8 @@ public enum InventoryCodec {
         if let trashed = item.trashed { writer.f64(trashed.timeIntervalSinceReferenceDate) }
         let name = Array(item.name.utf8)
         writer.u16(UInt16(truncatingIfNeeded: name.count)); writer.bytes(name)
-        if flags & 0x80 != 0, let dates { writer.f64(dates.0); writer.f64(dates.1) }
         if let thumbnail { writer.u8(UInt8(thumbnail.count)); writer.bytes(thumbnail) }
+        if flags & 0x80 != 0, let dates { writer.f64(dates.0); writer.f64(dates.1) }
     }
 
     // MARK: Decoding
@@ -120,18 +120,20 @@ public enum InventoryCodec {
               poster.map({ $0.isFinite && $0 >= 0 }) ?? true, trashed?.isFinite ?? true else { throw FMError.invalidData }
         let nameLength = Int(try reader.u16())
         guard (1...255).contains(nameLength), let name = String(validating: try reader.bytes(nameLength), as: UTF8.self) else { throw FMError.invalidData }
+        var thumbnail = poster.map { ThumbnailChoice(mode: .still, revision: ThumbnailChoice.legacy, start: $0) }
+        if flags & 0x40 != 0 {
+            // 0x40 once marked a color tag list in this place (a count of 1...16). A thumbnail is
+            // 37 or 69 bytes long; anything else is that retired format, refused like before (no
+            // repair). A thumbnail that does not decode costs only the thumbnail.
+            let length = Int(try reader.u8())
+            guard length == 37 || length == 69 else { throw FMError.unsupported("This version cannot open the library’s inventory format.") }
+            thumbnail = ThumbnailChoice(encoded: Data(try reader.bytes(length)))
+        }
         var dates: (Double, Double)?
         if flags & 0x80 != 0 {
             let added = try reader.f64(), created = try reader.f64()
             guard added.isFinite, created.isFinite else { throw FMError.invalidData }
             dates = (added, created)
-        }
-        var thumbnail = poster.map { ThumbnailChoice(mode: .still, revision: ThumbnailChoice.legacy, start: $0) }
-        if flags & 0x40 != 0 {
-            // A thumbnail that does not decode (written by a later version, or a bug) costs only the
-            // thumbnail: the record and the library still open.
-            let length = Int(try reader.u8())
-            thumbnail = ThumbnailChoice(encoded: Data(try reader.bytes(length)))
         }
         var item = LibraryItem(id: id, parent: parent, name: name, folder: flags & 0x01 != 0, size: size)
         item.modified = Date(timeIntervalSinceReferenceDate: modified)
