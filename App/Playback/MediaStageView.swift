@@ -206,7 +206,7 @@ struct StageWindowView: View {
         .frame(width: max(1, frame.width), height: max(1, frame.height))
         // The backing never takes touches: pass-through pictures leave them to what is behind.
         .background(Color.black.opacity(pictured ? window.opacity : 1).allowsHitTesting(false))
-        .mask { RoundedRectangle(cornerRadius: radius, style: .continuous).frame(width: max(1, shown.width), height: max(1, shown.height)) }
+        .clipShape(CenteredRoundedRect(size: shown, radius: radius))
         .overlay {
             if pictured && !docked {
                 RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(live.drag?.id == window.id ? 0.5 : 0.14), lineWidth: 1).allowsHitTesting(false)
@@ -227,6 +227,21 @@ struct StageWindowView: View {
     private func insets(_ frame: CGRect) -> EdgeInsets {
         EdgeInsets(top: max(0, safe.minY - frame.minY), leading: max(0, safe.minX - frame.minX),
                    bottom: max(0, frame.maxY - safe.maxY), trailing: max(0, frame.maxX - safe.maxX))
+    }
+}
+
+/// A rounded rectangle of `size`, centered in the frame: the whole window, or (a player lifted to
+/// a picture's size) its media alone without the letterbox bars. Animates between the two.
+struct CenteredRoundedRect: Shape {
+    var size: CGSize
+    var radius: CGFloat
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(size.width, size.height), radius) }
+        set { size = CGSize(width: newValue.first.first, height: newValue.first.second); radius = newValue.second }
+    }
+    func path(in rect: CGRect) -> Path {
+        let width = min(rect.width, max(1, size.width)), height = min(rect.height, max(1, size.height))
+        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height))
     }
 }
 

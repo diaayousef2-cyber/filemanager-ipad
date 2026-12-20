@@ -145,8 +145,8 @@ import FileManagerCore
     private var thumbnailer: VLCMediaThumbnailer?
     private var relay: ThumbnailRelay?
     private let duration: Double
-    private let width: Int32
-    init(playback: PlaybackController, width: Int32 = 1280) {
+    private let width: CGFloat
+    init(playback: PlaybackController, width: CGFloat = 1280) {
         duration = playback.duration; self.width = width
         if let reader = playback.file.reader { make = { VLCMedia(stream: EncryptedInputStream(reader: reader)) } }
         else if let url = playback.file.url { make = { VLCMedia(url: url) } }
