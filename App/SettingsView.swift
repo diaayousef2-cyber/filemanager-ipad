@@ -134,7 +134,9 @@ private struct MediaSettingsSection: View {
             Toggle("AirPlay for private media", isOn: $privateAirPlay)
             Toggle("Always use VLC", isOn: $preferVLC)
             Toggle("Seamless VLC loops", isOn: $seamlessVLC)
+                .onChange(of: seamlessVLC) { _, _ in MediaSession.shared.refreshLoops(vlc: true) }
             Toggle("Seamless loops for edited videos", isOn: $seamlessEdited)
+                .onChange(of: seamlessEdited) { _, _ in MediaSession.shared.refreshLoops(vlc: false) }
             Toggle("Resume where I left off", isOn: $autoResume)
             Picker("Repeat", selection: $defaultRepeat) { ForEach(PlaybackRepeat.allCases, id: \.self) { Text($0.title).tag($0) } }
             Toggle("Play next", isOn: $defaultPlayNext)

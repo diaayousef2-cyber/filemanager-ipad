@@ -318,6 +318,13 @@ import FileManagerCore
         XCTAssertEqual(p.seconds, 1.5, accuracy: 0.05)
         p.clearLoop()
         XCTAssertEqual(p.vlcPlayers.count, 1)
+        p.repeatMode = .one
+        p.play()
+        p.go(to: p.duration - 2.5)
+        try await waitUntil("repeat one hands off near EOF") { p.vlc != nil && p.vlc !== held && p.seconds < 1.5 }
+        XCTAssertTrue(p.playing)
+        p.pause()
+        p.go(to: 1.5)
         p.switchToApple()
         try await waitUntil("Apple restores paused VLC position") { abs((p.playerSeconds ?? -1) - 1.5) < 0.05 }
         XCTAssertNil(p.vlc)

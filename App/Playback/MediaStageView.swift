@@ -359,7 +359,7 @@ private struct VideoCanvas: View {
             }
             else if let player = playback.player { PlayerSurface(player: player, controller: playback, fill: item.fill) }
             else if playback.error == nil { ProgressView().tint(.white) }
-        }.onChange(of: playback.edits) { _, _ in playback.applyEdits() }
+        }
     }
 }
 

@@ -36,6 +36,17 @@ enum PlaybackChecks {
                 check(delay >= left * 0.95 - 1e-9 && delay <= left, "short loop keeps its playing time")
             } else { check(left >= LoopTiming.horizon, "only distant turns wait") }
         }
+        if let fractional = LoopTimeline(start: 1.2, end: 3.1, lead: 2.8) {
+            check(fractional.leadIn == 0.3 && fractional.media(at: 0.3) == 1.2 && fractional.pass(at: 0.3) == 1,
+                  "fractional lead-in and first cut agree")
+        } else { check(false, "fractional lead-in") }
+        for hz in [44_100.0, 48_000.0, 90_000.0, 60_000.0] {
+            let a = 123_457 / hz, b = 181_927 / hz
+            guard let line = LoopTimeline(start: a, end: b, lead: a) else { check(false, "sample-accurate loop"); return }
+            check(line.start == a && line.end == b, "edges preserve individual samples")
+            let tick = 1.0 / Double(LoopTimeline.timescale)
+            check(line.media(at: line.total) == a && abs(line.media(at: line.total - tick) - (b - tick)) < 1e-10, "last tick and wrap")
+        }
         check(LoopTiming.projected(seconds: 3, age: .infinity, rate: 1, end: 10) == 3, "invalid report age")
         check(LoopTimeline(start: 0, end: .greatestFiniteMagnitude) == nil, "unsafe CMTime")
         print("Playback clock and loop boundaries: \(cases) seeded cases")

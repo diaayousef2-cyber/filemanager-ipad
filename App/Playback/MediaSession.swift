@@ -29,6 +29,10 @@ import FileManagerCore
 
     private var live: [PlaybackController] { controllers.compactMap(\.value).filter { !$0.stopped } }
 
+    func refreshLoops(vlc: Bool) {
+        for player in live where player.usingVLC == vlc { player.loopPreferenceChanged() }
+    }
+
     func register(_ controller: PlaybackController) {
         controllers.removeAll { $0.value == nil || $0.value === controller }
         controllers.append(Weak(value: controller))

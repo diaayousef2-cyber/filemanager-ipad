@@ -24,12 +24,14 @@ extension PlaybackController {
             guard let self else { return }
             var subtitles = [TrackChoice(id: "off", title: "Off")], audio: [TrackChoice] = []
             if let group = try? await asset.loadMediaSelectionGroup(for: .legible) {
+                guard !Task.isCancelled, !self.stopped, !self.usingVLC else { return }
                 for (index, option) in group.options.enumerated() where !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
                     subtitles.append(TrackChoice(id: "embedded:\(index)", title: Self.title(option, index: index)))
                 }
-                if let selected = self.selections[.legible]?.option ?? selection?.selectedMediaOption(in: group), let index = group.options.firstIndex(of: selected) { self.subtitleChoice = "embedded:\(index)" }
+                if !self.subtitleChoice.hasPrefix("external:"), let selected = self.selections[.legible]?.option ?? selection?.selectedMediaOption(in: group), let index = group.options.firstIndex(of: selected) { self.subtitleChoice = "embedded:\(index)" }
             }
             if let group = try? await asset.loadMediaSelectionGroup(for: .audible) {
+                guard !Task.isCancelled, !self.stopped, !self.usingVLC else { return }
                 for (index, option) in group.options.enumerated() { audio.append(TrackChoice(id: "audio:\(index)", title: Self.title(option, index: index))) }
                 if let selected = self.selections[.audible]?.option ?? selection?.selectedMediaOption(in: group) ?? group.defaultOption, let index = group.options.firstIndex(of: selected) { self.audioChoice = "audio:\(index)" }
             }
@@ -37,8 +39,12 @@ extension PlaybackController {
             guard !Task.isCancelled, !self.stopped else { return }
             self.subtitleChoices = subtitles + external
             self.audioChoices = audio.count > 1 ? audio : []
-            self.chapters = await self.nativeChapters(asset)
-            self.info = await self.nativeInfo(asset)
+            let chapters = await self.nativeChapters(asset)
+            guard !Task.isCancelled, !self.stopped, !self.usingVLC else { return }
+            self.chapters = chapters
+            let info = await self.nativeInfo(asset)
+            guard !Task.isCancelled, !self.stopped, !self.usingVLC else { return }
+            self.info = info
         }
     }
 
@@ -47,7 +53,7 @@ extension PlaybackController {
         var subtitles = [TrackChoice(id: "off", title: "Off")]
         for (index, track) in vlc.textTracks.enumerated() {
             subtitles.append(TrackChoice(id: "vlc:\(index)", title: track.trackName.isEmpty ? "Track \(index + 1)" : track.trackName))
-            if track.isSelected { subtitleChoice = "vlc:\(index)" }
+            if track.isSelected, !subtitleChoice.hasPrefix("external:") { subtitleChoice = "vlc:\(index)" }
         }
         var audio: [TrackChoice] = []
         for (index, track) in vlc.audioTracks.enumerated() {
@@ -99,17 +105,18 @@ extension PlaybackController {
     func selectSubtitle(_ id: String) {
         guard !stopped else { return }
         subtitleChoice = id; subtitleText = nil
-        if !id.hasPrefix("external:") { externalSubtitles = nil }
+        externalSubtitles = nil
+        externalTask?.cancel(); externalTask = nil
         if vlc != nil {
             // The player waiting at a loop's start shows the same subtitles when it takes over.
             for player in vlcPlayers {
-                if id.hasPrefix("vlc:"), let index = Int(id.dropFirst(4)), index < player.textTracks.count { player.textTracks[index].isSelectedExclusively = true }
+                if id.hasPrefix("vlc:"), let index = Int(id.dropFirst(4)), player.textTracks.indices.contains(index) { player.textTracks[index].isSelectedExclusively = true }
                 else { player.deselectAllTextTracks() }
             }
         } else if currentItem != nil, let asset {
             Task {
-                guard let group = try? await asset.loadMediaSelectionGroup(for: .legible) else { return }
-                let option = id.hasPrefix("embedded:") ? Int(id.dropFirst(9)).flatMap { $0 < group.options.count ? group.options[$0] : nil } : nil
+                guard let group = try? await asset.loadMediaSelectionGroup(for: .legible), !self.stopped, !self.usingVLC, self.subtitleChoice == id else { return }
+                let option = id.hasPrefix("embedded:") ? Int(id.dropFirst(9)).flatMap { group.options.indices.contains($0) ? group.options[$0] : nil } : nil
                 self.applySelection(option, in: group, for: .legible)
             }
         }
@@ -119,10 +126,10 @@ extension PlaybackController {
     func selectAudio(_ id: String) {
         guard !stopped, id.hasPrefix("audio:"), let index = Int(id.dropFirst(6)) else { return }
         audioChoice = id
-        if vlc != nil { for player in vlcPlayers where index < player.audioTracks.count { player.audioTracks[index].isSelectedExclusively = true } }
+        if vlc != nil { for player in vlcPlayers where player.audioTracks.indices.contains(index) { player.audioTracks[index].isSelectedExclusively = true } }
         else if currentItem != nil, let asset {
             Task {
-                guard let group = try? await asset.loadMediaSelectionGroup(for: .audible), index < group.options.count else { return }
+                guard let group = try? await asset.loadMediaSelectionGroup(for: .audible), group.options.indices.contains(index), !self.stopped, !self.usingVLC, self.audioChoice == id else { return }
                 self.applySelection(group.options[index], in: group, for: .audible)
             }
         }
@@ -130,8 +137,8 @@ extension PlaybackController {
 
     /// A loop's waiting VLC player takes the tracks and subtitle timing chosen on the one in front.
     func applyVLCChoices(_ player: VLCMediaPlayer) {
-        if audioChoice.hasPrefix("audio:"), let index = Int(audioChoice.dropFirst(6)), index < player.audioTracks.count { player.audioTracks[index].isSelectedExclusively = true }
-        if subtitleChoice.hasPrefix("vlc:"), let index = Int(subtitleChoice.dropFirst(4)), index < player.textTracks.count { player.textTracks[index].isSelectedExclusively = true }
+        if audioChoice.hasPrefix("audio:"), let index = Int(audioChoice.dropFirst(6)), player.audioTracks.indices.contains(index) { player.audioTracks[index].isSelectedExclusively = true }
+        if subtitleChoice.hasPrefix("vlc:"), let index = Int(subtitleChoice.dropFirst(4)), player.textTracks.indices.contains(index) { player.textTracks[index].isSelectedExclusively = true }
         else if subtitleChoice == "off" || subtitleChoice.hasPrefix("external:") { player.deselectAllTextTracks() }
         if subtitleDelay != 0 { player.currentVideoSubTitleDelay = Int(subtitleDelay * 1_000_000) }
     }
@@ -184,9 +191,8 @@ extension PlaybackController {
     }
 
     private func loadExternal(_ name: String) {
-        subtitleTask?.cancel()
         let format = SubtitleFormat.from(extension: (name as NSString).pathExtension) ?? .srt
-        subtitleTask = Task { [weak self] in
+        externalTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let data: Data
@@ -208,7 +214,7 @@ extension PlaybackController {
                 guard !track.cues.isEmpty else { throw FMError.unsupported("No subtitles were found in “\(name)”.") }
                 externalSubtitles = track; updateSubtitle()
             } catch is CancellationError {} catch {
-                guard !stopped else { return }
+                guard !Task.isCancelled, !stopped, subtitleChoice == "external:" + name else { return }
                 self.error = error.localizedDescription; subtitleChoice = "off"
             }
         }
@@ -244,7 +250,7 @@ extension PlaybackController {
             let codec = (try? await video.load(.formatDescriptions))?.first.map { Self.fourCC(CMFormatDescriptionGetMediaSubType($0)) } ?? "?"
             let hdr = (try? await video.load(.mediaCharacteristics))?.contains(.containsHDRVideo) == true
             var text = "\(codec) · \(Int(size.width))×\(Int(size.height))"
-            if fps > 0 { text += String(format: " · %.3g fps", fps); frameRate = Double(fps) }
+            if fps > 0, !Task.isCancelled { text += String(format: " · %.3g fps", fps); frameRate = Double(fps) }
             if hdr { text += " · HDR" }
             rows.append(MediaInfoRow(label: "Video", value: text))
             if let rate = try? await video.load(.estimatedDataRate), rate > 0 { rows.append(MediaInfoRow(label: "Video bit rate", value: Self.bitrate(Double(rate)))) }

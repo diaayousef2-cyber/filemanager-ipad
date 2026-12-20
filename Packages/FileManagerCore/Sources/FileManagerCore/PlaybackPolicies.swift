@@ -119,12 +119,14 @@ public enum LoopTiming {
 /// no seek — the decoder reads ahead across it as across any cut. A copy that takes over from
 /// another starts its timeline exactly where the other one is (`lead`), so it plays from its own
 /// start and never needs a seek before it plays. The timeline's time maps back to the media's.
-/// Edges are on a 1/600 s grid, the timescale the timeline is built in, so passes never drift.
+/// Cuts and seeks share a grid with common audio sample clocks and video frame clocks.
 ///
 /// Every pass is a cut the player prepares before it plays, so a timeline is kept short: a quick
 /// one (someone waits for the picture) has a dozen passes and opens at once; the ones built ahead
 /// of time while another plays have more. A timeline's end hands over to the next one.
 public struct LoopTimeline: Equatable, Sendable {
+    /// Divisible by 44,100, 48,000, 90,000 and the 24/30/60k NTSC numerators.
+    public static let timescale: Int32 = 35_280_000
     public static let span = 600.0
     public static let maxRepeats = 96
     public static let quickSpan = 60.0
@@ -137,31 +139,39 @@ public struct LoopTimeline: Equatable, Sendable {
     public let repeats: Int
 
     public init?(start: Double, end: Double, lead: Double = 0, quick: Bool = false) {
-        guard start.isFinite, end.isFinite, end < Double(Int64.max) / 1800, lead.isFinite else { return nil }
-        let a = (max(0, start) * 600).rounded() / 600, b = (end * 600).rounded() / 600
+        let scale = Double(Self.timescale)
+        guard start.isFinite, end.isFinite, end > 0, end < Double(Int64.max) / scale / 4, lead.isFinite else { return nil }
+        let a = (max(0, start) * scale).rounded() / scale, b = (end * scale).rounded() / scale
         guard b - a >= ABLoop.minimumLength - 1e-9 else { return nil }
         self.start = a; self.end = b
         // A copy starting at (or past) the loop's end starts with a pass.
-        let from = (min(max(0, lead), b) * 600).rounded() / 600
+        let from = (min(max(0, lead), b) * scale).rounded() / scale
         self.lead = from >= b ? a : from
         // Minutes of passes after the lead-in, however far into the media the loop is.
         let span = quick ? Self.quickSpan : Self.span, most = quick ? Self.quickRepeats : Self.maxRepeats
         repeats = min(most, max(2, Int((span / (b - a)).rounded(.up))))
     }
 
-    public var length: Double { end - start }
+    private static func ticks(_ seconds: Double) -> Int64 {
+        Int64((seconds * Double(timescale)).rounded())
+    }
+    private static func seconds(_ ticks: Int64) -> Double { Double(ticks) / Double(timescale) }
+    private var passTicks: Int64 { Self.ticks(end) - Self.ticks(start) }
+    private var introTicks: Int64 { Self.ticks(end) - Self.ticks(lead) }
+    public var length: Double { Self.seconds(passTicks) }
     /// The lead-in: the media from `lead` to the loop's end.
-    public var leadIn: Double { end - lead }
+    public var leadIn: Double { Self.seconds(introTicks) }
     /// The timeline's length; near it, playback goes on with a fresh copy.
-    public var total: Double { leadIn + Double(repeats) * length }
+    public var total: Double { Self.seconds(introTicks + Int64(repeats) * passTicks) }
     /// Where in the media the timeline is at `time`.
     public func media(at time: Double) -> Double {
         guard time.isFinite else { return lead }
-        if time < leadIn - 1e-9 { return lead + max(0, time) }
-        // Exact CMTime cuts can be a few ulps below a whole pass in Double.
-        // Share the boundary convention with pass(at:) so the thumb and repeat agree.
-        let into = max(0, time - leadIn).truncatingRemainder(dividingBy: length)
-        return length - into < 1e-9 ? start : min(end, start + into)
+        // Integer modulo keeps every cut on the same tick, including the last
+        // pass of a short loop late in a long recording.
+        guard time < Double(Int64.max) / Double(Self.timescale) else { return start }
+        let elapsed = Self.ticks(max(0, time)) - introTicks
+        if elapsed < 0 { return Self.seconds(Self.ticks(end) + elapsed) }
+        return Self.seconds(Self.ticks(start) + elapsed % passTicks)
     }
     /// The timeline's time for a place in the media, or nil when this copy cannot show it (before
     /// where it begins, outside the loop, or past the loop's end).
@@ -188,9 +198,10 @@ public struct LoopTimeline: Equatable, Sendable {
 
     /// Passes of the loop completed by `time` (0 while still in the lead-in).
     public func pass(at time: Double) -> Int {
-        guard time.isFinite, time >= leadIn - 1e-9 else { return 0 }
-        if time >= total { return repeats }
-        return min(repeats, Int((time - leadIn + 1e-9) / length) + 1)
+        guard time.isFinite, time >= 0 else { return 0 }
+        let elapsed = Self.ticks(min(total, time)) - introTicks
+        guard elapsed >= 0 else { return 0 }
+        return min(repeats, Int(elapsed / passTicks) + 1)
     }
 }
 

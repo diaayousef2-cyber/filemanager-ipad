@@ -60,6 +60,7 @@ final class PrecisionSlider: UIControl {
     var sample: (() -> Double)?
     private var rate = 0.0
     private var link: CADisplayLink?
+    private var refreshRate: Float = 0
     override var isHidden: Bool { didSet { if isHidden != oldValue { updateLink() } } }
 
     override init(frame: CGRect) {
@@ -130,12 +131,19 @@ final class PrecisionSlider: UIControl {
         let wanted = sample != nil && rate > 0 && !dragging && window != nil && isEnabled && !isHidden
         if wanted, link == nil {
             let link = CADisplayLink(target: TimelineGlide(owner: self), selector: #selector(TimelineGlide.tick(_:)))
-            // A picture's small timeline glides at 30 frames a second; the player's at 60.
-            link.preferredFrameRateRange = compact ? CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30) : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             self.link = link
         } else if !wanted, let link {
-            link.invalidate(); self.link = nil
+            link.invalidate(); self.link = nil; refreshRate = 0
+        }
+        guard let link, duration > 0 else { return }
+        // Short clips get fluid movement. For a film the thumb can take seconds
+        // to move one pixel, so 60 synchronous reads per second buy nothing.
+        let pixelsPerSecond = Double(track.width * traitCollection.displayScale) * rate / duration
+        let preferred: Float = pixelsPerSecond < 5 ? 10 : pixelsPerSecond < 20 ? 20 : (compact || pixelsPerSecond < 45 ? 30 : 60)
+        if refreshRate != preferred {
+            refreshRate = preferred
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(10, preferred), maximum: preferred, preferred: preferred)
         }
     }
 
@@ -153,6 +161,7 @@ final class PrecisionSlider: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        updateLink()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let track = self.track, height = track.height

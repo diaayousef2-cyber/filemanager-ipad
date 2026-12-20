@@ -260,6 +260,38 @@ import FileManagerCore
         try await waitUntil(3, "the clock follows again") { playback.seconds > 0.4 && playback.playing }
     }
 
+    /// Non-frame-aligned audio cuts must not gain or lose samples on each pass.
+    func testLoopCompositionKeepsAudioSampleBoundaries() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("Samples.caf")
+        let hz = 44_100.0
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: hz, channels: 1))
+        do {
+            let audio = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100))
+            buffer.frameLength = 44_100
+            let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+            for i in 0..<44_100 { samples[i] = Float(i % 100) / 200 }
+            try audio.write(from: buffer)
+        }
+        let first = 4_103, last = 22_317
+        let line = try XCTUnwrap(LoopTimeline(start: Double(first) / hz, end: Double(last) / hz,
+                                              lead: Double(first) / hz, quick: true))
+        let composition = try await LoopComposer.make(asset: AVURLAsset(url: url), timeline: line, audio: nil, legible: nil)
+        let tracks = try await composition.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let segments = try await track.load(.segments)
+        XCTAssertEqual(segments.count, line.repeats + 1)
+        for (pass, segment) in segments.enumerated() {
+            let mapping = segment.timeMapping
+            XCTAssertFalse(segment.isEmpty)
+            XCTAssertEqual(mapping.source.start.seconds * hz, Double(first), accuracy: 0.001)
+            XCTAssertEqual(mapping.source.end.seconds * hz, Double(last), accuracy: 0.001)
+            XCTAssertEqual(mapping.target.start.seconds * hz, Double(pass * (last - first)), accuracy: 0.001)
+            XCTAssertEqual(mapping.target.end.seconds * hz, Double((pass + 1) * (last - first)), accuracy: 0.001)
+        }
+    }
+
     func testNewestScrubWinsAcrossLoopBuildAndPause() async throws {
         let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
         let video = root.appendingPathComponent("Burst.mp4")

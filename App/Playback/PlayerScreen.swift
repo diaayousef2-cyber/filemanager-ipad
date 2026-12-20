@@ -100,7 +100,12 @@ struct PlayerScreen: View {
             playback?.exactSeeking = on
             if on { playback?.pause(); live.keepControls(); live.flash("Frame by frame: double-tap a side to step, swipe higher up to seek slower") }
         }
-        .onDisappear { stepTask?.cancel(); playback?.exactSeeking = false }
+        .onDisappear {
+            stepTask?.cancel()
+            playback?.exactSeeking = false
+            playback?.setBoost(false)
+            if let playback, !playback.stopped { playback.endScrub() }
+        }
         .alert("Go to Frame", isPresented: $goTo) {
             TextField("Frame number", text: $goToText).keyboardType(.numberPad)
             Button("Go") { if let frame = Int(goToText.filter(\.isNumber).prefix(9)) { playback?.go(toFrame: frame) } }
@@ -255,7 +260,7 @@ struct PlayerScreen: View {
         if let playback {
             BarButton(symbol: playback.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", label: "Sound", id: "player.sound") { playback.toggleSound() }
         }
-        if let playback, item.kind == .video {
+        if playback != nil, item.kind == .video {
             BarButton(symbol: "film", label: "Frame by frame", id: "frame.mode") { frameMode = true }
         }
         if let playback {
@@ -451,7 +456,7 @@ struct PlayerScreen: View {
         }
         actions.seek = { phase, translation, width, height in
             switch phase {
-            case .began: swipeTarget = playback.seconds; lastSwipe = 0; playback.beginScrub(); live.keepControls()
+            case .began: playback.beginScrub(); swipeTarget = playback.scrubOrigin; lastSwipe = 0; live.keepControls()
             case .changed:
                 // The higher the finger, the slower the seek (frame by frame slows further).
                 let rate = frameMode ? FrameMath.rate(height: (height - 0.15) / 0.85) : SwipeSeek.rate(height: height)

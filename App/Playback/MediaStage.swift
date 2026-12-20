@@ -323,10 +323,10 @@ enum SleepTimer: Hashable {
 }
 
 /// A display link's target that does not keep its owner alive.
-final class DisplayLinkTarget: NSObject {
+@MainActor final class DisplayLinkTarget: NSObject {
     private let body: @MainActor (CADisplayLink) -> Void
     init(_ body: @escaping @MainActor (CADisplayLink) -> Void) { self.body = body }
-    @objc func fire(_ link: CADisplayLink) { MainActor.assumeIsolated { body(link) } }
+    @objc func fire(_ link: CADisplayLink) { body(link) }
 }
 
 @MainActor final class MediaStage: ObservableObject {
@@ -802,7 +802,7 @@ final class DisplayLinkTarget: NSObject {
     func pauseAll() { items.values.forEach { $0.pause(); $0.resumeWhenShown = false } }
     /// Only this window makes sound.
     func solo(_ id: UUID) {
-        for item in items.values where item.id != id { if let playback = item.playback { playback.edits.muted = true; playback.applyEdits() } }
+        for item in items.values where item.id != id { item.playback?.mute() }
         items[id]?.playback?.unmute()
     }
     func enteredBackground() { items.values.forEach { $0.playback?.enteredBackground() } }
