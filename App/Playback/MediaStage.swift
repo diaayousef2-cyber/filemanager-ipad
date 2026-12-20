@@ -27,8 +27,8 @@ struct MediaStageSnapshot: Codable {
     let file: OpenFile
     let playback: PlaybackController?
     /// What Previous and Next move through, and the playlist it came from.
-    var queue: [ExplorerEntry]
-    var playlistID: UUID?
+    var queue: [ExplorerEntry] { didSet { playback?.syncLoop() } }
+    var playlistID: UUID? { didSet { playback?.syncLoop() } }
     @Published var viewport = MediaViewport()
     /// Resistance shown while fingers pull past the zoom and pan limits; springs back to none.
     @Published var stretch = MediaStretch()
@@ -332,7 +332,9 @@ final class DisplayLinkTarget: NSObject {
 @MainActor final class MediaStage: ObservableObject {
     @Published private(set) var state = StageState()
     @Published private(set) var items: [UUID: MediaItem] = [:]
-    @Published private(set) var sleep: SleepTimer?
+    @Published private(set) var sleep: SleepTimer? {
+        didSet { if (sleep == .endOfItem) != (oldValue == .endOfItem) { fullItem?.playback?.syncLoop() } }
+    }
     @Published private(set) var sleepDeadline: Date?
     /// Windows that play, pause, seek and change speed together, keeping their offsets.
     @Published private(set) var synced: Set<UUID> = []
@@ -871,7 +873,9 @@ final class DisplayLinkTarget: NSObject {
         let (queue, mode, shuffle) = queueContext(for: item)
         guard let index = queue.firstIndex(where: { $0.id == item.file.entry.id }) else { item.imagePaused = true; return }
         // A preloaded next item continues without a gap.
-        if automatic, direction == 1, let prepared, prepared.window == item.id, mode != .one {
+        if automatic, direction == 1, let prepared, prepared.window == item.id, mode != .one,
+           playlist(of: item) != nil || item.playback?.playNext != false,
+           queue.contains(where: { $0.id == prepared.entry.id }) {
             self.prepared = nil
             replace(item, with: prepared.item)
             prepared.item.playback?.play(user: false)
@@ -936,17 +940,29 @@ final class DisplayLinkTarget: NSObject {
     /// Next off, or a picture with nothing else to play. Such items loop without a pause.
     func loopsItself(_ item: MediaItem) -> Bool {
         guard items[item.id] === item, !(sleep == .endOfItem && item.id == fullItem?.id) else { return false }
-        let (queue, mode, _) = queueContext(for: item)
+        let list = playlist(of: item)
+        let mode = repeatMode(for: item, list: list)
         if mode == .one { return true }
         let full = item.id == fullItem?.id
-        if playlist(of: item) == nil, item.playback?.playNext == false { return mode != .off || !full }
-        return !full && queue.count <= 1
+        if list == nil, item.playback?.playNext == false { return mode != .off || !full }
+        guard !full else { return false }
+        // A second eligible item is all we need. Avoid allocating a filtered queue.
+        var found = false
+        for entry in item.queue where (list != nil || entry.kind == item.kind) && (entry.vaultID != nil) == item.privateMedia {
+            if found { return false }
+            found = true
+        }
+        return true
+    }
+
+    private func repeatMode(for item: MediaItem, list: MediaPlaylist?) -> PlaybackRepeat {
+        list.map { $0.mode == .repeatOne ? .one : ($0.mode == .once ? .off : .all) } ?? item.playback?.repeatMode ?? .off
     }
 
     /// The queue an item plays through, its repeat mode and shuffle.
     func queueContext(for item: MediaItem) -> ([ExplorerEntry], PlaybackRepeat, Bool) {
         let list = app?.playlists.first { $0.id == item.playlistID }
-        let mode: PlaybackRepeat = list.map { $0.mode == .repeatOne ? .one : ($0.mode == .once ? .off : .all) } ?? item.playback?.repeatMode ?? .off
+        let mode = repeatMode(for: item, list: list)
         let shuffle = list.map { $0.mode == .shuffle } ?? item.playback?.shuffle ?? false
         let queue = item.queue.filter { (list != nil || $0.kind == item.kind) && ($0.vaultID != nil) == item.privateMedia }
         return (queue, mode, shuffle)
@@ -993,6 +1009,7 @@ final class DisplayLinkTarget: NSObject {
     private func prepareNextIfNeeded() {
         guard !preparing, prepared == nil, let app,
               let item = items.values.first(where: { $0.kind == .audio && $0.playback?.playing == true }), let playback = item.playback,
+              playback.loop?.complete != true, playback.playNext || playlist(of: item) != nil,
               playback.duration > 8, playback.duration - playback.seconds < 6, !(sleep == .endOfItem && item.id == fullItem?.id) else { return }
         let (queue, mode, shuffle) = queueContext(for: item)
         guard mode != .one, let index = queue.firstIndex(where: { $0.id == item.file.entry.id }),
@@ -1044,6 +1061,7 @@ final class DisplayLinkTarget: NSObject {
             guard let self, let item else { return false }
             return self.loopsItself(item)
         }
+        playback.syncLoop()
         playback.ended = { [weak self, weak item] in
             guard let self, let item else { return }
             self.advance(item, direction: 1, automatic: true)

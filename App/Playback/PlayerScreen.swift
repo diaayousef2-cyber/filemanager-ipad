@@ -747,7 +747,7 @@ struct TimelineRow: View {
             GeometryReader { geometry in
                 PrecisionTimeline(seconds: clock.seconds, duration: playback.duration,
                                   marks: TimelineMarks(buffered: playback.usingVLC ? 0 : clock.buffered, chapters: playback.chapters.map(\.start), loopStart: playback.loop?.start, loopEnd: playback.loop?.end),
-                                  rate: playback.timelineRate,
+                                  rate: playback.timelineRate, sample: playback.timelinePosition,
                                   began: playback.beginScrub, changed: { playback.scrub(to: $0, rate: $1) }, ended: playback.endScrub)
                     .accessibilityIdentifier("player.timeline")
                     .overlay(alignment: .topLeading) {

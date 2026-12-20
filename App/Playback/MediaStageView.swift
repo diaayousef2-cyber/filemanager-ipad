@@ -844,7 +844,7 @@ private struct PictureTimeline: View {
     let release: () -> Void
     var body: some View {
         HStack(spacing: 6) {
-            PrecisionTimeline(seconds: clock.seconds, duration: playback.duration, compact: true, rate: playback.timelineRate,
+            PrecisionTimeline(seconds: clock.seconds, duration: playback.duration, compact: true, rate: playback.timelineRate, sample: playback.timelinePosition,
                               began: { playback.beginScrub(); hold() }, changed: { playback.scrub(to: $0, rate: $1) }, ended: { playback.endScrub(); release() })
                 .frame(height: 30)
             if showsTime { Text(PlayerTime.text(clock.seconds)).font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(.white.opacity(0.9)).fixedSize() }

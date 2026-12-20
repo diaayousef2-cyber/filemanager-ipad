@@ -6,6 +6,7 @@ import Core
 
 enum PlaybackChecks {
     static func run(seed: UInt64, cases: Int) {
+        clockAndTurnFuzz(seed: seed, cases: cases)
         loopbackExamples()
         loopbackFuzz(seed: seed, cases: cases)
         rangeDifferential(seed: seed &+ 1, cases: cases)
@@ -15,6 +16,29 @@ enum PlaybackChecks {
         policyChecks(seed: seed &+ 4, cases: cases)
         resumeChecks(seed: seed &+ 5, cases: max(2_000, cases / 10))
         smartChecks(seed: seed &+ 6, cases: max(1_000, cases / 20))
+    }
+
+    static func clockAndTurnFuzz(seed: UInt64, cases: Int) {
+        var random = Random(state: seed)
+        for _ in 0..<cases {
+            let a = Double(random.int(0...900_000)) / 600
+            let duration = Double(random.int(120...2400)) / 600
+            let rate = [0.25, 0.5, 1, 1.5, 2, 3][random.int(0...5)]
+            guard let line = LoopTimeline(start: a, end: a + duration, lead: a) else {
+                check(false, "valid tick span"); continue
+            }
+            let pass = random.int(1...line.repeats)
+            let cut = (duration * 600 * Double(pass)).rounded() / 600
+            check(abs(line.media(at: cut) - a) < 1e-8 && line.pass(at: cut) == pass, "exact CMTime cut returns to A")
+            check(abs(line.media(at: cut - 1.0 / 600) - (line.end - 1.0 / 600)) < 1e-8, "last tick stays before B")
+            let left = duration / rate
+            if let delay = LoopTiming.turnDelay(end: a + duration, reported: a, age: 0, rate: rate, length: duration) {
+                check(delay >= left * 0.95 - 1e-9 && delay <= left, "short loop keeps its playing time")
+            } else { check(left >= LoopTiming.horizon, "only distant turns wait") }
+        }
+        check(LoopTiming.projected(seconds: 3, age: .infinity, rate: 1, end: 10) == 3, "invalid report age")
+        check(LoopTimeline(start: 0, end: .greatestFiniteMagnitude) == nil, "unsafe CMTime")
+        print("Playback clock and loop boundaries: \(cases) seeded cases")
     }
 
     static let token = "AbCdEfGhIjKlMnOpQrStUv01"
@@ -368,7 +392,12 @@ enum PlaybackChecks {
         check(LoopTiming.cued(at: start, start: start) && LoopTiming.cued(at: start + 0.04, start: start), "a cued copy is ready")
         check(!LoopTiming.cued(at: start + 1, start: start) && !LoopTiming.cued(at: .nan, start: start), "a copy elsewhere is not")
         if start >= 1 { check(!LoopTiming.cued(at: 0, start: start), "the file's first frame is not the loop's start") }
-        check(LoopTiming.passes(length: end - start) == (end - start < 2 ? 2 : 1), "short loops keep two copies waiting")
+        let glide = LoopTiming.projected(seconds: reported, age: age, rate: rate, end: end)
+        check(glide >= reported - 1e-8 && glide <= end && glide <= reported + 0.35 * rate + 1e-8, "clock stays bounded")
+        check(LoopTiming.projected(seconds: reported, age: 1000, rate: rate, end: end) ==
+              LoopTiming.projected(seconds: reported, age: 0.35, rate: rate, end: end), "stale clock stops advancing")
+        let preroll = LoopTiming.preroll(length: end - start, rate: rate)
+        check(preroll >= 0 && preroll <= 0.1 && preroll * rate <= (end - start) * 0.25 + 1e-9, "bounded preroll")
         // Fine-tuning an edge keeps the loop inside the media and long enough; the other edge stays
         // unless it has to give way.
         let edge = Double(random.int(-200...Int(length * 12))) / 10

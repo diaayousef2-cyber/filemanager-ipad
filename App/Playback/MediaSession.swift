@@ -43,6 +43,7 @@ import FileManagerCore
         changed(nil)
         if live.isEmpty {
             volumeObservation?.invalidate(); volumeObservation = nil
+            artworkTask?.cancel(); artworkTask = nil; artwork = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
             mixingNow = nil
@@ -94,6 +95,20 @@ import FileManagerCore
         publish()
     }
 
+    /// Discontinuities only. The system advances the clock between these events.
+    /// Updating time shouldn't reselect the primary player, reconfigure audio,
+    /// or regenerate lock-screen artwork.
+    func timeChanged(_ controller: PlaybackController) {
+        guard primary === controller, !controller.stopped else { return }
+        let center = MPNowPlayingInfoCenter.default()
+        guard var info = center.nowPlayingInfo else { publish(); return }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = controller.seconds
+        info[MPNowPlayingInfoPropertyPlaybackRate] = controller.timelineRate
+        info[MPMediaItemPropertyPlaybackDuration] = controller.duration
+        center.nowPlayingInfo = info
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = controller.duration > 0 && controller.seekable
+    }
+
     private func publish() {
         let center = MPNowPlayingInfoCenter.default()
         guard let player = primary, !player.stopped, player.duration > 0 || player.playing else {
@@ -104,7 +119,7 @@ import FileManagerCore
             MPMediaItemPropertyTitle: reveal ? (player.file.entry.name as NSString).deletingPathExtension : "File Manager",
             MPMediaItemPropertyPlaybackDuration: player.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: player.seconds,
-            MPNowPlayingInfoPropertyPlaybackRate: player.playing ? Double(player.rate) : 0,
+            MPNowPlayingInfoPropertyPlaybackRate: player.timelineRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: player.file.entry.kind == .audio ? MPNowPlayingInfoMediaType.audio.rawValue : MPNowPlayingInfoMediaType.video.rawValue,
         ]
@@ -122,7 +137,7 @@ import FileManagerCore
     /// Cover art for audio from the file's metadata, or a frame for video. Memory only.
     private func loadArtwork(for player: PlaybackController) {
         let id = player.file.entry.id
-        guard artwork?.id != id, artworkTask == nil || artwork?.id != id, let asset = player.asset, !player.streamed else { return }
+        guard artwork?.id != id, let asset = player.asset, !player.streamed else { return }
         artwork = (id, nil)
         let kind = player.file.entry.kind
         artworkTask?.cancel()

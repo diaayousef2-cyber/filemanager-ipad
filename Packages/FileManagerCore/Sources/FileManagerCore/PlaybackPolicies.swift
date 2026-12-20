@@ -62,7 +62,7 @@ public struct ABLoop: Codable, Equatable, Sendable {
 
 /// What both decoders decide the same way about a loop (A–B, or a whole item that repeats itself):
 /// where a seek lands, when the copy waiting at the loop's start takes over, whether it waits in
-/// the right place, and how many copies wait.
+/// the right place, how far to advance the thumb between reports.
 public enum LoopTiming {
     /// The waiting copy starts this long before the loop's end: about the time it takes to show.
     public static let lead = 0.03
@@ -84,9 +84,10 @@ public enum LoopTiming {
 
     /// Seconds until the turn, from a time reported `age` seconds ago playing at `rate`, or nil while
     /// the end is still farther than `horizon` (or the report makes no sense).
-    public static func turnDelay(end: Double, reported: Double, age: Double, rate: Double) -> Double? {
+    public static func turnDelay(end: Double, reported: Double, age: Double, rate: Double, length: Double? = nil) -> Double? {
         guard end.isFinite, reported.isFinite, age.isFinite, rate.isFinite, rate > 0, age >= 0, age < 5 else { return nil }
-        let remaining = (end - reported) / rate - age - lead
+        let advance = length.map { min(lead, max(0, $0 / rate * 0.05)) } ?? lead
+        let remaining = (end - reported) / rate - age - advance
         guard remaining < horizon else { return nil }
         return max(0, remaining)
     }
@@ -97,9 +98,20 @@ public enum LoopTiming {
         time.isFinite && time >= start - 0.25 && time <= start + 0.5
     }
 
-    /// Copies waiting behind the one playing. A short loop keeps two, so one is always ready while
-    /// the other is put back at the start.
-    public static func passes(length: Double) -> Int { length < 2 ? 2 : 1 }
+    /// VLC reports at quarter-second intervals. Never extrapolate across a long stall
+    /// or invent a turn that the decoder hasn't made.
+    public static func projected(seconds: Double, age: Double, rate: Double, end: Double) -> Double {
+        guard seconds.isFinite, seconds >= 0, end.isFinite, end > 0 else { return 0 }
+        guard age.isFinite, age > 0, rate.isFinite, rate > 0 else { return min(seconds, end) }
+        return min(end, seconds + min(age, 0.35) * rate)
+    }
+
+    /// A short, fast loop can be shorter than VLC's normal preroll. Limit the
+    /// hidden part to a fraction of a pass so it can't consume the next turn.
+    public static func preroll(length: Double, rate: Double) -> Double {
+        guard length.isFinite, rate.isFinite, rate > 0 else { return 0 }
+        return min(0.1, max(0, length / rate * 0.25))
+    }
 }
 
 /// A loop as Apple's decoder plays it: one long timeline of the media from `lead` to the loop's
@@ -125,13 +137,13 @@ public struct LoopTimeline: Equatable, Sendable {
     public let repeats: Int
 
     public init?(start: Double, end: Double, lead: Double = 0, quick: Bool = false) {
-        guard start.isFinite, end.isFinite, lead.isFinite else { return nil }
+        guard start.isFinite, end.isFinite, end < Double(Int64.max) / 1800, lead.isFinite else { return nil }
         let a = (max(0, start) * 600).rounded() / 600, b = (end * 600).rounded() / 600
         guard b - a >= ABLoop.minimumLength - 1e-9 else { return nil }
         self.start = a; self.end = b
         // A copy starting at (or past) the loop's end starts with a pass.
         let from = (min(max(0, lead), b) * 600).rounded() / 600
-        self.lead = b - from < 1.0 / 600 ? a : from
+        self.lead = from >= b ? a : from
         // Minutes of passes after the lead-in, however far into the media the loop is.
         let span = quick ? Self.quickSpan : Self.span, most = quick ? Self.quickRepeats : Self.maxRepeats
         repeats = min(most, max(2, Int((span / (b - a)).rounded(.up))))
@@ -145,9 +157,11 @@ public struct LoopTimeline: Equatable, Sendable {
     /// Where in the media the timeline is at `time`.
     public func media(at time: Double) -> Double {
         guard time.isFinite else { return lead }
-        if time < leadIn { return lead + max(0, time) }
-        let into = (time - leadIn).truncatingRemainder(dividingBy: length)
-        return min(end, start + max(0, into))
+        if time < leadIn - 1e-9 { return lead + max(0, time) }
+        // Exact CMTime cuts can be a few ulps below a whole pass in Double.
+        // Share the boundary convention with pass(at:) so the thumb and repeat agree.
+        let into = max(0, time - leadIn).truncatingRemainder(dividingBy: length)
+        return length - into < 1e-9 ? start : min(end, start + into)
     }
     /// The timeline's time for a place in the media, or nil when this copy cannot show it (before
     /// where it begins, outside the loop, or past the loop's end).
@@ -174,8 +188,9 @@ public struct LoopTimeline: Equatable, Sendable {
 
     /// Passes of the loop completed by `time` (0 while still in the lead-in).
     public func pass(at time: Double) -> Int {
-        guard time.isFinite, time >= leadIn else { return 0 }
-        return min(repeats, Int((time - leadIn) / length) + 1)
+        guard time.isFinite, time >= leadIn - 1e-9 else { return 0 }
+        if time >= total { return repeats }
+        return min(repeats, Int((time - leadIn + 1e-9) / length) + 1)
     }
 }
 

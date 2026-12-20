@@ -260,6 +260,62 @@ import FileManagerCore
         try await waitUntil(3, "the clock follows again") { playback.seconds > 0.4 && playback.playing }
     }
 
+    func testNewestScrubWinsAcrossLoopBuildAndPause() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Burst.mp4")
+        try await WorkspaceDebugFixture.makeVideo(video, frames: 72)
+        let p = PlaybackController(file: OpenFile(entry: entry("Burst.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { p.stop() }
+        await p.start()
+        try await waitUntil(5, "asset") { p.duration > 5 }
+        p.play()
+        p.setLoop(ABLoop(start: 2, end: 4))
+        p.beginScrub()
+        for i in 0..<80 { p.scrub(to: Double((i * 37) % 58) / 10, rate: 1) }
+        p.scrub(to: 0.75, rate: 0.05)
+        p.endScrub()
+        p.pause()
+        try await waitUntil(4, "final seek adopts a new composition") {
+            p.currentItem?.asset is AVComposition && abs((p.playerSeconds ?? -1) - 0.75) < 0.02
+        }
+        XCTAssertFalse(p.playing)
+        XCTAssertEqual(p.seconds, 0.75, accuracy: 0.02)
+        p.play()
+        try await waitUntil(3, "running from final position") { p.timelinePosition() > 1.1 }
+        p.beginScrub()
+        p.scrub(to: 2.8, rate: 1)
+        p.endScrub()
+        p.pause()
+        try await waitUntil(3, "paused seek") { abs((p.playerSeconds ?? -1) - 2.8) < 0.02 }
+        XCTAssertFalse(p.playing)
+        XCTAssertEqual(p.player?.rate, 0)
+    }
+
+    func testPausedRepeatLastFrameAndLiveSlider() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Last.mp4")
+        try await WorkspaceDebugFixture.makeVideo(video, frames: 36)
+        let p = PlaybackController(file: OpenFile(entry: entry("Last.mp4"), url: video), state: paused(), vault: unusedVault(root))
+        defer { p.stop() }
+        p.loopsItself = { true }
+        await p.start()
+        try await waitUntil(5, "asset") { p.duration > 2 }
+        p.beginScrub(); p.scrub(to: p.duration, rate: 1); p.endScrub()
+        try await waitUntil(3, "last frame") { (p.playerSeconds ?? 0) > p.duration - 0.01 }
+        XCTAssertFalse(p.playing)
+        p.play()
+        let slider = PrecisionSlider()
+        slider.sample = p.timelinePosition
+        slider.setPosition(seconds: p.duration, duration: p.duration, rate: p.timelineRate)
+        try await waitUntil(3, "first pass restarted") { p.timelinePosition() > 0.2 && p.timelinePosition() < 1.5 }
+        slider.glide()
+        XCTAssertEqual(slider.value * p.duration, p.playerSeconds ?? -1, accuracy: 0.05)
+        slider.setPosition(seconds: 0, duration: p.duration, rate: p.timelineRate)
+        XCTAssertEqual(slider.value * p.duration, p.playerSeconds ?? -1, accuracy: 0.05, "redraw ignores stale view time")
+        p.pause()
+        XCTAssertEqual(p.seconds, p.playerSeconds ?? -1, accuracy: 0.05)
+    }
+
     /// The picture is the frame the clock says: every frame of the video carries its own number
     /// in its colour, read back from what the player shows — during an A–B loop that took over
     /// behind playback, and after seeks in an item that repeats itself.

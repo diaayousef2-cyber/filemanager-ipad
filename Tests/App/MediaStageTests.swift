@@ -285,6 +285,45 @@ import FileManagerCore
         XCTAssertNil(live.glides[id])
     }
 
+    func testVLCPreparedLoopHandsOffAndCancelsOnSeek() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let url = try model.publicStore.fileURL("Projects/turn.mp4")
+        try await WorkspaceDebugFixture.makeVideo(url, frames: 120)
+        let entry = ExplorerEntry(id: "Projects/turn.mp4", name: "turn.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/turn.mp4")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        model.present(try await model.open(entry))
+        let p = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("ready") { p.duration > 0 }
+        p.switchDecoder()
+        try await waitUntil("VLC draws") { (p.vlc?.videoSize.width ?? 0) > 0 && p.seekable && p.seconds > 0.1 }
+        let first = try XCTUnwrap(p.vlc)
+        p.setLoop(ABLoop(start: 0.5, end: 3.5))
+        try await waitUntil("prepared slot took over") { p.vlc != nil && p.vlc !== first }
+        XCTAssertLessThan(p.seconds, 1.5)
+        XCTAssertTrue(p.playing)
+        p.go(to: 3.15)
+        p.beginScrub(); p.scrub(to: 1.5, rate: 1); p.pause(); p.endScrub()
+        let held = p.vlc
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertTrue(p.vlc === held)
+        XCTAssertFalse(p.playing)
+        XCTAssertEqual(p.seconds, 1.5, accuracy: 0.05)
+        p.clearLoop()
+        XCTAssertEqual(p.vlcPlayers.count, 1)
+        p.switchToApple()
+        try await waitUntil("Apple restores paused VLC position") { abs((p.playerSeconds ?? -1) - 1.5) < 0.05 }
+        XCTAssertNil(p.vlc)
+        XCTAssertFalse(p.playing)
+    }
+
     /// VLC dragging: the picture holds still where the finger rests (it never plays on by itself)
     /// and letting go there leaves it paused at that place.
     func testVLCScrubHoldsStillAndStaysPaused() async throws {

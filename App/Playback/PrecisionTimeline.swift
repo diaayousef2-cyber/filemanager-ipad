@@ -17,6 +17,7 @@ struct PrecisionTimeline: UIViewRepresentable {
     var compact = false
     /// The speed the media plays at now (0 when it does not): the thumb glides between reports.
     var rate = 0.0
+    var sample: (() -> Double)?
     var began: () -> Void
     var changed: (Double, Double) -> Void
     var ended: () -> Void
@@ -24,6 +25,7 @@ struct PrecisionTimeline: UIViewRepresentable {
     func updateUIView(_ slider: PrecisionSlider, context: Context) { configure(slider) }
     private func configure(_ slider: PrecisionSlider) {
         slider.began = began; slider.changed = changed; slider.ended = ended
+        slider.sample = sample
         slider.marks = marks
         slider.compact = compact
         slider.setPosition(seconds: seconds, duration: duration, rate: rate)
@@ -34,9 +36,7 @@ struct PrecisionTimeline: UIViewRepresentable {
 /// played part in the tint and a white thumb. Its own control, not a system slider: the thumb is
 /// always exactly where it seeks (a finger moved upward slows the scrub to 25 %, 5 % and 1 %, and
 /// the thumb moves at that speed, not with the finger), and once a drag ends it follows the
-/// player again — nothing inside can stay "dragged". The player reports its time four times a
-/// second; in between, the thumb glides on at the playing speed (a short clip would otherwise
-/// move in visible steps), stopping at the loop's end until the turn is reported.
+/// player again. Only a visible, playing slider samples the decoder between reports.
 final class PrecisionSlider: UIControl {
     private(set) var duration = 0.0
     var began: (() -> Void)?
@@ -57,9 +57,10 @@ final class PrecisionSlider: UIControl {
     private let fillLayer = CALayer()
     private let thumbLayer = CALayer()
     private var chapterLayers: [CALayer] = []
-    /// The last reported time, when it came, and the speed: what the glide starts from.
-    private var anchor = 0.0, anchoredAt: CFTimeInterval = 0, rate = 0.0
+    var sample: (() -> Double)?
+    private var rate = 0.0
     private var link: CADisplayLink?
+    override var isHidden: Bool { didSet { if isHidden != oldValue { updateLink() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -95,35 +96,38 @@ final class PrecisionSlider: UIControl {
         if isEnabled != enabled { isEnabled = enabled; if !enabled { finishDrag() } }
         let value = seconds.isFinite ? max(0, seconds) : 0
         if length != self.duration { self.duration = length; setNeedsLayout() }
-        // Avoid an Int conversion trap on a malformed extreme media timestamp.
-        accessibilityValue = String(format: "%.0f seconds", value)
-        let speed = rate.isFinite && rate > 0 && length > 0 ? rate : 0
-        // A new report (or speed) starts the glide again from there; a redraw with the same one does not.
-        if value != anchor || speed != self.rate { anchor = value; anchoredAt = CACurrentMediaTime(); self.rate = speed }
+        if !dragging { accessibilityValue = String(format: "%.0f seconds", min(length, value)) }
+        self.rate = rate.isFinite && rate > 0 && length > 0 ? rate : 0
         // A drag whose finger is gone (its end never came): the thumb follows the player again.
         if dragging, !isTracking { finishDrag() }
         updateLink()
         guard !dragging else { return }
-        show(anchor)
+        show(self.rate > 0 ? sample?() ?? value : value)
     }
 
     private func show(_ seconds: Double) {
+        guard seconds.isFinite else { return }
         let next = duration > 0 ? min(1, max(0, seconds / duration)) : 0
-        if abs(next - fraction) > 1e-6 { fraction = next; setNeedsLayout() }
+        guard next != fraction else { return }
+        fraction = next
+        // The chapter ticks, buffer, shadow and loop don't move with the thumb.
+        // Avoid laying them all out on every display refresh.
+        guard bounds.width > 0 else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        positionThumb()
+        CATransaction.commit()
     }
 
-    /// Where the media is now, from the last report and the speed — not past the loop's end (the
-    /// turn shows with the next report) or the media's.
-    private var glided: Double {
-        guard rate > 0 else { return anchor }
-        var limit = duration
-        if let start = marks.loopStart, let end = marks.loopEnd, anchor >= start - 0.05, anchor <= end + 0.05 { limit = min(limit, end) }
-        return min(limit, max(anchor, anchor + (CACurrentMediaTime() - anchoredAt) * rate))
+    private func positionThumb() {
+        let track = self.track
+        let width = track.width * CGFloat(fraction)
+        fillLayer.frame = CGRect(x: track.minX, y: track.minY, width: width, height: track.height)
+        thumbLayer.position = CGPoint(x: track.minX + width, y: track.midY)
     }
 
     /// Runs only while the media plays, the thumb shows and no finger holds it.
     private func updateLink() {
-        let wanted = rate > 0 && !dragging && window != nil && isEnabled && !isHidden
+        let wanted = sample != nil && rate > 0 && !dragging && window != nil && isEnabled && !isHidden
         if wanted, link == nil {
             let link = CADisplayLink(target: TimelineGlide(owner: self), selector: #selector(TimelineGlide.tick(_:)))
             // A picture's small timeline glides at 30 frames a second; the player's at 60.
@@ -135,7 +139,7 @@ final class PrecisionSlider: UIControl {
         }
     }
 
-    fileprivate func glide() { if !dragging { show(glided) } }
+    func glide() { if !dragging, rate > 0, let sample { show(sample()) } }
 
     // MARK: Drawing
 
@@ -156,8 +160,7 @@ final class PrecisionSlider: UIControl {
         trackLayer.frame = track; trackLayer.cornerRadius = height / 2
         bufferLayer.frame = CGRect(x: track.minX, y: track.minY, width: max(0, x(marks.buffered) - track.minX), height: height)
         bufferLayer.cornerRadius = height / 2
-        let thumbX = track.minX + track.width * CGFloat(fraction)
-        fillLayer.frame = CGRect(x: track.minX, y: track.minY, width: max(0, thumbX - track.minX), height: height)
+        positionThumb()
         fillLayer.cornerRadius = height / 2
         if let start = marks.loopStart, duration > 0 {
             let end = marks.loopEnd ?? start
@@ -174,7 +177,7 @@ final class PrecisionSlider: UIControl {
         for (mark, time) in zip(chapterLayers, chapters) { mark.frame = CGRect(x: x(time) - 1, y: track.midY - height, width: 2, height: height * 2) }
         let side = thumbSide
         thumbLayer.isHidden = !isEnabled
-        thumbLayer.frame = CGRect(x: thumbX - side / 2, y: track.midY - side / 2, width: side, height: side)
+        thumbLayer.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         thumbLayer.cornerRadius = side / 2
         thumbLayer.shadowPath = UIBezierPath(ovalIn: thumbLayer.bounds).cgPath
     }
@@ -227,8 +230,7 @@ final class PrecisionSlider: UIControl {
     private func finishDrag() {
         guard dragging else { return }
         dragging = false; ended?(); setNeedsLayout()
-        // The glide starts again from the next report (the seek's place until then).
-        anchor = fraction * duration; anchoredAt = CACurrentMediaTime()
+        accessibilityValue = String(format: "%.0f seconds", fraction * duration)
         updateLink()
     }
 
@@ -239,6 +241,7 @@ final class PrecisionSlider: UIControl {
         began?()
         let target = min(duration, max(0, fraction * duration + delta))
         fraction = target / duration; setNeedsLayout()
+        accessibilityValue = String(format: "%.0f seconds", target)
         changed?(target, 1); ended?()
     }
 }
