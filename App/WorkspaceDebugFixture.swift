@@ -31,7 +31,7 @@ enum WorkspaceDebugFixture {
         var state = PreviewWorkspace.fresh; state.wasPlaying = false
         model.stage.open(try await model.open(entry), queue: (1...3).map { ExplorerEntry(id: folder + "Clip \($0).mp4", name: "Clip \($0).mp4", kind: .video, size: 0, modified: .distantPast, publicPath: folder + "Clip \($0).mp4") }, state: state)
     }
-    static func makeVideo(_ url: URL, tint: Int = 1, frames: Int = 48) async throws {
+    static func makeVideo(_ url: URL, tint: Int = 1, frames: Int = 48, loopFrames: Range<Int>? = nil) async throws {
         guard (1...3600).contains(frames), (0...10).contains(tint) else { throw FMError.invalidData }
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         defer { if writer.status != .completed { writer.cancelWriting() } }
@@ -53,7 +53,13 @@ enum WorkspaceDebugFixture {
             CVPixelBufferLockBaseAddress(buffer, [])
             if let address = CVPixelBufferGetBaseAddress(buffer) {
                 let stride = CVPixelBufferGetBytesPerRow(buffer)
-                let pixel = UInt32(30 + (tint * 40) % 180) | (UInt32(90) << 8) | (UInt32(80 + (frame * 3) % 170) << 16) | 0xFF000000
+                let pixel: UInt32
+                if let loopFrames {
+                    // Blue before A, green inside the loop, red from B onwards.
+                    pixel = loopFrames.contains(frame) ? 0xFF10DF10 : (frame < loopFrames.lowerBound ? 0xFF1010DF : 0xFFDF1010)
+                } else {
+                    pixel = UInt32(30 + (tint * 40) % 180) | (UInt32(90) << 8) | (UInt32(80 + (frame * 3) % 170) << 16) | 0xFF000000
+                }
                 address.assumingMemoryBound(to: UInt32.self).update(repeating: pixel, count: stride * 64 / 4)
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])

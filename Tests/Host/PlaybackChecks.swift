@@ -24,6 +24,17 @@ enum PlaybackChecks {
             let a = Double(random.int(0...900_000)) / 600
             let duration = Double(random.int(120...2400)) / 600
             let rate = [0.25, 0.5, 1, 1.5, 2, 3][random.int(0...5)]
+            let fps = [12.0, 23.976, 30.0, 60.0, 120.0][random.int(0...4)]
+            let advance = LoopTiming.preroll(length: duration, rate: rate) * rate
+            let b = a + duration
+            check(!LoopTiming.cued(at: a - 1 / fps, start: a, end: b, fps: fps, advance: advance),
+                  "never show the frame before A")
+            check(!LoopTiming.cued(at: b, start: a, end: b, fps: fps, advance: advance),
+                  "B is exclusive even after preroll")
+            check(LoopTiming.cued(at: a + 1 / fps + advance, start: a, end: b, fps: fps, advance: advance),
+                  "one step plus silent playback is ready")
+            check(!LoopTiming.cued(at: a + 3 / fps, start: a, end: b, fps: fps),
+                  "a stale paused picture must be re-cued")
             guard let line = LoopTimeline(start: a, end: a + duration, lead: a) else {
                 check(false, "valid tick span"); continue
             }

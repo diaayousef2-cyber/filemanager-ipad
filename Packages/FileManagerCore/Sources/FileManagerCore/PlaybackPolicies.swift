@@ -68,8 +68,6 @@ public enum LoopTiming {
     public static let lead = 0.03
     /// A turn is timed once the end is nearer than this; a later report times a farther one.
     public static let horizon = 0.6
-    /// Later than this past an A–B loop's end, playback missed its turn and goes back at once.
-    public static let overrun = 0.3
 
     /// Within this of a repeating item's end, a seek starts it over (its end is its start).
     public static let endSnap = 0.05
@@ -92,10 +90,14 @@ public enum LoopTiming {
         return max(0, remaining)
     }
 
-    /// Whether a copy reporting `time` waits at the loop's start: a seek lands there and showing its
-    /// picture moves it a frame or two on.
-    public static func cued(at time: Double, start: Double) -> Bool {
-        time.isFinite && time >= start - 0.25 && time <= start + 0.5
+    /// VLC reports milliseconds. Allow rounding at A, never an earlier picture or B itself.
+    /// A paused frame step can already have advanced one or two frames. The silent
+    /// decoder may advance a little more between preparation and the visible cut.
+    public static func cued(at time: Double, start: Double, end: Double = .infinity,
+                            fps: Double = 0, advance: Double = 0) -> Bool {
+        let step = fps.isFinite && fps > 0 ? min(0.5, 2 / fps + 0.002) : 0.5
+        return time.isFinite && time >= 0 && time >= start - 0.001 && time < end &&
+            time <= start + step + advance
     }
 
     /// VLC reports at quarter-second intervals. Never extrapolate across a long stall

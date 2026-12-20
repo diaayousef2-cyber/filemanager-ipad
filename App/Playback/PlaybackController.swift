@@ -575,7 +575,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// Shows the slot of the player now in front, in the same instant it takes over.
     private func setFront(_ slot: Int) {
         frontSlot = slot
-        for (index, held) in slotViews { held.view?.alpha = index == slot ? 1 : 0 }
+        UIView.performWithoutAnimation {
+            for (index, held) in slotViews { held.view?.alpha = index == slot ? 1 : 0 }
+        }
     }
 
     private func release(_ player: VLCMediaPlayer) {
@@ -1373,8 +1375,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // exclusive control from opening, before VLC can prebuffer a rewind.
         let managed = player === vlc && !scrubbing && heldAt == nil &&
             !(vlcSpare != nil && loopApplied?.full == true)
-        let applied = (managed ? loopApplied : nil).map {
-            LoopRange(start: $0.start, end: ownEnd($0), full: $0.full)
+        let applied = (managed ? loopApplied : nil).map { loop in
+            // B is exclusive. Moving the safety cut past B while the spare is
+            // ready lets the next scene leak through if the main queue is late.
+            // Keep one stable cut even while the players trade places.
+            guard loop.full else { return loop }
+            let end = loop.end - min(0.02, (loop.end - loop.start) * 0.05)
+            return LoopRange(start: loop.start, end: end, full: true)
         }
         guard ownLoops[id] != applied else { return }
         if let applied {
@@ -1389,16 +1396,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         } else {
             if player.resetABLoop() { ownLoops[id] = nil }
         }
-    }
-
-    /// Where VLC's own loop of `player` turns. A whole item turns a moment before the file's end
-    /// (a stop there drops the picture). An A–B loop turns at B; but while a waiting player takes
-    /// over there, the one in front turns only a little past B, so its own seek back (a visible
-    /// stall) never beats the hand-over.
-    private func ownEnd(_ loop: LoopRange) -> Double {
-        if loop.full { return loop.end - min(0.02, (loop.end - loop.start) * 0.05) }
-        guard spareReady else { return loop.end }
-        return max(loop.end, min(duration - 0.02, loop.end + 0.15))
     }
 
     /// A waiting player costs a second decoder: an A–B loop (or its A alone) gets one as soon as the
@@ -1542,7 +1539,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // brand-new, unseeked zero-start decoder is unambiguous without one.
         let firstPicture = spareOpenedAtZero && spareAttempts == 0 && start == 0 && spare.state == .paused &&
             (file.entry.kind == .audio || spare.videoSize.width > 0)
-        if (at.map { LoopTiming.cued(at: $0, start: start) && $0 < (loopApplied?.end ?? duration) } ?? firstPicture) {
+        if (at.map { LoopTiming.cued(at: $0, start: start, end: loopApplied?.end ?? duration,
+                                    fps: loopApplied?.full == true ? 0 : frameRate) } ?? firstPicture) {
             spareSettling = false; spareReady = true; spareAttempts = 0
             spareWatch?.cancel(); spareWatch = nil
             spare.audio?.isMuted = true
@@ -1564,6 +1562,20 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @discardableResult private func swapVLC() -> Bool {
         guard spareReady, let spare = vlcSpare, let old = vlc, let start = spareCue,
               let slot = vlcSlots.firstIndex(where: { $0 === spare }) else { return false }
+        // A successful frame step only proves where the standby was then. It
+        // may have advanced during preroll or completed an older seek since.
+        if let loop = loopApplied, !loop.full {
+            let rate = Double(effectiveRate)
+            let advance = rolling ? LoopTiming.preroll(length: loop.end - loop.start, rate: rate) * rate : 0
+            let at = spare.time.value.map { $0.doubleValue / 1000 }
+            let valid = at.map { LoopTiming.cued(at: $0, start: loop.start, end: loop.end,
+                                                 fps: frameRate, advance: advance) }
+            guard start == loop.start, valid ?? (start == 0 && spareOpenedAtZero) else {
+                // Keep the foreground decoder's own cut at B while re-cueing.
+                if rolling { cancelTurn() } else { cueSpare(at: loop.start) }
+                return false
+            }
+        }
         disarmTurn()
         let alreadyRunning = rolling
         rolling = false
@@ -1844,7 +1856,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if lastReport?.seconds != reported { lastReport = (reported, CACurrentMediaTime()) }
         if let loop = loopApplied {
             if ownLoops[id] == nil, !(loop.full && vlcSpare != nil) { syncOwnLoop(vlc) }
-            if !loop.full, reported >= loop.end + (ownLoops[id] == nil ? 0 : LoopTiming.overrun) { loopTurn(now: true); return }
+            if !loop.full, reported >= loop.end { loopTurn(now: true); return }
             if vlcSpare == nil, canSeek, spareWanted(loop), seamlessAllowed { cueSpare(at: loop.start) }
             scheduleTurn()
         } else if let loop, loop.end == nil, vlcSpare == nil, canSeek, spareWanted(nil), seamlessAllowed {
