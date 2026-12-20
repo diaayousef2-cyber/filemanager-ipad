@@ -167,10 +167,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     // VLC.
     /// The player waiting at the loop's start, where it waits, and how far it got.
     private var vlcSpare: VLCMediaPlayer?
+    private var frontHasStartOption = false
     private var spareCue: Double?
     private var spareOpened = false
-    private var openingCue: Double?
-    private var reopeningSpare = false
+    private var spareOpenedAtZero = false
     private var spareSettling = false
     private var spareReady = false
     private var spareAttempts = 0
@@ -515,7 +515,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func startVLC() {
         teardownNative()
         // Opened at the remembered place: no picture of the file's start first.
-        let vlc = makeVLCPlayer(start: restoreSeconds > 0.5 ? restoreSeconds : nil, paused: false)
+        frontHasStartOption = restoreSeconds > 0.5
+        let vlc = makeVLCPlayer(start: frontHasStartOption ? restoreSeconds : nil, paused: false)
         self.vlc = vlc
         vlcSlots = [vlc, nil]; setFront(0)
         if let view = slotViews[0]?.view { vlc.drawable = view }
@@ -563,7 +564,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// only play on by opening the file again). New media, so no option of the first opening
     /// (its start) applies again.
     private func reopenVLC(_ vlc: VLCMediaPlayer, at start: Double) {
-        vlc.media = makeVLCMedia(for: vlc, start: start > 0.05 ? start : nil, paused: false)
+        frontHasStartOption = start > 0.05
+        vlc.media = makeVLCMedia(for: vlc, start: frontHasStartOption ? start : nil, paused: false)
         ownLoops[ObjectIdentifier(vlc)] = nil
         vlcRestored = true; positionTrusted = true
         observedEnd = false; lastReport = nil
@@ -1424,14 +1426,17 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if spareOpened { settleSpare(spare) }
     }
 
-    /// A second, silent player of the file in the free slot, opening paused at `start`.
+    /// Open a second, silent player paused, then cue it in file coordinates.
     private func openSpare(at start: Double) {
         guard vlc != nil, !stopped, let slot = vlcSlots.firstIndex(where: { $0 == nil }) else { return }
-        let spare = makeVLCPlayer(start: start, paused: true)
+        // Keep the same full-file time base in both slots. An input opened
+        // with :start-time and then sought to A can show frames A seconds
+        // ahead of its clock even though the reported time is correct.
+        let spare = makeVLCPlayer(start: nil, paused: true)
         spare.audio?.isMuted = true
         vlcSlots[slot] = spare
         if let view = slotViews[slot]?.view { spare.drawable = view }
-        openingCue = start
+        spareOpenedAtZero = start == 0
         vlcSpare = spare; spareCue = start; spareOpened = false; spareSettling = false; spareReady = false; spareAttempts = 0
         Self.spares += 1
         applyVLCColors(spare)
@@ -1445,13 +1450,19 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// there — never while it still shows another place (such as the file's first picture).
     private func settleSpare(_ spare: VLCMediaPlayer) {
         guard let start = spareCue else { return }
-        openingCue = nil
         spareReady = false; spareSettling = true; spareAttempts += 1
         spare.audio?.isMuted = true
-        spare.time = Self.vlcTime(start)
+        spare.time = cueTime(start)
         // Sound alone has no picture to draw: it is ready once the seek has landed.
         if file.entry.kind == .audio { confirmSpare(spare, start: start, last: false, after: 0.15) } else { spare.gotoNextFrame() }
         watchSpare()
+    }
+
+    /// VLC accepts integer milliseconds. Never round a video cut down into
+    /// the preceding picture. Stay just inside the first requested frame.
+    private func cueTime(_ start: Double) -> VLCTime {
+        guard start > 0, file.entry.kind == .video else { return Self.vlcTime(start) }
+        return Self.vlcTime(min(duration, (start * 1000).rounded(.up) / 1000 + 0.001))
     }
 
     /// A waiting player that does not get ready in time is let go: VLC's own loop turns instead
@@ -1474,8 +1485,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func dropSpare() {
         spareWatch?.cancel(); spareWatch = nil
         disarmTurn(); prerollStart = nil; resumeMeasurement = nil
-        spareCue = nil; openingCue = nil; reopeningSpare = false
-        spareReady = false; spareSettling = false; spareOpened = false
+        spareCue = nil; spareReady = false; spareSettling = false; spareOpened = false
         guard let spare = vlcSpare else { return }
         vlcSpare = nil; Self.spares = max(0, Self.spares - 1)
         release(spare)
@@ -1484,21 +1494,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func spareState(_ spare: VLCMediaPlayer, _ state: VLCMediaPlayerState) {
-        if reopeningSpare {
-            guard state == .stopped || state == .error else { return }
-            reopeningSpare = false
-            if state == .stopped, let start = spareCue {
-                // Reuse the player and its hidden drawable. Opening directly
-                // at A gives both slots the same time origin and flushes
-                // pictures queued on the previous pass.
-                spare.media = makeVLCMedia(for: spare, start: start, paused: true)
-                openingCue = start
-                spareOpened = false
-                spare.audio?.isMuted = true
-                spare.play()
-                return
-            }
-        }
         switch state {
         case .paused:
             spare.audio?.isMuted = true
@@ -1507,11 +1502,12 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             syncOwnLoop(spare)
             if !spareOpened {
                 spareOpened = true
-                // A newly opened :start-paused input already has its first
-                // picture. Only seek if the requested cue changed or was missed.
-                if let start = openingCue, spareCue == start {
+                // A fresh :start-paused decoder opened at zero already owns the
+                // first picture. Seeking to zero and stepping here can discard it
+                // and wait for a frame callback that never comes.
+                if spareCue == 0, spareOpenedAtZero {
                     spareSettling = true
-                    confirmSpare(spare, start: start, last: false, after: 0)
+                    confirmSpare(spare, start: 0, last: false, after: 0)
                 } else { settleSpare(spare) }
             }
             // The player that just handed over has paused: it waits at the start next.
@@ -1559,11 +1555,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let at = spare.time.value.map { $0.doubleValue / 1000 }
         // Some demuxers have no timestamp until the first clock tick. Only a
         // brand-new, unseeked zero-start decoder is unambiguous without one.
-        let firstPicture = openingCue == 0 && spareAttempts == 0 && start == 0 && spare.state == .paused &&
+        let firstPicture = spareOpenedAtZero && spareAttempts == 0 && start == 0 && spare.state == .paused &&
             (file.entry.kind == .audio || spare.videoSize.width > 0)
         if (at.map { LoopTiming.cued(at: $0, start: start, end: loopApplied?.end ?? duration,
                                     fps: loopApplied?.full == true ? 0 : frameRate) } ?? firstPicture) {
-            let stepped = spareAttempts > 0
             spareSettling = false; spareReady = true; spareAttempts = 0
             spareWatch?.cancel(); spareWatch = nil
             spare.audio?.isMuted = true
@@ -1571,8 +1566,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             // at a completely different decode position. As with a paused
             // scrub, restore the playback cursor without stepping again. Do
             // this while hidden so the seek settles well before the handoff.
-            if loopApplied?.full != true, file.entry.kind == .video, stepped {
-                spare.time = Self.vlcTime(start)
+            if loopApplied?.full != true, file.entry.kind == .video, !firstPicture {
+                spare.time = cueTime(start)
             }
             // Its tracks are known by now: the same subtitles and audio as the one in front.
             applyVLCChoices(spare)
@@ -1613,9 +1608,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         spare.audio?.isMuted = muted
         if wantsPlay && !suspended && !alreadyRunning { spare.play() }
         let oldState = old.state
-        let reopen = start > 0 && file.entry.kind == .video && (oldState == .playing || oldState == .paused)
-        if oldState == .playing && !reopen { old.pause() }
-        vlc = spare; vlcSpare = old; openingCue = nil
+        let replaceInput = frontHasStartOption
+        frontHasStartOption = false
+        if oldState == .playing { old.pause() }
+        vlc = spare; vlcSpare = old; spareOpenedAtZero = false
         setFront(slot)
         spareReady = false; spareSettling = false; spareAttempts = 0; spareOpened = true
         observedEnd = false; heldAt = nil; buffering = false
@@ -1626,13 +1622,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         MediaSession.shared.timeChanged(self)
         syncOwnLoop(spare)
         // Already paused (no state change follows): it settles now. Stopped: a fresh one takes its place.
-        if reopen {
-            reopeningSpare = true
-            spareOpened = false
-            watchSpare()
-            old.stop()
-        }
-        else if loopApplied?.full == true, duration > 20 * Double(max(1, effectiveRate)) { dropSpare() }
+        if loopApplied?.full == true, duration > 20 * Double(max(1, effectiveRate)) { dropSpare() }
+        // A resumed file may have been opened with a nonzero :start-time.
+        // Replace that input once before using its slot for absolute seeks.
+        else if replaceInput { dropSpare(); openSpare(at: start) }
         else if oldState == .paused { settleSpare(old) }
         else if oldState != .playing { dropSpare(); openSpare(at: start) }
         else { watchSpare() }
@@ -1672,7 +1665,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     }
 
     private func pausedTime(_ spare: VLCMediaPlayer) -> Double? {
-        spare.time.value.map { $0.doubleValue / 1000 } ?? (openingCue == 0 ? 0 : nil)
+        spare.time.value.map { $0.doubleValue / 1000 } ?? (spareOpenedAtZero ? 0 : nil)
     }
 
     private func turnDue() {
