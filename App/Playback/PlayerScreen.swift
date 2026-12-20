@@ -535,11 +535,13 @@ struct PlayerScreen: View {
     /// under the finger.
     private func becomePicture(_ motion: PullMotion, target: StageDockTarget?, scale: Double? = nil) {
         let pulled = StageSnap.pulled(StageRect(frame), anchorX: live.pullAnchor.x, anchorY: live.pullAnchor.y, dx: motion.translation.width, dy: motion.translation.height, scale: scale)
-        let place = StageSnap.fitted(pulled, aspect: item.aspect).normalized(in: safe)
+        let shown = StageSnap.fitted(pulled, aspect: item.aspect)
+        let place = shown.normalized(in: safe)
+        // Its move into the picture starts where it shows now, shrunk under the finger.
+        live.morphFrom[item.id] = shown.cgRect
         withAnimation(Design.Motion.resolved(Design.Motion.move)) { live.pull = .zero; live.lifted = false }
         if expanded {
-            stage.collapse()
-            if let target { stage.place(item.id, at: target) } else { stage.float(item.id, frame: place) }
+            stage.collapse(item.id, to: place, target: target)
         } else {
             stage.toPicture(item.id, frame: place, target: target)
         }

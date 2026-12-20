@@ -566,6 +566,23 @@ public struct StageLayout: Equatable, Sendable {
         return .dock(side, position)
     }
 
+    /// The place in the dock on `side` a file dropped at (`x`, `y`) takes: before the docked picture
+    /// under (or nearest) the point, or after it past its middle (down a column, along a row).
+    /// Measured on `layout` from before the drag, so the room the dock makes never moves the answer.
+    public static func dropPosition(x: Double, y: Double, side: StageDockSide, state: StageState, layout: StageLayout) -> Int? {
+        guard x.isFinite, y.isFinite else { return nil }
+        var best: (index: Int, frame: StageRect, distance: Double)?
+        for (index, window) in state.docked(side).enumerated() {
+            guard let frame = layout.frames[window.id] else { continue }
+            let dx = max(frame.minX - x, 0, x - frame.maxX), dy = max(frame.minY - y, 0, y - frame.maxY)
+            let distance = (dx * dx + dy * dy).squareRoot()
+            if best.map({ distance < $0.distance }) ?? true { best = (index, frame, distance) }
+        }
+        guard let best else { return nil }
+        let after = side.column ? y > best.frame.midY : x > best.frame.midX
+        return after ? best.index + 1 : best.index
+    }
+
     /// A floating frame in points made whole: the media's shape, at least `minimum` a side when it
     /// fits, never larger than `area`, and inside it, or with `keep` set, at least that much of it
     /// on `area`.
@@ -768,27 +785,35 @@ public struct StageGlide: Equatable, Sendable {
     public private(set) var vx: Double
     public private(set) var vy: Double
     public let bounds: StageRect
+    /// Set, the picture may rest hanging off an edge with this much of it (points) still on
+    /// `bounds` (a gentle release keeps it tucked away); nil, it rests whole inside (a throw).
+    public let keep: Double?
     public private(set) var elapsed = 0.0
     public private(set) var settled = false
 
-    public init(frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect) {
+    public init(frame: StageRect, velocityX: Double, velocityY: Double, bounds: StageRect, keep: Double? = nil) {
         self.frame = frame.finite ? frame : .zero
         self.bounds = bounds.finite ? bounds : .zero
+        self.keep = keep.map { MediaGeometry.bound($0, 0...10_000, fallback: 0) }
         vx = MediaGeometry.bound(velocityX, -8000...8000, fallback: 0)
         vy = MediaGeometry.bound(velocityY, -8000...8000, fallback: 0)
         if !frame.finite || !bounds.finite { settled = true }
     }
 
     /// The range of the frame's origin that keeps it whole inside `bounds` on one axis (centered
-    /// when it is larger).
-    static func range(_ size: Double, _ low: Double, _ length: Double) -> ClosedRange<Double> {
+    /// when it is larger), or with `keep`, at least that much of it on them.
+    static func range(_ size: Double, _ low: Double, _ length: Double, keep: Double? = nil) -> ClosedRange<Double> {
+        if let keep {
+            let shown = min(keep, size, length)
+            return (low - size + shown)...(low + length - shown)
+        }
         let high = low + length - size
         return high >= low ? low...high : (low + (length - size) / 2)...(low + (length - size) / 2)
     }
 
-    /// Where the frame rests: the nearest place whole inside `bounds`.
+    /// Where the frame rests: the nearest place inside its range.
     public var resting: StageRect {
-        let x = Self.range(frame.width, bounds.x, bounds.width), y = Self.range(frame.height, bounds.y, bounds.height)
+        let x = Self.range(frame.width, bounds.x, bounds.width, keep: keep), y = Self.range(frame.height, bounds.y, bounds.height, keep: keep)
         return StageRect(x: min(max(frame.x, x.lowerBound), x.upperBound), y: min(max(frame.y, y.lowerBound), y.upperBound), width: frame.width, height: frame.height)
     }
 
@@ -798,7 +823,7 @@ public struct StageGlide: Equatable, Sendable {
         guard !settled else { return true }
         let dt = MediaGeometry.bound(dt, 0...0.1, fallback: 0)
         elapsed += dt
-        let xs = Self.range(frame.width, bounds.x, bounds.width), ys = Self.range(frame.height, bounds.y, bounds.height)
+        let xs = Self.range(frame.width, bounds.x, bounds.width, keep: keep), ys = Self.range(frame.height, bounds.y, bounds.height, keep: keep)
         let limitX = min(Self.overshoot, frame.width / 2), limitY = min(Self.overshoot, frame.height / 2)
         var left = dt
         while left > 1e-9 {

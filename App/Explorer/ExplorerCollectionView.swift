@@ -127,6 +127,11 @@ extension UIResponder {
     /// lift, and closes if they come back together. Meanwhile the list neither scrolls, resizes its
     /// tiles nor starts selecting.
     private var spreading: (id: UUID, tile: CGSize)?
+    /// A spread opened a picture: the list takes these fingers for nothing else until they lift.
+    private var spreadHold = false
+    /// The fingers came back together (letting go would close the picture).
+    private var spreadClosing = false
+    private weak var watcher: FingerWatcher?
 
     /// The video, audio, photo or GIF under both fingers where they went down, if they share one:
     /// noted the moment the second finger lands, before any gesture of the list moves.
@@ -138,7 +143,7 @@ extension UIResponder {
               let cell = collectionView.layoutAttributesForItem(at: first)?.frame else { spreadEntry = nil; return }
         spreadEntry = (entry, cell.size)
     }
-    fileprivate func fingersLifted() { spreadEntry = nil }
+    fileprivate func fingersLifted() { spreadEntry = nil; spreadHold = false }
     private static let rootHeaderKind = "explorer.rootHeader"
     private static let rootFooterKind = "explorer.rootFooter"
 
@@ -177,7 +182,8 @@ extension UIResponder {
         view.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
         // Watches where two fingers land without taking part (both on one media file: a spread
         // opens it as a looping picture, and the list neither resizes nor starts selecting).
-        view.addGestureRecognizer(FingerWatcher(coordinator: self))
+        let watcher = FingerWatcher(coordinator: self)
+        view.addGestureRecognizer(watcher); self.watcher = watcher
         collectionView = view
         configureDataSource()
         return view
@@ -453,8 +459,19 @@ extension UIResponder {
         guard painting, let entry = entry(at: indexPath) else { return }
         model.selection.remove(entry.id)
     }
-    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool { spreadEntry == nil && spreading == nil }
+    /// Two fingers select by moving together. On one media file, fingers moving apart (or back
+    /// together) spread it into a picture instead, and once a spread opened one, nothing selects
+    /// until the fingers lift.
+    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
+        if spreading != nil || spreadHold { return false }
+        guard spreadEntry != nil else { return true }
+        guard let motion = watcher?.motion() else { return false }
+        return abs(motion.spread) < max(14, motion.travel * 0.6)
+    }
     func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
+        guard spreading == nil, !spreadHold else { return }
+        // Selecting now: these fingers no longer spread a picture.
+        spreadEntry = nil
         painting = true
         collectionView.isEditing = true
         if !model.selecting { model.selecting = true }
@@ -581,13 +598,16 @@ extension UIResponder {
         if let spreading {
             switch gesture.state {
             case .changed:
-                if let frame = spreadFrame(gesture, tile: spreading.tile, id: spreading.id) { model.stage.spread(spreading.id, frame: frame.points, place: frame.place) }
+                // Fingers back together (closer than where they began): letting go closes it,
+                // and the picture says so (with a tap felt as it starts and stops saying it).
+                let closing = gesture.scale < 1
+                if closing != spreadClosing { spreadClosing = closing; UIImpactFeedbackGenerator(style: closing ? .medium : .light).impactOccurred() }
+                if let frame = spreadFrame(gesture, tile: spreading.tile, id: spreading.id) {
+                    model.stage.spread(spreading.id, frame: frame.points, place: frame.place, closing: closing)
+                }
             case .ended, .cancelled, .failed:
-                self.spreading = nil
-                // Fingers back together (closer than where they began): the picture closes.
-                let closing = gesture.state == .ended && gesture.scale < 1
-                if closing { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-                model.stage.endSpread(spreading.id, close: closing)
+                self.spreading = nil; spreadClosing = false
+                model.stage.endSpread(spreading.id, close: gesture.state == .ended && gesture.scale < 1)
             default: break
             }
             return
@@ -595,8 +615,8 @@ extension UIResponder {
         // Two fingers spread on one media file open it as a picture that plays it over and over;
         // pinched in on it, nothing happens (the tiles keep their size).
         if let spread = spreadEntry {
-            if gesture.state == .changed, gesture.scale > 1.18 {
-                spreadEntry = nil; pinchBase = nil
+            if gesture.state == .changed, gesture.scale > 1.18, !painting {
+                spreadEntry = nil; pinchBase = nil; spreadHold = true
                 let id = UUID()
                 // The tile's size, as wide as it shows its media (a list row by its height).
                 let tile = CGSize(width: min(spread.tile.width, spread.tile.height * 16 / 9), height: spread.tile.height)
@@ -643,6 +663,8 @@ extension UIResponder {
 private final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private weak var coordinator: ExplorerCoordinator?
     private var touches: [UITouch] = []
+    /// Where the first two fingers went down.
+    private var starts: [CGPoint] = []
     init(coordinator: ExplorerCoordinator) {
         self.coordinator = coordinator
         super.init(target: nil, action: nil)
@@ -653,7 +675,8 @@ private final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDeleg
         super.touchesBegan(touches, with: event)
         self.touches.append(contentsOf: touches)
         guard let view, self.touches.count == 2 else { return }
-        coordinator?.noteFingers(self.touches.map { $0.location(in: view) })
+        starts = self.touches.map { $0.location(in: view) }
+        coordinator?.noteFingers(starts)
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { super.touchesEnded(touches, with: event); lift(touches) }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { super.touchesCancelled(touches, with: event); lift(touches) }
@@ -661,6 +684,16 @@ private final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDeleg
         touches.removeAll { ended.contains($0) }
         if touches.isEmpty { state = .failed; coordinator?.fingersLifted() }
     }
-    override func reset() { super.reset(); touches = [] }
+    override func reset() { super.reset(); touches = []; starts = [] }
+
+    /// The first two fingers since they went down: how much farther apart they are, and how far
+    /// their midpoint moved.
+    func motion() -> (spread: CGFloat, travel: CGFloat)? {
+        guard let view, touches.count >= 2, starts.count == 2 else { return nil }
+        let a = touches[0].location(in: view), b = touches[1].location(in: view)
+        let spread = hypot(a.x - b.x, a.y - b.y) - hypot(starts[0].x - starts[1].x, starts[0].y - starts[1].y)
+        let travel = hypot((a.x + b.x - starts[0].x - starts[1].x) / 2, (a.y + b.y - starts[0].y - starts[1].y) / 2)
+        return (spread, travel)
+    }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 }

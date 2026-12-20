@@ -186,6 +186,12 @@ enum SleepTimer: Hashable {
     /// of its size), becoming that picture when the finger lifts.
     @Published var lifted = false
     var liftScale = 1.0
+    /// Where a window that is about to change place shows now (stage points), when that is not its
+    /// frame: a player pulled or lifted into a picture. Its move starts there.
+    var morphFrom: [UUID: CGRect] = [:]
+    /// A picture opened by spreading two fingers whose fingers came back together: letting go
+    /// closes it, and it says so.
+    @Published var closingPicture: UUID?
     /// A sheet or menu from the player is open: plain-key shortcuts pause.
     @Published var modalOpen = false
     /// Pictures in flight after a throw (stage points), each on its own: a touch on another
@@ -238,12 +244,14 @@ enum SleepTimer: Hashable {
 
     // MARK: Throws
 
-    /// Sends a released picture on its way from `frame` at the finger's speed; it comes to rest
-    /// whole inside `safe` (a margin from its edges), and `landed` gives the stage its place.
-    func throwPicture(_ id: UUID, from frame: CGRect, velocity: CGSize, safe: StageRect) {
-        let margin = 8.0
+    /// Sends a released picture on its way from `frame` at the finger's speed; `landed` gives the
+    /// stage its place. Thrown, it comes to rest whole inside `safe` (a margin from its edges);
+    /// let go gently (`hanging`), it may rest hanging off an edge, as it can be dragged.
+    func throwPicture(_ id: UUID, from frame: CGRect, velocity: CGSize, safe: StageRect, hanging: Bool = false) {
+        let margin = hanging ? 0 : 8.0
         let bounds = StageRect(x: safe.x + margin, y: safe.y + margin, width: max(1, safe.width - 2 * margin), height: max(1, safe.height - 2 * margin))
-        flights[id] = (StageGlide(frame: StageRect(frame), velocityX: Double(velocity.width), velocityY: Double(velocity.height), bounds: bounds), safe)
+        flights[id] = (StageGlide(frame: StageRect(frame), velocityX: Double(velocity.width), velocityY: Double(velocity.height), bounds: bounds,
+                                  keep: hanging ? StageLayout.visible : nil), safe)
         glides[id] = frame
         guard link == nil else { return }
         let target = DisplayLinkTarget { [weak self] link in self?.tick(link) }
@@ -414,19 +422,27 @@ final class DisplayLinkTarget: NSObject {
         return true
     }
 
-    func close(_ id: UUID) {
+    /// Closes a window. `gracefully`: it leaves at once, silent, and its decoder stops once it has
+    /// gone, so nothing stops drawing in a window still on screen (a VLC picture left a black box).
+    func close(_ id: UUID, gracefully: Bool = true) {
         guard let item = items[id] else { return }
         // A live preview from a gesture on this window would outlive it.
         if preview.state?.window(id) != nil { preview.state = nil }
+        if live.closingPicture == id { live.closingPicture = nil }
         apply { $0.close(id) }
         items[id] = nil
-        teardown(item)
+        if gracefully {
+            item.pause(); item.resumeWhenShown = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                MainActor.assumeIsolated { if let self { self.teardown(item) } else { item.stop() } }
+            }
+        } else { teardown(item) }
         if items.isEmpty { stopTicker(); live.shelfOpen = false; revealing = false }
     }
 
     func closeAll() {
         spreads = [:]
-        for item in Array(items.values) { close(item.id) }
+        for item in Array(items.values) { close(item.id, gracefully: false) }
         if let away { self.away = nil; away.items.values.forEach(teardown) }
     }
 
@@ -478,7 +494,7 @@ final class DisplayLinkTarget: NSObject {
 
     /// Closes the private library's windows (it is locking); their readers end with them.
     func closePrivate() {
-        for item in Array(items.values) where item.privateMedia { close(item.id) }
+        for item in Array(items.values) where item.privateMedia { close(item.id, gracefully: false) }
     }
 
     /// Reopens sealed private windows where they were, playing if they were.
@@ -591,7 +607,8 @@ final class DisplayLinkTarget: NSObject {
 
     /// Closes windows showing any of `entries` (deleted, moved or renamed files).
     func close(showing entries: Set<String>) {
-        for item in Array(items.values) where entries.contains(item.file.entry.id) { close(item.id) }
+        // Their files changed: readers go at once.
+        for item in Array(items.values) where entries.contains(item.file.entry.id) { close(item.id, gracefully: false) }
     }
 
     private func teardown(_ item: MediaItem) {
@@ -654,6 +671,15 @@ final class DisplayLinkTarget: NSObject {
     }
     func expand(_ id: UUID) { apply { $0.expand(id) }; live.showControls() }
     func collapse() { apply { _ = $0.collapse() } }
+    /// A picture pulled out of full screen goes back to the stage in one move: at `frame`, or into
+    /// the dock place `target`.
+    func collapse(_ id: UUID, to frame: StageRect, target: StageDockTarget?) {
+        apply { state in
+            guard state.collapse() else { return }
+            if let target { state.place(id, at: target) } else { state.float(id, frame: frame) }
+        }
+        live.showPictureControls(id)
+    }
     func minimize(_ id: UUID) { apply { $0.minimize(id) } }
     func restore(_ id: UUID) { apply { $0.restore(id) }; live.showPictureControls(id) }
     func restoreAll() { for window in state.minimized { restore(window.id) } }
@@ -683,8 +709,11 @@ final class DisplayLinkTarget: NSObject {
     private enum SpreadEnd { case close, keep }
     private var spreads: [UUID: (frame: CGRect, place: StageRect, ended: SpreadEnd?)] = [:]
 
-    func spread(_ id: UUID, frame: CGRect, place: StageRect) {
+    /// `closing`: the fingers came back together; letting go now closes the picture, and it says so.
+    func spread(_ id: UUID, frame: CGRect, place: StageRect, closing: Bool = false) {
         spreads[id] = (frame, place, nil)
+        let cue = closing ? id : nil
+        if live.closingPicture != cue { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { live.closingPicture = cue } }
         guard items[id] != nil, state.window(id)?.mode.floating == true else { return }
         live.drag = StageLive.Drag(id: id, frame: frame)
     }
@@ -692,6 +721,7 @@ final class DisplayLinkTarget: NSObject {
     /// The fingers lifted: the picture stays where they left it, or (`close`: they came back
     /// together) closes.
     func endSpread(_ id: UUID, close closing: Bool) {
+        if live.closingPicture == id, !closing { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { live.closingPicture = nil } }
         guard let spread = spreads[id] else { return }
         guard items[id] != nil else { spreads[id]?.ended = closing ? .close : .keep; return }
         spreads[id] = nil
@@ -704,8 +734,45 @@ final class DisplayLinkTarget: NSObject {
 
     // MARK: A file dragged over a dock
 
+    private var dropLeaving: Task<Void, Never>?
+    /// Dropped: the room is kept for the window on its way, whatever the other dock views say.
+    private var dropHeld = false
+
+    /// A file from the explorer over the dock on `side` at `point` (stage points): the dock makes
+    /// room where it would go. The place comes from `layout`, the stage before the drag, and the
+    /// point alone, so the room it makes never moves the answer (whichever view reports it).
+    @discardableResult
+    func dockDrop(at point: CGPoint, side: StageDockSide, layout: StageLayout) -> Bool {
+        dropLeaving?.cancel(); dropLeaving = nil
+        guard !dropHeld else { return false }
+        guard app?.dockableDrag != nil,
+              let position = StageLayout.dropPosition(x: Double(point.x), y: Double(point.y), side: side, state: state, layout: layout) else { leaveDrop(); return false }
+        previewDrop(.dock(side, position))
+        return true
+    }
+
+    /// The drag left a dock view: the room closes unless another one takes it up at once (the
+    /// finger only moved from a picture to the room beside it).
+    func leaveDrop() {
+        guard preview.dropTarget != nil, dropLeaving == nil, !dropHeld else { return }
+        dropLeaving = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard let self, !Task.isCancelled else { return }
+            self.dropLeaving = nil; self.clearDrop()
+        }
+    }
+
+    func performDockDrop(at point: CGPoint, side: StageDockSide, layout: StageLayout) {
+        dropLeaving?.cancel(); dropLeaving = nil
+        guard let app, let entry = app.dockableDrag,
+              let position = StageLayout.dropPosition(x: Double(point.x), y: Double(point.y), side: side, state: state, layout: layout) else { clearDrop(); return }
+        previewDrop(.dock(side, position)); holdDrop()
+        dropHeld = true
+        app.openLoopingPicture(entry, dock: side, position: position)
+    }
+
     /// Shows the dock making room at `target` for a file dragged from the explorer.
-    func previewDrop(_ target: StageDockTarget) {
+    private func previewDrop(_ target: StageDockTarget) {
         guard preview.dropTarget != target else { return }
         var next = state
         next.openPicture(StagePreview.slot)
@@ -713,12 +780,13 @@ final class DisplayLinkTarget: NSObject {
         preview.dropTarget = target; preview.state = next
     }
     func clearDrop() {
+        dropHeld = false
         guard preview.dropTarget != nil else { return }
         preview.dropTarget = nil; preview.state = nil
     }
     /// Dropped: the room stays until the file's window takes it (a moment while it opens), or
     /// goes if it never does.
-    func holdDrop() {
+    private func holdDrop() {
         let target = preview.dropTarget
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))

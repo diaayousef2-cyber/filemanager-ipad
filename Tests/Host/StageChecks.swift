@@ -202,6 +202,7 @@ enum StageChecks {
         check(!StageSnap.thrownAway(StageRect(x: 300, y: 300, width: 180, height: 100), velocityX: 3000, velocityY: 3000, bounds: bounds), "a diagonal one stays")
         glideExamples(bounds)
         liftExamples()
+        dropExamples()
         editExamples()
         let resized = StageSnap.resize(StageRect(x: 100, y: 100, width: 320, height: 180), corner: .bottomTrailing, dx: 160, dy: 0, aspect: 16.0 / 9, bounds: bounds, minimum: 120)
         check(abs(resized.width - 480) < 0.001 && abs(resized.height - 270) < 0.001 && resized.x == 100 && resized.y == 100, "corner resize \(resized)")
@@ -232,6 +233,13 @@ enum StageChecks {
         check(off.glide.frame.x == bounds.minX && off.time < 1.5, "hanging off an edge, a throw brings it whole \(off.glide.frame)")
         let huge = fly(StageRect(x: 0, y: 0, width: 2000, height: 100), -500, 0)
         check(abs(huge.glide.frame.midX - bounds.midX) < 0.001, "larger than the bounds it centers \(huge.glide.frame)")
+        // A gentle release past an edge stays tucked away (enough of it left to pull back).
+        var tucked = StageGlide(frame: StageRect(x: -120, y: 300, width: 200, height: 120), velocityX: -300, velocityY: 0, bounds: bounds, keep: 60)
+        while !tucked.step(1.0 / 120) {}
+        check(tucked.frame.maxX == bounds.minX + 60 && tucked.elapsed < 1.5, "a gentle release hangs off the edge \(tucked.frame)")
+        var stays = StageGlide(frame: StageRect(x: -100, y: 300, width: 200, height: 120), velocityX: 0, velocityY: 200, bounds: bounds, keep: 60)
+        while !stays.step(1.0 / 120) {}
+        check(stays.frame.x == -100 && stays.frame.y > 300, "one already hanging keeps hanging \(stays.frame)")
         var broken = StageGlide(frame: StageRect(x: .nan, y: 0, width: 10, height: 10), velocityX: 1, velocityY: 1, bounds: bounds)
         check(broken.step(0.01), "a broken frame never flies")
     }
@@ -255,6 +263,28 @@ enum StageChecks {
         check(StageSnap.liftScale(width: 1000, height: 800, aspect: nil, target: 5000) == 1 && StageSnap.liftScale(width: 0, height: 800, aspect: nil, target: 10) == 1, "lift scale bounds")
         let lifted = StageSnap.pulled(StageRect(x: 0, y: 0, width: 1000, height: 800), anchorX: 0.5, anchorY: 0.5, dx: 0, dy: -100, scale: 0.25)
         check(lifted.width == 250 && abs(lifted.midY - 300) < 0.001, "lifted frame \(lifted)")
+    }
+
+    static func dropExamples() {
+        var state = StageState()
+        let ids = (0..<3).map { _ in UUID() }
+        for id in ids { state.openPicture(id); state.dock(id, side: .trailing) }
+        let bounds = StageRect(x: 0, y: 0, width: 1000, height: 900)
+        let layout = StageLayout.make(state, bounds: bounds)
+        let frames = ids.compactMap { layout.frames[$0] }
+        check(frames.count == 3, "three docked")
+        check(StageLayout.dropPosition(x: frames[1].midX, y: frames[1].minY + 5, side: .trailing, state: state, layout: layout) == 1, "upper half: before")
+        check(StageLayout.dropPosition(x: frames[1].midX, y: frames[1].maxY - 5, side: .trailing, state: state, layout: layout) == 2, "lower half: after")
+        check(StageLayout.dropPosition(x: 999, y: 899, side: .trailing, state: state, layout: layout) == 3, "past the last: the end")
+        check(StageLayout.dropPosition(x: 10, y: 10, side: .leading, state: state, layout: layout) == nil, "an empty side has no place")
+        check(StageLayout.dropPosition(x: .nan, y: 10, side: .trailing, state: state, layout: layout) == nil, "nan")
+        // The answer depends on the point alone: the same point always gives the same place.
+        var random = Random(state: 7)
+        for _ in 0..<2000 {
+            let x = Double(random.int(0...1000)), y = Double(random.int(0...900))
+            let first = StageLayout.dropPosition(x: x, y: y, side: .trailing, state: state, layout: layout)
+            check(first == StageLayout.dropPosition(x: x, y: y, side: .trailing, state: state, layout: layout) && (first ?? -1) >= 0 && (first ?? 9) <= 3, "stable drop place")
+        }
     }
 
     static func editExamples() {
@@ -408,10 +438,13 @@ enum StageChecks {
             }
             let vx = Double(random.int(-9000...9000)), vy = random.chance(5) ? .nan : Double(random.int(-9000...9000))
             // A throw from anywhere, at any speed, lands whole inside the bounds (centered when larger).
-            var glide = StageGlide(frame: frame, velocityX: vx, velocityY: vy, bounds: bounds)
+            let hang: Double? = random.chance(30) ? keep : nil
+            var glide = StageGlide(frame: frame, velocityX: vx, velocityY: vy, bounds: bounds, keep: hang)
             var steps = 0
             while !glide.step(1.0 / 120) { steps += 1; if steps > 2000 { break } }
-            if frame.finite {
+            if frame.finite, hang != nil {
+                check(glide.settled && visible(glide.frame), "a gentle release rests with enough on the stage \(glide.frame) \(bounds)")
+            } else if frame.finite {
                 let landed = glide.frame
                 check(glide.settled && landed.width == frame.width && landed.height == frame.height, "glide lands \(landed)")
                 let fitsX = frame.width <= bounds.width, fitsY = frame.height <= bounds.height

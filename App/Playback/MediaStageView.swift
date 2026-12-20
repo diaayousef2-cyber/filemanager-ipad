@@ -103,7 +103,12 @@ struct MediaStageView: View {
         ZStack(alignment: .topLeading) {
             StageTouchSpaceView().frame(width: full.width, height: full.height).allowsHitTesting(false)
             ForEach(Array(shown.docks.keys), id: \.self) { side in
-                if let area = shown.docks[side] { Color.black.frame(width: area.width, height: area.height).offset(x: area.x, y: area.y).zIndex(1).allowsHitTesting(false) }
+                // The dock's ground takes files dragged from the explorer, like its pictures do.
+                if let area = shown.docks[side] {
+                    DockDropArea(drop: PictureActions.DockDrop(update: { stage.dockDrop(at: $0, side: side, layout: base) }, exit: { stage.leaveDrop() },
+                                                               perform: { stage.performDockDrop(at: $0, side: side, layout: base) }))
+                        .frame(width: area.width, height: area.height).offset(x: area.x, y: area.y).zIndex(1)
+                }
             }
             ForEach(stage.state.windows) { window in
                 if let item = stage.item(window.id) {
@@ -175,6 +180,10 @@ struct StageWindowView: View {
     let base: StageLayout
     let full: StageRect
     let safe: StageRect
+    /// Where the window was shown when it last changed place: its move is drawn from there.
+    @State private var morph: CGRect?
+    @State private var change = PendingChange()
+    final class PendingChange { var animation: Animation? }
 
     var body: some View {
         let frame = placement.frame
@@ -186,6 +195,8 @@ struct StageWindowView: View {
         let lifted = mainPulled && live.lifted
         let shown = lifted ? StageSnap.fitted(StageRect(frame), aspect: item.aspect).cgRect.size : frame.size
         let radius: CGFloat = pictured ? (docked ? 6 : 16) : (lifted ? 16 / max(0.05, live.liftScale) : (mainPulled && live.pull != .zero ? 24 : 0))
+        let moving = morphTransform(to: frame)
+        let closing = live.closingPicture == window.id
         ZStack {
             MediaCanvas(item: item, stage: stage, compact: pictured && min(frame.width, frame.height) < 260)
                 .id(ObjectIdentifier(item))
@@ -212,15 +223,50 @@ struct StageWindowView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(live.drag?.id == window.id ? 0.5 : 0.14), lineWidth: 1).allowsHitTesting(false)
             }
         }
+        // Fingers back together on a picture they opened: letting go closes it.
+        .overlay { if closing { ClosingCue().transition(.opacity).allowsHitTesting(false) } }
+        .scaleEffect(closing ? 0.92 : 1)
         .shadow(color: .black.opacity(pictured && !docked || lifted ? 0.35 : 0), radius: lifted ? 18 / max(0.05, live.liftScale) : 18, y: lifted ? 8 / max(0.05, live.liftScale) : 8)
         // Pulled, the player shrinks around the finger and follows it (swiped up, to a picture's size).
         .scaleEffect(hidden ? 0.2 : (mainPulled ? (lifted ? live.liftScale : StageSnap.pullScale(dy: live.pull.height, height: frame.height)) : 1), anchor: hidden ? .center : live.pullAnchor)
         .offset(mainPulled ? live.pull : .zero)
+        .scaleEffect(x: moving.sx, y: moving.sy)
+        .offset(x: moving.dx, y: moving.dy)
         .opacity(hidden ? 0 : 1)
         .position(x: frame.midX, y: frame.midY)
+        // Videos are drawn by UIKit views, which take a new size at once instead of following an
+        // animated one (the picture jumped into a corner of a black box). The window takes its new
+        // place at once and its move is drawn as a transform from where it was. Going to the shelf
+        // it fades and shrinks as before.
+        .transaction(value: frame) { transaction in
+            guard !hidden else { change.animation = nil; return }
+            change.animation = transaction.animation
+            transaction.animation = nil
+        }
+        .onChange(of: frame) { old, new in startMorph(from: old, to: new) }
         .allowsHitTesting(!hidden)
         .accessibilityHidden(hidden)
-        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.94)), removal: .opacity))
+        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.94)),
+                                removal: .opacity.combined(with: .scale(scale: 0.9)).animation(.easeOut(duration: 0.18))))
+    }
+
+    /// The scale and offset that show the window at `morph` while its frame is `frame`.
+    private func morphTransform(to frame: CGRect) -> (sx: CGFloat, sy: CGFloat, dx: CGFloat, dy: CGFloat) {
+        guard let from = morph, live.drag?.id != window.id, frame.width > 1, frame.height > 1 else { return (1, 1, 0, 0) }
+        return (from.width / frame.width, from.height / frame.height, from.midX - frame.midX, from.midY - frame.midY)
+    }
+
+    /// An animated change of place: drawn from where the window showed (`from`, or where a pulled
+    /// player showed) to its new frame.
+    private func startMorph(from old: CGRect, to new: CGRect) {
+        let shownAt = live.morphFrom.removeValue(forKey: window.id)
+        let animation = change.animation ?? (shownAt != nil ? Design.Motion.resolved(Design.Motion.move) : nil)
+        change.animation = nil
+        guard let animation, live.drag?.id != window.id, live.glides[window.id] == nil else { morph = nil; return }
+        let from = shownAt ?? old
+        guard from.width > 1, from.height > 1, new.width > 1, new.height > 1, from != new else { morph = nil; return }
+        morph = from
+        DispatchQueue.main.async { withAnimation(animation) { morph = nil } }
     }
 
     /// The device's safe area where it overlaps this window.
@@ -660,30 +706,13 @@ struct PictureChrome: View {
         // A media file dragged from the explorer over a docked picture joins its dock, before or
         // after it (the dock makes room while it hovers).
         if let side = docked {
-            actions.dockDrop = PictureActions.DockDrop(
-                update: { point in
-                    guard model.dockableDrag != nil, let position = dropPosition(side, at: point) else { stage.clearDrop(); return false }
-                    stage.previewDrop(.dock(side, position)); return true
-                },
-                exit: { stage.clearDrop() },
-                perform: { point in
-                    guard let entry = model.dockableDrag, let position = dropPosition(side, at: point) else { stage.clearDrop(); return }
-                    stage.previewDrop(.dock(side, position)); stage.holdDrop()
-                    model.openLoopingPicture(entry, dock: side, position: position)
-                })
+            actions.dockDrop = PictureActions.DockDrop(update: { stage.dockDrop(at: $0, side: side, layout: base) }, exit: { stage.leaveDrop() },
+                                                       perform: { stage.performDockDrop(at: $0, side: side, layout: base) })
         }
         return actions
     }
 
     private enum MovePhase { case changed, ended }
-
-    /// The dock place a file dropped at `point` takes: before this picture, or after it past its
-    /// middle (down a column, along a row). Measured on the stage before the drag.
-    private func dropPosition(_ side: StageDockSide, at point: CGPoint) -> Int? {
-        guard let frame = base.frames[window.id], let index = stage.state.docked(side).firstIndex(where: { $0.id == window.id }) else { return nil }
-        let after = side.column ? Double(point.y) > frame.midY : Double(point.x) > frame.midX
-        return after ? index + 1 : index
-    }
 
     /// Follows the finger: floating pictures move freely and may hang off the screen's edges (never
     /// all the way); docked ones stay until pulled 30 points away. Over a docked picture or at an
@@ -748,10 +777,12 @@ struct PictureChrome: View {
         let id = window.id
         start = nil; detached = false
         if previewed != .none { previewed = .none; stage.preview.state = nil }
-        if hypot(velocity.width, velocity.height) < 60 { stage.float(id, frame: released.normalized(in: safe)); live.drag = nil; return }
+        let speed = hypot(velocity.width, velocity.height)
+        if speed < 60 { stage.float(id, frame: released.normalized(in: safe)); live.drag = nil; return }
         // Thrown out of a dock: it floats from here.
         if docked != nil { stage.float(id, frame: released.normalized(in: safe)) }
-        live.throwPicture(id, from: released.cgRect, velocity: velocity, safe: safe)
+        // Let go gently, it may stay tucked off an edge; thrown, it comes back whole.
+        live.throwPicture(id, from: released.cgRect, velocity: velocity, safe: safe, hanging: speed < 900)
         live.drag = nil
     }
 
@@ -760,6 +791,34 @@ struct PictureChrome: View {
         guard let frame = live.drag?.frame, live.drag?.id == window.id else { return }
         stage.float(window.id, frame: StageRect(frame).normalized(in: safe))
     }
+}
+
+/// Over a picture its fingers are closing: letting go closes it.
+private struct ClosingCue: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.55)
+            VStack(spacing: 8) {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 40, weight: .semibold))
+                    .symbolRenderingMode(.palette).foregroundStyle(.white, Color.red)
+                Text("Release to Close").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            }
+        }
+        .accessibilityElement().accessibilityLabel("Release to close")
+    }
+}
+
+/// A dock's ground, where a file dragged from the explorer can be dropped between its pictures.
+private struct DockDropArea: UIViewRepresentable {
+    let drop: PictureActions.DockDrop
+    func makeCoordinator() -> DockDropHandler { DockDropHandler() }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(); view.backgroundColor = .black; view.isAccessibilityElement = false
+        context.coordinator.drop = drop
+        view.addInteraction(UIDropInteraction(delegate: context.coordinator))
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.drop = drop }
 }
 
 /// The thin played line along a picture's bottom edge while its controls are hidden.
