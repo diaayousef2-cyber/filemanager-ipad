@@ -392,12 +392,13 @@ import FileManagerCore
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let before = root.appendingPathComponent("before.png"), after = root.appendingPathComponent("after.png")
-        var requested = false
         // Snapshot conversion can block the caller. Measure three handoffs
-        // without it, then sample pictures on a separate fourth handoff.
+        // without it, then check the pictures in both directions.
         var intervals: [Double] = []
-        for pass in 1...4 {
+        for pass in 1...5 {
+            let before = root.appendingPathComponent("before-\(pass).png")
+            let after = root.appendingPathComponent("after-\(pass).png")
+            var requested = false
             let outgoing = try XCTUnwrap(p.vlc)
             let began = CACurrentMediaTime()
             let deadline = began + end - start + 1
@@ -409,7 +410,7 @@ import FileManagerCore
                     trace.append("\(Int((CACurrentMediaTime() - began) * 1000))@\(Int(lastTime * 1000))")
                 }
                 if p.seconds > end - 0.75 { nearEnd = true }
-                if pass == 4, !requested, nearEnd, p.timelinePosition() >= end - 0.21,
+                if pass >= 4, !requested, nearEnd, p.timelinePosition() >= end - 0.21,
                    outgoing.isPlaying, outgoing.videoSize.width > 0 {
                     requested = true
                     outgoing.saveVideoSnapshot(at: before.path, withWidth: 48, andHeight: 32)
@@ -432,7 +433,7 @@ import FileManagerCore
             XCTAssertLessThan(p.seconds, start + 0.5)
             if pass < 4, let interval { intervals.append(interval) }
             previousCut = now
-            if pass == 4 {
+            if pass >= 4 {
                 guard incoming.videoSize.width > 0 else { XCTFail("No video at the cut"); return }
                 incoming.saveVideoSnapshot(at: after.path, withWidth: 48, andHeight: 32)
                 XCTAssertTrue(requested)
