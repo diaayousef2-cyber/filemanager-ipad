@@ -69,6 +69,15 @@ public enum LoopTiming {
     /// A turn is timed once the end is nearer than this; a later report times a farther one.
     public static let horizon = 0.6
 
+    /// VLC may dismantle the output as soon as the last picture is submitted.
+    /// Reserve part of that picture's display time for protecting the surface.
+    /// Never take more than one frame or 5% of a short pass.
+    public static func lastPictureWindow(duration: Double, fps: Double, rate: Double) -> Double {
+        guard duration.isFinite, duration > 0, duration <= 3,
+              rate.isFinite, rate > 0 else { return 0 }
+        return min(0.08, 0.9 / (FrameMath.fps(fps) * rate), duration * 0.05 / rate)
+    }
+
     /// Within this of a repeating item's end, a seek starts it over (its end is its start).
     public static let endSnap = 0.05
 

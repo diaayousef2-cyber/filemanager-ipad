@@ -25,6 +25,11 @@ enum PlaybackChecks {
             let duration = Double(random.int(120...2400)) / 600
             let rate = [0.25, 0.5, 1, 1.5, 2, 3][random.int(0...5)]
             let fps = [12.0, 23.976, 30.0, 60.0, 120.0][random.int(0...4)]
+            let window = LoopTiming.lastPictureWindow(duration: duration, fps: fps, rate: rate)
+            if duration <= 3 {
+                check(window > 0 && window * rate * fps < 1 && window * rate <= duration * 0.05 + 1e-9,
+                      "only the last picture of a short clip may be held")
+            } else { check(window == 0, "longer clips keep their ordinary handoff") }
             let advance = LoopTiming.preroll(length: duration, rate: rate, fps: fps) * rate
             check(advance * fps <= 0.751, "a prepared video keeps its first frame")
             let wake = Double(random.int(0...200)) / 1000
