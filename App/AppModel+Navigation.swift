@@ -41,7 +41,7 @@ extension AppModel {
     /// on `side` at `position`. Spreading two fingers on a file, or dropping one at an edge of the
     /// app or on a docked picture.
     func openLoopingPicture(_ entry: ExplorerEntry, dock side: StageDockSide? = nil, position: Int? = nil, id: UUID? = nil) {
-        guard MediaStage.supported(entry), !entry.inTrash, (entry.vaultID != nil) == inVault else {
+        guard MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else {
             if let id { stage.endSpread(id, close: true) }
             return
         }
@@ -56,7 +56,7 @@ extension AppModel {
     /// The one media file of this library being dragged, which a dock can take as a looping picture.
     var dockableDrag: ExplorerEntry? {
         guard draggedEntries.count == 1, let entry = draggedEntries.first, MediaStage.supported(entry), !entry.inTrash,
-              (entry.vaultID != nil) == inVault else { return nil }
+              ofOpenLibrary(entry) else { return nil }
         return entry
     }
     /// Media go to the stage (full screen, pictures floating over it); documents to the preview.
@@ -64,10 +64,15 @@ extension AppModel {
         if MediaStage.supported(file.entry) { stage.open(file, queue: queue) } else { presentPreview(file) }
     }
     func openFolder(_ entry: ExplorerEntry) {
-        guard entry.folder, !unlockPrompt, (entry.vaultID != nil) == inVault, !entry.inTrash else { return }
+        guard entry.folder, !unlockPrompt, ofOpenLibrary(entry), !entry.inTrash else { return }
         remember()
         clearSearch(); selecting = false
-        if entry.anchor { destination = .files; breadcrumbs = [entry]; Task { await refresh() }; return }
+        if entry.anchor {
+            // A standard folder, or the private library's Public folder.
+            destination = .files
+            breadcrumbs = entry.id == Self.publicMirrorID ? [entry] : publicBreadcrumbs(entry.publicPath ?? entry.name)
+            Task { await refresh() }; return
+        }
         if destination == .files, !searchingEverywhere, isDirectChild(entry) {
             breadcrumbs.append(entry); Task { await refresh() }; return
         }
@@ -76,13 +81,13 @@ extension AppModel {
     }
     /// Shows the folder that contains an item and highlights it.
     func reveal(_ entry: ExplorerEntry) {
-        guard !entry.inTrash, (entry.vaultID != nil) == inVault else { return }
+        guard !entry.inTrash, ofOpenLibrary(entry) else { return }
         remember()
         clearSearch(); selecting = false
         let token = epoch
         Task {
             if let path = entry.publicPath {
-                breadcrumbs = Self.publicChain(PublicStore.parent(of: path)); destination = .files
+                breadcrumbs = publicBreadcrumbs(PublicStore.parent(of: path)); destination = .files
             } else if let id = entry.vaultID {
                 guard let chain = try? await vault.ancestors(of: id), token == epoch, inVault else { return }
                 breadcrumbs = chain.map { Self.entry($0) }; destination = .files
@@ -93,7 +98,7 @@ extension AppModel {
     }
     private func openChain(to folder: ExplorerEntry, highlighting: String?) async {
         let token = epoch
-        if let path = folder.publicPath { breadcrumbs = Self.publicChain(path) }
+        if let path = folder.publicPath { breadcrumbs = publicBreadcrumbs(path) }
         else if let id = folder.vaultID {
             guard let chain = try? await vault.ancestors(of: id), token == epoch, inVault else { return }
             breadcrumbs = chain.map { Self.entry($0) } + [folder]

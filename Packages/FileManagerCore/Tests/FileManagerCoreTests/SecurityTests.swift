@@ -234,7 +234,7 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(try remainingReader.all(), Data("updated".utf8)); await store.release(remainingReader)
     }
     func testProtectedFoldersAndTraversal() async throws {
-        let store = PublicStore(root: scratch.appendingPathComponent("public")); try await store.prepare()
+        let store = PublicStore(root: scratch.appendingPathComponent("public"), trash: scratch.appendingPathComponent("public-trash")); try await store.prepare()
         do { try await store.rename("Projects", to: "Elsewhere"); XCTFail("Renamed anchor") } catch {}
         do { try await store.delete(["Downloads"]); XCTFail("Removed anchor") } catch {}
         do { try await store.delete(["downloads"]); XCTFail("Accepted case-variant anchor mutation") } catch {}
@@ -249,7 +249,7 @@ final class SecurityTests: XCTestCase {
         XCTAssertFalse(indexed.contains { $0.path.contains("link.txt") || $0.name == "outside.txt" })
     }
     func testPublicCreationAndCancelledCopyPreserveExistingData() async throws {
-        let root = scratch.appendingPathComponent("public-copy"), store = PublicStore(root: root)
+        let root = scratch.appendingPathComponent("public-copy"), store = PublicStore(root: root, trash: scratch.appendingPathComponent("public-copy-trash"))
         try await store.prepare()
         try await store.createText("original", path: "Projects/note.txt")
         do { try await store.createText("replacement", path: "Projects/note.txt"); XCTFail("Overwrote existing note") } catch {}

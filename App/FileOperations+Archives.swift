@@ -12,10 +12,10 @@ extension AppModel {
         var archive = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if archive.isEmpty { archive = items.count == 1 ? items[0].name : "Archive" }
         if ExplorerArrangement.pathExtension(archive) != "zip" { archive += ".zip" }
-        let privateMode = inVault, parent = items[0].parentID, name = archive
+        let privateMode = inVault, encrypted = items[0].vaultID != nil, parent = items[0].parentID, name = archive
         startJob("Compressing " + Self.count(items.count, "item"), symbol: "archivebox") { job in
             let change: ReversibleChange
-            if privateMode {
+            if encrypted {
                 // Plaintext exists only in protected, app-private staging for the
                 // duration of the zip, then the archive is encrypted into the library.
                 let staging = try StagingArea.freshURL()
@@ -84,7 +84,7 @@ extension AppModel {
     func share(_ entries: [ExplorerEntry], stripMetadata: Bool = false) {
         let items = entries.filter { !$0.inTrash }
         guard !items.isEmpty else { return }
-        if inVault { confirmation = .shareDecrypted(items, stripMetadata: stripMetadata); return }
+        if items.contains(where: { $0.vaultID != nil }) { confirmation = .shareDecrypted(items, stripMetadata: stripMetadata); return }
         if !stripMetadata {
             do { sheet = .share(try items.compactMap(\.publicPath).map { try publicStore.fileURL($0) }) }
             catch { notice = error.localizedDescription }

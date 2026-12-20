@@ -15,7 +15,7 @@ extension AppModel {
     /// Moves the items being dragged into `target`. Returns false when nothing could move.
     func dropDragged(_ ids: [String], into target: FolderTarget) -> Bool {
         let wanted = Set(ids)
-        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && ($0.vaultID != nil) == inVault }
+        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && ofOpenLibrary($0) }
         guard !items.isEmpty else { return false }
         transfer(items, to: target, copy: false)
         return true
@@ -23,7 +23,7 @@ extension AppModel {
     /// Moves the items being dragged onto the Recently Deleted tile at the end of the root listing.
     func trashDragged(_ ids: [String]) -> Bool {
         let wanted = Set(ids)
-        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && !$0.inTrash && ($0.vaultID != nil) == inVault }
+        let items = draggedEntries.filter { wanted.contains($0.id) && !$0.anchor && !$0.inTrash && ofOpenLibrary($0) }
         guard !items.isEmpty else { return false }
         delete(items)
         return true
@@ -415,7 +415,7 @@ private struct SelectionActions: View {
                 Divider()
                 Button("Export to Files…", systemImage: "folder.badge.plus") { model.exportToFiles(items) }
                 if items.contains(where: \.photosCompatible) { Button("Save to Photos", systemImage: "photo.badge.arrow.down") { model.saveToPhotos(items) } }
-                if model.inVault { Button("Export Decrypted Copy to Downloads", systemImage: "lock.open") { model.confirmation = .exportDecrypted(items) } }
+                if items.contains(where: { $0.vaultID != nil }) { Button("Export Decrypted Copy to Downloads", systemImage: "lock.open") { model.confirmation = .exportDecrypted(items) } }
             } label: { Label("More", systemImage: "ellipsis.circle") }.disabled(none)
             Button(role: .destructive) { model.delete(items) } label: { Label("Delete", systemImage: "trash") }.disabled(none || !movable)
         }

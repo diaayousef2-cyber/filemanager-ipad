@@ -48,7 +48,7 @@ import FileManagerCore
 }
 
 /// Manual order of a folder's items, chosen by dragging. Public folders keep item names in
-/// `System Resources/Folder Order.json`; the private library keeps item IDs in its sealed
+/// `Application Support/Folder Order.json`; the private library keeps item IDs in its sealed
 /// `order.dat`. One small write per reorder; read once per library and kept in memory.
 @MainActor final class FolderOrderStore {
     private let publicURL: URL
@@ -61,7 +61,7 @@ import FileManagerCore
     init(publicURL: URL) { self.publicURL = publicURL }
 
     static func folderKey(_ model: AppModel) -> String {
-        model.inVault ? (model.vaultFolder?.uuidString ?? "") : model.publicFolder
+        model.listsVault ? (model.vaultFolder?.uuidString ?? "") : model.publicFolder
     }
     /// Identifier stored for an entry: its name in public folders, its ID in the private library.
     static func storedKey(_ entry: ExplorerEntry) -> String { entry.vaultID?.uuidString ?? entry.name }
@@ -145,7 +145,7 @@ extension AppModel {
     /// Loads the open folder's manual places (when sorting manually) before arranging.
     func loadManualOrder(for entries: [ExplorerEntry]) async -> [String: Int] {
         guard sort == .manual, browsingFolder else { return [:] }
-        return await folderOrder.ranks(folder: FolderOrderStore.folderKey(self), entries: entries, vault: inVault ? vault : nil)
+        return await folderOrder.ranks(folder: FolderOrderStore.folderKey(self), entries: entries, vault: listsVault ? vault : nil)
     }
     /// Drag to reorder: `moving` items are placed before `target` (or at the end), the folder's
     /// whole order is saved, and the listing rearranges at once.
@@ -164,7 +164,7 @@ extension AppModel {
         for (index, id) in ids.enumerated() { ranks[id] = index }
         manualOrder = ranks
         let keys = ids.compactMap { listing.entry($0).map(FolderOrderStore.storedKey) }
-        let store = folderOrder, folder = FolderOrderStore.folderKey(self), library = inVault ? vault : nil
+        let store = folderOrder, folder = FolderOrderStore.folderKey(self), library = listsVault ? vault : nil
         Task { await store.save(folder: folder, keys: keys, vault: library) }
         rearrange()
     }

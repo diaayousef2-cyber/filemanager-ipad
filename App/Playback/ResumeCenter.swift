@@ -5,7 +5,7 @@ import FileManagerCore
 ///
 /// Positions live in memory while playing. They reach disk only when playback pauses or
 /// closes, the app goes to the background, and at most once a minute during long playback:
-/// public ones in a small JSON file (`System Resources/Playback Positions.json`), private ones
+/// public ones in a small JSON file (`Application Support/Playback Positions.json`), private ones
 /// sealed inside the library (`resume.dat`). Locking writes the private book and forgets it.
 @MainActor final class ResumeCenter: ObservableObject {
     static let shared = ResumeCenter()

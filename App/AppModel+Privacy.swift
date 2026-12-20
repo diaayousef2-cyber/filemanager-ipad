@@ -108,6 +108,8 @@ extension AppModel {
         }
         guard token == epoch else { throw FMError.locked }
         await refresh()
+        // Transfers the app did not finish (a crash, a kill or a lock) are offered again.
+        await offerInterruptedCrossings()
         // Read a few random chunks in the background to find damage early.
         Task { [weak self] in
             guard let self else { return }

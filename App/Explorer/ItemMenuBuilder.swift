@@ -61,7 +61,7 @@ import FileManagerCore
         }
         share.append(action("Export to Files…", "folder.badge.plus") { model.exportToFiles(targets) })
         if targets.contains(where: \.photosCompatible) { share.append(action("Save to Photos", "photo.badge.arrow.down") { model.saveToPhotos(targets) }) }
-        if model.inVault { share.append(action("Export Decrypted Copy to Downloads", "lock.open") { model.confirmation = .exportDecrypted(targets) }) }
+        if targets.contains(where: { $0.vaultID != nil }) { share.append(action("Export Decrypted Copy to Downloads", "lock.open") { model.confirmation = .exportDecrypted(targets) }) }
 
         var groups: [UIMenuElement] = [inline(open), inline(edit), inline(place)]
         if !media.isEmpty { groups.append(inline(media)) }

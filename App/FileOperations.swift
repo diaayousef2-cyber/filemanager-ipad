@@ -6,10 +6,10 @@ import FileManagerCore
 extension AppModel {
     /// Where new items go when search results rather than a folder are shown.
     var creationTarget: FolderTarget {
-        if inVault { return .vaultFolder(browsingFolder ? vaultFolder : nil) }
+        if listsVault { return .vaultFolder(browsingFolder ? vaultFolder : nil) }
         return .publicFolder(browsingFolder ? publicFolder : "Downloads")
     }
-    var openFolderTarget: FolderTarget { inVault ? .vaultFolder(vaultFolder) : .publicFolder(publicFolder) }
+    var openFolderTarget: FolderTarget { listsVault ? .vaultFolder(vaultFolder) : .publicFolder(publicFolder) }
 
     // MARK: Prompts
 
@@ -292,7 +292,7 @@ extension AppModel {
         let privateMode = inVault
         startJob("Renaming " + Self.count(real.count, "item"), symbol: "character.cursor.ibeam", weight: .light) { job in
             let change: ReversibleChange
-            if privateMode {
+            if real.contains(where: { $0.entry.vaultID != nil }) {
                 var map: [UUID: String] = [:], names: [ReversibleChange.VaultName] = []
                 for change in real {
                     guard let id = change.entry.vaultID else { continue }
@@ -338,7 +338,7 @@ extension AppModel {
         let privateMode = inVault
         startJob("Moving " + Self.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light) { job in
             let change: ReversibleChange
-            if privateMode {
+            if items.contains(where: { $0.vaultID != nil }) {
                 let ids = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.moveToTrash($0); return $0 }
                 change = .vaultTrashed(ids)
             } else {
@@ -434,13 +434,15 @@ extension AppModel {
 
     // MARK: Moving and copying
 
-    /// Moves or copies items into a folder of the open library, asking once about names already
-    /// used there. Each item succeeds or fails on its own.
+    /// Moves or copies items into a folder, asking once about names already used there. Each item
+    /// succeeds or fails on its own. Inside the private library, public items (from its Public
+    /// folder) going into a private folder are encrypted, and private items going into the Public
+    /// folder are decrypted: a journaled transfer that can pause and survives a restart.
     func transfer(_ entries: [ExplorerEntry], to target: FolderTarget, copy: Bool) {
         let privateTarget: Bool
         if case .vaultFolder = target { privateTarget = true } else { privateTarget = false }
-        let items = entries.filter { !$0.inTrash && (copy || !$0.anchor) && ($0.vaultID != nil) == privateTarget }
-        guard !items.isEmpty, privateTarget == inVault else { return }
+        let items = entries.filter { !$0.inTrash && $0.id != Self.publicMirrorID && (copy || !$0.anchor) && ofOpenLibrary($0) }
+        guard !items.isEmpty, !privateTarget || inVault else { return }
         let privateMode = inVault, token = epoch
         Task {
             var plan = items, replaced: [String] = []
@@ -461,7 +463,11 @@ extension AppModel {
                 }
             } catch { if token == epoch { notice = FileJob.message(error) }; return }
             guard !plan.isEmpty, token == epoch else { return }
-            startTransfer(plan, to: target, copy: copy, replacing: replaced, destination: await folderName(target))
+            let destination = await folderName(target)
+            let same = plan.filter { ($0.vaultID != nil) == privateTarget }, crossing = plan.filter { ($0.vaultID != nil) != privateTarget }
+            let crossingNames = Set(crossing.map(\.name))
+            if !same.isEmpty { startTransfer(same, to: target, copy: copy, replacing: replaced.filter { !crossingNames.contains($0) }, destination: destination) }
+            if !crossing.isEmpty { startCrossing(crossing, to: target, copy: copy, replacing: replaced.filter { crossingNames.contains($0) }, destination: destination) }
         }
     }
     private func startTransfer(_ items: [ExplorerEntry], to target: FolderTarget, copy: Bool, replacing replaced: [String], destination: String) {
@@ -525,7 +531,7 @@ extension AppModel {
         let privateMode = inVault
         startJob("Duplicating " + Self.count(items.count, "item"), symbol: "plus.square.on.square") { job in
             let change: ReversibleChange
-            if privateMode {
+            if items.contains(where: { $0.vaultID != nil }) {
                 let made = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.duplicate($0) }
                 change = .vaultAdded(made.map(\.id)); self.reveal(made.last?.id.uuidString, of: job)
             } else {

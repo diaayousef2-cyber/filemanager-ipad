@@ -22,12 +22,6 @@ enum ReversibleChange: Sendable {
     struct VaultPlace: Sendable, Equatable { var id: UUID; var from: UUID? }
     struct VaultName: Sendable, Equatable { var id: UUID; var from: String; var to: String }
 
-    var privateLibrary: Bool {
-        switch self {
-        case .vaultMoved, .vaultRenamed, .vaultTrashed, .vaultAdded: return true
-        case .publicMoved, .publicRenamed, .publicTrashed, .publicAdded: return false
-        }
-    }
     var isEmpty: Bool {
         switch self {
         case .publicMoved(let value), .publicRenamed(let value): return value.isEmpty
@@ -98,7 +92,9 @@ extension AppModel {
     /// Notes a finished operation. `changes` are in the order they happened.
     @discardableResult
     func recordUndo(_ action: String, privateLibrary: Bool, _ changes: [ReversibleChange]) -> UUID? {
-        let kept = changes.filter { !$0.isEmpty && $0.privateLibrary == privateLibrary }
+        // The step belongs to the library on screen; inside the private library it may also hold
+        // changes to the public area (made through its Public folder).
+        let kept = changes.filter { !$0.isEmpty }
         guard !kept.isEmpty else { return nil }
         let step = UndoStep(action: action, privateLibrary: privateLibrary, changes: kept)
         history.record(step)

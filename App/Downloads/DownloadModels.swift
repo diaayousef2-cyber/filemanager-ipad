@@ -90,7 +90,7 @@ struct VaultDownloadSettings: Codable, Sendable {
 }
 
 /// Everything about an unfinished download that survives a relaunch: the public library keeps it
-/// in `System Resources/Transfers/<id>/record.json`, the private library sealed in its `Incoming` folder.
+/// in `Application Support/Transfers/<id>/record.json`, the private library sealed in its `Incoming` folder.
 struct DownloadRecord: Codable, Sendable {
     enum Kind: String, Codable, Sendable { case file, stream }
     var id: UUID

@@ -60,7 +60,7 @@ extension AppModel {
     func saveToPhotos(_ entries: [ExplorerEntry], confirmed: Bool = false) {
         let items = entries.filter(\.photosCompatible)
         guard !items.isEmpty else { showToast("Only photos and MOV or MP4 videos can be saved to Photos.", symbol: "photo.badge.exclamationmark"); return }
-        if inVault && !confirmed { confirmation = .saveToPhotos(items); return }
+        if items.contains(where: { $0.vaultID != nil }) && !confirmed { confirmation = .saveToPhotos(items); return }
         run("Saving to Photos") {
             let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard status == .authorized || status == .limited else {

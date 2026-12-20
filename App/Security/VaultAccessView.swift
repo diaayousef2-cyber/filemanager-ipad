@@ -28,6 +28,7 @@ struct VaultAccessView: View {
     /// Looked up once: each lookup creates an LAContext.
     @State private var biometricKind = BiometricKind.none
     @State private var forgotHelp = false
+    @State private var choosingRecoveryFolder = false
     @AppStorage("shufflePasscodeKeys") private var shuffled = false
 
     var body: some View {
@@ -65,9 +66,24 @@ struct VaultAccessView: View {
             }
         }
         .alert("Forgot your passcode?", isPresented: $forgotHelp) {
+            Button("Copy Encrypted Library…") { choosingRecoveryFolder = true }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Copy the Index folder (Documents › System Resources) to a computer and open it with File Manager Recovery for Windows. Its Find Passcode button tries every passcode: a 4-digit one is found in minutes, a 6-digit one within hours. Your files stay exactly as they are.")
+            Text("Copy the encrypted library to a folder in Files (a USB drive works), move it to a computer and open its Index folder with File Manager Recovery for Windows. Its Find Passcode button tries every passcode: a 4-digit one is found in minutes, a 6-digit one within hours. The copy stays encrypted and your files stay exactly as they are.")
+        }
+        .background {
+            // A second importer on its own view: one view presents one file importer.
+            Color.clear.fileImporter(isPresented: $choosingRecoveryFolder, allowedContentTypes: [.folder]) { result in
+                guard case .success(let folder) = result else { return }
+                working = true; message = nil
+                Task {
+                    let scoped = folder.startAccessingSecurityScopedResource()
+                    defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+                    do { let copied = try await model.vault.copyEncryptedIndex(into: folder); model.notice = "The encrypted library was copied to “" + copied.lastPathComponent + "”." }
+                    catch { message = error.localizedDescription }
+                    working = false
+                }
+            }
         }
     }
 

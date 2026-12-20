@@ -79,7 +79,10 @@ public struct PublicFolder: Sendable, Equatable, Identifiable {
     public let name: String
 }
 
-/// The public library: ordinary files under `Documents/Library`, visible in the Files app.
+/// The public library: ordinary files directly in the app's Documents folder, visible in the
+/// Files app and to a computer (Finder or iTunes file sharing), and editable there while the
+/// app runs. Nothing else lives in Documents: Recently Deleted and rename records are kept in
+/// Application Support.
 ///
 /// Reads never wait for the actor, so listing, searching and Get Info stay instant while a long
 /// copy runs. The actor only serializes the short steps that pick a name and publish an item,
@@ -91,9 +94,9 @@ public actor PublicStore {
     public let trashRoot: URL
     private var checkedRenames = false
     private nonisolated var renamesRoot: URL { trashRoot.deletingLastPathComponent().appendingPathComponent("Renames", isDirectory: true) }
-    public init(root: URL, trash: URL? = nil) {
+    public init(root: URL, trash: URL) {
         self.root = root
-        trashRoot = trash ?? root.deletingLastPathComponent().appendingPathComponent("System Resources/Trash", isDirectory: true)
+        trashRoot = trash
     }
     /// Creates the library and its standard folders, and finishes renames an interruption left
     /// half done (once per launch).

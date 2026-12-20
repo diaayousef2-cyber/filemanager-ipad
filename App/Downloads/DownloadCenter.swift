@@ -52,7 +52,7 @@ final class RecordWriter: @unchecked Sendable {
 }
 
 /// Every download of the app: the queue, the engines, where files go, and what survives a
-/// relaunch. Public downloads keep their records under `System Resources/Transfers`; private ones
+/// relaunch. Public downloads keep their records under `Application Support/Transfers`; private ones
 /// live sealed inside the private library and exist only while it is open.
 @MainActor final class DownloadCenter: ObservableObject {
     @Published private(set) var items: [DownloadItem] = []
@@ -104,8 +104,8 @@ final class RecordWriter: @unchecked Sendable {
         var recording: RecordingControl?
     }
 
-    init(documents: URL, publicStore: PublicStore, vault: VaultStore) {
-        transferRoot = documents.appendingPathComponent("System Resources/Transfers", isDirectory: true)
+    init(support: URL, publicStore: PublicStore, vault: VaultStore) {
+        transferRoot = support.appendingPathComponent("Transfers", isDirectory: true)
         self.publicStore = publicStore
         self.vault = vault
         writer = RecordWriter(root: transferRoot, vault: vault)
