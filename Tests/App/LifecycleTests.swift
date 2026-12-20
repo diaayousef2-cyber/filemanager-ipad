@@ -77,11 +77,14 @@ import FileManagerCore
         model.lock()
         try await model.unlock("8024")
         XCTAssertTrue(model.inVault); XCTAssertEqual(model.title, "Private Library")
-        await model.refresh(); XCTAssertTrue(model.entries.isEmpty)
+        await model.refresh()
+        // Both passcodes share the Public shortcut, but never private items.
+        XCTAssertEqual(model.entries.map(\.id), [AppModel.publicMirrorID])
         let security = try await model.vault.security(); XCTAssertFalse(security.mainLibrary)
         model.lock()
         try await model.unlock("2468"); await model.refresh()
-        XCTAssertEqual(model.entries.map(\.name), ["main.txt"])
+        XCTAssertEqual(model.entries.first?.id, AppModel.publicMirrorID)
+        XCTAssertEqual(model.entries.dropFirst().map(\.name), ["main.txt"])
         await model.vault.lock()
     }
     func testWrongPasscodesLockOutAndPersist() async throws {
