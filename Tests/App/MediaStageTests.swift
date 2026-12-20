@@ -316,12 +316,26 @@ import FileManagerCore
         XCTAssertTrue(p.vlc === held)
         XCTAssertFalse(p.playing)
         XCTAssertEqual(p.seconds, 1.5, accuracy: 0.05)
+        try await waitUntil("VLC confirms the last paused scrub frame") {
+            abs((held?.time.value?.doubleValue ?? -1000) / 1000 - 1.5) < 0.25
+        }
         p.clearLoop()
         XCTAssertEqual(p.vlcPlayers.count, 1)
         p.repeatMode = .one
         p.play()
         p.go(to: p.duration - 2.5)
-        try await waitUntil("repeat one hands off near EOF") { p.vlc != nil && p.vlc !== held && p.seconds < 1.5 }
+        let began = CACurrentMediaTime()
+        var highest = 0.0, last = 0.0, internalTurns = 0
+        try await waitUntil("repeat one hands off near EOF") {
+            if p.vlc != nil && p.vlc !== held && p.seconds < 1.5 { return true }
+            if last - p.seconds > 2 { internalTurns += 1 }
+            last = p.seconds
+            highest = max(highest, last)
+            return false
+        }
+        print("VLC_REPEAT elapsed=\(CACurrentMediaTime() - began) highest=\(highest) last=\(last) internalTurns=\(internalTurns) slots=\(p.vlcPlayers.count) playing=\(p.playing) waiting=\(p.waiting)")
+        XCTAssertGreaterThan(highest, p.duration - 1, "plays through the last second")
+        XCTAssertEqual(internalTurns, 0, "standby wins the first turn")
         XCTAssertTrue(p.playing)
         p.pause()
         p.go(to: 1.5)
