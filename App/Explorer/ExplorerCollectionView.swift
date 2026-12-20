@@ -132,6 +132,7 @@ extension UIResponder {
     /// The fingers came back together (letting go would close the picture).
     private var spreadClosing = false
     private weak var watcher: FingerWatcher?
+    private let pinchDelegate = SimultaneousGestures()
 
     /// The video, audio, photo or GIF under both fingers where they went down, if they share one:
     /// noted the moment the second finger lands, before any gesture of the list moves.
@@ -179,7 +180,12 @@ extension UIResponder {
             Task { await self.model.refresh(); refresh?.endRefreshing() }
         }, for: .valueChanged)
         view.refreshControl = refresh
-        view.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+        // The pinch runs beside the list's own pans (scrolling, selecting): otherwise whichever
+        // started first blocked it, and a spread on a file only sometimes opened a picture.
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        pinchDelegate.allowed = { [weak self] in self.map { $0.spreadEntry != nil || $0.spreading != nil } ?? false }
+        pinch.delegate = pinchDelegate
+        view.addGestureRecognizer(pinch)
         // Watches where two fingers land without taking part (both on one media file: a spread
         // opens it as a looping picture, and the list neither resizes nor starts selecting).
         let watcher = FingerWatcher(coordinator: self)
@@ -464,9 +470,16 @@ extension UIResponder {
     /// until the fingers lift.
     func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
         if spreading != nil || spreadHold { return false }
+        // The fingers as the list's own two-finger pan sees them, in case it asks before the
+        // watcher heard of them.
+        if spreadEntry == nil, let pan = collectionView.gestureRecognizers?.first(where: { $0 is UIPanGestureRecognizer && $0.numberOfTouches == 2 }) {
+            noteFingers((0..<2).map { pan.location(ofTouch: $0, in: collectionView) })
+        }
         guard spreadEntry != nil else { return true }
+        // On one media file: only fingers clearly moving together (a swipe) select; anything
+        // like a spread is left to the pinch.
         guard let motion = watcher?.motion() else { return false }
-        return abs(motion.spread) < max(14, motion.travel * 0.6)
+        return motion.travel >= 8 && motion.travel > abs(motion.spread) * 1.5
     }
     func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
         guard spreading == nil, !spreadHold else { return }
@@ -655,6 +668,15 @@ extension UIResponder {
         let placed = StageSnap.keepVisible(StageRect(x: Double(center.x) - sized.width / 2, y: Double(center.y) - sized.height / 2, width: sized.width, height: sized.height),
                                            safe, keep: StageLayout.visible)
         return (placed.cgRect, placed.normalized(in: safe))
+    }
+}
+
+/// Lets a gesture run together with every other one while `allowed` says so (two fingers on one
+/// media file: the spread must not wait for the list's scrolling or selecting).
+private final class SimultaneousGestures: NSObject, UIGestureRecognizerDelegate {
+    var allowed: @MainActor () -> Bool = { false }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        MainActor.assumeIsolated { allowed() }
     }
 }
 
