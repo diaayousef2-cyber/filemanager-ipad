@@ -821,9 +821,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func targetFor(_ time: Double) -> Double {
         let target = min(duration, max(0, time))
         guard !scrubbing, let loop = loopApplied ?? wantedLoop() else { return target }
-        // Paused, the end of a repeating item stays its end (its last picture, just inside VLC's
-        // own loop, which would turn it): it starts over only when it plays.
-        if loop.full, !wantsPlay, !resumeAfterSeek { return min(target, max(loop.start, loop.end - 0.06)) }
+        // Paused, a repeating item stays exactly where it was put, its very end included (its
+        // last picture): it starts over only when it plays. VLC does not turn its own loop while
+        // paused; a loop's timeline (Apple's decoder) holds its end a millisecond inside.
+        if loop.full, !wantsPlay, !resumeAfterSeek { return usingVLC ? target : min(target, max(loop.start, loop.end - 0.001)) }
         return LoopTiming.target(target, start: loop.start, end: loop.end, full: loop.full)
     }
 
