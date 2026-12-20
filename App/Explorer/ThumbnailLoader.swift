@@ -130,9 +130,12 @@ final class FrameSet: NSObject, @unchecked Sendable {
         if let choice = entry.thumbnail, choice.revision != ThumbnailChoice.legacy { return "choice:" + choice.revision.uuidString }
         return "path:" + (entry.publicPath ?? entry.id)
     }
-    /// Everything that changes the picture: the file's version, the choice and the renderer.
+    /// Everything that changes the picture: the file's content, the choice and the renderer.
+    /// Private content is named by its storage ID (a rename or move keeps it); public files by
+    /// their modification date and size.
     static func variant(_ entry: ExplorerEntry) -> String {
-        "r1|\(entry.modified.timeIntervalSinceReferenceDate)|\(entry.size)|" + (entry.kind == .video ? entry.thumbnail?.variant ?? "auto" : "file")
+        let content = entry.storage.map { $0.uuidString } ?? "\(entry.modified.timeIntervalSinceReferenceDate)"
+        return "r1|" + content + "|\(entry.size)|" + (entry.kind == .video ? entry.thumbnail?.variant ?? "auto" : "file")
     }
     private static func slot(live: Bool, bucket: Int) -> String { (live ? "l" : "s") + String(bucket) }
     private static func memoryKey(_ entry: ExplorerEntry, session: UUID, slot: String) -> String {

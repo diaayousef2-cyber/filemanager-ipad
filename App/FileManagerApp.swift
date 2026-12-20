@@ -113,6 +113,8 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var vaultID: UUID?
     /// A video's chosen thumbnail (still or live, with its crop); nil is automatic.
     var thumbnail: ThumbnailChoice?
+    /// Private files: where the content is stored (changes only when the content does).
+    var storage: UUID?
     /// Visible children, for folders.
     var childCount: Int?
     var created: Date?
@@ -701,7 +703,7 @@ final class AppModel: ObservableObject {
 
     nonisolated static func entry(_ item: FileManagerCore.LibraryItem) -> ExplorerEntry {
         ExplorerEntry(id: item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.modified, vaultID: item.id,
-                      thumbnail: item.thumbnail, created: item.created, parentID: item.parent, added: item.added)
+                      thumbnail: item.thumbnail, storage: item.folder ? nil : item.storageID, created: item.created, parentID: item.parent, added: item.added)
     }
     nonisolated static func entry(_ item: PublicEntry) -> ExplorerEntry {
         ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path,

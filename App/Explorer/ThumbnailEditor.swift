@@ -501,7 +501,8 @@ struct RangeSlider: View {
         GeometryReader { geometry in
             let track = max(1, geometry.size.width - knob)
             let span = max(1e-9, bounds.upperBound - bounds.lowerBound)
-            func x(_ value: Double) -> CGFloat { knob / 2 + CGFloat((value - bounds.lowerBound) / span) * track }
+            let low = bounds.lowerBound, knob = knob
+            let x: (Double) -> CGFloat = { value in knob / 2 + CGFloat((value - low) / span) * track }
             ZStack(alignment: .leading) {
                 Capsule().fill(Color(uiColor: .tertiarySystemFill)).frame(height: 6).padding(.horizontal, knob / 2)
                 Capsule().fill(Design.accent).frame(width: max(0, x(upper) - x(lower)), height: 6).offset(x: x(lower))

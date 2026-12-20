@@ -73,7 +73,8 @@ struct ContinueWatchingRow: View {
                       let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]), values.isRegularFile == true else { continue }
                 let name = url.lastPathComponent
                 found.append((ExplorerEntry(id: key, name: name, kind: FileKind(extension: url.pathExtension), size: Int64(values.fileSize ?? 0),
-                                            modified: values.contentModificationDate ?? .distantPast, publicPath: key, location: PublicStore.parent(of: key)), point))
+                                            modified: values.contentModificationDate ?? .distantPast, publicPath: key, thumbnail: PublicStore.thumbnail(at: url),
+                                            location: PublicStore.parent(of: key)), point))
             }
         }
         guard !Task.isCancelled, token == model.epoch, privateMode == model.inVault else { return }

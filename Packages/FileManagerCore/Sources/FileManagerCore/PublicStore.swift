@@ -48,6 +48,8 @@ private struct RenameIntent: Codable {
 /// Recently Deleted and copies without a separate index that can drift.
 enum ItemAttributes {
     static let thumbnail = "local.personal.filemanager.thumbnail"
+    /// Older bare poster time, read when a file has no thumbnail choice yet.
+    static let poster = "local.personal.filemanager.poster"
     static func get(_ name: String, at path: String) -> Data? {
         let size = getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
         guard size > 0, size <= 64 * 1024 else { return nil }
@@ -66,8 +68,10 @@ enum ItemAttributes {
     }
     /// The chosen thumbnail of a video. Other files cost no system call.
     static func thumbnail(at path: String, video: Bool) -> ThumbnailChoice? {
-        guard video, let data = get(thumbnail, at: path) else { return nil }
-        return ThumbnailChoice(encoded: data)
+        guard video else { return nil }
+        if let data = get(thumbnail, at: path) { return ThumbnailChoice(encoded: data) }
+        guard let data = get(poster, at: path), let text = String(data: data, encoding: .utf8), let seconds = Double(text), seconds.isFinite, seconds >= 0 else { return nil }
+        return ThumbnailChoice(mode: .still, revision: ThumbnailChoice.legacy, start: seconds)
     }
 }
 
@@ -520,11 +524,16 @@ public actor PublicStore {
 
     // MARK: Metadata
 
+    /// The thumbnail choice kept with a video file (for entries made outside a listing).
+    public nonisolated static func thumbnail(at url: URL) -> ThumbnailChoice? {
+        ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: url.pathExtension) == .video)
+    }
     /// Stores the video's thumbnail choice with the file (nil: automatic).
     public nonisolated func setThumbnail(_ path: String, choice: ThumbnailChoice?) throws {
         let url = try PathPolicy.child(path, of: root)
         if let choice { guard choice.valid else { throw FMError.invalidData } }
         try ItemAttributes.set(ItemAttributes.thumbnail, choice?.encoded(), at: url.path)
+        try ItemAttributes.set(ItemAttributes.poster, nil, at: url.path)
     }
 
     // MARK: Recently Deleted
