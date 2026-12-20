@@ -113,7 +113,10 @@ extension UIResponder {
     private var appliedContext: String?
     private var appliedItemCount = 0
     private var scrolledHighlight: String?
-    private var prefetchTokens: [String: [(key: String, requester: UUID)]] = [:]
+    private var prefetchTokens: [String: ThumbnailLoader.Token] = [:]
+    /// Picture sides of the gallery sections (photos, videos), from the last layout pass.
+    private var gallerySides: [FileKind: CGFloat] = [:]
+    private var lastScroll: (offset: CGFloat, time: CFTimeInterval)?
     private var reduceMotion = false
     /// True between the start and end of a two-finger paint selection.
     private var painting = false
@@ -206,7 +209,7 @@ extension UIResponder {
         return view
     }
     func tearDown() {
-        for tokens in prefetchTokens.values { for token in tokens { ThumbnailLoader.shared.detach(token.key, requester: token.requester) } }
+        for token in prefetchTokens.values { ThumbnailLoader.shared.detach(token) }
         prefetchTokens = [:]
     }
 
@@ -293,16 +296,17 @@ extension UIResponder {
         if header { section.boundarySupplementaryItems = [Self.pinnedHeader()] }
         return section
     }
-    /// Photos, GIFs and videos: pictures fill their cells and almost touch (2-point gaps).
-    /// Photos are square; videos are 16:9 and, with large video tiles, about twice as wide.
+    /// Photos, GIFs and videos: square pictures fill their cells and almost touch (2-point gaps).
+    /// With large video tiles, videos are about one and a half times as large.
     private func gallerySection(kind: FileKind, header: Bool, environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
         let gap = Self.galleryGap, inset = Self.galleryGap * 2
         let available = max(1, environment.container.effectiveContentSize.width - inset * 2)
         let video = kind == .video
-        let target = CGFloat(state.style.tileSize) * (video && state.largeVideos ? 1.9 : (video ? 1.2 : 1))
+        let target = CGFloat(state.style.tileSize) * (video && state.largeVideos ? 1.5 : 1)
         let columns = max(1, Int((available + gap) / (target + gap)))
         let width = (available - gap * CGFloat(columns - 1)) / CGFloat(columns)
-        let height = (width * (video ? 9.0 / 16.0 : 1)).rounded(.down)
+        let height = width.rounded(.down)
+        gallerySides[kind] = height
         let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: .absolute(height)))
         let group = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
                                                        repeatingSubitem: item, count: columns)
@@ -340,6 +344,7 @@ extension UIResponder {
     private func cellState(_ entry: ExplorerEntry) -> ExplorerCellState {
         var style = state.style
         style.gallery = state.gallery && state.layout == .grid && (entry.kind == .image || entry.kind == .video)
+        style.pictureSide = state.layout == .list ? 44 : (style.gallery ? gallerySides[entry.kind] ?? CGFloat(style.tileSize) : style.imageHeight)
         return ExplorerCellState(entry: entry, style: style, selected: state.selection.contains(entry.id),
                           highlighted: state.highlighted == entry.id, cut: state.cut.contains(entry.id))
     }
@@ -516,22 +521,33 @@ extension UIResponder {
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
         for indexPath in indexPaths {
-            guard let entry = entry(at: indexPath), prefetchTokens[entry.id] == nil, !state.style.obscured else { continue }
-            let tokens = ThumbnailLoader.shared.prefetch([entry], model: model)
-            if !tokens.isEmpty { prefetchTokens[entry.id] = tokens }
+            guard let entry = entry(at: indexPath), prefetchTokens[entry.id] == nil, !state.style.obscured,
+                  let token = ThumbnailLoader.shared.prefetch(entry, bucket: cellState(entry).style.bucket, model: model) else { continue }
+            prefetchTokens[entry.id] = token
         }
     }
     func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
         for indexPath in indexPaths { if let id = dataSource.itemIdentifier(for: indexPath) { releasePrefetch(id) } }
     }
-    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        // The cell's own request takes over from the prefetch.
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        // The prefetch lives until the cell leaves: the cell's own request joins it rather than
+        // replacing it, so work under way is never thrown away when the cell appears.
         if let id = dataSource.itemIdentifier(for: indexPath) { releasePrefetch(id) }
     }
     private func releasePrefetch(_ id: String) {
-        guard let tokens = prefetchTokens.removeValue(forKey: id) else { return }
-        for token in tokens { ThumbnailLoader.shared.detach(token.key, requester: token.requester) }
+        guard let token = prefetchTokens.removeValue(forKey: id) else { return }
+        ThumbnailLoader.shared.detach(token)
     }
+
+    // MARK: Scrolling speed
+
+    /// Live tiles rest while the list moves fast.
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        let now = CACurrentMediaTime(), offset = scrollView.contentOffset.y
+        if let last = lastScroll, now > last.time { FlipbookClock.shared.scrolled(speed: abs(offset - last.offset) / (now - last.time)) }
+        lastScroll = (offset, now)
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { lastScroll = nil; FlipbookClock.shared.scrollingFast = false }
 
     // MARK: Context menus
 

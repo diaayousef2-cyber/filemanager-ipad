@@ -425,6 +425,8 @@ public actor VaultStore {
         return result
     }
     public func allFiles() throws -> [LibraryItem] { try visible { !$0.folder } }
+    /// Every item the library has, Recently Deleted included (thumbnail cache sweeps).
+    public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
     /// Every visible folder, for destination pickers.
     public func folders() throws -> [LibraryItem] { try visible { $0.folder } }
     private func visible(_ include: (LibraryItem) -> Bool) throws -> [LibraryItem] {
@@ -869,11 +871,14 @@ public actor VaultStore {
 
     // MARK: Metadata
 
-    public func setThumbnail(_ id: UUID, time: Double) throws {
-        guard time.isFinite, time >= 0, var item = try inventory[id] else { throw FMError.invalidData }
-        item.thumbnailTime = time
+    /// The video's thumbnail choice; nil returns it to the automatic still.
+    public func setThumbnail(_ id: UUID, choice: ThumbnailChoice?) throws {
+        guard choice?.valid ?? true, var item = try inventory[id], !item.folder else { throw FMError.invalidData }
+        item.thumbnail = choice
         try commit(InventoryChange(upserts: [item]))
     }
+    /// Seals the open library's thumbnail cache (see `ThumbnailSealer`).
+    public func thumbnailSealer() throws -> ThumbnailSealer { ThumbnailSealer(master: try current().master) }
 
     // MARK: Reading
 

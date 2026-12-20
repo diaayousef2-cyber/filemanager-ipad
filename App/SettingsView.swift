@@ -22,14 +22,9 @@ struct SettingsView: View {
                 Toggle("Group by kind", isOn: $model.groupByKind)
                 NavigationLink { KindOrderEditor() } label: { LabeledContent("Kind order", value: model.kindOrder.kinds.prefix(3).map(\.groupTitle).joined(separator: ", ") + "…") }
                 Toggle("Large video tiles", isOn: $model.largeVideoTiles)
-                Toggle("Animated thumbnails", isOn: $model.liveThumbnails)
-                if model.liveThumbnails {
-                    Picker("Frames per thumbnail", selection: $model.previewFrames) { ForEach(PreviewPlan.frameChoices, id: \.self) { Text("\($0)").tag($0) } }
-                    Picker("Chosen preview length", selection: $model.previewSeconds) { ForEach(PreviewPlan.secondChoices, id: \.self) { Text("\(Int($0)) seconds").tag($0) } }
-                }
-                Text("Videos and GIFs animate with a few small frames, decoded once and kept in memory, never a playing video. Frames come from across the whole video, or from the part you choose with Choose Preview on a video. Low Power Mode and high device temperature stop the animation.").font(.caption).foregroundStyle(.secondary)
-                LabeledContent("Thumbnail RAM budget", value: "\(DeviceBudget.thumbnailBytes / 1_048_576) MB")
+                Text("Thumbnails are square. To choose a video's frame, its crop or a live loop, touch and hold the video and choose Thumbnail.").font(.caption).foregroundStyle(.secondary)
             }
+            ThumbnailCacheSection()
             MediaSettingsSection()
             if model.inVault {
                 Section {
@@ -46,8 +41,7 @@ struct SettingsView: View {
             Section("Storage & privacy") {
                 LabeledContent("Transient data", value: "Memory first")
                 LabeledContent("Browser website data", value: "Memory only")
-                Text("Imported files, downloads, notes, browser sessions/history/bookmarks, and preferences persist. Thumbnails stay in memory; browser website data is cleared on restart.").font(.caption).foregroundStyle(.secondary)
-                Button("Clear thumbnail memory") { ThumbnailLoader.shared.purge() }
+                Text("Imported files, downloads, notes, browser sessions/history/bookmarks, and preferences persist. Browser website data is cleared on restart.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Diagnostics") {
                 NavigationLink { DiagnosticsView() } label: { Label("Device Capabilities", systemImage: "stethoscope") }
@@ -105,6 +99,33 @@ struct SettingsView: View {
                 }.navigationTitle("Backup & Recovery").toolbar { Button("Done") { instructions = false } }
             }
         }
+    }
+}
+
+/// The rendered thumbnails on disk: their size, and a way to make them all again. Choices made
+/// in the thumbnail editor live with the files and are kept.
+private struct ThumbnailCacheSection: View {
+    @State private var size: Int64?
+    @State private var clearing = false
+    @State private var confirm = false
+    var body: some View {
+        Section {
+            LabeledContent("Thumbnail cache") {
+                if let size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).monospacedDigit() } else { ProgressView().controlSize(.small) }
+            }
+            LabeledContent("Memory budget", value: "\(DeviceBudget.thumbnailBytes / 1_048_576) MB")
+            Button("Clear Thumbnail Cache", systemImage: "photo.stack", role: .destructive) { confirm = true }
+                .disabled(clearing || size == 0)
+                .confirmationDialog("Clear the thumbnail cache?", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("Clear Thumbnail Cache", role: .destructive) {
+                        clearing = true
+                        Task { await ThumbnailLoader.shared.clearDisk(); size = await ThumbnailLoader.shared.diskSize(); clearing = false }
+                    }
+                } message: { Text("Thumbnails are made again as they appear. Your chosen frames, crops and live thumbnails are kept.") }
+        } header: { Text("Thumbnails") } footer: {
+            Text("Small square pictures of your photos, videos and documents, kept on disk so folders open with their pictures at once. Private thumbnails are encrypted. The cache stays under 1.5 GB by removing the oldest.")
+        }
+        .task { size = await ThumbnailLoader.shared.diskSize() }
     }
 }
 

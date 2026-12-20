@@ -33,17 +33,17 @@ struct TileStyle: Equatable {
     var showExtensions = true
     var showsLocations = false
     var rootName = "My Files"
-    var live = false
-    /// Frames per animated tile and the length of a chosen segment.
-    var frames = 8
-    var segment = 4.0
-    /// Height to width of the picture: wide for large video tiles.
-    var aspect = 0.78
     var obscured = false
     var session = UUID()
     var selecting = false
-    /// Height of the image area of a grid tile.
-    var imageHeight: CGFloat { (tileSize * aspect).rounded() }
+    /// The picture's side in points (pictures are square), set per cell by the list.
+    var pictureSide: CGFloat = 0
+    /// Height of the (square) image area of a standard grid tile.
+    var imageHeight: CGFloat { (tileSize - 12).rounded() }
+    /// The rendered size, in pixels, of this cell's picture.
+    var bucket: Int { ThumbnailPlan.bucket(pixels: Double(pictureSide > 0 ? pictureSide : imageHeight) * TileStyle.scale) }
+    /// Every iPad screen this app runs on draws two pixels per point.
+    static let scale = 2.0
     func displayName(_ entry: ExplorerEntry) -> String {
         guard !showExtensions, !entry.folder else { return entry.name }
         let ext = ExplorerArrangement.pathExtension(entry.name)
@@ -52,32 +52,43 @@ struct TileStyle: Equatable {
     }
 }
 
-/// The picture part of a tile: the poster from `ThumbnailLoader`, and for videos and GIFs (when
-/// live thumbnails are allowed) a flipbook of a few small frames. No player, no per-frame work:
-/// a `TimelineView` swaps one cached image a couple of times a second, and stops off screen.
+/// The picture part of a tile: a square still from `ThumbnailLoader`, or for a video with a live
+/// thumbnail its few small frames, flipped by `FlipbookClock`. A picture in memory shows in the
+/// same frame the cell is configured; otherwise a tiny copy of it (when there is one) until the
+/// real one is read from disk or made, so fast scrolling never shows empty tiles.
 struct TileImage: View {
     let entry: ExplorerEntry
     let style: TileStyle
     let model: AppModel
     var symbolSize: CGFloat = 38
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: UIImage?
-    @State private var flipbook: FrameSet?
+    @State private var frames: FrameSet?
+    /// What `image` or `frames` really show (variant and size); nil for the placeholder. A new
+    /// choice for the same file keeps the old picture on screen until the new one is ready.
+    @State private var shown: String?
+    init(entry: ExplorerEntry, style: TileStyle, model: AppModel, symbolSize: CGFloat = 38) {
+        self.entry = entry; self.style = style; self.model = model; self.symbolSize = symbolSize
+        let loader = ThumbnailLoader.shared
+        var image: UIImage?, frames: FrameSet?
+        if !style.obscured, ThumbnailLoader.supports(entry) {
+            if ThumbnailLoader.live(entry) { frames = loader.cachedFrames(entry, bucket: style.bucket, session: style.session) }
+            image = frames == nil ? loader.cached(entry, bucket: style.bucket, session: style.session) : nil
+        }
+        _shown = State(initialValue: image != nil || frames != nil ? Self.shownKey(entry, style) : nil)
+        _frames = State(initialValue: frames)
+        _image = State(initialValue: image ?? (style.obscured || frames != nil ? nil : loader.placeholder(entry, session: style.session)))
+    }
     var body: some View {
         // The rectangle takes exactly the space offered; pictures fill it as an overlay, so a
         // picture of another shape never grows the tile past its cell.
         Rectangle().fill(Design.color(entry.kind).opacity(0.08).gradient)
             .overlay { picture }
-        .clipped()
-        .task(id: TaskKey(key: ThumbnailLoader.key(entry, session: style.session), live: style.live && ThumbnailLoader.animates(entry),
-                          frames: style.frames, seconds: style.segment, obscured: style.obscured)) { await load() }
+            .clipped()
+            .task(id: TaskKey(variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured)) { await load() }
     }
     @ViewBuilder private var picture: some View {
-        if let flipbook, !reduceMotion {
-            TimelineView(.periodic(from: .now, by: flipbook.interval)) { context in
-                let index = Int(context.date.timeIntervalSinceReferenceDate / flipbook.interval) % flipbook.frames.count
-                Image(uiImage: flipbook.frames[max(0, index)]).resizable().scaledToFill()
-            }
+        if let frames {
+            FlipbookView(frames: frames)
         } else if let image {
             Image(uiImage: image).resizable().scaledToFill()
         } else {
@@ -92,23 +103,22 @@ struct TileImage: View {
             .padding(6)
         }
     }
-    private struct TaskKey: Equatable { let key: String; let live: Bool; let frames: Int; let seconds: Double; let obscured: Bool }
+    private struct TaskKey: Equatable { let variant: String; let bucket: Int; let session: UUID; let obscured: Bool }
+    private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle) -> String {
+        ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString
+    }
     private func load() async {
-        guard !style.obscured else { image = nil; flipbook = nil; return }
-        let key = ThumbnailLoader.key(entry, session: style.session)
-        let live = style.live && ThumbnailLoader.animates(entry)
-        // Cached results show in the same frame the cell appears.
-        image = ThumbnailLoader.shared.cached(key)
-        flipbook = live ? ThumbnailLoader.shared.cachedFrames(ThumbnailLoader.framesKey(entry, session: style.session, count: style.frames, seconds: style.segment)) : nil
-        if image == nil, ThumbnailLoader.supports(entry) {
-            let made = await ThumbnailLoader.shared.image(for: entry, model: model)
+        guard !style.obscured else { image = nil; frames = nil; shown = nil; return }
+        let wanted = Self.shownKey(entry, style)
+        guard shown != wanted, ThumbnailLoader.supports(entry) else { return }
+        let loader = ThumbnailLoader.shared
+        if ThumbnailLoader.live(entry), let set = await loader.frames(for: entry, bucket: style.bucket, model: model) {
             guard !Task.isCancelled else { return }
-            image = made
+            frames = set; image = nil; shown = wanted
+            return
         }
-        guard live, flipbook == nil, !Task.isCancelled else { return }
-        let set = await ThumbnailLoader.shared.frames(for: entry, count: style.frames, seconds: style.segment, model: model)
-        guard !Task.isCancelled else { return }
-        flipbook = set
+        guard !Task.isCancelled, let made = await loader.image(for: entry, bucket: style.bucket, model: model), !Task.isCancelled else { return }
+        image = made; frames = nil; shown = wanted
     }
 }
 

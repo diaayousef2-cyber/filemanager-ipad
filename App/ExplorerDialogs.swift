@@ -9,7 +9,6 @@ struct ExplorerDialogs: ViewModifier {
             .alert(Text(model.prompt?.title ?? ""), isPresented: promptShown, presenting: model.prompt) { prompt in
                 TextField(prompt.placeholder, text: $model.promptText)
                     .autocorrectionDisabled()
-                    .keyboardType(isPoster(prompt) ? .numbersAndPunctuation : .default)
                 Button("Cancel", role: .cancel) {}
                 Button(prompt.confirmTitle) { model.submitPrompt(prompt) }
             } message: { prompt in
@@ -35,10 +34,6 @@ struct ExplorerDialogs: ViewModifier {
     }
     private var promptShown: Binding<Bool> { Binding(get: { model.prompt != nil }, set: { if !$0 { model.prompt = nil } }) }
     private var confirmationShown: Binding<Bool> { Binding(get: { model.confirmation != nil }, set: { if !$0 { model.confirmation = nil } }) }
-    private func isPoster(_ prompt: ExplorerPrompt) -> Bool {
-        if case .poster = prompt { return true }
-        return false
-    }
 }
 
 private struct ConfirmationButtons: View {

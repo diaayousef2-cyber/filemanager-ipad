@@ -23,9 +23,6 @@ extension AppModel {
         case .rename(let item): rename(item, to: text)
         case .compress(let items): compress(items, name: text)
         case .folderWithSelection(let items): newFolder(text, containing: items)
-        case .poster(let item):
-            guard let seconds = TimeText.parse(text) else { showToast("Enter a time such as 12, 12.5 or 1:05.", symbol: "exclamationmark.triangle.fill"); return }
-            setPoster(item, seconds: seconds)
         }
     }
 
@@ -386,8 +383,10 @@ extension AppModel {
         guard !items.isEmpty else { return }
         let privateMode = inVault
         startJob("Deleting " + Self.count(items.count, "item"), symbol: "trash.slash", weight: .light) { job in
-            if privateMode { try await self.vault.deletePermanently(items.compactMap(\.trashedID)) }
-            else {
+            if privateMode {
+                try await self.vault.deletePermanently(items.compactMap(\.trashedID))
+                await ThumbnailLoader.shared.forget(items, model: self)
+            } else {
                 try await self.publicStore.deletePermanently(trashed: items.compactMap(\.trashedID))
                 for item in items { try await self.relocatePublicReferences(from: PublicStore.join(item.location ?? "", item.name), to: nil) }
             }
@@ -398,8 +397,10 @@ extension AppModel {
     func emptyTrash() {
         let privateMode = inVault
         startJob("Emptying Recently Deleted", symbol: "trash.slash", weight: .light) { job in
-            if privateMode { try await self.vault.emptyTrash() }
-            else {
+            if privateMode {
+                try await self.vault.emptyTrash()
+                await ThumbnailLoader.shared.sweepPrivate(model: self)
+            } else {
                 let removed = try await self.publicStore.trashedItems()
                 try await self.publicStore.emptyTrash()
                 for item in removed { try await self.relocatePublicReferences(from: item.originalPath, to: nil) }
@@ -563,11 +564,15 @@ extension AppModel {
 
     // MARK: Metadata
 
-    func setPoster(_ entry: ExplorerEntry, seconds: Double) {
-        guard seconds.isFinite, seconds >= 0 else { return }
+    /// Stores a video's thumbnail choice with the file (nil: automatic) and drops the images
+    /// rendered for the old one.
+    func setThumbnail(_ entry: ExplorerEntry, choice: ThumbnailChoice?) {
+        guard entry.kind == .video, !entry.inTrash, choice?.valid ?? true else { return }
         startJob("Setting thumbnail", symbol: "photo", weight: .light) { _ in
-            if let id = entry.vaultID { try await self.vault.setThumbnail(id, time: seconds) }
-            else if let path = entry.publicPath { try self.publicStore.setPoster(path, seconds: seconds) }
+            if let id = entry.vaultID { try await self.vault.setThumbnail(id, choice: choice) }
+            else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice) }
+            else { return }
+            await ThumbnailLoader.shared.forget([entry], model: self)
         }
     }
 }

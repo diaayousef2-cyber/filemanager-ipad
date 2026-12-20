@@ -47,7 +47,7 @@ import FileManagerCore
         if single, entry.kind.media {
             media.append(action("Open as Picture", "pip.enter") { model.openPicture(entry) })
             media.append(action("Add to Playlist", "text.badge.plus") { model.playlistCandidate = entry })
-            if entry.kind == .video { media.append(action("Choose Preview…", "film.stack") { model.segmentCandidate = entry }) }
+            if entry.kind == .video, !entry.inTrash { media.append(action("Thumbnail…", "photo.badge.checkmark") { model.thumbnailCandidate = entry }) }
         }
         // Several videos join; one becomes a GIF or a smaller copy.
         let videos = targets.filter { $0.kind == .video }

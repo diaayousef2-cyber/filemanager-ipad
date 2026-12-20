@@ -111,7 +111,8 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var anchor = false
     var publicPath: String?
     var vaultID: UUID?
-    var thumbnailTime: Double = 0
+    /// A video's chosen thumbnail (still or live, with its crop); nil is automatic.
+    var thumbnail: ThumbnailChoice?
     /// Visible children, for folders.
     var childCount: Int?
     var created: Date?
@@ -229,7 +230,7 @@ final class AppModel: ObservableObject {
     @Published var opened: OpenFile?
     /// Every media window: the full-screen player, pictures, docks and the shelf.
     private(set) lazy var stage = MediaStage(app: self)
-    /// A full-screen player or a document covers the app: live thumbnails and web media rest.
+    /// A full-screen player or a document covers the app: live tiles and web media rest.
     private(set) var contentHidden = false
     @Published var playlists: [MediaPlaylist] = []
     @Published var playlistLoadFailed = false
@@ -293,24 +294,15 @@ final class AppModel: ObservableObject {
     @Published var layout = ExplorerLayout.grid { didSet { if oldValue != layout { UserDefaults.standard.set(layout.rawValue, forKey: "layout") } } }
     @Published var tileSize = 180.0 { didSet { if oldValue != tileSize { UserDefaults.standard.set(tileSize, forKey: "tileSize") } } }
     @Published var hideNames = false { didSet { if oldValue != hideNames { UserDefaults.standard.set(hideNames, forKey: "hideNames") } } }
-    /// Videos and GIFs animate in their tiles: a few small frames, decoded once (see `ThumbnailLoader.frames`).
-    @Published var liveThumbnails = true { didSet { if oldValue != liveThumbnails { UserDefaults.standard.set(liveThumbnails, forKey: "liveThumbnails"); updateLivePreviews() } } }
-    /// Frames per animated tile.
-    @Published var previewFrames = 8 { didSet { if oldValue != previewFrames { UserDefaults.standard.set(previewFrames, forKey: "previewFrames") } } }
-    /// Length of a chosen preview segment, in seconds.
-    @Published var previewSeconds = 4.0 { didSet { if oldValue != previewSeconds { UserDefaults.standard.set(previewSeconds, forKey: "previewSeconds") } } }
     /// Videos get wide, larger tiles in their own section.
     @Published var largeVideoTiles = true { didSet { if oldValue != largeVideoTiles { UserDefaults.standard.set(largeVideoTiles, forKey: "largeVideoTiles") } } }
-    /// The video whose preview segment is being chosen.
-    @Published var segmentCandidate: ExplorerEntry?
+    /// The video whose thumbnail is being chosen.
+    @Published var thumbnailCandidate: ExplorerEntry?
     /// Sections per kind (folders, videos, photos, …) in `kindOrder`.
     @Published var groupByKind = true { didSet { if oldValue != groupByKind { UserDefaults.standard.set(groupByKind, forKey: "groupByKind"); updateVisible() } } }
     @Published var kindOrder = KindOrder() { didSet { if oldValue != kindOrder { UserDefaults.standard.set(kindOrder.serialized, forKey: "kindOrder"); if groupByKind { updateVisible() } } } }
     /// Folded sections, by section identifier. Memory only.
     @Published var collapsedSections: Set<String> = []
-    /// Animated thumbnails are allowed now: the setting is on, Low Power Mode is off and the
-    /// device is not hot. One observer here instead of three per tile (B-22).
-    @Published private(set) var livePreviewsAllowed = false
     @Published var showExtensions = true { didSet { if oldValue != showExtensions { UserDefaults.standard.set(showExtensions, forKey: "showExtensions") } } }
     @Published var confirmDeletion = false { didSet { if oldValue != confirmDeletion { UserDefaults.standard.set(confirmDeletion, forKey: "confirmDeletion") } } }
 
@@ -393,10 +385,7 @@ final class AppModel: ObservableObject {
         let saved = defaults.double(forKey: "tileSize")
         tileSize = saved.isFinite && (100...320).contains(saved) ? saved : 180
         hideNames = defaults.bool(forKey: "hideNames")
-        liveThumbnails = defaults.object(forKey: "liveThumbnails") as? Bool ?? true
-        previewFrames = PreviewPlan.frameChoices.contains(defaults.integer(forKey: "previewFrames")) ? defaults.integer(forKey: "previewFrames") : 8
-        let seconds = defaults.double(forKey: "previewSeconds")
-        previewSeconds = PreviewPlan.secondChoices.contains(seconds) ? seconds : 4
+        for retired in ["liveThumbnails", "previewFrames", "previewSeconds"] { defaults.removeObject(forKey: retired) }
         largeVideoTiles = defaults.object(forKey: "largeVideoTiles") as? Bool ?? true
         groupByKind = defaults.object(forKey: "groupByKind") as? Bool ?? true
         kindOrder = KindOrder(serialized: defaults.string(forKey: "kindOrder"))
@@ -412,28 +401,18 @@ final class AppModel: ObservableObject {
         observeSystemConditions()
         configureDownloads()
     }
-    /// Power, temperature and memory pressure, observed once for every tile.
+    /// Memory pressure drops the pictures in memory (power and heat are the live tiles' clock's).
     private func observeSystemConditions() {
-        let center = NotificationCenter.default
-        let update: @Sendable (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.updateLivePreviews() } }
         systemObservers = [
-            center.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main, using: update),
-            center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: update),
-            center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
                 Task { @MainActor in ThumbnailLoader.shared.purge() }
             }
         ]
-        updateLivePreviews()
     }
     func contentCovered(_ value: Bool) {
         guard contentHidden != value else { return }
-        contentHidden = value; updateLivePreviews()
+        contentHidden = value; FlipbookClock.shared.covered = value
         if value { browser.suspend(); privateBrowser?.suspend() }
-    }
-    func updateLivePreviews() {
-        let info = ProcessInfo.processInfo
-        let allowed = liveThumbnails && !contentHidden && !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
-        if allowed != livePreviewsAllowed { livePreviewsAllowed = allowed }
     }
     var publicFolder: String { breadcrumbs.last?.publicPath ?? "" }
     var vaultFolder: UUID? { breadcrumbs.last?.vaultID }
@@ -722,11 +701,11 @@ final class AppModel: ObservableObject {
 
     nonisolated static func entry(_ item: FileManagerCore.LibraryItem) -> ExplorerEntry {
         ExplorerEntry(id: item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.modified, vaultID: item.id,
-                      thumbnailTime: item.thumbnailTime ?? 0, created: item.created, parentID: item.parent, added: item.added)
+                      thumbnail: item.thumbnail, created: item.created, parentID: item.parent, added: item.added)
     }
     nonisolated static func entry(_ item: PublicEntry) -> ExplorerEntry {
         ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path,
-                      thumbnailTime: item.poster ?? 0, childCount: item.childCount, created: item.created, added: item.added)
+                      thumbnail: item.thumbnail, childCount: item.childCount, created: item.created, added: item.added)
     }
 
     // MARK: Operations

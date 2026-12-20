@@ -12,14 +12,14 @@ public struct PublicEntry: Identifiable, Sendable {
     public var created: Date?
     /// Visible children, for folders.
     public var childCount: Int?
-    /// Chosen video poster time in seconds.
-    public var poster: Double?
+    /// The video's chosen thumbnail; nil is automatic.
+    public var thumbnail: ThumbnailChoice?
     /// When the item arrived in its folder (APFS "date added"): import, save or move.
     public var added: Date?
     public init(path: String, name: String, folder: Bool, size: Int64, modified: Date, anchor: Bool, created: Date? = nil,
-                childCount: Int? = nil, poster: Double? = nil) {
+                childCount: Int? = nil, thumbnail: ThumbnailChoice? = nil) {
         self.path = path; self.name = name; self.folder = folder; self.size = size; self.modified = modified; self.anchor = anchor
-        self.created = created; self.childCount = childCount; self.poster = poster
+        self.created = created; self.childCount = childCount; self.thumbnail = thumbnail
     }
     public var kind: FileKind { folder ? .folder : FileKind(extension: (name as NSString).pathExtension) }
 }
@@ -47,7 +47,7 @@ private struct RenameIntent: Codable {
 /// File-system metadata kept with the item itself, so it follows moves, renames,
 /// Recently Deleted and copies without a separate index that can drift.
 enum ItemAttributes {
-    static let poster = "local.personal.filemanager.poster"
+    static let thumbnail = "local.personal.filemanager.thumbnail"
     static func get(_ name: String, at path: String) -> Data? {
         let size = getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
         guard size > 0, size <= 64 * 1024 else { return nil }
@@ -64,11 +64,10 @@ enum ItemAttributes {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
-    /// The chosen poster time of a video. Other files cost no system call.
-    static func poster(at path: String, video: Bool) -> Double? {
-        guard video, let data = get(poster, at: path), let text = String(data: data, encoding: .utf8), let value = Double(text),
-              value.isFinite, value >= 0 else { return nil }
-        return value
+    /// The chosen thumbnail of a video. Other files cost no system call.
+    static func thumbnail(at path: String, video: Bool) -> ThumbnailChoice? {
+        guard video, let data = get(thumbnail, at: path) else { return nil }
+        return ThumbnailChoice(encoded: data)
     }
 }
 
@@ -152,10 +151,10 @@ public actor PublicStore {
             let v = try url.resourceValues(forKeys: Set(keys))
             guard v.isSymbolicLink != true else { continue }
             let name = url.lastPathComponent, folder = v.isDirectory == true
-            let poster = ItemAttributes.poster(at: url.path, video: !folder && FileKind(extension: url.pathExtension) == .video)
+            let thumbnail = ItemAttributes.thumbnail(at: url.path, video: !folder && FileKind(extension: url.pathExtension) == .video)
             var entry = PublicEntry(path: Self.join(path, name), name: name, folder: folder, size: folder ? 0 : Int64(v.fileSize ?? 0),
                                     modified: v.contentModificationDate ?? .distantPast, anchor: path.isEmpty && Self.isAnchor(name), created: v.creationDate,
-                                    childCount: folder ? Self.visibleChildren(url) : nil, poster: poster)
+                                    childCount: folder ? Self.visibleChildren(url) : nil, thumbnail: thumbnail)
             entry.added = v.addedToDirectoryDate
             result.append(entry)
         }
@@ -252,7 +251,7 @@ public actor PublicStore {
                           let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
                     result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
                                               modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
-                                              poster: ItemAttributes.poster(at: file.path, video: true)))
+                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true)))
                     if result.count >= limit { break }
                 }
                 continue
@@ -260,7 +259,7 @@ public actor PublicStore {
             guard files, type == .typeRegular, nameFilter(name) else { continue }
             result.append(PublicEntry(path: path, name: name, folder: false, size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
                                       modified: attributes[.modificationDate] as? Date ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
-                                      poster: ItemAttributes.poster(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video)))
+                                      thumbnail: ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video)))
             if result.count >= limit { break }
         }
         return result
@@ -521,10 +520,11 @@ public actor PublicStore {
 
     // MARK: Metadata
 
-    public nonisolated func setPoster(_ path: String, seconds: Double?) throws {
+    /// Stores the video's thumbnail choice with the file (nil: automatic).
+    public nonisolated func setThumbnail(_ path: String, choice: ThumbnailChoice?) throws {
         let url = try PathPolicy.child(path, of: root)
-        if let seconds { guard seconds.isFinite, seconds >= 0 else { throw FMError.invalidData } }
-        try ItemAttributes.set(ItemAttributes.poster, seconds.map { Data(String($0).utf8) }, at: url.path)
+        if let choice { guard choice.valid else { throw FMError.invalidData } }
+        try ItemAttributes.set(ItemAttributes.thumbnail, choice?.encoded(), at: url.path)
     }
 
     // MARK: Recently Deleted

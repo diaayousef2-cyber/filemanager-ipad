@@ -167,9 +167,6 @@ import FileManagerCore
         jobs.detach("slow", requester: try XCTUnwrap(token))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(counter.cancelled)
-        // Preview frames: spread across the video by default, inside a chosen segment otherwise.
-        XCTAssertEqual(PreviewPlan.times(duration: 60, start: 30, segment: 4, count: 4), [30, 31, 32, 33])
-        XCTAssertEqual(PreviewPlan.times(duration: 60, start: 0, segment: 4, count: 8).count, 8)
     }
 }
 

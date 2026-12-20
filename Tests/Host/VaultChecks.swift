@@ -62,6 +62,7 @@ struct VaultChecks {
         await crashFuzz(base.appendingPathComponent("crash"), seed: seed &+ 5, rounds: max(16, cases / 1_500))
         await compactionChecks(base.appendingPathComponent("compaction"))
         await storeFuzz(base.appendingPathComponent("fuzz"), seed: seed &+ 4, steps: max(400, cases / 100))
+        await thumbnailStoreChecks(base.appendingPathComponent("thumbnails"), seed: seed &+ 6, steps: max(400, cases / 50))
         scaleChecks()
         print(String(format: "VAULT_CHECKS time %.1f s", Date().timeIntervalSince(started)))
         print(failures == 0 ? "VAULT_CHECKS passed" : "VAULT_CHECKS failed: \(failures) problem(s)")
@@ -136,12 +137,29 @@ struct VaultChecks {
                                size: folder ? 0 : Int64(random.int(0...Int(Int32.max))) * Int64(random.int(1...512)))
         item.modified = Date(timeIntervalSinceReferenceDate: Double(random.int(-1_000_000_000...1_000_000_000)) + 0.25)
         if !folder && random.chance(30) { item.contentID = UUID() }
-        if random.chance(20) { item.thumbnailTime = Double(random.int(0...100_000)) / 8 }
+        if random.chance(20) {
+            let start = Double(random.int(0...100_000)) / 8
+            item.thumbnail = random.chance(50) ? .still(at: start) : ThumbnailChoice(mode: .live, start: start, end: start + Double(random.int(1...400)) / 8, frames: random.int(2...60),
+                                                                                       crop: random.chance(50) ? nil : ThumbnailCrop(x: 0.25, y: 0, width: 0.5, height: 1))
+        }
         if random.chance(20) { item.trashed = Date(timeIntervalSinceReferenceDate: Double(random.int(0...900_000_000))) }
         return item
     }
     static func codecChecks(seed: UInt64, cases: Int) {
         var random = Random(state: seed)
+        // A thumbnail that does not decode costs only the thumbnail, never the record or the library.
+        var poster = LibraryItem(name: "clip.mp4", size: 10); poster.thumbnail = .still(at: 3)
+        var damaged = [UInt8](InventoryCodec.encodeSnapshot([poster], count: 1))
+        damaged[damaged.count - 37] = 9  // the choice's version byte
+        let opened = try? InventoryCodec.decodeSnapshot(Data(damaged))
+        expect(opened?.count == 1 && opened?.first?.thumbnail == nil && opened?.first?.name == "clip.mp4", "a damaged thumbnail leaves the record readable")
+        var legacy = [UInt8](InventoryCodec.encodeSnapshot([LibraryItem(name: "old.mp4", size: 10)], count: 1))
+        // Hand-made record with the old 0x10 poster time: flags at 16, size and modified follow the ID.
+        let flagsAt = 16
+        legacy[flagsAt] |= 0x10
+        legacy.insert(contentsOf: withUnsafeBytes(of: (2.5).bitPattern.littleEndian, Array.init), at: flagsAt + 1 + 16 + 8 + 8)
+        let old = try? InventoryCodec.decodeSnapshot(Data(legacy))
+        expect(old?.first?.thumbnail == ThumbnailChoice(mode: .still, revision: ThumbnailChoice.legacy, start: 2.5), "an old poster time reads as a still")
         var accepted = 0
         for _ in 0..<cases / 10 {
             let items = (0..<random.int(0...40)).map { _ in randomItem(&random, parent: random.chance(50) ? UUID() : nil, folder: random.chance(30)) }
@@ -161,7 +179,9 @@ struct VaultChecks {
                 if let decoded = try? InventoryCodec.decodeSnapshot(Data(bytes)) {
                     accepted += 1
                     let again = InventoryCodec.encodeSnapshot(decoded, count: decoded.count)
-                    expect(again.count == bytes.count && (try? InventoryCodec.decodeSnapshot(again)) == decoded, "accepted mutation re-encodes stably")
+                    // Not always byte for byte: an old bare poster time (0x10) is written back as a
+                    // thumbnail choice (0x40), and a thumbnail that no longer decodes is dropped.
+                    expect((try? InventoryCodec.decodeSnapshot(again)) == decoded, "accepted mutation re-encodes stably")
                     expect(decoded.allSatisfy { !$0.name.isEmpty && $0.name.utf8.count <= 255 && (0...(Int64(1) << 40)).contains($0.size) }, "decoded fields stay in bounds")
                 }
                 _ = try? InventoryCodec.decodeChange(Data(bytes))
@@ -309,7 +329,8 @@ struct VaultChecks {
         let expected: [String: String] = ["hello-猫.txt": "Independent v2 fixture for Swift interop.\n", "Later.txt": "added through the journal\n", "empty.bin": ""]
         expect(Set(files.map(\.name)) == Set(expected.keys), "interop names \(files.map(\.name))")
         for file in files { expect(await contents(store, file.id) == Data((expected[file.name] ?? "?").utf8), "interop content of \(file.name)") }
-        expect(files.first { $0.name == "empty.bin" }?.thumbnailTime == 1.5, "interop poster time")
+        let poster = files.first { $0.name == "empty.bin" }?.thumbnail
+        expect(poster?.mode == .still && poster?.start == 1.5 && poster?.revision == ThumbnailChoice.legacy, "interop poster time becomes a still choice")
         await store.lock()
         _ = await ok("interop second library opens with its own passcode") { try await store.unlock(passcode: "8024") }
         let second = (try? await store.allFiles()) ?? []
@@ -348,7 +369,7 @@ struct VaultChecks {
         expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(VaultCatalog.copyName).path), "hidden catalog copy written")
         guard let trips = await ok("create folder", { try await store.createFolder(name: "Trips", parent: nil) }),
               let note = await ok("import data", { try await store.importData(Data("hello".utf8), name: "note.txt", parent: trips.id) }) else { return }
-        _ = await ok("poster") { try await store.setThumbnail(note.id, time: 4) }
+        _ = await ok("poster") { try await store.setThumbnail(note.id, choice: .still(at: 4)) }
         _ = await ok("rename") { try await store.rename(note.id, name: "Note.txt") }
         await expectError("name clash", { ($0 as? FMError) == .conflict }) { try await store.createFolder(name: "trips", parent: nil) }
         let before = await records(store)
@@ -817,7 +838,10 @@ struct VaultChecks {
                 case 7: _ = try await store.restoreFromTrash(some(all.filter { $0.trashed != nil }))
                 case 8: try await store.deletePermanently(some(all))
                 case 9: _ = try await store.duplicate(some(live))
-                case 10: if let id = some(live.filter { !$0.folder }).first { try await store.setThumbnail(id, time: Double(random.int(0...600)) / 4) }
+                case 10: if let id = some(live.filter { !$0.folder }).first { let start = Double(random.int(0...600)) / 4
+                    let choice: ThumbnailChoice? = random.chance(20) ? nil : (random.chance(50) ? .still(at: start)
+                        : ThumbnailChoice(mode: .live, start: start, end: start + Double(random.int(1...40)) / 4, frames: random.int(2...60), crop: ThumbnailCrop(x: 0, y: 0.2, width: 1, height: 0.5)))
+                    try await store.setThumbnail(id, choice: choice) }
                 default:
                     let before = await records(store)
                     await store.lock()
@@ -850,7 +874,7 @@ struct VaultChecks {
         for f in 0..<folders {
             let folder = LibraryItem(name: "Folder \(f)", folder: true)
             items.append(folder)
-            for i in 0..<perFolder { var file = LibraryItem(parent: folder.id, name: "IMG_\(i).HEIC", size: 3_000_000); file.thumbnailTime = i % 97 == 0 ? 1 : nil; items.append(file) }
+            for i in 0..<perFolder { var file = LibraryItem(parent: folder.id, name: "IMG_\(i).HEIC", size: 3_000_000); file.thumbnail = i % 97 == 0 ? .still(at: 1) : nil; items.append(file) }
         }
         var clock = Date()
         func lap() -> Double { let now = Date(); defer { clock = now }; return now.timeIntervalSince(clock) }
@@ -862,7 +886,7 @@ struct VaultChecks {
         guard let inventory = try? Inventory(items, strictNames: false) else { expect(false, "2M inventory loads"); return }
         let loadTime = lap()
         // One poster change, one rename and one import in a folder with 999 siblings.
-        var item = items[5]; item.thumbnailTime = 2
+        var item = items[5]; item.thumbnail = .still(at: 2)
         let target = items[1]
         var renamed = target; renamed.name = "Renamed.HEIC"
         let added = LibraryItem(parent: items[0].id, name: "img_2.heic")   // clashes with IMG_2.HEIC (case-insensitive)
@@ -886,5 +910,84 @@ struct VaultChecks {
         print(String(format: "SCALE items=%d snapshot=%.1f MB encode=%.2f s decode=%.2f s load=%.2f s 3 changes=%.1f ms trash+restore 1k=%.1f ms record=%d B",
                      items.count, Double(encoded.count) / 1_048_576, encodeTime, decodeTime, loadTime, changeTime * 1000, trashTime * 1000, change.count))
         expect(changeTime < 0.5, "single changes stay fast at 2M items (\(changeTime) s)")
+    }
+}
+
+// MARK: Thumbnail cache
+
+extension VaultChecks {
+    /// The rendered-thumbnail cache: slots hold one variant, private ones are sealed under names
+    /// that say nothing, another library cannot read them, forgetting and sweeping remove exactly
+    /// what they should, clearing keeps the choices (they live in the records), and the trim keeps
+    /// the cache under its limit. Then random writes, reads and forgets against a model.
+    static func thumbnailStoreChecks(_ base: URL, seed: UInt64, steps: Int) async {
+        let store = VaultStore(root: base.appendingPathComponent("Index", isDirectory: true), keys: MemoryDeviceKeyStore())
+        guard await ok("thumbnail library setup", { try await store.setup(passcode: "1357") }) != nil,
+              let sealer = await ok("thumbnail sealer", { try await store.thumbnailSealer() }) else { return }
+        let cache = ThumbnailStore(root: base.appendingPathComponent("Thumbnails", isDirectory: true), limit: 1 << 40)
+        let sealed = ThumbnailSpace.sealed(sealer), shared = ThumbnailSpace.shared
+        let secret = Data("frame-bytes-of-a-private-video".utf8)
+        let key = ThumbnailSlot(item: "7F1C4B4E-0000-0000-0000-000000000001", slot: "s512", variant: "v1")
+        cache.write([secret, Data([1, 2, 3])], key: key, in: sealed)
+        expect(cache.read(key, in: sealed) == [secret, Data([1, 2, 3])], "a sealed slot reads back")
+        var other = key; other.variant = "v2"
+        expect(cache.read(other, in: sealed) == nil, "another variant misses")
+        let files = FileManager.default.enumerator(at: cache.root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        expect(files.allSatisfy { !$0.path.contains(key.item) && !$0.path.contains("s512") }, "private names say nothing: \(files.map(\.lastPathComponent))")
+        for file in files where file.pathExtension == "thumb" {
+            let raw = (try? Data(contentsOf: file)) ?? Data()
+            expect(raw.range(of: secret) == nil && raw.range(of: Data("v1".utf8)) == nil, "private thumbnails are ciphertext")
+        }
+        // A file moved to another slot does not open there (the name is authenticated).
+        let moved = cache.file(sealed, ThumbnailSlot(item: key.item, slot: "l256", variant: "v1"))
+        try? FileManager.default.copyItem(at: cache.file(sealed, key), to: moved)
+        expect(cache.read(ThumbnailSlot(item: key.item, slot: "l256", variant: "v1"), in: sealed) == nil, "a sealed file only opens in its own slot")
+        _ = await ok("second library for thumbnails") { try await store.setSecondPasscode("2468") }
+        await store.lock()
+        if let second = await ok("second sealer", { try await store.unlock(passcode: "2468"); return try await store.thumbnailSealer() }) {
+            expect(cache.read(key, in: .sealed(second)) == nil, "another library cannot read the thumbnails")
+            expect(ThumbnailSpace.sealed(second).directory != sealed.directory, "libraries keep separate folders")
+        }
+        cache.write([Data("public".utf8)], key: key, in: shared)
+        cache.forget(item: key.item, in: sealed)
+        expect(cache.read(key, in: sealed) == nil && cache.read(key, in: shared) == [Data("public".utf8)], "forget removes one library's item only")
+        cache.write([secret], key: key, in: sealed)
+        var kept = key; kept.item = "kept"
+        cache.write([secret], key: kept, in: sealed)
+        cache.sweep(keeping: ["kept"], in: sealed)
+        expect(cache.read(key, in: sealed) == nil && cache.read(kept, in: sealed) == [secret] && cache.read(key, in: shared) != nil, "sweep removes deleted items")
+        // Trimming: the oldest files go first, down to three quarters of the limit.
+        let now = Date()
+        let plan = ThumbnailStore.trimmed([("a", 40, now.addingTimeInterval(-30)), ("b", 40, now.addingTimeInterval(-10)), ("c", 40, now)], limit: 100)
+        expect(plan == ["a", "b"], "trim drops the oldest: \(plan)")
+        expect(ThumbnailStore.trimmed([("a", 50, now), ("b", 50, now)], limit: 100).isEmpty, "within the limit nothing goes")
+        expect(cache.size() > 0, "size counts the files")
+        cache.clear()
+        expect(cache.size() == 0 && cache.read(kept, in: sealed) == nil, "clear empties the cache")
+        // Model-based fuzz.
+        var random = Random(state: seed)
+        var model: [String: (variant: String, parts: [Data])] = [:]
+        let items = (0..<12).map { "item-\($0)" }, slots = ["s128", "s512", "l256"]
+        for step in 0..<steps {
+            let item = random.pick(items), slot = random.pick(slots)
+            let name = (random.chance(50) ? "s|" : "p|") + item + "|" + slot
+            let spaceOf: ThumbnailSpace = name.hasPrefix("s|") ? sealed : shared
+            let variant = "v\(random.int(0...3))"
+            switch random.int(0...9) {
+            case 0...4:
+                let parts = (0..<random.int(1...4)).map { _ in Data((0..<random.int(0...64)).map { _ in UInt8(random.int(0...255)) }) }
+                cache.write(parts, key: ThumbnailSlot(item: item, slot: slot, variant: variant), in: spaceOf)
+                model[name] = (variant, parts)
+            case 5:
+                cache.forget(item: item, in: spaceOf)
+                for slot in slots { model[(name.hasPrefix("s|") ? "s|" : "p|") + item + "|" + slot] = nil }
+            default:
+                let read = cache.read(ThumbnailSlot(item: item, slot: slot, variant: variant), in: spaceOf)
+                let expected = model[name].flatMap { $0.variant == variant ? $0.parts : nil }
+                expect(read == expected, "thumbnail fuzz step \(step): \(name) \(variant)")
+            }
+        }
+        cache.clear()
+        print("THUMBNAIL_STORE done")
     }
 }

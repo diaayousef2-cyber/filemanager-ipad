@@ -19,7 +19,8 @@ struct ContinueWatchingRow: View {
     private struct TaskKey: Equatable { let revision: Int; let session: UUID; let inVault: Bool }
 
     private var row: some View {
-        let style = TileStyle(tileSize: max(150, model.tileSize), session: model.presentationID)
+        let side = max(150, model.tileSize)
+        let style = TileStyle(tileSize: side, session: model.presentationID, pictureSide: side)
         return VStack(alignment: .leading, spacing: Design.Space.m) {
             Label("Continue Watching", systemImage: "clock.arrow.circlepath").font(.headline)
             // A plain stack (twelve cards at most): its height never depends on which cards are loaded,
@@ -48,13 +49,13 @@ struct ContinueWatchingRow: View {
         let fraction = min(1, max(0.02, point.position / max(1, point.duration)))
         return VStack(alignment: .leading, spacing: 6) {
             TileImage(entry: entry, style: style, model: model)
-                .frame(width: style.tileSize * 1.2, height: style.imageHeight)
+                .frame(width: style.pictureSide, height: style.pictureSide)
                 .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous))
                 .overlay(alignment: .bottom) { ProgressView(value: fraction).tint(Design.accent).padding(8) }
             Text(entry.name).font(.subheadline.weight(.medium)).lineLimit(1)
             Text(PlayerTime.text(max(0, point.duration - point.position)) + " left").font(.caption).foregroundStyle(.secondary)
         }
-        .frame(width: style.tileSize * 1.2)
+        .frame(width: style.pictureSide)
     }
 
     /// Up to 12 entries for the newest positions that still exist in the open library.

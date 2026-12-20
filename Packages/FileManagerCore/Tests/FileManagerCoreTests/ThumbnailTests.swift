@@ -1,0 +1,77 @@
+import XCTest
+@testable import FileManagerCore
+
+/// Thumbnail choices, live frame times, crop placement and the rendered-thumbnail cache.
+/// (Tests/Host/ExplorerChecks.swift and VaultChecks.swift fuzz the same code on the host.)
+final class ThumbnailTests: XCTestCase {
+    func testLiveFrameTimes() {
+        XCTAssertEqual(LiveFramePlan.times(start: 0, end: 4, count: 5, duration: 60), [0, 1, 2, 3, 4], "first and last included, evenly spaced")
+        XCTAssertEqual(LiveFramePlan.times(start: 2, end: 3, count: 1, duration: nil), [2, 3], "at least two frames")
+        XCTAssertEqual(LiveFramePlan.times(start: 0, end: 10, count: 500, duration: nil).count, LiveFramePlan.maximumFrames)
+        let late = LiveFramePlan.times(start: 9, end: 12, count: 4, duration: 10)
+        XCTAssertTrue(late.allSatisfy { $0 < 10 } && late == late.sorted(), "frames stay inside the video")
+        XCTAssertEqual(LiveFramePlan.interval(start: 0, end: 4, count: 5), 1)
+    }
+
+    func testCropPlacementRoundTrips() {
+        for aspect in [16.0 / 9, 9.0 / 16, 1, 2.39, 0.5] {
+            let middle = CropPlacement().crop(aspect: aspect), centered = ThumbnailCrop.centered(aspect: aspect)
+            XCTAssertEqual(middle.x, centered.x, accuracy: 1e-9); XCTAssertEqual(middle.y, centered.y, accuracy: 1e-9)
+            XCTAssertEqual(middle.width, centered.width, accuracy: 1e-9)
+            let moved = CropPlacement(zoom: 2.5, offsetX: 0.4, offsetY: -0.3).clamped(aspect: aspect)
+            let crop = moved.crop(aspect: aspect)
+            XCTAssertTrue(crop.valid)
+            XCTAssertEqual(crop.width * aspect, crop.height, accuracy: 1e-9, "square in pixels")
+            let back = CropPlacement(crop: crop, aspect: aspect)
+            XCTAssertEqual(back.zoom, moved.zoom, accuracy: 1e-9)
+            XCTAssertEqual(back.offsetX, moved.offsetX, accuracy: 1e-9)
+            XCTAssertEqual(back.offsetY, moved.offsetY, accuracy: 1e-9)
+        }
+        let wild = CropPlacement(zoom: 99, offsetX: 50, offsetY: -50).clamped(aspect: 16.0 / 9)
+        XCTAssertEqual(wild.zoom, CropPlacement.maximumZoom)
+        XCTAssertTrue(wild.crop(aspect: 16.0 / 9).valid, "the frame always covers the box")
+    }
+
+    func testChoiceEncoding() throws {
+        let live = ThumbnailChoice(mode: .live, start: 1.5, end: 5.5, frames: 5, crop: ThumbnailCrop(x: 0.2, y: 0, width: 0.5625, height: 1))
+        XCTAssertEqual(live.encoded().count, 69)
+        XCTAssertEqual(ThumbnailChoice(encoded: live.encoded()), live)
+        XCTAssertEqual(try JSONDecoder().decode(ThumbnailChoice.self, from: JSONEncoder().encode(live)), live)
+        XCTAssertNil(ThumbnailChoice(encoded: Data(live.encoded().dropLast())))
+        XCTAssertFalse(ThumbnailChoice(mode: .live, start: 1, end: 1, frames: 5).valid, "a live loop needs a segment")
+        XCTAssertFalse(ThumbnailChoice(mode: .live, start: 1, end: 3, frames: 1).valid, "and two frames")
+        XCTAssertNotEqual(ThumbnailChoice.still(at: 2).variant, ThumbnailChoice.still(at: 2).variant, "every save renders afresh")
+    }
+
+    func testInventoryKeepsChoicesAndSurvivesDamage() throws {
+        var item = LibraryItem(name: "clip.mp4", size: 10)
+        item.thumbnail = ThumbnailChoice(mode: .live, start: 0, end: 4, frames: 5)
+        XCTAssertEqual(try InventoryCodec.decodeSnapshot(InventoryCodec.encodeSnapshot([item], count: 1)), [item])
+        var bytes = [UInt8](InventoryCodec.encodeSnapshot([item], count: 1))
+        bytes[bytes.count - 37] = 0xEE
+        let opened = try InventoryCodec.decodeSnapshot(Data(bytes))
+        XCTAssertEqual(opened.first?.name, "clip.mp4")
+        XCTAssertNil(opened.first?.thumbnail, "a damaged thumbnail costs only the thumbnail")
+    }
+
+    func testCacheSlotsAndTrim() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ThumbnailTests-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ThumbnailStore(root: root)
+        let key = ThumbnailSlot(item: "path:Movies/a.mp4", slot: "s512", variant: "one")
+        store.write([Data([1, 2]), Data([3])], key: key, in: .shared)
+        XCTAssertEqual(store.read(key, in: .shared), [Data([1, 2]), Data([3])])
+        var newer = key; newer.variant = "two"
+        XCTAssertNil(store.read(newer, in: .shared))
+        store.write([Data([9])], key: newer, in: .shared)
+        XCTAssertNil(store.read(key, in: .shared), "a slot keeps one variant")
+        XCTAssertEqual(store.read(newer, in: .shared), [Data([9])])
+        store.forget(item: key.item, in: .shared)
+        XCTAssertNil(store.read(newer, in: .shared))
+        XCTAssertTrue(store.file(.shared, key).path.hasPrefix(root.path), "files stay inside the cache folder")
+        let now = Date()
+        XCTAssertEqual(ThumbnailStore.trimmed([(1, 60, now), (2, 60, now.addingTimeInterval(-60))], limit: 100), [2])
+        store.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+}

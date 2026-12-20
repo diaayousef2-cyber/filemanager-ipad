@@ -67,6 +67,12 @@ extension AppModel {
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
         _ = try? await vault.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
+        // A little later, off the way of opening: rendered thumbnails of items deleted since go.
+        Task(priority: .background) { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, self.epoch == token else { return }
+            await ThumbnailLoader.shared.sweepPrivate(model: self)
+        }
         await loadPlaylists()
         forgetPictureGroups()
         await ResumeCenter.shared.openPrivate(vault: vault)
@@ -167,7 +173,7 @@ extension AppModel {
         if clipboard?.vault == true { clipboard = nil }
         searchEverywhere = false; search = ""; searchTokens = []; notice = nil; forgetHistory()
         returnPublic()
-        importingPhotos = false; paletteShown = false; segmentCandidate = nil; DocumentPickerPresenter.shared.dismiss()
+        importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; DocumentPickerPresenter.shared.dismiss()
         presentationID = UUID()
         ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; MusicLibrary.forgetPrivate(); Task { await Waveform.shared.clear() }
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))

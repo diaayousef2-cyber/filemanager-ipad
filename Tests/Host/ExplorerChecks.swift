@@ -28,7 +28,7 @@ enum ExplorerChecks {
         renamePlannerFuzz(seed: seed &+ 2, cases: max(3_000, cases / 10))
         arrangeFuzz(seed: seed &+ 3, cases: max(300, cases / 100))
         cancellationCheck()
-        previewPlanChecks(seed: seed &+ 4, cases: max(2_000, cases / 10))
+        thumbnailChecks(seed: seed &+ 4, cases: max(2_000, cases / 10))
         timing()
     }
 
@@ -251,30 +251,64 @@ enum ExplorerChecks {
 }
 
 extension ExplorerChecks {
-    static func previewPlanChecks(seed: UInt64, cases: Int) {
-        let spread = PreviewPlan.times(duration: 100, start: 0, segment: 4, count: 3)
-        check(spread.count == 3 && zip(spread, [5.0, 50, 95]).allSatisfy { abs($0 - $1) < 1e-9 }, "spread frames cover the video")
-        check(PreviewPlan.times(duration: 100, start: 20, segment: 4, count: 4) == [20, 21, 22, 23], "segment frames are evenly spaced")
-        check(PreviewPlan.times(duration: 10, start: 9, segment: 4, count: 2) == [6, 8], "a late segment moves back inside the video")
-        check(PreviewPlan.times(duration: .nan, start: 3, segment: 4, count: 8) == [0], "unknown duration gives one frame")
-        check(PreviewPlan.posterTime(duration: 600, chosen: 0) == 10 && PreviewPlan.posterTime(duration: 30, chosen: 0) == 3, "poster a moment in")
-        check(PreviewPlan.posterTime(duration: 30, chosen: 12) == 12 && PreviewPlan.posterTime(duration: nil, chosen: 0) == 0, "chosen poster kept")
+    /// Live frame times, crop placement and the stored choice: the spec's examples, then random
+    /// inputs that must never leave the video, the frame or the valid encodings.
+    static func thumbnailChecks(seed: UInt64, cases: Int) {
+        check(LiveFramePlan.times(start: 0, end: 4, count: 5, duration: 60) == [0, 1, 2, 3, 4], "4 s with 5 frames: one per second, both ends included")
+        check(LiveFramePlan.times(start: 10, end: 12, count: 2, duration: nil) == [10, 12], "two frames are the two ends")
+        check(LiveFramePlan.times(start: 3, end: 9, count: 1, duration: 60) == [3, 9], "fewer than two frames become two")
+        check(LiveFramePlan.times(start: 8, end: 10, count: 3, duration: 10).last == 10 - LiveFramePlan.tail, "the last frame stays inside the video")
+        check(LiveFramePlan.interval(start: 0, end: 4, count: 5) == 1, "frames show at their real spacing")
+        check(LiveFramePlan.interval(start: 0, end: 600, count: 3) == 1 && LiveFramePlan.interval(start: 0, end: 0.1, count: 60) == 1.0 / 30, "spacing kept between 1/30 s and 1 s")
+        let late = LiveFramePlan.segment(start: 9.95, end: 9.95, duration: 10)
+        check(abs(late.start - 9.9) < 1e-9 && abs(late.end - 10) < 1e-9, "a segment keeps its minimum length inside the video")
+        check(ThumbnailPlan.defaultStillTime(duration: 600) == 10 && ThumbnailPlan.defaultStillTime(duration: 30) == 3 && ThumbnailPlan.defaultStillTime(duration: nil) == 0, "automatic still a moment in")
+        check(ThumbnailPlan.bucket(pixels: 88) == 128 && ThumbnailPlan.bucket(pixels: 360) == 384 && ThumbnailPlan.bucket(pixels: 5000) == 1024, "render sizes cover the cell")
+        func near(_ a: ThumbnailCrop, _ b: ThumbnailCrop) -> Bool { abs(a.x - b.x) + abs(a.y - b.y) + abs(a.width - b.width) + abs(a.height - b.height) < 1e-9 }
+        check(near(ThumbnailCrop.centered(aspect: 16.0 / 9), ThumbnailCrop(x: (1 - 9.0 / 16) / 2, y: 0, width: 9.0 / 16, height: 1)), "wide frames crop their middle")
+        check(near(CropPlacement().crop(aspect: 16.0 / 9), ThumbnailCrop.centered(aspect: 16.0 / 9)), "the first placement is the middle square")
+        let still = ThumbnailChoice.still(at: 2.5)
+        check(ThumbnailChoice(encoded: still.encoded()) == still && still.encoded().count == 37, "a still round-trips")
+        check(ThumbnailChoice(encoded: Data([1, 2, 0]) + Data(count: 34)) == nil, "a live choice with no frames is refused")
         var random = Random(state: seed)
+        func value(_ range: ClosedRange<Int>, _ scale: Double) -> Double { random.chance(3) ? [Double.nan, .infinity, -1][random.int(0...2)] : Double(random.int(range)) / scale }
         for _ in 0..<cases {
-            let duration = random.chance(5) ? [Double.nan, .infinity, -1, 0][random.int(0...3)] : Double(random.int(1...100_000)) / 10
-            let start = random.chance(30) ? 0 : (random.chance(5) ? -Double(random.int(0...5)) : Double(random.int(0...200_000)) / 10)
-            let segment = random.chance(5) ? .nan : Double(random.int(0...600)) / 10
-            let count = random.int(-3...40)
-            let times = PreviewPlan.times(duration: duration, start: start, segment: segment, count: count)
-            check(!times.isEmpty && times.count <= PreviewPlan.maximumFrames, "frame count bounded")
-            check(times.allSatisfy { $0.isFinite && $0 >= 0 }, "finite nonnegative times")
-            if duration.isFinite, duration > 0 {
-                check(times.count == min(max(1, count), PreviewPlan.maximumFrames), "requested frame count")
-                check(times.allSatisfy { $0 < duration }, "times inside the video: \(times) / \(duration)")
-                check(times == times.sorted(), "times ascend")
+            // Frame times.
+            let duration: Double? = random.chance(10) ? nil : value(1...100_000, 10)
+            let start = value(0...200_000, 10), end = value(0...200_000, 10), count = random.int(-3...80)
+            let times = LiveFramePlan.times(start: start, end: end, count: count, duration: duration)
+            check(times.count == LiveFramePlan.clampedCount(count), "frame count clamped to 2...60")
+            check(times.allSatisfy { $0.isFinite && $0 >= 0 } && times == times.sorted(), "finite ascending times: \(times)")
+            if let duration, duration.isFinite, duration > 0 { check(times.allSatisfy { $0 < duration }, "times inside the video: \(times) / \(duration)") }
+            if start.isFinite, end.isFinite, start >= 0, end >= start, duration == nil {
+                check(abs(times[0] - start) < 1e-9 && abs(times[times.count - 1] - end) < 1e-9, "first and last frames are the segment's ends")
+                let step = (end - start) / Double(times.count - 1)
+                check(zip(times, times.dropFirst()).allSatisfy { abs(($1 - $0) - step) < 1e-6 }, "evenly spaced")
             }
-            let poster = PreviewPlan.posterTime(duration: duration.isFinite && duration > 0 ? duration : nil, chosen: start)
-            check(poster.isFinite && poster >= 0, "poster time valid")
+            let interval = LiveFramePlan.interval(start: start, end: end, count: count)
+            check(interval >= 1.0 / 30 - 1e-12 && interval <= 1, "display interval bounded")
+            if let duration, duration.isFinite, duration > 0 {
+                let segment = LiveFramePlan.segment(start: start, end: end, duration: duration)
+                check(segment.start >= 0 && segment.end <= duration + 1e-9 && segment.end - segment.start >= min(duration, LiveFramePlan.minimumLength) - 1e-9, "segment inside the video")
+            }
+            // Crop placement: any gesture leaves the box covered, and a crop survives the editor.
+            let aspect = random.chance(3) ? [Double.nan, 0, -2][random.int(0...2)] : Double(random.int(1...4000)) / 1000
+            let placement = CropPlacement(zoom: value(-100...2000, 100), offsetX: value(-5000...5000, 100), offsetY: value(-5000...5000, 100)).clamped(aspect: aspect)
+            let crop = placement.crop(aspect: aspect)
+            check(crop.valid, "crop inside the frame: \(crop)")
+            if aspect.isFinite, aspect > 0 {
+                check(abs(crop.width * aspect - crop.height) < 1e-6, "crop square in pixels: \(crop) at \(aspect)")
+                let back = CropPlacement(crop: crop, aspect: aspect).crop(aspect: aspect)
+                check(abs(back.x - crop.x) < 1e-6 && abs(back.y - crop.y) < 1e-6 && abs(back.width - crop.width) < 1e-6, "placement round-trips its crop")
+            }
+            // Stored choices: valid ones round-trip, random bytes never decode to an invalid one.
+            let live = random.chance(50)
+            let choice = ThumbnailChoice(mode: live ? .live : .still, start: value(0...100_000, 10), end: value(0...200_000, 10), frames: random.int(0...70),
+                                         crop: random.chance(50) ? nil : crop)
+            if choice.valid { check(ThumbnailChoice(encoded: choice.encoded()) == choice, "choice round-trips") }
+            var bytes = choice.encoded()
+            if !bytes.isEmpty { bytes[random.int(0...bytes.count - 1)] ^= UInt8(random.int(1...255)) }
+            if let decoded = ThumbnailChoice(encoded: random.chance(10) ? bytes.prefix(random.int(0...bytes.count)) : bytes) { check(decoded.valid, "decoded choices are valid") }
         }
     }
 }

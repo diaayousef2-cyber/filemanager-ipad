@@ -14,7 +14,7 @@ public struct InventoryChange: Sendable, Equatable {
 ///
 /// | Field | Size | Present when |
 /// | --- | --- | --- |
-/// | flags | 1 | always: 0x01 folder, 0x04 parent, 0x08 content ID, 0x10 poster time, 0x20 deleted date, 0x80 dates |
+/// | flags | 1 | always: 0x01 folder, 0x04 parent, 0x08 content ID, 0x10 poster time (read only), 0x20 deleted date, 0x40 thumbnail, 0x80 dates |
 /// | id | 16 | always |
 /// | parent | 16 | 0x04 |
 /// | content ID | 16 | 0x08 |
@@ -24,6 +24,7 @@ public struct InventoryChange: Sendable, Equatable {
 /// | deleted date | 8 (Float64, seconds since 2001) | 0x20, finite |
 /// | name length | 2 (UInt16) then UTF-8 name | always, 1…255 bytes |
 /// | added date, created date | 8 + 8 (Float64, seconds since 2001) | 0x80, both finite: when the item entered the library, and the original's creation date |
+/// | thumbnail | 1 (UInt8 length) then `ThumbnailChoice` (37 or 69 bytes) | 0x40: the video's chosen still or live thumbnail and its square crop |
 ///
 /// A snapshot is `FMI2`, UInt32 version 1, UInt64 count, then the records. A journal
 /// entry is UInt32 upsert count, records, UInt32 removal count, then 16-byte IDs.
@@ -31,7 +32,7 @@ public struct InventoryChange: Sendable, Equatable {
 public enum InventoryCodec {
     public static let maximumItems = 2_000_000
     public static let snapshotMagic: [UInt8] = Array("FMI2".utf8)
-    private static let knownFlags: UInt8 = 0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x80
+    private static let knownFlags: UInt8 = 0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80
 
     // MARK: Encoding
 
@@ -56,7 +57,9 @@ public enum InventoryCodec {
         if item.folder { flags |= 0x01 }
         if item.parent != nil { flags |= 0x04 }
         if item.contentID != nil { flags |= 0x08 }
-        if item.thumbnailTime != nil { flags |= 0x10 }
+        // 0x10 (a bare poster time) is read but no longer written: 0x40 carries the whole choice.
+        let thumbnail = item.thumbnail.map { $0.encoded() }
+        if thumbnail != nil { flags |= 0x40 }
         if item.trashed != nil { flags |= 0x20 }
         let dates = item.added.map { added in (added.timeIntervalSinceReferenceDate, (item.created ?? added).timeIntervalSinceReferenceDate) }
         if let dates, dates.0.isFinite, dates.1.isFinite { flags |= 0x80 }
@@ -66,11 +69,11 @@ public enum InventoryCodec {
         if let content = item.contentID { writer.uuid(content) }
         writer.u64(UInt64(bitPattern: item.size))
         writer.f64(item.modified.timeIntervalSinceReferenceDate)
-        if let time = item.thumbnailTime { writer.f64(time) }
         if let trashed = item.trashed { writer.f64(trashed.timeIntervalSinceReferenceDate) }
         let name = Array(item.name.utf8)
         writer.u16(UInt16(truncatingIfNeeded: name.count)); writer.bytes(name)
         if flags & 0x80 != 0, let dates { writer.f64(dates.0); writer.f64(dates.1) }
+        if let thumbnail { writer.u8(UInt8(thumbnail.count)); writer.bytes(thumbnail) }
     }
 
     // MARK: Decoding
@@ -123,10 +126,17 @@ public enum InventoryCodec {
             guard added.isFinite, created.isFinite else { throw FMError.invalidData }
             dates = (added, created)
         }
+        var thumbnail = poster.map { ThumbnailChoice(mode: .still, revision: ThumbnailChoice.legacy, start: $0) }
+        if flags & 0x40 != 0 {
+            // A thumbnail that does not decode (written by a later version, or a bug) costs only the
+            // thumbnail: the record and the library still open.
+            let length = Int(try reader.u8())
+            thumbnail = ThumbnailChoice(encoded: Data(try reader.bytes(length)))
+        }
         var item = LibraryItem(id: id, parent: parent, name: name, folder: flags & 0x01 != 0, size: size)
         item.modified = Date(timeIntervalSinceReferenceDate: modified)
         item.contentID = content
-        item.thumbnailTime = poster
+        item.thumbnail = thumbnail
         item.trashed = trashed.map { Date(timeIntervalSinceReferenceDate: $0) }
         // Records without dates (made before they existed) keep none, rather than "now".
         item.added = dates.map { Date(timeIntervalSinceReferenceDate: $0.0) }

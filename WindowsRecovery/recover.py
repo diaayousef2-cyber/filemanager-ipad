@@ -329,7 +329,7 @@ def _finite(value):
 
 def _decode_item(reader):
     flags = reader.unpack("<B")
-    if flags & ~(0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x80):
+    if flags & ~(0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80):
         raise UnsupportedInventoryError("This version cannot open the library's inventory format.")
     item_id = uuid.UUID(bytes=reader.take(16))
     parent = uuid.UUID(bytes=reader.take(16)) if flags & 0x04 else None
@@ -353,6 +353,10 @@ def _decode_item(reader):
         created = reader.unpack("<d")
         if not (_finite(added) and _finite(created)):
             raise RecoveryError("Invalid inventory record.")
+    if flags & 0x40:
+        # The video's chosen thumbnail (still or live, and its crop): not needed for recovery.
+        # Skipped by its length, whatever it holds: a thumbnail never stops a recovery.
+        reader.take(reader.unpack("<B"))
     folder = bool(flags & 0x01)
     if folder and content is not None:
         raise RecoveryError("Invalid inventory record.")

@@ -30,13 +30,12 @@ struct DestinationRequest: Identifiable {
     var chosen: (@MainActor (FolderTarget) -> Void)? = nil
 }
 enum ExplorerPrompt: Identifiable {
-    case newFolder, newText, rename(ExplorerEntry), poster(ExplorerEntry), compress([ExplorerEntry]), folderWithSelection([ExplorerEntry])
+    case newFolder, newText, rename(ExplorerEntry), compress([ExplorerEntry]), folderWithSelection([ExplorerEntry])
     var id: String {
         switch self {
         case .newFolder: return "folder"
         case .newText: return "text"
         case .rename(let item): return "rename:" + item.id
-        case .poster(let item): return "poster:" + item.id
         case .compress(let items): return "zip:" + items.map(\.id).joined(separator: "|")
         case .folderWithSelection(let items): return "group:" + items.map(\.id).joined(separator: "|")
         }
@@ -46,7 +45,6 @@ enum ExplorerPrompt: Identifiable {
         case .newFolder: return "New folder"
         case .newText: return "New text file"
         case .rename(let item): return item.folder ? "Rename folder" : "Rename"
-        case .poster: return "Thumbnail frame"
         case .compress: return "Compress"
         case .folderWithSelection: return "New folder with items"
         }
@@ -56,7 +54,6 @@ enum ExplorerPrompt: Identifiable {
         case .newFolder: return "Leave the name empty to use “New Folder”."
         case .newText: return "The file opens in the editor right away."
         case .rename(let item): return "Enter a new name for “" + item.name + "”."
-        case .poster: return "Enter a time such as 12, 12.5 or 1:05. That frame becomes the thumbnail."
         case .compress(let items): return items.count == 1 ? "Name the zip archive." : "Name the zip archive for " + AppModel.count(items.count, "item") + "."
         case .folderWithSelection(let items): return AppModel.count(items.count, "item") + " will move into the new folder."
         }
@@ -66,14 +63,13 @@ enum ExplorerPrompt: Identifiable {
         case .newFolder, .folderWithSelection: return "Folder name"
         case .newText: return "File name"
         case .rename: return "Name"
-        case .poster: return "Seconds"
         case .compress: return "Archive name"
         }
     }
     var confirmTitle: String {
         switch self {
         case .newFolder, .newText, .folderWithSelection: return "Create"
-        case .rename, .poster: return "Save"
+        case .rename: return "Save"
         case .compress: return "Compress"
         }
     }
@@ -82,7 +78,6 @@ enum ExplorerPrompt: Identifiable {
         case .newFolder, .folderWithSelection: return ""
         case .newText: return "Untitled.txt"
         case .rename(let item): return item.name
-        case .poster(let item): return TimeText.format(item.thumbnailTime)
         case .compress(let items):
             guard items.count == 1, let item = items.first else { return "Archive.zip" }
             return FileNaming.split(item.name, folder: item.folder).stem + ".zip"

@@ -84,7 +84,7 @@ struct ExplorerView: View {
         state.listing = model.listing
         state.layout = model.layout
         state.style = TileStyle(tileSize: model.tileSize, hideNames: model.hideNames, showExtensions: model.showExtensions, showsLocations: model.showsLocations,
-                                rootName: model.rootName, live: model.livePreviewsAllowed, frames: model.previewFrames, segment: model.previewSeconds,
+                                rootName: model.rootName,
                                 obscured: model.obscured, session: model.presentationID, selecting: model.selecting)
         state.gallery = model.groupByKind
         state.largeVideos = model.largeVideoTiles
@@ -363,13 +363,6 @@ struct ViewOptionsMenu: View {
                 Toggle("Show File Extensions", isOn: $model.showExtensions)
                 Toggle("Names on Photos & Videos", isOn: Binding(get: { !model.hideNames }, set: { model.hideNames = !$0 }))
                 Toggle("Large Video Tiles", isOn: $model.largeVideoTiles)
-                Toggle("Animated Thumbnails", isOn: $model.liveThumbnails)
-                if model.liveThumbnails {
-                    Picker("Frames", selection: $model.previewFrames) {
-                        ForEach(PreviewPlan.frameChoices, id: \.self) { Text("\($0) frames").tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                }
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease.circle")
