@@ -142,7 +142,7 @@ extension PublicStore {
             let path = Self.join(item.destination, name)
             reserved.insert(Self.fileSystemKey(path)); paths.append(path); parents.insert(directory)
         }
-        let receipts = try zip(roots, paths).map { item, path in
+        let receipts = try Swift.zip(roots, paths).map { item, path in
             guard let identity = PublicFileIdentity.read(item.staged) else { throw FMError.conflict }
             return PublicPublication(path: path, identity: identity)
         }
