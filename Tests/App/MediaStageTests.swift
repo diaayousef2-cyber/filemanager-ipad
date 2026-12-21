@@ -383,6 +383,8 @@ import FileManagerCore
             return raw > 0.5 && raw < 1.15 && abs(p.seconds - 0.75) < 0.4
         }
         p.pause()
+        try await waitUntil("VLC actually paused") { decoder.state == .paused && !decoder.isPlaying }
+        try await Task.sleep(for: .milliseconds(100))
         let paused = p.seconds
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(p.seconds, paused, accuracy: 0.1)
@@ -390,7 +392,9 @@ import FileManagerCore
         if verifySound {
             XCTAssertTrue(p.muted)
             p.unmute()
-            try await waitUntil("original VLC audio restored") { !p.continuousRepeat && p.vlc !== decoder && !(p.vlc?.audioTracks.isEmpty ?? true) }
+            try await waitUntil("original VLC audio and duration restored") {
+                !p.continuousRepeat && p.vlc !== decoder && !(p.vlc?.audioTracks.isEmpty ?? true) && abs(p.duration - 2) < 0.01
+            }
             XCTAssertFalse(p.muted)
             XCTAssertEqual(p.repeatMode, .one)
         } else {
@@ -401,7 +405,46 @@ import FileManagerCore
     }
 
     func testVLCTwoSecondRepeatFallback() async throws {
-        try await runLoopFixture(frames: 24, segment: 0..<24)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = false
+        let url = try model.publicStore.fileURL("Projects/audible.mp4")
+        try WorkspaceDebugFixture.copyLoopVideo(url, name: "fallback")
+        let entry = ExplorerEntry(id: "Projects/audible.mp4", name: "audible.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/audible.mp4")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
+        window.windowLevel = .alert + 1; window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var state = PreviewWorkspace.fresh; state.usingVLC = true; state.repeatMode = .one; state.wasPlaying = true
+        let opened = try await model.open(entry)
+        XCTAssertTrue(stage.open(opened, queue: [entry], state: state))
+        let p = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("audible VLC is playing") { p.duration > 0 && p.vlc?.hasVideoOut == true && !(p.vlc?.audioTracks.isEmpty ?? true) }
+        let decoder = try XCTUnwrap(p.vlc)
+        var previous = p.seconds, highest = p.seconds, turns = 0
+        var lastCut: CFTimeInterval?
+        let deadline = CACurrentMediaTime() + 14
+        while turns < 3, CACurrentMediaTime() < deadline {
+            let current = p.seconds
+            highest = max(highest, current)
+            if previous > 1.5 && current < 0.5 {
+                turns += 1
+                let now = CACurrentMediaTime()
+                if let lastCut { XCTAssertGreaterThan(now - lastCut, 1.75, "native fallback must not skip half a clip") }
+                lastCut = now
+                XCTAssertGreaterThan(highest, 1.5)
+                highest = current
+            }
+            previous = current
+            XCTAssertTrue(p.vlc === decoder)
+            XCTAssertEqual(p.vlcPlayers.count, 1)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(turns, 3, "native fallback repeats complete passes, without claiming seamless audio")
+        XCTAssertFalse(p.continuousRepeat)
     }
 
     private func runLoopFixture(frames: Int, segment: Range<Int>) async throws {

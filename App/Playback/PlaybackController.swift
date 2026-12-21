@@ -537,14 +537,14 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         pause(user: false); ended?()
     }
 
-    private func startVLC(movie: RepeatMovie? = nil) {
+    private func startVLC(movie: RepeatMovie? = nil, absoluteRestore: Bool = false) {
         teardownNative()
         if let movie {
             repeatMovie = movie; repeatBuildAttempted = true; repeatBuildMuted = muted
             duration = movie.duration; loopApplied = wantedLoop(length: movie.duration)
         }
         // Opened at the remembered place: no picture of the file's start first.
-        frontHasStartOption = movie == nil && restoreSeconds > 0.5
+        frontHasStartOption = movie == nil && !absoluteRestore && restoreSeconds > 0.5
         let vlc = makeVLCPlayer(start: frontHasStartOption ? restoreSeconds : nil, paused: false, movie: movie)
         if movie != nil { vlc.timeChangeUpdateInterval = 0.05 }
         self.vlc = vlc
@@ -836,6 +836,12 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let was = playing
         resumeAfterSeek = false
         if was, !usingVLC, let time = playerSeconds { report(time) }
+        if was, continuousRepeat {
+            // Snapshot the projected current frame rather than displaying
+            // the previous callback's old slider value until pause settles.
+            let time = timelinePosition()
+            if time.isFinite { clock.seconds = time; updateSubtitle() }
+        }
         wantsPlay = false; player?.pause(); vlc?.pause(); playing = false; boosted = false
         cancelTurn(); lastReport = nil; continuousReport = nil
         if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
@@ -1501,11 +1507,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             if continuousRepeat {
                 // The virtual source contains additional passes. On disabling
                 // repeat or selecting A-B, return to the original file once.
-                restoreSeconds = timelinePosition()
+                let originalDuration = repeatMovie?.sourceDuration ?? duration
+                restoreSeconds = min(originalDuration, timelinePosition())
                 let choices = (audio: audioChoice, subtitle: subtitleChoice)
                 teardownVLC()
+                duration = originalDuration
                 vlcChoicesToRestore = choices
-                startVLC()
+                // VLC can treat :start-time as a new time origin and report
+                // only the remaining length. Restore with an absolute seek
+                // on the original input instead.
+                startVLC(absoluteRestore: true)
                 return
             }
             if repeatBuildAttempted || repeatMovie != nil {
@@ -1523,7 +1534,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             vlc.timeChangeUpdateInterval = 0.05
             prepareRepeatMovie()
         } else if changed { vlc.timeChangeUpdateInterval = 0.25 }
-        if let cue, seamlessAllowed {
+        if let cue, seamlessAllowed, !isShortVideoRepeat || repeatMovie != nil {
             // Seekability may briefly disappear while the front player seeks or
             // drains at EOF. It says nothing about the independent standby.
             if vlcSpare != nil { if spareCue != cue { cueSpare(at: cue) } }
@@ -1574,6 +1585,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// opened and closed again quickly never starts one.
     private func spareWanted(_ wanted: LoopRange?) -> Bool {
         guard !continuousRepeat, playing, !scrubbing, !suspended, let started = vlcStartedAt else { return false }
+        // An unsupported short clip uses the single native VLC loop. Do
+        // not repeatedly open/step a second decoder for every two seconds.
+        if isShortVideoRepeat, repeatMovie == nil { return false }
         guard let wanted, wanted.full else { return true }
         // A short item starts its waiting player almost at once: its first turn comes soon.
         return duration - seconds < 10 * Double(max(1, effectiveRate)) &&
@@ -2149,6 +2163,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                                                    mayWrap: !continuousRepeat) else { return }
             raw = accepted
         }
+        if continuousRepeat, !playing, let accepted = repeatClock.seconds, continuousSeek == nil,
+           abs(raw - accepted) > 0.3 { return }
         let reported = mediaTime(raw, player: vlc)
         guard report(reported), playing, !buffering else { return }
         if continuousRepeat {

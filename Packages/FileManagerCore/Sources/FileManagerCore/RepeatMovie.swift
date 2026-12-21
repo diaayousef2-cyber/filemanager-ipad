@@ -9,6 +9,9 @@ public struct RepeatMovie: Sendable {
     public let header: Data
     public let payload: Data
     public let duration: Double
+    /// Full source duration (including any muted audio tail), restored when
+    /// returning from the visual-only repeat to the original movie.
+    public let sourceDuration: Double
     public let repeats: Int
     /// True only when an explicitly muted playback opted to omit audio.
     public let omitsAudio: Bool
@@ -141,7 +144,7 @@ public struct RepeatMovie: Sendable {
         try append(1, to: &header); header.append(contentsOf: "mdat".utf8)
         try append(UInt64(mdat.body.count) * UInt64(repeatCount) + 16, width: 8, to: &header)
         guard header.count == base, header.count <= 16 * 1_048_576 else { throw invalid() }
-        return RepeatMovie(header: header, payload: mdat.body, duration: period, repeats: repeatCount, omitsAudio: omittedAudio)
+        return RepeatMovie(header: header, payload: mdat.body, duration: period, sourceDuration: declared, repeats: repeatCount, omitsAudio: omittedAudio)
     }
 
     private struct Context {
