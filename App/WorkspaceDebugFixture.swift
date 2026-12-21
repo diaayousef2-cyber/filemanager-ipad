@@ -40,6 +40,13 @@ enum WorkspaceDebugFixture {
         try FileManager.default.copyItem(at: source, to: url)
     }
 
+    static func copyLoopVideo(_ url: URL, name: String) throws {
+        guard let source = Bundle.main.url(forResource: "clip-loop-" + name, withExtension: "mp4", subdirectory: "WorkspaceMedia") else {
+            throw FMError.unsupported("Missing prepared loop fixture.")
+        }
+        try FileManager.default.copyItem(at: source, to: url)
+    }
+
     static func makeVideo(_ url: URL, tint: Int = 1, frames: Int = 48, loopFrames: Range<Int>? = nil) async throws {
         guard (1...3600).contains(frames), (0...10).contains(tint) else { throw FMError.invalidData }
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)

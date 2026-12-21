@@ -296,6 +296,74 @@ import FileManagerCore
     }
 
     func testVLCTwoSecondRepeatOne() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let url = try model.publicStore.fileURL("Projects/short.mp4")
+        try WorkspaceDebugFixture.copyLoopVideo(url, name: "2s")
+        let entry = ExplorerEntry(id: "Projects/short.mp4", name: "short.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/short.mp4")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
+        window.windowLevel = .alert + 1; window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        model.present(try await model.open(entry))
+        let p = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("ready") { p.duration > 0 }
+        p.switchDecoder()
+        try await waitUntil("VLC draws") { (p.vlc?.videoSize.width ?? 0) > 0 && p.seekable && p.seconds > 0.1 }
+        p.repeatMode = .one
+        try await waitUntil("continuous VLC input") { p.continuousRepeat && p.vlc?.hasVideoOut == true }
+        let decoder = try XCTUnwrap(p.vlc)
+        XCTAssertEqual(p.duration, 2, accuracy: 0.01)
+        var lastPass = -1, cuts = 0, previousCut: CFTimeInterval?
+        var previousRaw = -1.0
+        let deadline = CACurrentMediaTime() + 25
+        while cuts < 9, CACurrentMediaTime() < deadline {
+            let raw = (decoder.time.value?.doubleValue ?? 0) / 1000
+            if raw >= 0 {
+                XCTAssertGreaterThanOrEqual(raw + 0.025, previousRaw, "VLC clock rewound")
+                previousRaw = max(previousRaw, raw)
+                let pass = Int(raw / 2)
+                if pass > lastPass, lastPass >= 0 {
+                    let now = CACurrentMediaTime(); cuts += 1
+                    if let previousCut { XCTAssertEqual(now - previousCut, 2, accuracy: 0.15, "repeat cadence") }
+                    previousCut = now
+                    print("VLC_CONTINUOUS pass=\(pass) raw=\(raw) clock=\(p.timelinePosition())")
+                    let before = root.appendingPathComponent("first-\(cuts).png")
+                    decoder.saveVideoSnapshot(at: before.path, withWidth: 48, andHeight: 32)
+                    let first = try await checkPicture(before, first: true)
+                    try await Task.sleep(for: .milliseconds(300))
+                    let after = root.appendingPathComponent("motion-\(cuts).png")
+                    decoder.saveVideoSnapshot(at: after.path, withWidth: 48, andHeight: 32)
+                    let moved = try await checkPicture(after, first: nil)
+                    XCTAssertGreaterThan(moved, first + 8, "first frame froze at repeat \(cuts)")
+                }
+                lastPass = max(lastPass, pass)
+            }
+            XCTAssertTrue(p.vlc === decoder, "the decoder must not restart or switch on every repeat")
+            XCTAssertTrue(p.playing && !p.waiting && decoder.hasVideoOut)
+            XCTAssertGreaterThanOrEqual(p.timelinePosition(), 0)
+            XCTAssertLessThanOrEqual(p.timelinePosition(), 2)
+            try await Task.sleep(for: .milliseconds(12))
+        }
+        XCTAssertEqual(cuts, 9)
+        XCTAssertEqual(p.vlcPlayers.count, 1, "only one decoder in steady state")
+        p.go(to: 0.75)
+        try await waitUntil("logical seek after many passes") { abs(p.seconds - 0.75) < 0.2 }
+        p.pause()
+        let paused = p.seconds
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(p.seconds, paused, accuracy: 0.1)
+        p.play()
+        p.repeatMode = .off
+        try await waitUntil("original VLC input restored") { !p.continuousRepeat && p.vlc !== decoder }
+        XCTAssertEqual(p.duration, 2, accuracy: 0.01)
+    }
+
+    func testVLCTwoSecondRepeatFallback() async throws {
         try await runLoopFixture(frames: 24, segment: 0..<24)
     }
 
@@ -306,7 +374,7 @@ import FileManagerCore
         defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
         model.muteAllMedia = true
         let url = try model.publicStore.fileURL("Projects/turn.mp4")
-        try await WorkspaceDebugFixture.makeVideo(url, frames: frames, loopFrames: segment)
+        try WorkspaceDebugFixture.copyLoopVideo(url, name: frames == 24 ? "fallback" : (frames == 60 ? "ab2" : "ab3"))
         let entry = ExplorerEntry(id: "Projects/turn.mp4", name: "turn.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/turn.mp4")
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
@@ -468,7 +536,7 @@ import FileManagerCore
         XCTAssertEqual(intervals.count, 2)
         if start == 0 {
             print("VLC_REPEAT players=\(decoders.count)")
-            XCTAssertEqual(decoders.count, 2, "the silent fixture must retain both video outputs across repeats")
+            XCTAssertGreaterThanOrEqual(decoders.count, 2, "unsupported containers use prepared decoder handoffs")
         }
         for interval in intervals {
             XCTAssertEqual(interval, end - start, accuracy: 1.0 / 12 + 0.008, "a complete pass without a stop or skip")

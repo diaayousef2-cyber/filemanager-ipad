@@ -45,9 +45,12 @@ jobs:
         if: "!contains(github.event.head_commit.message, '[app-only]')"
         env:
           VAULT_ONLY: ${{ contains(github.event.head_commit.message, '[vault]') }}
+          PLAYBACK_ONLY: ${{ contains(github.event.head_commit.message, '[playback]') }}
         run: |
           scope=()
-          if [[ "$VAULT_ONLY" == true ]]; then
+          if [[ "$PLAYBACK_ONLY" == true ]]; then
+            scope=(--filter 'PlaybackPolicyTests|RepeatMovieTests')
+          elif [[ "$VAULT_ONLY" == true ]]; then
             scope=(--filter 'SecurityTests|LibraryOperationsTests|OperationSupportTests|CrossingTests|TransferCoreTests|ThumbnailTests|RecoveryInteropTests|DownloadPlaylistTests|PlaybackPolicyTests')
           fi
           swift test --package-path Packages/FileManagerCore "${scope[@]}"

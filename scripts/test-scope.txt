@@ -1,3 +1,5 @@
-# Focused album shortcut, playback and persistence coverage.
-FileManagerTests/PlaylistTests
-FileManagerUITests/WorkspaceUITests/testPlayerMenuAddsToPlaylistAndPlaylistPlays
+# Actual VLC repeat and neighboring A-B handoffs.
+FileManagerTests/MediaStageTests/testVLCTwoSecondRepeatOne
+FileManagerTests/MediaStageTests/testVLCTwoSecondRepeatFallback
+FileManagerTests/MediaStageTests/testVLCTwoSecondABLoop
+FileManagerTests/MediaStageTests/testVLCPreparedLoopHandsOffAndCancelsOnSeek
