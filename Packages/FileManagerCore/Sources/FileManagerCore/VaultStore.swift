@@ -711,25 +711,38 @@ public actor VaultStore {
     }
     /// Reads random chunks of random files to find damage early. Returns the names of
     /// files that failed authentication.
-    public func verifySample(files limit: Int = 24) throws -> [String] {
+    public func verifySample(files limit: Int = 24) async throws -> [String] {
         let s = try current()
+        guard limit > 0 else { return [] }
         var damaged: [String] = []
         // Reservoir sampling: one pass, no copy of a 2,000,000-item inventory.
         var files: [LibraryItem] = [], seen = 0
         for item in s.inventory.items.values where !item.folder && item.size > 0 {
             seen += 1
+            if seen & 4095 == 0 { try Task.checkCancellation() }
             if files.count < limit { files.append(item) }
             else { let slot = Int.random(in: 0..<seen); if slot < limit { files[slot] = item } }
         }
         for item in files {
             try Task.checkCancellation()
+            guard session === s else { throw FMError.locked }
+            guard s.inventory[item.id]?.storageID == item.storageID else { continue }
             do {
-                let reader = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
-                defer { reader.revoke() }
-                guard reader.size == UInt64(item.size) else { throw FMError.invalidData }
-                _ = try reader.read(offset: UInt64.random(in: 0..<reader.size), count: 1)
-            } catch is CancellationError { throw CancellationError() } catch { damaged.append(item.name) }
+                // Registered reader is revoked on lock, and disk/decryption
+                // don't hold the vault actor while the library is in use.
+                let opened = try reader(for: item.id)
+                defer { release(opened) }
+                guard opened.size == UInt64(item.size) else { throw FMError.invalidData }
+                _ = try await BackgroundWork.run {
+                    try opened.read(offset: UInt64.random(in: 0..<opened.size), count: 1)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                guard session === s else { throw FMError.locked }
+                if s.inventory[item.id]?.storageID == item.storageID { damaged.append(item.name) }
+            }
         }
+        guard session === s else { throw FMError.locked }
         return damaged
     }
     /// Releases rebuildable indexes after a memory warning.
@@ -1088,6 +1101,9 @@ public actor VaultStore {
                 } catch {
                     try? fm.removeItem(at: target)
                     guard session === s else { throw FMError.locked }
+                    // Capacity exhaustion affects all following files: preserve
+                    // finished work and return rather than retry every input.
+                    if Self.outOfSpace(error) { throw error }
                     result.failures.append(ItemFailure(name: wanted, message: error.localizedDescription))
                     progress(offset + 1, sources.count)
                     continue
@@ -1349,6 +1365,7 @@ public actor VaultStore {
     private static func isDamagedSource(_ error: Error) -> Bool {
         if case FMError.invalidData = error { return true }
         if let error = error as? CocoaError { return error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile }
+        if let error = error as? POSIXError { return error.code == .ENOENT }
         return error is CryptoKitError
     }
 

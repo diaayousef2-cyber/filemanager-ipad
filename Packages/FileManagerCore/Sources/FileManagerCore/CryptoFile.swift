@@ -128,6 +128,7 @@ public final class CryptoReader: @unchecked Sendable {
     /// Restore ciphertext in one pass, authenticating each record before writing it.
     public static func verifiedCopy(from source: URL, to destination: URL, master: SymmetricKey, id: UUID, expectedSize: UInt64? = nil, domain: String = "blob", progress: (Int64) -> Void = { _ in }) throws {
         try Task.checkCancellation()
+        let sourceStamp = try FileSystemSupport.Stamp(source)
         let reader = try CryptoReader(url: source, master: master, expectedID: id, domain: domain)
         defer { reader.revoke() }
         guard expectedSize.map({ reader.size == $0 }) ?? true, let key = reader.key else { throw FMError.invalidData }
@@ -150,7 +151,10 @@ public final class CryptoReader: @unchecked Sendable {
             try output.write(contentsOf: record)
             if index & 15 == 15 { progress(Int64((index + 1) * UInt64(chunkSize))) }
         }
-        try output.synchronize(); try output.close(); complete = true
+        try output.synchronize(); try output.close()
+        try Task.checkCancellation()
+        guard try FileSystemSupport.Stamp(source) == sourceStamp else { throw FMError.conflict }
+        complete = true
     }
     private static func writeStream(length: UInt64, to destination: URL, master: SymmetricKey, id: UUID, domain: String = "blob", replacing: Bool = false, validate: () throws -> Void = {}, read: (UInt64, Int) throws -> Data) throws {
         try Task.checkCancellation()

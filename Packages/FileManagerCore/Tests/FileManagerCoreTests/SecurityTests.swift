@@ -337,12 +337,14 @@ final class SecurityTests: XCTestCase {
         try await store.setup(passcode: "2468")
         try await store.importFile(source(Data([1, 2, 3]), name: "damaged.bin"), parent: nil)
         try await store.createText(name: "fine.txt", text: "fine", parent: nil)
+        let missing = try await store.createText(name: "missing.txt", text: "missing", parent: nil)
         let damaged = try await store.allFiles().first { $0.name == "damaged.bin" }!
         await store.lock()
         let blob = scratch.appendingPathComponent("old/" + damaged.storageID.uuidString.lowercased() + ".dat")
         var data = try Data(contentsOf: blob); data[data.count - 1] ^= 1; try data.write(to: blob)
+        try FileManager.default.removeItem(at: scratch.appendingPathComponent("old/" + missing.storageID.uuidString.lowercased() + ".dat"))
         let report = try await restored.restore(from: scratch.appendingPathComponent("old"), passcode: "2468")
-        XCTAssertEqual(report.missing, ["damaged.bin"])
+        XCTAssertEqual(Set(report.missing), Set(["damaged.bin", "missing.txt"]))
         let files = try await restored.allFiles(); XCTAssertEqual(files.map(\.name), ["fine.txt"])
     }
     func testSetupAndRestoreNeverReplaceRecoverableData() async throws {
