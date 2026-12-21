@@ -35,10 +35,10 @@ public final class EncryptedInputStream: InputStream, @unchecked Sendable {
         mutex.lock(); defer { mutex.unlock() }
         guard len >= 0, state == .open || state == .atEnd else { return -1 }
         do {
-            let data = try reader.read(offset: position, count: min(len, CryptoReader.chunkSize))
-            if !data.isEmpty { data.copyBytes(to: buffer, count: data.count); position += UInt64(data.count) }
+            let n = try reader.read(offset: position, into: buffer, count: min(len, CryptoReader.chunkSize))
+            position += UInt64(n)
             if position == reader.size { state = .atEnd }
-            return data.count
+            return n
         } catch { failure = error; state = .error; return -1 }
     }
     public override func getBuffer(_ buffer: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, length len: UnsafeMutablePointer<Int>) -> Bool {

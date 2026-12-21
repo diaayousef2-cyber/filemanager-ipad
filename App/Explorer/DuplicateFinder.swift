@@ -111,7 +111,7 @@ private actor DuplicateVisualMatcher {
                 let candidateCount = sizes.reduce(0) { $0 + $1.count }
                 self.setProgress("Comparing file samples", 0, candidateCount, force: true)
                 var read = 0
-                func buckets(_ indices: [Int], _ pass: DigestPass, first: Bool = false) async throws -> [[Int]] {
+                @MainActor func buckets(_ indices: [Int], _ pass: DigestPass, first: Bool = false) async throws -> [[Int]] {
                     // Most sampled hashes are unique. Keep a scalar first slot rather
                     // than allocating a separate Array and a scan result for each one.
                     var firstHit: [Data: (index: Int, stamp: DuplicateFileStamp)] = [:], colliding: [Data: [Int]] = [:]

@@ -18,8 +18,12 @@ public final class CryptoReader: @unchecked Sendable {
     public let openingRevision: DuplicateFileStamp
     private let mutex = NSLock()
     private var key: SymmetricKey?
-    private var cachedIndex: UInt64?
-    private var cachedPlain: Data?
+    private struct CachedRecord {
+        let index: UInt64
+        let bytes: Data
+    }
+    private var currentRecord: CachedRecord?
+    private var otherHead: CachedRecord?
     private let header: Data
     public let size: UInt64
     /// The storage UUID bound into the header.
@@ -48,6 +52,7 @@ public final class CryptoReader: @unchecked Sendable {
         let count = (size + UInt64(Self.chunkSize) - 1) / UInt64(Self.chunkSize)
         let expected = 64 + size + count * 28
         guard try handle.seekToEnd() == expected else { throw FMError.invalidData }
+        guard openingRevision.matches(url, descriptor: handle.fileDescriptor) else { throw FMError.conflict }
         accepted = true
     }
     /// Strong scan-only witness. Other reads do not incur descriptor or path-stat traffic.
@@ -56,32 +61,62 @@ public final class CryptoReader: @unchecked Sendable {
         return key != nil && stamp == openingRevision && stamp.matches(sourceURL, descriptor: handle.fileDescriptor)
     }
     deinit { try? handle.close() }
-    public func revoke() { mutex.lock(); defer { mutex.unlock() }; key = nil; cachedIndex = nil; cachedPlain = nil; try? handle.close() }
+    public func revoke() {
+        mutex.lock(); defer { mutex.unlock() }
+        key = nil; currentRecord = nil; otherHead = nil; try? handle.close()
+    }
+
+    /// A sequential consumer needs one record. Alternating seek heads (e.g.,
+    /// an AV asset loader and VLC) otherwise decrypt the same two MiB for
+    /// every tiny read. Keep a second slot only on a nonsequential miss.
+    /// Called under mutex; both cached values have already been authenticated.
+    private func record(_ index: UInt64, key: SymmetricKey) throws -> Data {
+        if let currentRecord, currentRecord.index == index { return currentRecord.bytes }
+        if let alternate = otherHead, alternate.index == index {
+            otherHead = currentRecord; currentRecord = alternate
+            return alternate.bytes
+        }
+        var fileOffset: UInt64 = 0, plainLength: UInt32 = 0
+        guard fm_chunk_range(size, UInt32(Self.chunkSize), index, &fileOffset, &plainLength) == 1 else { throw FMError.invalidData }
+        try handle.seek(toOffset: fileOffset)
+        let bytes = try BoundedIO.readUpTo(handle, count: Int(plainLength) + 28)
+        guard bytes.count == Int(plainLength) + 28 else { throw FMError.invalidData }
+        let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: key, authenticating: Self.aad(header, index))
+        otherHead = currentRecord.flatMap { $0.index + 1 == index ? nil : $0 }
+        currentRecord = CachedRecord(index: index, bytes: plain)
+        return plain
+    }
+
+    /// Direct bounded fill for a single VLC pull. When straddling a record,
+    /// authenticate *both* records before touching the caller's buffer.
+    public func read(offset: UInt64, into buffer: UnsafeMutablePointer<UInt8>, count: Int) throws -> Int {
+        mutex.lock(); defer { mutex.unlock() }
+        guard let key else { throw FMError.locked }
+        guard offset <= size, (0...Self.chunkSize).contains(count) else { throw FMError.tooLarge }
+        let length = Int(min(UInt64(count), size - offset))
+        guard length > 0 else { return 0 }
+        let index = offset / UInt64(Self.chunkSize)
+        let first = try record(index, key: key)
+        let local = Int(offset % UInt64(Self.chunkSize)), n = min(first.count - local, length)
+        let rest = length - n
+        let second = rest > 0 ? try record(index + 1, key: key) : nil
+        first.copyBytes(to: UnsafeMutableBufferPointer(start: buffer, count: n), from: local..<(local + n))
+        if let second {
+            second.copyBytes(to: UnsafeMutableBufferPointer(start: buffer + n, count: rest), from: 0..<rest)
+        }
+        return length
+    }
     public func read(offset: UInt64, count: Int) throws -> Data {
         mutex.lock(); defer { mutex.unlock() }
         guard let key else { throw FMError.locked }
         guard offset <= size, count >= 0, count <= 8 * Self.chunkSize else { throw FMError.tooLarge }
         let length = Int(min(UInt64(count), size - offset))
         if length == 0 { return Data() }
-        var result = Data()
-        var cursor = offset
+        var result = Data(), cursor = offset
         while result.count < length {
-            let index = cursor / UInt64(Self.chunkSize)
-            var fileOffset: UInt64 = 0, plainLength: UInt32 = 0
-            guard fm_chunk_range(size, UInt32(Self.chunkSize), index, &fileOffset, &plainLength) == 1 else { throw FMError.invalidData }
-            let plain: Data
-            if cachedIndex == index, let cachedPlain { plain = cachedPlain }
-            else {
-                try handle.seek(toOffset: fileOffset)
-                let record = try BoundedIO.readUpTo(handle, count: Int(plainLength) + 28)
-                guard record.count == Int(plainLength) + 28 else { throw FMError.invalidData }
-                plain = try AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: Self.aad(header, index))
-                cachedIndex = index; cachedPlain = plain
-            }
+            let plain = try record(cursor / UInt64(Self.chunkSize), key: key)
             let local = Int(cursor % UInt64(Self.chunkSize))
             let amount = min(plain.count - local, length - result.count)
-            // Aligned streaming reads can hand the immutable CryptoKit buffer straight
-            // to their consumer. Only a range spanning chunks needs an assembly buffer.
             if amount == length && local == 0 && amount == plain.count { return plain }
             if result.isEmpty { result.reserveCapacity(length) }
             result.append(plain[local..<(local + amount)]); cursor += UInt64(amount)
@@ -115,9 +150,16 @@ public final class CryptoReader: @unchecked Sendable {
         let original = try FileSystemSupport.Stamp(source)
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
+        func verifySource() throws {
+            guard try FileSystemSupport.Stamp(source) == original else { throw FMError.conflict }
+            #if canImport(Darwin) || canImport(Glibc)
+            guard try FileSystemSupport.Stamp(descriptor: input.fileDescriptor) == original else { throw FMError.conflict }
+            #endif
+        }
+        try verifySource()
         try writeStream(length: original.length, to: destination, master: master, id: id, validate: {
-            guard try FileSystemSupport.Stamp(source) == original,
-                  try (input.read(upToCount: 1) ?? Data()).isEmpty else { throw FMError.invalidData }
+            try verifySource()
+            guard try (input.read(upToCount: 1) ?? Data()).isEmpty else { throw FMError.invalidData }
         }) { _, amount in
             try BoundedIO.readUpTo(input, count: amount)
         }

@@ -42,8 +42,8 @@ final class ItemAnnotationTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let key = SymmetricKey(size: .bits256)
-        let items = (0..<310).map { index -> LibraryItem in
-            var item = LibraryItem(name: "file-\(index).txt")
+        let items = (0..<310).map { index -> FileManagerCore.LibraryItem in
+            var item = FileManagerCore.LibraryItem(name: "file-\(index).txt")
             item.annotation = ItemAnnotation(note: String(repeating: "x", count: 4096))
             return item
         }

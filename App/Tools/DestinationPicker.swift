@@ -81,7 +81,7 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
         if privateLibrary {
             if vaultChildren == nil { await loadVault() }
             let children = vaultChildren ?? [:], parents = vaultParents
-            let vaultResults = (try? await BackgroundWork.run {
+            let vaultResults: [PickerFolder] = (try? await BackgroundWork.run { () throws -> [PickerFolder] in
                 let all = children.values.joined()
                 let names = Dictionary(all.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
                 var matches: [PickerFolder] = []
