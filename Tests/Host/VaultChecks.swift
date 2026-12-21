@@ -61,9 +61,9 @@ struct VaultChecks {
         await safetyChecks(base.appendingPathComponent("safety"))
         await crashFuzz(base.appendingPathComponent("crash"), seed: seed &+ 5, rounds: max(16, cases / 1_500))
         await compactionChecks(base.appendingPathComponent("compaction"))
+        await largeSnapshotChecks(base.appendingPathComponent("streamed-snapshot"))
         await storeFuzz(base.appendingPathComponent("fuzz"), seed: seed &+ 4, steps: max(400, cases / 100))
         for problem in await CrossingFuzz.run(base: base.appendingPathComponent("crossings"), seed: seed &+ 6, rounds: max(24, cases / 800)) { expect(false, problem) }
-        await thumbnailStoreChecks(base.appendingPathComponent("thumbnails"), seed: seed &+ 7, steps: max(400, cases / 50))
         scaleChecks()
         print(String(format: "VAULT_CHECKS time %.1f s", Date().timeIntervalSince(started)))
         print(failures == 0 ? "VAULT_CHECKS passed" : "VAULT_CHECKS failed: \(failures) problem(s)")
@@ -705,9 +705,16 @@ struct VaultChecks {
         _ = await ok("more changes") { try await compacting.createFolder(name: "Later", parent: nil) }
         let backups = base.appendingPathComponent("Backups", isDirectory: true)
         try? FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
-        _ = await ok("backup compacts") { try await compacting.backup(into: backups) }
+        let beforeBackup = try? Data(contentsOf: root.appendingPathComponent(VaultLedger.snapshotName))
+        let beforeJournal = try? Data(contentsOf: journal)
+        _ = await ok("backup without compaction") { try await compacting.backup(into: backups) }
+        expect((try? Data(contentsOf: root.appendingPathComponent(VaultLedger.snapshotName))) == beforeBackup, "backup leaves the snapshot alone")
+        expect((try? Data(contentsOf: journal)) == beforeJournal, "backup leaves the journal alone")
         let compacted = await records(compacting)
+        let floor = VaultLedger.compactionFloor
+        VaultLedger.compactionFloor = 1
         await compacting.lock()
+        VaultLedger.compactionFloor = floor
         try? stale.write(to: journal)
         expect(await reopen("stale journal")?.records == compacted, "stale journal ignored")
         // A damaged snapshot no longer stops the library from opening.
@@ -821,6 +828,28 @@ struct VaultChecks {
         print("COMPACTION done")
     }
 
+    static func largeSnapshotChecks(_ base: URL) async {
+        do {
+            try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+            let key = SymmetricKey(size: .bits256)
+            let items = (0..<30_000).map { index -> LibraryItem in
+                var item = LibraryItem(name: "row-\(index)-" + String(repeating: "a", count: index % 190), folder: index % 3 == 0)
+                if index % 7 == 0 { item.added = nil; item.created = nil }
+                if !item.folder && index % 9 == 0 { item.contentID = UUID() }
+                if index % 11 == 0 { item.trashed = Date(timeIntervalSinceReferenceDate: Double(index)) }
+                return item
+            }
+            let ledger = try VaultLedger.create(in: base, master: key, items: items)
+            let reader = try CryptoReader(url: ledger.snapshotURL, master: key, domain: VaultLedger.domain)
+            defer { reader.revoke(); ledger.close() }
+            let reference = InventoryCodec.encodeSnapshot(items, count: items.count)
+            let bytes = try reader.all()
+            let decoded = try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot)
+            expect(reference == bytes && decoded == items, "streamed snapshot matches canonical record encoding")
+            print("STREAMED_SNAPSHOT records=\(items.count) bytes=\(reference.count) chunk=\(CryptoReader.chunkSize)")
+        } catch { expect(false, "streamed snapshot: \(error)") }
+    }
+
     // MARK: Store fuzz
 
     static func storeFuzz(_ base: URL, seed: UInt64, steps: Int) async {
@@ -927,84 +956,5 @@ struct VaultChecks {
         print(String(format: "SCALE items=%d snapshot=%.1f MB encode=%.2f s decode=%.2f s load=%.2f s 3 changes=%.1f ms trash+restore 1k=%.1f ms record=%d B",
                      items.count, Double(encoded.count) / 1_048_576, encodeTime, decodeTime, loadTime, changeTime * 1000, trashTime * 1000, change.count))
         expect(changeTime < 0.5, "single changes stay fast at 2M items (\(changeTime) s)")
-    }
-}
-
-// MARK: Thumbnail cache
-
-extension VaultChecks {
-    /// The rendered-thumbnail cache: slots hold one variant, private ones are sealed under names
-    /// that say nothing, another library cannot read them, forgetting and sweeping remove exactly
-    /// what they should, clearing keeps the choices (they live in the records), and the trim keeps
-    /// the cache under its limit. Then random writes, reads and forgets against a model.
-    static func thumbnailStoreChecks(_ base: URL, seed: UInt64, steps: Int) async {
-        let store = VaultStore(root: base.appendingPathComponent("Index", isDirectory: true), keys: MemoryDeviceKeyStore())
-        guard await ok("thumbnail library setup", { try await store.setup(passcode: "1357") }) != nil,
-              let sealer = await ok("thumbnail sealer", { try await store.thumbnailSealer() }) else { return }
-        let cache = ThumbnailStore(root: base.appendingPathComponent("Thumbnails", isDirectory: true), limit: 1 << 40)
-        let sealed = ThumbnailSpace.sealed(sealer), shared = ThumbnailSpace.shared
-        let secret = Data("frame-bytes-of-a-private-video".utf8)
-        let key = ThumbnailSlot(item: "7F1C4B4E-0000-0000-0000-000000000001", slot: "s512", variant: "variant-of-a-private-video")
-        cache.write([secret, Data([1, 2, 3])], key: key, in: sealed)
-        expect(cache.read(key, in: sealed) == [secret, Data([1, 2, 3])], "a sealed slot reads back")
-        var other = key; other.variant = "v2"
-        expect(cache.read(other, in: sealed) == nil, "another variant misses")
-        let files = FileManager.default.enumerator(at: cache.root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
-        expect(files.allSatisfy { !$0.path.contains(key.item) && !$0.path.contains("s512") }, "private names say nothing: \(files.map(\.lastPathComponent))")
-        for file in files where file.pathExtension == "thumb" {
-            let raw = (try? Data(contentsOf: file)) ?? Data()
-            expect(raw.range(of: secret) == nil && raw.range(of: Data(key.variant.utf8)) == nil, "private thumbnails are ciphertext")
-        }
-        // A file moved to another slot does not open there (the name is authenticated).
-        let moved = cache.file(sealed, ThumbnailSlot(item: key.item, slot: "l256", variant: key.variant))
-        try? FileManager.default.copyItem(at: cache.file(sealed, key), to: moved)
-        expect(cache.read(ThumbnailSlot(item: key.item, slot: "l256", variant: key.variant), in: sealed) == nil, "a sealed file only opens in its own slot")
-        _ = await ok("second library for thumbnails") { try await store.setSecondPasscode("2468") }
-        await store.lock()
-        if let second = await ok("second sealer", { try await store.unlock(passcode: "2468"); return try await store.thumbnailSealer() }) {
-            expect(cache.read(key, in: .sealed(second)) == nil, "another library cannot read the thumbnails")
-            expect(ThumbnailSpace.sealed(second).directory != sealed.directory, "libraries keep separate folders")
-        }
-        cache.write([Data("public".utf8)], key: key, in: shared)
-        cache.forget(item: key.item, in: sealed)
-        expect(cache.read(key, in: sealed) == nil && cache.read(key, in: shared) == [Data("public".utf8)], "forget removes one library's item only")
-        cache.write([secret], key: key, in: sealed)
-        var kept = key; kept.item = "kept"
-        cache.write([secret], key: kept, in: sealed)
-        cache.sweep(keeping: ["kept"], in: sealed)
-        expect(cache.read(key, in: sealed) == nil && cache.read(kept, in: sealed) == [secret] && cache.read(key, in: shared) != nil, "sweep removes deleted items")
-        // Trimming: the oldest files go first, down to three quarters of the limit.
-        let now = Date()
-        let plan = ThumbnailStore.trimmed([("a", 40, now.addingTimeInterval(-30)), ("b", 40, now.addingTimeInterval(-10)), ("c", 40, now)], limit: 100)
-        expect(plan == ["a", "b"], "trim drops the oldest: \(plan)")
-        expect(ThumbnailStore.trimmed([("a", 50, now), ("b", 50, now)], limit: 100).isEmpty, "within the limit nothing goes")
-        expect(cache.size() > 0, "size counts the files")
-        cache.clear()
-        expect(cache.size() == 0 && cache.read(kept, in: sealed) == nil, "clear empties the cache")
-        // Model-based fuzz.
-        var random = Random(state: seed)
-        var model: [String: (variant: String, parts: [Data])] = [:]
-        let items = (0..<12).map { "item-\($0)" }, slots = ["s128", "s512", "l256"]
-        for step in 0..<steps {
-            let item = random.pick(items), slot = random.pick(slots)
-            let name = (random.chance(50) ? "s|" : "p|") + item + "|" + slot
-            let spaceOf: ThumbnailSpace = name.hasPrefix("s|") ? sealed : shared
-            let variant = "v\(random.int(0...3))"
-            switch random.int(0...9) {
-            case 0...4:
-                let parts = (0..<random.int(1...4)).map { _ in Data((0..<random.int(0...64)).map { _ in UInt8(random.int(0...255)) }) }
-                cache.write(parts, key: ThumbnailSlot(item: item, slot: slot, variant: variant), in: spaceOf)
-                model[name] = (variant, parts)
-            case 5:
-                cache.forget(item: item, in: spaceOf)
-                for slot in slots { model[(name.hasPrefix("s|") ? "s|" : "p|") + item + "|" + slot] = nil }
-            default:
-                let read = cache.read(ThumbnailSlot(item: item, slot: slot, variant: variant), in: spaceOf)
-                let expected = model[name].flatMap { $0.variant == variant ? $0.parts : nil }
-                expect(read == expected, "thumbnail fuzz step \(step): \(name) \(variant)")
-            }
-        }
-        cache.clear()
-        print("THUMBNAIL_STORE done")
     }
 }

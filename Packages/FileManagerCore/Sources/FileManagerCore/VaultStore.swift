@@ -112,13 +112,13 @@ public actor VaultStore {
     private var failuresBeforeUnlock: UnlockAttempts?
     private let fm = FileManager.default
     /// Only sessions publishing or retiring blobs need a crash marker.
-    static let sessionMarker = ".open-session"
+    static let sessionMarker = VaultLedger.recoveryMarker
 
     func beginBlobChanges(_ s: Session) throws {
         guard session === s else { throw FMError.locked }
-        if s.marked { return }
         try s.ledger.checkFiles()
-        try Data().write(to: s.directory.appendingPathComponent(Self.sessionMarker), options: [.withoutOverwriting, .completeFileProtection])
+        if s.marked, try FileSystemSupport.Stamp.existing(s.directory.appendingPathComponent(Self.sessionMarker)) != nil { return }
+        try VaultLedger.markRecovery(in: s.directory)
         s.marked = true
     }
 
@@ -230,7 +230,13 @@ public actor VaultStore {
             if open.ledger.needsCompaction { try? open.ledger.compact(open.inventory.items.values, count: open.inventory.count) }
             open.ledger.close()
             let marker = open.directory.appendingPathComponent(Self.sessionMarker)
-            if open.marked, !open.needsRecovery, (try? FileSystemSupport.Stamp(marker)) != nil { try? fm.removeItem(at: marker) }
+            if open.marked, !open.needsRecovery, (try? FileSystemSupport.Stamp(marker)) != nil {
+                // All prior directory changes must reach storage before clearing recovery.
+                do {
+                    try FileSystemSupport.synchronizeDirectory(open.directory)
+                    try fm.removeItem(at: marker)
+                } catch { /* Keep the marker for the next open. */ }
+            }
         }
         session = nil
         failuresBeforeUnlock = nil
@@ -285,6 +291,7 @@ public actor VaultStore {
             case .invalidData, .invalidPath, .conflict: break
             default: throw error
             }
+            try VaultLedger.markRecovery(in: directory, repair: true)
             try VaultLedger.preserveMetadata(in: directory)
             inventory = Inventory(); rebuilt = true
             loaded = VaultLedger.Loaded(ledger: try VaultLedger.create(in: directory, master: master, items: [], replacing: true),
@@ -292,15 +299,20 @@ public actor VaultStore {
         }
         let opened = Session(directory: directory, master: master, catalog: catalog, main: main, mainID: mainID, ledger: loaded.ledger, inventory: inventory)
         try Task.checkCancellation()
-        opened.marked = unclean
+        opened.marked = try FileSystemSupport.Stamp.existing(marker) != nil
+        let pendingRepair = try FileSystemSupport.Stamp.existing(directory.appendingPathComponent(VaultLedger.repairMarker)) != nil
         pendingReplacement = nil
         session = opened
         var result = VaultRepair(droppedChanges: loaded.damaged, rebuilt: rebuilt, recoveredFiles: 0)
         do {
-            if unclean { try settleSetAside(uncertain: rebuilt || loaded.damaged || loaded.repaired) }
-            if rebuilt || loaded.damaged || loaded.repaired || unclean {
+            if opened.marked || pendingRepair { try settleSetAside(uncertain: pendingRepair || rebuilt || loaded.damaged || loaded.repaired) }
+            if rebuilt || loaded.damaged || loaded.repaired || unclean || pendingRepair {
                 try beginBlobChanges(opened)
                 result.recoveredFiles = try rescueFiles(hints: loaded.hints)
+                if pendingRepair {
+                    try FileSystemSupport.synchronizeDirectory(directory)
+                    try fm.removeItem(at: directory.appendingPathComponent(VaultLedger.repairMarker))
+                }
             }
         } catch {
             // Keep the marker for retry. A failed unlock never leaves a usable session.
@@ -740,6 +752,10 @@ public actor VaultStore {
             try commit(change)
         }
         catch {
+            // If the commit outcome is unknown, leave both versions for recovery.
+            // Moving an old blob back or deleting a new blob can contradict a record
+            // that actually reached storage before the I/O error.
+            if s.ledger.uncertainAppend { s.needsRecovery = true; throw error }
             for id in setAside {
                 do { try fm.moveItem(at: aside(id, in: directory), to: blob(id, in: directory)) }
                 catch { s.needsRecovery = true }
@@ -921,8 +937,6 @@ public actor VaultStore {
         item.thumbnail = choice
         try commit(InventoryChange(upserts: [item]))
     }
-    public func thumbnailSealer() throws -> ThumbnailSealer { ThumbnailSealer(master: try current().master) }
-    public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
 
     // MARK: Reading
 
@@ -975,8 +989,7 @@ public actor VaultStore {
         let s = try current()
         guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
         let directory = s.directory, master = s.master
-        if !sources.isEmpty { try beginBlobChanges(s) }
-        var pending: [(item: LibraryItem, wanted: String)] = [], result = VaultImport()
+        var pending: [(item: LibraryItem, wanted: String, stage: URL)] = [], result = VaultImport()
         var lastCommit = ProcessInfo.processInfo.systemUptime
         func flush() throws {
             guard !pending.isEmpty else { return }
@@ -991,7 +1004,27 @@ public actor VaultStore {
                 }
                 taken.insert(FileNaming.key(item.name)); items.append(item)
             }
-            try commit(InventoryChange(upserts: items))
+            // Ciphertext becomes visible only after the session and destination have
+            // been revalidated. No suspension between publication and journal commit.
+            try beginBlobChanges(s)
+            var published: [URL] = []
+            do {
+                for entry in pending {
+                    let target = Self.blob(entry.item.storageID, in: directory)
+                    try fm.moveItem(at: entry.stage, to: target)
+                    published.append(target)
+                }
+                try commit(InventoryChange(upserts: items))
+            } catch {
+                if !s.ledger.uncertainAppend {
+                    for url in published {
+                        do { try fm.removeItem(at: url) } catch { s.needsRecovery = true }
+                    }
+                }
+                for entry in pending { try? fm.removeItem(at: entry.stage) }
+                pending.removeAll()
+                throw error
+            }
             result.items += items; pending.removeAll()
             lastCommit = ProcessInfo.processInfo.systemUptime
         }
@@ -1000,7 +1033,7 @@ public actor VaultStore {
                 try Task.checkCancellation()
                 let wanted = source.name ?? source.url.lastPathComponent
                 var item = LibraryItem(parent: parent, name: wanted)
-                let target = Self.blob(item.storageID, in: directory)
+                let target = try StagingArea.freshURL()
                 do {
                     try PathPolicy.filename(wanted)
                     let id = item.storageID, url = source.url
@@ -1019,14 +1052,14 @@ public actor VaultStore {
                     continue
                 }
                 guard session === s else { try? fm.removeItem(at: target); throw FMError.locked }
-                pending.append((item: item, wanted: wanted))
+                pending.append((item: item, wanted: wanted, stage: target))
                 progress(offset + 1, sources.count)
                 if pending.count >= 32 || ProcessInfo.processInfo.systemUptime - lastCommit >= 1 { try flush() }
             }
             try flush()
         } catch {
             // Keep what finished; remove ciphertext that no record will reference.
-            do { try flush() } catch { for entry in pending { try? fm.removeItem(at: Self.blob(entry.item.storageID, in: directory)) } }
+            do { try flush() } catch { for entry in pending { try? fm.removeItem(at: entry.stage) } }
             throw error
         }
         return result
@@ -1060,7 +1093,7 @@ public actor VaultStore {
         try beginBlobChanges(s)
         try CryptoReader.write(data: data, to: target, master: s.master, id: item.storageID)
         do { try commit(InventoryChange(upserts: [item])) }
-        catch { try? fm.removeItem(at: target); throw error }
+        catch { if !s.ledger.uncertainAppend { try? fm.removeItem(at: target) }; throw error }
         return item
     }
 
@@ -1101,7 +1134,7 @@ public actor VaultStore {
         item.contentID = contentID; item.size = Int64(data.count); item.modified = Date()
         // Existing preview leases may finish reading their immutable old inode.
         do { try commit(InventoryChange(upserts: [item]), discarding: [old], in: s.directory) }
-        catch { try? fm.removeItem(at: target); throw error }
+        catch { if !s.ledger.uncertainAppend { try? fm.removeItem(at: target) }; throw error }
     }
     /// Moves or copies items, keeping both when a name is taken. Copying into the same
     /// folder produces "Name copy". Selected items inside another selected folder travel with it.
@@ -1157,13 +1190,14 @@ public actor VaultStore {
                 upserts.append(item)
             }
         }
-        var created: [URL] = []
+        var staged: [(stage: URL, target: URL)] = [], created: [URL] = []
+        defer { for file in staged { try? fm.removeItem(at: file.stage) } }
         do {
-            if !blobs.isEmpty { try beginBlobChanges(s) }
             for blob in blobs {
                 try Task.checkCancellation()
-                let source = Self.blob(blob.from, in: directory), target = Self.blob(blob.to, in: directory)
-                created.append(target)
+                guard session === s else { throw FMError.locked }
+                let source = Self.blob(blob.from, in: directory), target = try StagingArea.freshURL()
+                staged.append((target, Self.blob(blob.to, in: directory)))
                 try await BackgroundWork.run {
                     let reader = try CryptoReader(url: source, master: master, expectedID: blob.from)
                     defer { reader.revoke() }
@@ -1177,8 +1211,20 @@ public actor VaultStore {
                 let name = try FileNaming.unique(root.wanted, folder: upserts[root.index].folder, style: root.style) { taken.contains(FileNaming.key($0)) }
                 taken.insert(FileNaming.key(name)); upserts[root.index].name = name
             }
+            if !staged.isEmpty {
+                try beginBlobChanges(s)
+                for file in staged {
+                    try fm.moveItem(at: file.stage, to: file.target)
+                    created.append(file.target)
+                }
+            }
             try commit(InventoryChange(upserts: upserts))
-        } catch { created.forEach { try? fm.removeItem(at: $0) }; throw error }
+        } catch {
+            if !s.ledger.uncertainAppend {
+                for url in created { do { try fm.removeItem(at: url) } catch { s.needsRecovery = true } }
+            }
+            throw error
+        }
         return roots.map { upserts[$0.index] }
     }
     @discardableResult
@@ -1265,9 +1311,8 @@ public actor VaultStore {
         let canonicalParent = parent.resolvingSymlinksInPath().standardizedFileURL.path
         let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
         guard canonicalParent != canonicalRoot, !canonicalParent.hasPrefix(canonicalRoot + "/") else { throw FMError.invalidPath }
-        // A fresh snapshot makes the copied journal empty and the backup self-contained.
-        try s.ledger.checkFiles()
-        if s.ledger.records > 0 { try s.ledger.compact(s.inventory.items.values, count: s.inventory.count) }
+        // A snapshot plus its matching journal is already self-contained.
+        try s.ledger.prepareForBackup()
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd HH.mm"
         let name = try FileNaming.unique("Private Library Backup " + formatter.string(from: Date()), folder: true) { self.fm.fileExists(atPath: parent.appendingPathComponent($0).path) }
         let staging = parent.appendingPathComponent(".FileManager-backup-" + UUID().uuidString, isDirectory: true)
@@ -1631,7 +1676,15 @@ public actor VaultStore {
         guard !change.isEmpty else { return }
         let s = try current()
         try s.inventory.check(change)
-        try s.ledger.append(change)
+        if change.upserts.contains(where: { !$0.folder && s.inventory[$0.id]?.storageID != $0.storageID })
+            || change.removals.contains(where: { s.inventory[$0]?.folder == false }) {
+            try FileSystemSupport.synchronizeDirectory(s.directory)
+        }
+        do { try s.ledger.append(change) }
+        catch {
+            if s.ledger.uncertainAppend { s.needsRecovery = true }
+            throw error
+        }
         s.inventory.apply(change)
         // A change only appends its record. The snapshot is rewritten when the library
         // locks (in the background), so no change waits for it.
@@ -1688,5 +1741,6 @@ public actor VaultStore {
         // Removing only an empty directory cannot delete data that appeared after the check.
         if fm.fileExists(atPath: root.path) { try FileSystemSupport.removeEmptyDirectory(root) }
         try fm.moveItem(at: staged, to: root)
+        try FileSystemSupport.synchronizeDirectory(root.deletingLastPathComponent())
     }
 }

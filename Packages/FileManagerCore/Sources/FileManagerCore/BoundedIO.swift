@@ -4,8 +4,21 @@ public enum BoundedIO {
     public static func read(_ url: URL, limit: Int) throws -> Data {
         guard limit >= 0, limit < Int.max else { throw FMError.tooLarge }
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
-        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        let data = try readUpTo(handle, count: limit + 1)
         guard data.count <= limit else { throw FMError.tooLarge }; return data
+    }
+    /// Foundation allows short reads before EOF. Complete a requested range without
+    /// confusing an ordinary short read with a truncated authenticated record.
+    static func readUpTo(_ handle: FileHandle, count: Int) throws -> Data {
+        guard count >= 0 else { throw FMError.invalidData }
+        guard count > 0 else { return Data() }
+        var result = try handle.read(upToCount: count) ?? Data()
+        while result.count < count {
+            try Task.checkCancellation()
+            guard let piece = try handle.read(upToCount: count - result.count), !piece.isEmpty else { break }
+            result.append(piece)
+        }
+        return result
     }
 }
 

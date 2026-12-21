@@ -100,6 +100,38 @@ enum FileSystemSupport {
         else { try FileManager.default.moveItem(at: staged, to: destination) }
     }
 
+    /// Persist directory entries before their new identities are referenced by the
+    /// journal. The Windows recovery application is a reader; its test-host path
+    /// uses the native write-through rename for replacement.
+    static func synchronizeDirectory(_ url: URL) throws {
+        #if canImport(Darwin) || canImport(Glibc)
+        let fd = url.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY) }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = close(fd) }
+        while fsync(fd) != 0 {
+            if errno == EINTR { continue }
+            // Some Apple filesystem implementations do not support directory fsync.
+            #if canImport(Darwin)
+            if errno == EINVAL || errno == ENOTSUP { return }
+            #endif
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        #endif
+    }
+
+    /// One durable commit per journal transaction, not per encrypted chunk.
+    static func synchronizeCommit(_ handle: FileHandle) throws {
+        #if canImport(Darwin)
+        while fcntl(handle.fileDescriptor, F_FULLFSYNC) != 0 {
+            if errno == EINTR { continue }
+            if errno == EINVAL || errno == ENOTSUP { try handle.synchronize(); return }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        #else
+        try handle.synchronize()
+        #endif
+    }
+
     /// Atomically replaces `destination` with `source` (both on the same volume).
     static func replace(_ destination: URL, with source: URL) throws {
         #if os(Windows)

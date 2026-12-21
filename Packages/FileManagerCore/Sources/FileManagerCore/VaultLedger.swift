@@ -23,6 +23,17 @@ import Crypto
 final class VaultLedger {
     static let snapshotName = "inventory.dat"
     static let journalName = "journal.dat"
+    static let recoveryMarker = ".open-session"
+    static let repairMarker = ".recovery-pending"
+    /// Written before any repair changes the durable ledger. If repair is interrupted,
+    /// the next open must still reconcile the ciphertext that the repaired index omitted.
+    static func markRecovery(in directory: URL, repair: Bool = false) throws {
+        let marker = directory.appendingPathComponent(repair ? repairMarker : recoveryMarker)
+        if try FileSystemSupport.Stamp.existing(marker) == nil {
+            try FileSystemSupport.publish(Data(), to: marker, replacing: false)
+            try FileSystemSupport.synchronizeDirectory(directory)
+        }
+    }
     static let domain = "inventory"
     static let headerLength = 24
     static let maximumRecord = 64 * 1_048_576
@@ -57,6 +68,8 @@ final class VaultLedger {
     var snapshotURL: URL { directory.appendingPathComponent(Self.snapshotName) }
     var journalURL: URL { directory.appendingPathComponent(Self.journalName) }
     var records: UInt64 { sequence }
+    /// A failed append whose rollback could not be verified must retain all associated blobs.
+    private(set) var uncertainAppend = false
 
     private init(directory: URL, master: SymmetricKey, snapshotID: UUID, snapshotBytes: UInt64, sequence: UInt64, journalBytes: UInt64) {
         self.directory = directory; self.master = master; self.snapshotID = snapshotID; self.snapshotBytes = snapshotBytes
@@ -109,12 +122,13 @@ final class VaultLedger {
     /// authenticated records must abort the load before repair can rewrite them.
     private static func readSnapshot(_ url: URL, master: SymmetricKey) throws -> (items: [LibraryItem], id: UUID)? {
         guard try FileSystemSupport.Stamp.existing(url) != nil else { return nil }
-        let reader: CryptoReader
-        let data: Data
+        let id: UUID
+        let items: [LibraryItem]
         do {
-            reader = try CryptoReader(url: url, master: master, domain: domain)
+            let reader = try CryptoReader(url: url, master: master, domain: domain)
             defer { reader.revoke() }
-            data = try reader.all(limit: maximumSnapshot)
+            id = reader.id
+            items = try InventoryCodec.decodeSnapshot(reader, maximum: maximumSnapshot)
         } catch FMError.invalidData { return nil }
         catch CryptoKitError.authenticationFailure { return nil }
         catch let error as CryptoKitError {
@@ -123,11 +137,8 @@ final class VaultLedger {
             #endif
             throw error
         }
-        let items: [LibraryItem]
-        do { items = try InventoryCodec.decodeSnapshot(data) }
-        catch FMError.invalidData { return nil }
         guard Set(items.map(\.id)).count == items.count else { return nil }
-        return (items, reader.id)
+        return (items, id)
     }
     /// Consume each authenticated change immediately instead of retaining a second
     /// copy of the library and the complete history of all edits.
@@ -260,14 +271,17 @@ final class VaultLedger {
             ledger.journalStamp = journalStamp
         } else {
             if rebuilt || usedPrevious || damaged {
+                try markRecovery(in: directory, repair: true)
                 try preserveMetadata(in: directory)
                 ledger = try create(in: directory, master: master, items: Array(map.values), replacing: true)
             } else {
                 ledger.snapshotStamp = snapshotStamp
                 ledger.journalStamp = journalStamp
                 if stale {
+                    try markRecovery(in: directory, repair: true)
                     try ledger.writeEmptyJournal(replacing: true)
                 } else if truncate {
+                    try markRecovery(in: directory, repair: true)
                     let handle = try FileHandle(forUpdating: journalURL)
                     defer { try? handle.close() }
                     try handle.truncate(atOffset: good)
@@ -297,18 +311,22 @@ final class VaultLedger {
             var length = UInt32(sealed.count).littleEndian
             try file.write(contentsOf: withUnsafeBytes(of: &length) { Data($0) })
             try file.write(contentsOf: sealed)
-            try file.synchronize()
+            try FileSystemSupport.synchronizeCommit(file)
             let stamp = try FileSystemSupport.Stamp(journalURL)
             guard stamp.inode == journalStamp?.inode, stamp.length == next else { throw FMError.conflict }
             journalStamp = stamp
         } catch {
             let original = journalStamp
             journalStamp = nil
+            uncertainAppend = true
             do {
                 try file.truncate(atOffset: journalBytes)
-                try file.synchronize()
+                try FileSystemSupport.synchronizeCommit(file)
                 let now = try FileSystemSupport.Stamp(journalURL)
-                if now.inode == original?.inode && now.length == journalBytes { journalStamp = now }
+                if now.inode == original?.inode && now.device == original?.device && now.length == journalBytes {
+                    journalStamp = now
+                    uncertainAppend = false
+                }
             } catch { /* An uncertain rollback blocks further writes until reload. */ }
             closeHandle()
             throw error
@@ -326,7 +344,7 @@ final class VaultLedger {
         journalBytes > max(Self.compactionFloor, snapshotBytes / 2) || sequence >= 50_000
     }
     /// Writes a new snapshot of the whole inventory and starts an empty journal.
-    func compact<S: Sequence>(_ items: S, count: Int) throws where S.Element == LibraryItem {
+    func compact<S: Collection>(_ items: S, count: Int) throws where S.Element == LibraryItem {
         try checkFiles()
         closeHandle()
         // Retain the old inode without ever moving the live snapshot out of
@@ -353,20 +371,24 @@ final class VaultLedger {
         sequence = 0; journalBytes = UInt64(Self.headerLength)
         do { try writeEmptyJournal(replacing: true) } catch { journalStale = true }
     }
+    /// A backup can copy a consistent snapshot and its journal without rewriting either.
+    func prepareForBackup() throws {
+        try checkFiles()
+        if journalStale { try writeEmptyJournal(replacing: true) }
+    }
     func close() { closeHandle() }
 
-    private func writeSnapshot<S: Sequence>(_ items: S, count: Int, replacing: Bool) throws where S.Element == LibraryItem {
-        let data = InventoryCodec.encodeSnapshot(items, count: count)
-        guard data.count <= Self.maximumSnapshot else { throw FMError.tooLarge }
-        try CryptoReader.write(length: UInt64(data.count), to: snapshotURL, master: master, id: snapshotID, domain: Self.domain, replacing: replacing) { offset, amount in
-            data.subdata(in: Int(offset)..<(Int(offset) + amount))
-        }
+    private func writeSnapshot<S: Collection>(_ items: S, count: Int, replacing: Bool) throws where S.Element == LibraryItem {
+        try InventoryCodec.writeSnapshot(items, count: count, maximum: Self.maximumSnapshot,
+                                         to: snapshotURL, master: master, id: snapshotID, replacing: replacing)
+        try FileSystemSupport.synchronizeDirectory(directory)
         snapshotStamp = try FileSystemSupport.Stamp(snapshotURL)
         snapshotBytes = snapshotStamp?.length ?? 0
     }
     private func writeEmptyJournal(replacing: Bool) throws {
         closeHandle()
         try FileSystemSupport.publish(Self.journalHeader(snapshotID), to: journalURL, replacing: replacing)
+        try FileSystemSupport.synchronizeDirectory(directory)
         journalStamp = try FileSystemSupport.Stamp(journalURL)
         sequence = 0; journalBytes = UInt64(Self.headerLength); journalStale = false
     }
@@ -376,4 +398,76 @@ final class VaultLedger {
         handle = opened; return opened
     }
     private func closeHandle() { try? handle?.close(); handle = nil }
+}
+
+extension InventoryCodec {
+    /// The snapshot length is authenticated by the encrypted container. Produce one
+    /// chunk at a time, retaining at most one chunk and the overflow record.
+    static func writeSnapshot<C: Collection>(_ items: C, count: Int, maximum: Int,
+                                               to url: URL, master: SymmetricKey, id: UUID,
+                                               replacing: Bool) throws where C.Element == LibraryItem {
+        guard count == items.count, count <= maximumItems else { throw FMError.tooLarge }
+        var length = 16
+        for (index, item) in items.enumerated() {
+            if index & 4095 == 0 { try Task.checkCancellation() }
+            length += encodedSize(item)
+            guard length <= maximum else { throw FMError.tooLarge }
+        }
+        var header = ByteWriter(capacity: 16)
+        header.bytes(snapshotMagic); header.u32(1); header.u64(UInt64(count))
+        var next = items.makeIterator(), pending = header.data, position = 0
+        try CryptoReader.write(length: UInt64(length), to: url, master: master, id: id,
+                               domain: VaultLedger.domain, replacing: replacing) { offset, amount in
+            guard offset == UInt64(position) else { throw FMError.invalidData }
+            var writer = ByteWriter(capacity: amount + 512)
+            writer.bytes(pending)
+            while writer.data.count < amount {
+                guard let item = next.next() else { throw FMError.invalidData }
+                encode(item, into: &writer)
+            }
+            let bytes = writer.data
+            pending = Data(bytes.dropFirst(amount))
+            position += amount
+            if position == length {
+                guard pending.isEmpty, next.next() == nil else { throw FMError.invalidData }
+            }
+            return bytes.count == amount ? bytes : Data(bytes.prefix(amount))
+        }
+    }
+
+    /// Read only a bounded, authenticated window. A record is at most 512 bytes.
+    /// The same record decoder is used for the journal and for the old Data API.
+    static func decodeSnapshot(_ source: CryptoReader, maximum: Int) throws -> [LibraryItem] {
+        guard maximum >= 16, source.size <= UInt64(maximum) else { throw FMError.tooLarge }
+        guard source.size >= 16 else { throw FMError.invalidData }
+        var window = try source.read(offset: 0, count: CryptoReader.chunkSize)
+        var cursor = 0, consumed: UInt64 = 0
+        let count: UInt64 = try window.withUnsafeBytes { raw in
+            var reader = ByteReader(raw)
+            guard try reader.bytes(4).elementsEqual(snapshotMagic) else { throw FMError.invalidData }
+            guard try reader.u32() == 1 else { throw FMError.unsupported("Unknown private inventory version.") }
+            let count = try reader.u64()
+            cursor = reader.offset; consumed = UInt64(cursor)
+            return count
+        }
+        guard count <= UInt64(maximumItems), count <= (source.size - 16) / 35 else { throw FMError.invalidData }
+        var items: [LibraryItem] = []; items.reserveCapacity(Int(count))
+        for index in 0..<count {
+            if index & 4095 == 0 { try Task.checkCancellation() }
+            if window.count - cursor < 512 && consumed + UInt64(window.count - cursor) < source.size {
+                let nextOffset = consumed + UInt64(window.count - cursor)
+                var remaining = Data(window.dropFirst(cursor))
+                remaining.append(try source.read(offset: nextOffset, count: CryptoReader.chunkSize))
+                window = remaining; cursor = 0
+            }
+            let record: (LibraryItem, Int) = try window.withUnsafeBytes { raw in
+                var reader = ByteReader(UnsafeRawBufferPointer(rebasing: raw[cursor...]))
+                let item = try decodeItem(&reader)
+                return (item, reader.offset)
+            }
+            items.append(record.0); cursor += record.1; consumed += UInt64(record.1)
+        }
+        guard consumed == source.size else { throw FMError.invalidData }
+        return items
+    }
 }

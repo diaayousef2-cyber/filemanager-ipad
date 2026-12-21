@@ -365,6 +365,9 @@ final class AppModel: ObservableObject {
         if !Self.preparedTemporaryArea {
             Self.preparedTemporaryArea = true
             try? StagingArea.cleanInterruptedTransactions()
+            // One-time retirement of the old disposable on-disk cache, never user files.
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            try? FileManager.default.removeItem(at: caches.appendingPathComponent("Thumbnails", isDirectory: true))
             try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
         }
         var fixtureRoot = testRoot

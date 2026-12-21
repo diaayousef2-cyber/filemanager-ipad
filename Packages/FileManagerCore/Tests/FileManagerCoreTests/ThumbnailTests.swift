@@ -53,31 +53,4 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertEqual(opened.first?.name, "clip.mp4")
         XCTAssertNil(opened.first?.thumbnail, "a damaged thumbnail costs only the thumbnail")
     }
-
-    func testCacheSlotsAndTrim() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ThumbnailTests-" + UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = ThumbnailStore(root: root)
-        let key = ThumbnailSlot(item: "path:Movies/a.mp4", slot: "s512", variant: "one")
-        store.write([Data([1, 2]), Data([3])], key: key, in: .shared)
-        XCTAssertEqual(store.read(key, in: .shared), [Data([1, 2]), Data([3])])
-        let file = store.file(.shared, key)
-        let before = try FileSystemSupport.Stamp(file)
-        let reopened = ThumbnailStore(root: root)
-        XCTAssertEqual(reopened.read(key, in: .shared), [Data([1, 2]), Data([3])])
-        reopened.write([Data([1, 2]), Data([3])], key: key, in: .shared)
-        XCTAssertEqual(try FileSystemSupport.Stamp(file), before)
-        var newer = key; newer.variant = "two"
-        XCTAssertNil(store.read(newer, in: .shared))
-        store.write([Data([9])], key: newer, in: .shared)
-        XCTAssertNil(store.read(key, in: .shared), "a slot keeps one variant")
-        XCTAssertEqual(store.read(newer, in: .shared), [Data([9])])
-        store.forget(item: key.item, in: .shared)
-        XCTAssertNil(store.read(newer, in: .shared))
-        XCTAssertTrue(store.file(.shared, key).path.hasPrefix(root.path), "files stay inside the cache folder")
-        let now = Date()
-        XCTAssertEqual(ThumbnailStore.trimmed([(1, 60, now), (2, 60, now.addingTimeInterval(-60))], limit: 100), [2])
-        store.clear()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
-    }
 }

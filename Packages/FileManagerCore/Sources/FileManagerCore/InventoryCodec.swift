@@ -76,6 +76,15 @@ public enum InventoryCodec {
         if flags & 0x80 != 0, let dates { writer.f64(dates.0); writer.f64(dates.1) }
     }
 
+    /// Exact encoded length, without allocating a copy of the inventory.
+    static func encodedSize(_ item: LibraryItem) -> Int {
+        let dates = item.added.map { ($0.timeIntervalSinceReferenceDate, (item.created ?? $0).timeIntervalSinceReferenceDate) }
+        let thumbnail = item.thumbnail.map { 1 + $0.encoded().count } ?? 0
+        return 35 + (item.parent == nil ? 0 : 16) + (item.contentID == nil ? 0 : 16)
+            + (item.trashed == nil ? 0 : 8) + item.name.utf8.count + thumbnail
+            + (dates.map { $0.0.isFinite && $0.1.isFinite } == true ? 16 : 0)
+    }
+
     // MARK: Decoding
 
     public static func decodeSnapshot(_ data: Data) throws -> [LibraryItem] {

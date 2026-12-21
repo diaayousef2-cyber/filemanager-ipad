@@ -48,6 +48,88 @@ final class SecurityTests: XCTestCase {
         await active.lock()
     }
 
+    func testStreamingSnapshotMatchesCanonicalBytesAcrossChunks() throws {
+        let master = SymmetricKey(size: .bits256)
+        let items = (0..<20_000).map { index -> LibraryItem in
+            var item = LibraryItem(name: "row-\(index)-" + String(repeating: "x", count: index % 190), folder: index % 3 == 0)
+            if index % 5 == 0 { item.added = nil; item.created = nil }
+            if !item.folder && index % 7 == 0 { item.contentID = UUID() }
+            if index % 11 == 0 { item.trashed = Date(timeIntervalSinceReferenceDate: Double(index)) }
+            if index % 13 == 0 { item.thumbnail = ThumbnailChoice(mode: .still, start: 1) }
+            return item
+        }
+        let ledger = try VaultLedger.create(in: scratch, master: master, items: items)
+        let reader = try CryptoReader(url: ledger.snapshotURL, master: master, domain: VaultLedger.domain)
+        defer { reader.revoke() }
+        let canonical = InventoryCodec.encodeSnapshot(items, count: items.count)
+        XCTAssertGreaterThan(canonical.count, 2 * CryptoReader.chunkSize)
+        XCTAssertEqual(try reader.all(), canonical)
+        XCTAssertEqual(try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot), items)
+        XCTAssertThrowsError(try InventoryCodec.decodeSnapshot(reader, maximum: 16))
+    }
+
+    private final class HeldSource: MediaByteSource, @unchecked Sendable {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        func read(_ count: Int) throws -> Data {
+            entered.signal()
+            guard release.wait(timeout: .now() + 20) == .success else { throw FMError.invalidData }
+            return Data(repeating: 0x62, count: count)
+        }
+    }
+
+    func testUnfinishedStreamDoesNotPublishIntoLockedOrReopenedVault() async throws {
+        let root = scratch.appendingPathComponent("Private")
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let source = HeldSource()
+        let task = Task { try await vault.importStream(length: 128, name: "late.bin", parent: nil, source: source) }
+        let entered = await Task.detached { source.entered.wait(timeout: .now() + 10) == .success }.value
+        defer { source.release.signal() }
+        XCTAssertTrue(entered)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(VaultStore.sessionMarker).path))
+        await vault.lock()
+        try await vault.unlock(passcode: "2468")
+        source.release.signal()
+        do { _ = try await task.value; XCTFail("Retired transfer published into reopened vault") }
+        catch { XCTAssertEqual(error as? FMError, .locked) }
+        let files = try await vault.allFiles()
+        let orphans = try await vault.unreferencedData()
+        XCTAssertTrue(files.isEmpty)
+        XCTAssertEqual(orphans.files, 0)
+        await vault.lock()
+    }
+
+    func testInterruptedRepairRetainsOrphanEvenWhenNewLedgerIsClean() async throws {
+        let root = scratch.appendingPathComponent("Private")
+        let keys = MemoryDeviceKeyStore()
+        let vault = VaultStore(root: root, keys: keys)
+        try await vault.setup(passcode: "2468")
+        let note = try await vault.createText(name: "kept.txt", text: "keep these bytes", parent: nil)
+        await vault.lock()
+        let catalog = try VaultCatalog.read(root)
+        let master = try XCTUnwrap(catalog.open("2468"))
+        let fm = FileManager.default
+        // The journal is lost and a deletion was interrupted. The metadata repair
+        // completes, then the process ends before it gets to blob reconciliation.
+        try fm.removeItem(at: root.appendingPathComponent(VaultLedger.journalName))
+        let blob = VaultStore.blob(note.storageID, in: root)
+        let aside = root.appendingPathComponent(note.storageID.uuidString.lowercased() + ".deleted")
+        try fm.moveItem(at: blob, to: aside)
+        let repaired = try VaultLedger.load(from: root, master: master)
+        XCTAssertTrue(repaired.damaged)
+        repaired.ledger.close()
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(VaultLedger.repairMarker).path))
+        let restarted = VaultStore(root: root, keys: keys)
+        try await restarted.unlock(passcode: "2468")
+        let files = try await restarted.allFiles()
+        let rescued = try XCTUnwrap(files.first { $0.storageID == note.storageID })
+        let reader = try await restarted.reader(for: rescued.id)
+        XCTAssertEqual(try reader.all(), Data("keep these bytes".utf8))
+        await restarted.lock()
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(VaultLedger.repairMarker).path))
+    }
+
     func testStreamingReplayAndExternalReplacement() throws {
         let key = SymmetricKey(size: .bits256)
         let ledger = try VaultLedger.create(in: scratch, master: key, items: [])

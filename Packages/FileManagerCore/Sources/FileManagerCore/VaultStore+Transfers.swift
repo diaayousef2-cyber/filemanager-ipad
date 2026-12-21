@@ -138,7 +138,7 @@ extension VaultStore {
         try beginBlobChanges(s)
         try FileManager.default.moveItem(at: source, to: target)
         do { try commit(InventoryChange(upserts: [item])) }
-        catch { try? FileManager.default.moveItem(at: target, to: source); throw error }
+        catch { if !s.ledger.uncertainAppend { try? FileManager.default.moveItem(at: target, to: source) }; throw error }
         return item
     }
 
@@ -150,21 +150,22 @@ extension VaultStore {
         var item = LibraryItem(parent: parent, name: name, size: length)
         let target = Self.blob(item.storageID, in: s.directory), master = s.master, id = item.storageID
         guard length >= 0, length <= 1 << 40 else { throw FMError.tooLarge }
-        try beginBlobChanges(s)
+        let stage = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: stage) }
         let reader = SendableSource(source)
-        do {
-            try await BackgroundWork.run {
-                try CryptoReader.write(length: UInt64(length), to: target, master: master, id: id) { _, amount in
-                    let data = try reader.source.read(amount)
-                    guard data.count == amount else { throw FMError.invalidData }
-                    return data
-                }
+        try await BackgroundWork.run {
+            try CryptoReader.write(length: UInt64(length), to: stage, master: master, id: id) { _, amount in
+                let data = try reader.source.read(amount)
+                guard data.count == amount else { throw FMError.invalidData }
+                return data
             }
-        } catch { try? FileManager.default.removeItem(at: target); throw error }
-        guard session === s, s.inventory.isLiveFolder(parent) else { try? FileManager.default.removeItem(at: target); throw FMError.locked }
+        }
+        guard session === s, s.inventory.isLiveFolder(parent) else { throw FMError.locked }
         item.name = try FileNaming.unique(name, folder: false) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
+        try beginBlobChanges(s)
+        try FileManager.default.moveItem(at: stage, to: target)
         do { try commit(InventoryChange(upserts: [item])) }
-        catch { try? FileManager.default.removeItem(at: target); throw error }
+        catch { if !s.ledger.uncertainAppend { try? FileManager.default.removeItem(at: target) }; throw error }
         return item
     }
 

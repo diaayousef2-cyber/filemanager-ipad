@@ -29,7 +29,7 @@ public final class CryptoReader: @unchecked Sendable {
         let openedHandle = try FileHandle(forReadingFrom: url); handle = openedHandle
         var accepted = false
         defer { if !accepted { try? openedHandle.close() } }
-        let raw = try handle.read(upToCount: 64) ?? Data()
+        let raw = try BoundedIO.readUpTo(handle, count: 64)
         guard raw.count == 64 else { throw FMError.invalidData }
         header = Data(raw.prefix(32))
         var chunk: UInt32 = 0, plainSize: UInt64 = 0
@@ -66,7 +66,8 @@ public final class CryptoReader: @unchecked Sendable {
             if cachedIndex == index, let cachedPlain { plain = cachedPlain }
             else {
                 try handle.seek(toOffset: fileOffset)
-                guard let record = try handle.read(upToCount: Int(plainLength) + 28), record.count == Int(plainLength) + 28 else { throw FMError.invalidData }
+                let record = try BoundedIO.readUpTo(handle, count: Int(plainLength) + 28)
+                guard record.count == Int(plainLength) + 28 else { throw FMError.invalidData }
                 plain = try AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: Self.aad(header, index))
                 cachedIndex = index; cachedPlain = plain
             }
@@ -111,7 +112,7 @@ public final class CryptoReader: @unchecked Sendable {
             guard try FileSystemSupport.Stamp(source) == original,
                   try (input.read(upToCount: 1) ?? Data()).isEmpty else { throw FMError.invalidData }
         }) { _, amount in
-            try input.read(upToCount: amount) ?? Data()
+            try BoundedIO.readUpTo(input, count: amount)
         }
     }
     public static func copy(reader: CryptoReader, to destination: URL, master: SymmetricKey, id: UUID) throws {
@@ -143,7 +144,8 @@ public final class CryptoReader: @unchecked Sendable {
             var offset: UInt64 = 0, length: UInt32 = 0
             guard fm_chunk_range(reader.size, UInt32(chunkSize), index, &offset, &length) == 1 else { throw FMError.invalidData }
             try reader.handle.seek(toOffset: offset)
-            guard let record = try reader.handle.read(upToCount: Int(length) + 28), record.count == Int(length) + 28 else { throw FMError.invalidData }
+            let record = try BoundedIO.readUpTo(reader.handle, count: Int(length) + 28)
+            guard record.count == Int(length) + 28 else { throw FMError.invalidData }
             _ = try AES.GCM.open(AES.GCM.SealedBox(combined: record), using: key, authenticating: aad(reader.header, index))
             try output.write(contentsOf: record)
             if index & 15 == 15 { progress(Int64((index + 1) * UInt64(chunkSize))) }
