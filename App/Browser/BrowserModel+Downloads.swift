@@ -99,18 +99,20 @@ extension BrowserModel {
         guard views[tab] === webView, let url = response.url, Self.allowed(url) else { return }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return }
         let mime = BrowserMediaKind.from(mime: response.mimeType), path = BrowserMediaKind.from(url: url)
-        let kind = mime.isManifest ? mime : path.isManifest ? path : mime
+        let kind = mime.isManifest ? mime : (path.isManifest || mime == .other ? path : mime)
         guard kind != .other else { return }
+        let http = response as? HTTPURLResponse
+        let length = Self.resourceLength(response)
         if !kind.isManifest {
-            // Whole files only: players also load segments, sounds of the interface and previews.
-            guard response.expectedContentLength >= 2 * 1_048_576, !["ts", "m4s", "m2ts"].contains(url.pathExtension.lowercased()),
-                  (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            // A short clip (including a range request) is still a complete
+            // downloadable resource. Ignore individual adaptive stream chunks.
+            guard !Self.mediaSegment(url), http?.statusCode == 200 || http?.statusCode == 206 else { return }
+            guard mime != .other || length != nil else { return }
         }
         var list = discovered[tab] ?? []
-        guard !list.contains(where: { $0.url == url }) else { return }
         let page = referrer.flatMap { Self.allowed($0) ? $0 : nil } ?? webView.url
         let link = MediaLink(url: url, kind: kind, title: Self.mediaTitle(nil, url: url, kind: kind, page: webView.title), page: page,
-                             mime: response.mimeType, size: kind.isManifest ? nil : response.expectedContentLength,
+                             mime: response.mimeType, size: kind.isManifest ? nil : length,
                              priority: kind.isManifest ? 17 : 1, userAgent: userAgents[tab])
         if Self.insert(link, into: &list) { discovered[tab] = list }
     }
@@ -123,7 +125,7 @@ extension BrowserModel {
         guard kind != .other else { return kind }
         let link = MediaLink(url: url, kind: kind, title: Self.mediaTitle(nil, url: url, kind: kind, page: webView.title),
                              page: webView.url, mime: response.mimeType,
-                             size: kind.isManifest || response.expectedContentLength <= 0 ? nil : response.expectedContentLength,
+                             size: kind.isManifest ? nil : Self.resourceLength(response),
                              priority: kind.isManifest ? 22 : 10)
         var list = discovered[tab] ?? []
         if Self.insert(link, into: &list) { discovered[tab] = list }
@@ -133,8 +135,17 @@ extension BrowserModel {
     static func insert(_ link: MediaLink, into list: inout [MediaLink]) -> Bool {
         if let index = list.firstIndex(where: { $0.id == link.id }) {
             let current = list[index]
-            guard link.priority > current.priority || (link.size != nil && current.size == nil) else { return false }
-            if link.priority >= current.priority { list[index] = link } else { list[index].size = link.size }
+            guard link.priority > current.priority || (link.size != nil && current.size == nil) ||
+                  (link.mime != nil && current.mime == nil) || (link.userAgent != nil && current.userAgent == nil) else { return false }
+            if link.priority > current.priority {
+                var enhanced = link
+                enhanced.size = link.size ?? current.size; enhanced.mime = link.mime ?? current.mime
+                enhanced.userAgent = link.userAgent ?? current.userAgent; enhanced.page = link.page ?? current.page
+                list[index] = enhanced
+            } else {
+                list[index].size = current.size ?? link.size; list[index].mime = current.mime ?? link.mime
+                list[index].userAgent = current.userAgent ?? link.userAgent
+            }
         } else {
             if list.count >= 200 {
                 guard let last = list.last, last.priority < link.priority else { return false }
@@ -144,6 +155,18 @@ extension BrowserModel {
         }
         list.sort { $0.priority > $1.priority }
         return true
+    }
+
+    static func resourceLength(_ response: URLResponse) -> Int64? {
+        if let http = response as? HTTPURLResponse, http.statusCode == 206 {
+            return http.value(forHTTPHeaderField: "Content-Range").flatMap(DownloadPolicy.resourceLength(contentRange:))
+        }
+        let size = response.expectedContentLength
+        return (1...DownloadPolicy.maximum).contains(size) ? size : nil
+    }
+    static func mediaSegment(_ url: URL) -> Bool {
+        if ["m4s", "cmfv", "cmfa", "cmft", "key"].contains(url.pathExtension.lowercased()) { return true }
+        return url.path.range(of: #"/(?:seg(?:ment)?[-_]?\d+|chunk[-_](?:stream|\d)|init[-_.]|fragment[-_]?\d+)"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     static func mediaTitle(_ title: String?, url: URL, kind: BrowserMediaKind, page: String?) -> String {
@@ -184,7 +207,7 @@ extension BrowserModel {
         guard let url = BrowserPreferences.address(input) else { error = "Enter a valid HTTP or HTTPS download link."; return }
         let kind = BrowserMediaKind.from(url: url)
         if kind.isManifest { chooseStream(url, page: currentPageURL, title: activeTab.title, tab: selectedTab, record: false); return }
-        if !asFile, kind == .other, Self.looksLikePage(url) { detection = DetectionRequest(url: url, pasted: true); return }
+        if !asFile, kind == .other, Self.looksLikePage(url) { detection = detectionRequest(url: url, pasted: true); return }
         startDownload(url, page: currentPageURL, tab: selectedTab, mediaIntent: mediaOnly)
     }
 
@@ -221,7 +244,7 @@ extension BrowserModel {
     /// Starts a stream with the choices from the quality picker.
     func startStream(_ request: StreamChoiceRequest, selection: StreamSelection, destination: DownloadDestination?) {
         guard let downloads else { return }
-        if let video = request.extracted { downloadFound(request.url, title: request.title ?? video.title, video: video, selection: selection, destination: destination); return }
+        if let video = request.extracted { downloadFound(request.url, title: request.title ?? video.title, video: video, selection: selection, destination: destination, session: request.session, userAgent: request.userAgent); return }
         let download = DownloadRequest(url: request.url, page: request.page, session: request.session, userAgent: request.userAgent, title: request.title,
                                        kind: .stream, mediaIntent: true, destination: destination, selection: selection, record: request.record, privately: privateLibrary)
         if downloads.enqueue(download) == nil, let notice = downloads.notice { error = notice }

@@ -5,6 +5,9 @@ import FileManagerCore
 struct DetectionRequest: Identifiable, Equatable {
     let id = UUID()
     let url: URL
+    let session: UUID
+    let tab: UUID
+    let userAgent: String?
     var title: String?
     /// Typed or pasted: it may also be a plain file.
     var pasted = false
@@ -14,38 +17,51 @@ extension BrowserModel {
     /// Looks at the focused page with yt-dlp and gallery-dl.
     func detectMore() {
         guard let url = currentPageURL else { error = "Open a page first, then look for its videos."; return }
-        detection = DetectionRequest(url: url, title: activeTab.title)
+        detection = detectionRequest(url: url, title: activeTab.title)
     }
 
     /// An address without a file name that says otherwise is most likely a page with a video on it.
     static func looksLikePage(_ url: URL) -> Bool { ["", "html", "htm", "xhtml", "php", "asp", "aspx", "jsp", "cfm"].contains(url.pathExtension.lowercased()) }
 
-    func detectionIdentity() async -> MediaExtractor.Identity {
-        MediaExtractor.Identity(cookies: await cookies(for: selectedSession), userAgent: userAgents[selectedTab])
+    func detectionRequest(url: URL, title: String? = nil, pasted: Bool = false) -> DetectionRequest {
+        DetectionRequest(url: url, session: selectedSession, tab: selectedTab, userAgent: userAgents[selectedTab], title: title, pasted: pasted)
+    }
+
+    func detectionIdentity(_ request: DetectionRequest) async throws -> MediaExtractor.Identity {
+        guard browsingAvailable, sessions.contains(where: { $0.id == request.session }) else { throw FMError.locked }
+        let captured = await cookies(for: request.session)
+        guard browsingAvailable, sessions.contains(where: { $0.id == request.session }) else { throw FMError.locked }
+        return MediaExtractor.Identity(cookies: captured, userAgent: request.userAgent)
     }
 
     /// Starts a found video at the preferred quality, or an entry whose page is read when its turn comes.
     @discardableResult
-    func downloadFound(_ url: URL, title: String, video: ExtractedVideo? = nil, selection: StreamSelection? = nil, destination: DownloadDestination? = nil) -> Bool {
+    func downloadFound(_ url: URL, title: String, video: ExtractedVideo? = nil, selection: StreamSelection? = nil, destination: DownloadDestination? = nil, session: UUID? = nil, userAgent: String? = nil) -> Bool {
         guard browsingAvailable, let downloads else { error = "Downloads are not available."; return false }
-        let id = downloads.enqueue(DownloadRequest(url: url, page: url, session: selectedSession, userAgent: userAgents[selectedTab], title: title, kind: .stream, mediaIntent: true,
+        let profile = session ?? selectedSession
+        guard sessions.contains(where: { $0.id == profile }) else { error = "The original browser session was closed."; return false }
+        let id = downloads.enqueue(DownloadRequest(url: url, page: url, session: profile, userAgent: session == nil ? userAgents[selectedTab] : userAgent, title: title, kind: .stream, mediaIntent: true,
                                                    destination: destination, selection: selection, record: video?.live == true, privately: privateLibrary, extracted: true, found: video))
         if id == nil, let notice = downloads.notice { error = notice }
         return id != nil
     }
 
-    func downloadGallery(_ files: [ExtractedGallery.File], title: String, page: URL) {
-        guard browsingAvailable, let downloads else { error = "Downloads are not available."; return }
+    @discardableResult
+    func downloadGallery(_ files: [ExtractedGallery.File], title: String, page: URL, session: UUID, userAgent: String?) -> Int {
+        guard browsingAvailable, let downloads else { error = "Downloads are not available."; return 0 }
+        guard sessions.contains(where: { $0.id == session }) else { error = "The original browser session was closed."; return 0 }
+        var queued = 0
         var destination: DownloadDestination?
         if !privateLibrary, files.count > 1 {
             let path = downloads.settings.publicFolder + "/" + DownloadPolicy.filename(String(title.prefix(80)), mime: nil)
             if (try? PathPolicy.validate(path)) != nil { destination = .publicFolder(path) }
         }
         for file in files {
-            let id = downloads.enqueue(DownloadRequest(url: file.url, page: page, session: selectedSession, userAgent: userAgents[selectedTab], destination: destination,
+            let id = downloads.enqueue(DownloadRequest(url: file.url, page: page, session: session, userAgent: userAgent, destination: destination,
                                                        nameHint: file.name, privately: privateLibrary, headers: file.headers.isEmpty ? nil : file.headers))
-            if id == nil, files.count == 1, let notice = downloads.notice { error = notice }
+            if id != nil { queued += 1 } else if let notice = downloads.notice { error = notice }
         }
+        return queued
     }
 }
 
@@ -97,17 +113,24 @@ struct AdvancedDetectionView: View {
 
     private func look() async {
         looking = true; failure = nil; page = nil; gallery = nil; chosen = []; pictures = []; step = "Starting…"
-        let identity = await model.detectionIdentity(), url = request.url, title = request.title
-        let note: MediaExtractor.Note = { text in Task { @MainActor in step = DownloadCenter.step(text) } }
+        let identity: MediaExtractor.Identity
+        do { identity = try await model.detectionIdentity(request) }
+        catch { failure = .init(errorDescription: error.localizedDescription); looking = false; return }
+        let url = request.url, title = request.title, generation = attempt
+        let note: MediaExtractor.Note = { text in
+            Task { @MainActor in if generation == attempt, looking { step = DownloadCenter.step(text) } }
+        }
         async let images = try? MediaExtractor.shared.gallery(url, as: identity, title: title)
         do {
             page = try await MediaExtractor.shared.page(url, as: identity, note: note)
             if let page { chosen = Set(page.entries.map(\.page)) }
         } catch is CancellationError { return }
         catch { failure = error as? MediaExtractor.Failure ?? .init(errorDescription: error.localizedDescription) }
+        guard !Task.isCancelled, generation == attempt else { return }
         if page == nil { step = "Looking for pictures…" }
-        gallery = await images
-        guard !Task.isCancelled else { return }
+        let foundGallery = await images
+        guard !Task.isCancelled, generation == attempt else { return }
+        gallery = foundGallery
         pictures = Set(gallery?.files.map(\.url) ?? [])
         looking = false
     }
@@ -140,8 +163,7 @@ struct AdvancedDetectionView: View {
             .frame(minHeight: Design.Size.touch).disabled(updating)
             if request.pasted {
                 Button("Download This Address as a File", systemImage: "doc") {
-                    model.startDownload(request.url, page: nil, tab: model.selectedTab)
-                    finish()
+                    if model.startDownload(request.url, page: nil, tab: request.tab, userAgent: request.userAgent) != nil { finish() }
                 }.frame(minHeight: Design.Size.touch).accessibilityIdentifier("detection.asFile")
             }
         } footer: { Text("Sites change often. An update fetches the newest yt-dlp and gallery-dl.") }
@@ -166,10 +188,10 @@ struct AdvancedDetectionView: View {
     private func choose(_ video: ExtractedVideo) {
         let address = page?.videos.count == 1 ? request.url : video.page ?? request.url
         guard center.settings.askQuality else {
-            if model.downloadFound(address, title: video.title, video: video) { finish() }
+            if model.downloadFound(address, title: video.title, video: video, session: request.session, userAgent: request.userAgent) { finish() }
             return
         }
-        choice = StreamChoiceRequest(url: address, page: address, title: video.title, session: model.selectedSession, userAgent: model.userAgents[model.selectedTab], record: video.live, extracted: video)
+        choice = StreamChoiceRequest(url: address, page: address, title: video.title, session: request.session, userAgent: request.userAgent, record: video.live, extracted: video)
     }
 
     private func detail(_ video: ExtractedVideo) -> String {
@@ -182,8 +204,11 @@ struct AdvancedDetectionView: View {
             Section {
                 Button(chosen.isEmpty ? "Choose videos below" : "Download \(chosen.count) \(chosen.count == 1 ? "Video" : "Videos")", systemImage: "arrow.down.circle.fill") {
                     // The queue takes the last one added first: adding them backwards keeps the list's order.
-                    for entry in page.entries.reversed() where chosen.contains(entry.page) { model.downloadFound(entry.page, title: entry.title) }
-                    finish()
+                    var queued = 0
+                    for entry in page.entries.reversed() where chosen.contains(entry.page) {
+                        if model.downloadFound(entry.page, title: entry.title, session: request.session, userAgent: request.userAgent) { queued += 1 }
+                    }
+                    if queued > 0 { finish() }
                 }
                 .font(.headline).frame(minHeight: Design.Size.touch).disabled(chosen.isEmpty).accessibilityIdentifier("detection.entries.download")
                 ForEach(page.entries) { entry in
@@ -204,8 +229,7 @@ struct AdvancedDetectionView: View {
     private func pictures(_ gallery: ExtractedGallery) -> some View {
         Section {
             Button(pictures.isEmpty ? "Choose pictures below" : "Download \(pictures.count) \(pictures.count == 1 ? "File" : "Files")", systemImage: "arrow.down.circle.fill") {
-                model.downloadGallery(gallery.files.reversed().filter { pictures.contains($0.url) }, title: gallery.title.isEmpty ? request.title ?? "Pictures" : gallery.title, page: request.url)
-                finish()
+                if model.downloadGallery(gallery.files.reversed().filter { pictures.contains($0.url) }, title: gallery.title.isEmpty ? request.title ?? "Pictures" : gallery.title, page: request.url, session: request.session, userAgent: request.userAgent) > 0 { finish() }
             }
             .font(.headline).frame(minHeight: Design.Size.touch).disabled(pictures.isEmpty).accessibilityIdentifier("detection.pictures.download")
             ForEach(gallery.files) { file in
@@ -238,7 +262,7 @@ struct AdvancedDetectionView: View {
     private func row(title: String, detail: String, thumbnail: URL?, trailing: String? = nil, selected: Bool? = nil) -> some View {
         HStack(spacing: Design.Space.m) {
             if let selected { SelectionMark(selected: selected) }
-            DetectionThumbnail(model: model, url: thumbnail, page: request.url)
+            DetectionThumbnail(model: model, url: thumbnail, page: request.url, tab: request.tab)
                 .frame(width: 96, height: 54).background(Design.accent.opacity(0.10)).clipShape(RoundedRectangle(cornerRadius: Design.Radius.small)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
@@ -256,6 +280,7 @@ private struct DetectionThumbnail: View {
     let model: BrowserModel
     let url: URL?
     let page: URL
+    let tab: UUID
     @State private var picture: UIImage?
 
     var body: some View {
@@ -263,7 +288,7 @@ private struct DetectionThumbnail: View {
             if let picture { Image(uiImage: picture).resizable().scaledToFill() } else { Image(systemName: "play.rectangle").foregroundStyle(.secondary) }
         }
         .task(id: url) {
-            guard picture == nil, let url, let data = try? await model.imageData(url, tab: model.selectedTab, page: page) else { return }
+            guard picture == nil, let url, let data = try? await model.imageData(url, tab: tab, page: page) else { return }
             picture = await ThumbnailWorker.shared.image(data: data, dimension: 240)
         }
     }

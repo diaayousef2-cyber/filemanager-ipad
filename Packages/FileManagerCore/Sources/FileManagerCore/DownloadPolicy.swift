@@ -9,6 +9,16 @@ public enum DownloadPolicy {
         let start = Int64(index) * chunk
         return start..<min(total, start + chunk)
     }
+    /// Whole resource size from a valid 206 Content-Range, not the range's
+    /// own Content-Length. Unknown or impossible totals remain unknown.
+    public static func resourceLength(contentRange text: String) -> Int64? {
+        guard text.utf8.count < 128, text.lowercased().hasPrefix("bytes ") else { return nil }
+        let fields = text.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+        guard fields.count == 2, let total = Int64(fields[1]), total > 0, total <= maximum else { return nil }
+        let range = fields[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard range.count == 2, let start = Int64(range[0]), let end = Int64(range[1]), start >= 0, end >= start, end < total else { return nil }
+        return total
+    }
     public static func contentRange(_ text: String, expected: Range<Int64>, total: Int64) -> Bool {
         guard text.utf8.count < 128, text.hasPrefix("bytes "), total > 0, total <= maximum,
               expected.lowerBound >= 0, expected.upperBound <= total, !expected.isEmpty else { return false }

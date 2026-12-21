@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,6 +79,7 @@ class ExtractorTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
 
     def call(self, name, path="", job=1, **options):
         answer = json.loads(fm_extract.call(name, job, json.dumps({"url": self.base + path, **options})))
@@ -108,6 +110,24 @@ class ExtractorTests(unittest.TestCase):
         self.assertNotIn("--", gone["error"])
         self.assertIn("error", json.loads(fm_extract.call("extract", 1, "{")))
         self.assertIn("error", json.loads(fm_extract.call("nothing", 1, "{}")))
+
+    def test_metadata_stream_budget_and_zero_read(self):
+        fm_extract._local.job, fm_extract._local.bodies = 1, []
+        try:
+            with mock.patch.object(fm_extract, "MAX_RESPONSE_BYTES", 8):
+                body, status, _, _ = fm_extract._open("GET", self.base + "/video", {}, None, 5)
+                self.assertEqual(status, 200)
+                with body:
+                    self.assertEqual(body.readinto(bytearray()), 0)
+                    self.assertEqual(len(body.read(8)), 8)
+                    with self.assertRaisesRegex(OSError, "metadata size limit"):
+                        body.read(1)
+                self.assertEqual(fake_host.open_handles(), 0)
+            with mock.patch.object(fm_extract, "MAX_REQUEST_BYTES", 8):
+                with self.assertRaisesRegex(OSError, "request exceeds"):
+                    fm_extract._open("POST", self.base + "/video", {}, b"x" * 9, 5)
+        finally:
+            fm_extract._local.job, fm_extract._local.bodies = 0, []
 
     def test_cancel(self):
         timer = threading.Timer(0.3, fake_host.cancelled_jobs.add, [9])

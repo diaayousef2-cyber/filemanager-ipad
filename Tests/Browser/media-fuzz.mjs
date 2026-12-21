@@ -169,5 +169,25 @@ for (const [radix, shouldDetect] of [[36, true], [93, false]]) {
   expect(states.at(-1).playing === false, 'a video taken out of the page no longer plays');
   window.close();
 }
+// Extensionless short ranged video, relative media and retained metadata.
+{
+  const dom = new JSDOM('<!doctype html><video src="/watch/stream"></video><script>var c={file:"/media/clip.mp4?sig=1"}</script>', {url:'https://page.example/watch', runScripts:'outside-only'});
+  const {window}=dom, messages=[];
+  window.webkit={messageHandlers:{media:{postMessage:m=>messages.push(JSON.parse(JSON.stringify(m)))}}};
+  window.Response = class {
+    constructor() { this.url='https://page.example/watch/stream'; this.status=206;
+      this.headers={get:key=>({'content-type':'video/mp4','content-length':'800','content-range':'bytes 0-799/2400'})[key]||null}; }
+    async text(){return '';}
+  };
+  window.fetch=async()=>new window.Response();
+  window.eval(source);
+  window.__fmMediaTools.scan();
+  await window.fetch('/watch/stream');
+  window.__fmMediaTools.scan();
+  const items=messages.flatMap(m=>m.items||[]);
+  if (!items.some(x=>x.url==='https://page.example/watch/stream' && x.size===2400)) { failures++; console.error('Range total not reported',items); }
+  if (!items.some(x=>x.url==='https://page.example/media/clip.mp4?sig=1')) { failures++; console.error('Relative clip missing',items); }
+  window.close();
+}
 console.log(`media script fuzz: ${cases} pages, ${reports} reports (${manifests} manifests), ${failures} failures`);
 process.exit(failures ? 1 : 0);

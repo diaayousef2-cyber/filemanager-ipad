@@ -96,6 +96,14 @@ final class DownloadPlaylistTests: XCTestCase {
         XCTAssertEqual(Set(again.removed), Set(ids), "replacing closes the pictures there")
         XCTAssertEqual(state.windows.count, 2)
     }
+    func testResourceLengthFromRangeIsWholeSize() {
+        XCTAssertEqual(DownloadPolicy.resourceLength(contentRange: "bytes 0-799/2400"), 2400)
+        XCTAssertEqual(DownloadPolicy.resourceLength(contentRange: "bytes 500-799/2400"), 2400)
+        for invalid in ["bytes 0-4/*", "bytes -1-2/5", "bytes 0-5/5", "bytes 4-3/5", "bytes 0-4/999999999999999999999", "items 0-3/4"] {
+            XCTAssertNil(DownloadPolicy.resourceLength(contentRange: invalid))
+        }
+    }
+
     func testRangeBoundariesAndSeededFuzz() throws {
         XCTAssertEqual(DownloadPolicy.connections(Int.min), 1); XCTAssertEqual(DownloadPolicy.connections(Int.max), 32)
         XCTAssertThrowsError(try DownloadPolicy.range(index: Int.max, total: 1 << 40))

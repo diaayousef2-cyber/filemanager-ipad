@@ -1,5 +1,4 @@
 import Foundation
-import JavaScriptCore
 import WebKit
 import FileManagerCore
 
@@ -14,6 +13,8 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
         let task: URLSessionDataTask
         var response: HTTPURLResponse?
         var buffer = Data()
+        var readOffset = 0
+        var available: Int { buffer.count - readOffset }
         var failure: Error?
         var ended = false
         var paused = false
@@ -28,7 +29,10 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var next: Int64 = 1
     private static let high = 8 * 1_048_576, low = 2 * 1_048_576
 
-    private lazy var session: URLSession = {
+    private var sessionStorage: URLSession?
+    private func networkSession() -> URLSession {
+        state.withLock {
+        if let sessionStorage { return sessionStorage }
         let configuration = URLSessionConfiguration.ephemeral
         // Cookies and redirects are the extractor's business: it keeps its own jar.
         configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false
@@ -36,8 +40,11 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
         configuration.httpMaximumConnectionsPerHost = 6
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
-    }()
+        let created = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+        sessionStorage = created
+        return created
+        }
+    }
 
     // MARK: Jobs
 
@@ -73,11 +80,19 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private func open(_ job: Int64, _ text: String, _ body: Data) throws -> (Int64, String) {
         let wanted = try JSONDecoder().decode(Request.self, from: Data(text.utf8))
         guard let url = URL(string: wanted.url), HTTPPolicy.allowed(url) else { throw Refusal("This address is not allowed") }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: wanted.timeout)
+        guard !state.withLock({ stopped(job) }) else { throw Refusal("Cancelled") }
+        guard wanted.timeout.isFinite, wanted.headers.count <= 128, body.count <= 16 * 1_048_576,
+              !wanted.method.isEmpty, wanted.method.utf8.count <= 16,
+              wanted.method.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { throw Refusal("Invalid HTTP request") }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: min(180, max(1, wanted.timeout)))
         request.httpMethod = wanted.method
-        for (name, value) in wanted.headers { request.setValue(value, forHTTPHeaderField: name) }
+        for (name, value) in wanted.headers {
+            guard name.utf8.count <= 256, value.utf8.count <= 32_768, !name.contains("\r"), !name.contains("\n"),
+                  !value.contains("\r"), !value.contains("\n") else { throw Refusal("Invalid HTTP header") }
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         if !body.isEmpty { request.httpBody = body }
-        let task = session.dataTask(with: request)
+        let task = networkSession().dataTask(with: request)
         let exchange = Exchange(job: job, task: task)
         let handle: Int64 = state.withLock {
             next += 1
@@ -94,7 +109,7 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
         state.unlock()
         guard let response, !cancelled else { task.cancel(); throw failure ?? Refusal("Cancelled") }
         let fields = Dictionary(response.allHeaderFields.compactMap { key, value in (key as? String).map { ($0, "\(value)") } }, uniquingKeysWith: { first, _ in first })
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).map {
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: response.url ?? url).map {
             Answer.Cookie(domain: $0.domain, path: $0.path, name: $0.name, value: $0.value, secure: $0.isSecure, httpOnly: $0.isHTTPOnly, expires: $0.expiresDate?.timeIntervalSince1970)
         }
         let answer = Answer(status: response.statusCode, headers: fields.map { [$0.key, $0.value] }, cookies: cookies)
@@ -104,20 +119,28 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private func read(_ handle: Int64, into buffer: UnsafeMutableRawPointer, _ length: Int) throws -> Int {
         state.lock()
         defer { state.unlock() }
-        guard let exchange = exchanges[handle] else { return 0 }
-        while exchange.buffer.isEmpty, !exchange.ended, !stopped(exchange.job) { state.wait() }
+        guard length > 0, let exchange = exchanges[handle] else { return 0 }
+        while exchange.available == 0, !exchange.ended, !stopped(exchange.job) { state.wait() }
         if stopped(exchange.job) { throw Refusal("Cancelled") }
-        if exchange.buffer.isEmpty { if let failure = exchange.failure { throw failure }; return 0 }
-        let count = min(length, exchange.buffer.count)
-        exchange.buffer.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: count)
-        exchange.buffer = exchange.buffer.count == count ? Data() : Data(exchange.buffer.dropFirst(count))
-        if exchange.paused, exchange.buffer.count < Self.low { exchange.paused = false; exchange.task.resume() }
+        if exchange.available == 0 { if let failure = exchange.failure { throw failure }; return 0 }
+        let count = min(length, exchange.available)
+        exchange.buffer.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self),
+                                  from: exchange.readOffset..<(exchange.readOffset + count))
+        exchange.readOffset += count
+        // Amortized compaction: Python frequently reads 8–64 KB from an
+        // 8 MB response. Copying the unread tail on each read was quadratic.
+        if exchange.available == 0 { exchange.buffer.removeAll(keepingCapacity: true); exchange.readOffset = 0 }
+        else if exchange.readOffset >= 4 * 1_048_576, exchange.readOffset >= exchange.buffer.count / 2 {
+            exchange.buffer.removeSubrange(0..<exchange.readOffset); exchange.readOffset = 0
+        }
+        if exchange.paused, exchange.available < Self.low { exchange.paused = false; exchange.task.resume() }
         return count
     }
 
     private func close(_ handle: Int64) {
         let task: URLSessionDataTask? = state.withLock {
             guard let exchange = exchanges[handle] else { return nil }
+            exchange.ended = true; state.broadcast()
             remove(handle, exchange)
             return exchange.task
         }
@@ -143,7 +166,7 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
             guard let exchange = exchange(dataTask) else { return }
             exchange.buffer.append(data)
             // An extractor often wants only the start of a large file: the rest waits on the server.
-            if exchange.buffer.count > Self.high, !exchange.paused { exchange.paused = true; dataTask.suspend() }
+            if exchange.available > Self.high, !exchange.paused { exchange.paused = true; dataTask.suspend() }
             state.broadcast()
         }
     }
@@ -161,28 +184,29 @@ final class ExtractorHost: NSObject, URLSessionDataDelegate, @unchecked Sendable
     /// WebKit compiles scripts; `JSContext` in an app only interprets them, which takes many times
     /// longer for a whole video player. It stays as the second choice.
     func evaluate(_ job: Int64, _ code: String) throws -> String {
+        guard code.utf8.count <= 4 * 1_048_576 else { throw Refusal("The player script is too large") }
         final class Outcome: @unchecked Sendable { var value: String? }
         let outcome = Outcome(), done = DispatchSemaphore(value: 0)
-        Task { @MainActor in
+        let worker = Task { @MainActor in
             defer { done.signal() }
+            guard !Task.isCancelled else { return }
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
             let view = WKWebView(frame: .zero, configuration: configuration)
+            defer { view.stopLoading() }
             let result = try? await view.callAsyncJavaScript(Self.wrapper, arguments: ["code": code], in: nil, contentWorld: .page)
             outcome.value = result as? String
         }
-        let deadline = Date().addingTimeInterval(45)
+        defer { worker.cancel() }
+        let deadline = DispatchTime.now() + .seconds(45)
         while done.wait(timeout: .now() + .milliseconds(250)) == .timedOut {
             if state.withLock({ stopped(job) }) { throw Refusal("Cancelled") }
-            if Date() > deadline { break }
+            // Never read a half-written result or run an unbounded second
+            // copy of a script after the first has timed out.
+            if DispatchTime.now() >= deadline { throw Refusal("The player script timed out") }
         }
-        if let value = outcome.value, !value.isEmpty { return value }
-        guard let context = JSContext() else { throw Refusal("JavaScript is not available") }
-        let run = context.evaluateScript("(function (code) { " + Self.wrapper + " })")
-        guard let value = run?.call(withArguments: [code]), context.exception == nil, let text = value.toString(), !text.isEmpty else {
-            throw Refusal(context.exception?.toString() ?? "The script gave no answer")
-        }
-        return text
+        guard let value = outcome.value, !value.isEmpty else { throw Refusal("The player script gave no answer") }
+        return value
     }
     private static let wrapper = """
     const lines = [], quiet = () => {};

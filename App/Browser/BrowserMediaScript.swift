@@ -9,10 +9,10 @@ enum BrowserMediaScript {
     function fmMediaAddresses(text, files = false) {
       if (typeof text !== 'string' || text.length < 12) return [];
       const raw = text.slice(0, 2_097_152);
-      const wanted = files ? 'm3u8|mpd|mp4|m4v|webm|mov|mkv|m4a|mp3' : 'm3u8|mpd';
+      const wanted = files ? 'm3u8|mpd|mp4|m4v|webm|mov|mkv|m4a|mp3|avi|flv|ogv|3gp|aac|flac|wav|opus|ogg' : 'm3u8|mpd';
       const absolute = new RegExp(`https?:\\/\\/[^\\s"'<>()\\\\\`{}|^]{4,2000}?\\.(?:${wanted})(?:[?#][^\\s"'<>()\\\\\`]{0,4000})?(?=[\\s"'<>()\\\\\`,;&]|$)`, 'gi');
       const encoded = new RegExp(`https?%3A%2F%2F[^\\s"'<>()&\\\\]{4,4000}?\\.(?:${wanted})(?:%3F[^\\s"'<>()&\\\\]{0,4000})?`, 'gi');
-      const relative = /["'`]((?:\/{1,2}|\.{1,2}\/)?[\w%~@.,:+-][\w%~@.,:+\/-]{0,1000}\.(?:m3u8|mpd)(?:\?[^"'`\s<>\\]{0,4000})?)["'`]/gi;
+      const relative = /["'`]((?:\/{1,2}|\.{1,2}\/)?[\w%~@.,:+-][\w%~@.,:+\/-]{0,1000}\.(?:m3u8|mpd|mp4|m4v|webm|mov|mkv|m4a|mp3|avi|flv|ogv|3gp|aac|flac|wav|opus|ogg)(?:\?[^"'`\s<>\\]{0,4000})?)["'`]/gi;
       // Scripts write addresses as \/, / and \x2F, sometimes escaped twice over.
       const plain = value => !value.includes('\\') ? value : value
         .replace(/\\+(?:\/|u002f|x2f)/gi, '/').replace(/\\+(?:u0026|x26)/gi, '&')
@@ -57,7 +57,7 @@ enum BrowserMediaScript {
           if (full()) return;
         }
         for (const match of body.matchAll(relative)) {
-          if (!/^https?:/i.test(match[1])) add(match[1].startsWith('//') ? 'https:' + match[1] : match[1]);
+          if (!/^https?:/i.test(match[1]) && (files || /\.(?:m3u8|mpd)(?:[?#]|$)/i.test(match[1]))) add(match[1].startsWith('//') ? 'https:' + match[1] : match[1]);
           if (full()) return;
         }
       }
@@ -191,32 +191,35 @@ enum BrowserMediaScript {
           }
           const rank = (streams.has(kind) ? 5 : kind==='blob' ? 4 : 0) + (origin==='element' ? 4 : origin==='metadata' ? 2 : 1);
           const previous = known.get(url.href);
-          if (previous && previous >= rank) return;
+          const boundedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
+          if (previous && previous.rank >= rank && (!boundedSize || previous.size) && (!mime || previous.mime)) return;
           if (!previous && known.size>=220) {
             // Always make room for a player or a manifest after noisy prefetches.
             if (rank<5) return;
-            const expendable = [...known].find(([,priority]) => priority<rank);
+            const expendable = [...known].find(([,value]) => value.rank<rank);
             if (!expendable) return;
             known.delete(expendable[0]);
           }
-          known.set(url.href, rank);
-          if (pending.size<48 || pending.has(url.href)) {
-            pending.set(url.href, {url:url.href, kind, origin, mime:(mime||'').slice(0,120),
-                                    title:(title||'').slice(0,200), size: Number.isSafeInteger(size) && size>0 ? size : 0});
+          known.set(url.href, {rank: Math.max(previous?.rank || 0, rank), size: boundedSize || previous?.size || 0, mime: mime || previous?.mime || ''});
+          const priorPending = pending.get(url.href);
+          if (!priorPending && pending.size>=48) flush();
+          if (priorPending && previous?.rank > rank) {
+            pending.set(url.href, {...priorPending, size: priorPending.size || boundedSize, mime: priorPending.mime || (mime||'').slice(0,120)});
           } else {
-            flush();
-            pending.set(url.href, {url:url.href, kind, origin, mime:'', title:'', size:0});
+            pending.set(url.href, {url:url.href, kind, origin, mime:(mime||priorPending?.mime||previous?.mime||'').slice(0,120),
+              title:(title||priorPending?.title||'').slice(0,200), size: boundedSize || priorPending?.size || previous?.size || 0});
           }
           schedule();
         } catch (_) {}
       }
       function inspectJSON(value, origin) {
         const visit = [{value, depth:0, media:false}];
+        let fallbackBudget=131072;
         for (let used=0; visit.length && used<320; used++) {
           const {value, depth, media} = visit.pop();
           if (!value || typeof value!=='object' || depth>7) continue;
-          const declared = typeof value.type==='string' ? value.type : (typeof value.mimeType==='string' ? value.mimeType : '');
-          const typed = fromMIME(declared) || (/^(?:hls|dash)$/i.test(declared) ? declared.toLowerCase() : '');
+          const declared = [value.type,value.mimeType,value.mime_type,value.mime,value.contentType,value.format,value.protocol].find(x=>typeof x==='string') || '';
+          const typed = fromMIME(declared) || fromPath('.'+declared) || (/^(?:hls|dash)$/i.test(declared) ? declared.toLowerCase() : '');
           let inspected = 0;
           for (const name in value) {
             if (!Object.hasOwn(value,name)) continue;
@@ -232,8 +235,11 @@ enum BrowserMediaScript {
                 report(item,/AudioObject/i.test(String(value['@type']))?'audio':'video',origin,'',typeof value.name==='string'?value.name:'');
             } else if (item && typeof item==='object' && visit.length<320) {
               visit.push({value:item, depth:depth+1, media:media||candidate||playlist||/^(?:sources|streams|formats|renditions|playlist)$/.test(key)});
-            } else if (typeof item==='string' && media && candidate && /^\S{1,512}$/.test(item) && fromPath(item.split('?')[0])) {
+            } else if (typeof item==='string' && media && candidate && /^\S{1,512}$/.test(item) && (hint || fromPath(item.split('?')[0]))) {
               report(item,hint,origin);
+            } else if (typeof item==='string' && item.length <= 32768 && fallbackBudget >= item.length &&
+                       /(?:https?:|https?%3a|aHR0c|\.(?:m3u8|mpd|mp4|webm))/i.test(item)) {
+              fallbackBudget -= item.length; scanText(item, origin);
             }
           }
         }
@@ -261,7 +267,7 @@ enum BrowserMediaScript {
         } else if (e.matches(holders)) {
           // Custom player elements and placeholders carry the stream as an attribute.
           for (const {value} of [...e.attributes].slice(0,60))
-            if (value.length<65536 && /\.(?:m3u8|mpd|mp4)/i.test(value)) {
+            if (value.length<65536 && /\.(?:m3u8|mpd|mp4|webm|mkv|mov)/i.test(value)) {
               if (!/[\s{[]/.test(value)) report(value,'','element'); else scanText(value);
             }
         } else if (tag==='script' && !e.src && e.textContent.length<=2097152 && scannedCount<64 && !scannedScripts.has(e)) {
@@ -275,12 +281,13 @@ enum BrowserMediaScript {
       const scannedScripts = new WeakSet();
       let scannedCount = 0;
       const selectors = 'video,audio,video source,audio source,meta[property],meta[itemprop],meta[name],link[as],a[href],script,iframe[src],embed[src],object[data],' + holders;
-      function scan(root=document) {
+      function scan(root=document, limit=1800) {
         inspectElement(root);
-        if (root.querySelectorAll) {
-          const nodes=root.querySelectorAll(selectors);
-          for (let i=0;i<Math.min(nodes.length,1800);i++) inspectElement(nodes[i]);
-        }
+        if (!root.querySelectorAll) return 1;
+        const nodes=root.querySelectorAll(selectors), count=Math.min(nodes.length,limit);
+        for (let i=0;i<count;i++) inspectElement(nodes[i]);
+        if (root!==document && limit<128 && nodes.length>count) scheduleScan();
+        return count+1;
       }
       const observer = new MutationObserver(records => {
         if (players.size) checkPlaying();
@@ -290,16 +297,16 @@ enum BrowserMediaScript {
           if (mutation.type==='attributes') { inspectElement(mutation.target); count++; }
           else for (const node of mutation.addedNodes) {
             if (++count>128) { scheduleScan(); return; }
-            if (node.nodeType===Node.ELEMENT_NODE) scan(node);
+            if (node.nodeType===Node.ELEMENT_NODE) count += scan(node, Math.max(0,128-count));
           }
         }
       });
-      const observation = {subtree:true,childList:true,attributes:true,attributeFilter:['src','href','data-src','data-video-src','data-audio-src','content']};
+      const observation = {subtree:true,childList:true,attributes:true,attributeFilter:['src','href','data-src','data-video-src','data-audio-src','data-hls','data-hls-src','data-hls-url','data-stream','data-stream-url','data-video-url','data-dash','data-mp4','data-m3u8','data-file','data-url','data-setup','content']};
       observer.observe(document,observation);
       function scheduleScan() {
         if (scanning) return;
         scanning=true;
-        setTimeout(()=>{ scanning=false; scan(); for(const root of shadowRoots) scan(root); }, 160);
+        setTimeout(()=>{ scanning=false; scan(); for(const root of shadowRoots) scan(root,250); }, 300);
       }
       const attach=Element.prototype.attachShadow;
       if (attach) Element.prototype.attachShadow=function(...args) {
@@ -369,16 +376,23 @@ enum BrowserMediaScript {
       function inspectTiming(entry) {
         if (entry.responseStatus && (entry.responseStatus<200 || entry.responseStatus>=300)) return;
         const mime=typeof entry.contentType==='string' ? entry.contentType : '';
-        const kind=fromMIME(mime) || (entry.initiatorType==='audio' ? 'audio' : '');
+        const kind=fromMIME(mime) || (entry.initiatorType==='audio' ? 'audio' : entry.initiatorType==='video' ? 'video' : '');
         report(entry.name,kind,'network',mime);
       }
       try {
         new PerformanceObserver(list=>{for(const e of list.getEntries()) inspectTiming(e);}).observe({type:'resource',buffered:true});
       } catch (_) {}
 
+      function wholeLength(status, headers) {
+        if (status===206) {
+          const match=/^bytes\s+\d+-\d+\/(\d+)$/i.exec(headers('content-range') || '');
+          return match ? Number(match[1]) : 0;
+        }
+        return Number(headers('content-length'));
+      }
       function rememberResponse(response) {
         if (!response || (response.status!==200 && response.status!==206)) return;
-        const mime=response.headers.get('content-type') || '', length=Number(response.headers.get('content-length'));
+        const mime=response.headers.get('content-type') || '', length=wholeLength(response.status, name => response.headers.get(name));
         const kind=fromMIME(mime);
         report(response.url,kind,'network',mime,'',length);
       }
@@ -396,7 +410,7 @@ enum BrowserMediaScript {
           const url=this.url;
           if (url) result.then(body=>{
             rememberResponse(this);
-            if (method==='json') { inspectJSON(body,'metadata'); try { scanText(JSON.stringify(body).slice(0,2097152)); } catch (_) {} }
+            if (method==='json') { inspectJSON(body,'metadata'); }
             else if (method==='text') {
               const kind=fromText(body);
               if(kind) report(url,kind);
@@ -419,7 +433,7 @@ enum BrowserMediaScript {
             try {
               if(this.status!==200 && this.status!==206) return;
               const mime=this.getResponseHeader('content-type')||'';
-              report(this.responseURL,fromMIME(mime),'network',mime,'',Number(this.getResponseHeader('content-length')));
+              report(this.responseURL,fromMIME(mime),'network',mime,'',wholeLength(this.status, name => this.getResponseHeader(name)));
               if(this.responseType==='json') inspectJSON(this.response,'metadata');
               else if(this.responseType==='arraybuffer' && this.response) report(this.responseURL,fromBytes(this.response));
               else if(!this.responseType || this.responseType==='text') {

@@ -41,6 +41,9 @@ MAX_ENTRIES = 500
 MAX_FORMATS = 400
 MAX_FILES = 2000
 MAX_HOPS = 20
+# Extractors read metadata, not video bodies; the app streams actual downloads.
+MAX_RESPONSE_BYTES = 64 * (1 << 20)
+MAX_REQUEST_BYTES = 16 * (1 << 20)
 # Mobile addresses get mobile pages, which most extractors cannot read.
 DESKTOP = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15'
 
@@ -71,26 +74,39 @@ class HostBody(io.RawIOBase):
     def __init__(self, handle):
         super().__init__()
         self._handle = handle
+        self._bytes_read = 0
+        if len(_local.bodies) >= 512:
+            _local.bodies = [ref for ref in _local.bodies if (value := ref()) and value._handle is not None]
         _local.bodies.append(weakref.ref(self))
 
     def readable(self):
         return True
 
     def readinto(self, buffer):
-        if self._handle is None:
+        if self._handle is None or not len(buffer):
             return 0
-        _check()
-        data = _fmhost.read(self._handle, min(len(buffer), 1 << 20))
+        data = self._read_chunk(min(len(buffer), 1 << 20))
         buffer[:len(data)] = data
         if not data:
             self._release()
         return len(data)
 
+    def _read_chunk(self, count):
+        _check()
+        # Read at most one byte beyond the budget to distinguish an exact
+        # boundary (valid EOF) from an unexpectedly huge media response.
+        remaining = MAX_RESPONSE_BYTES - self._bytes_read
+        data = _fmhost.read(self._handle, min(count, remaining + 1))
+        if len(data) > remaining:
+            self._release()
+            raise OSError("The extractor response exceeds the metadata size limit.")
+        self._bytes_read += len(data)
+        return data
+
     def readall(self):
         pieces = []
         while self._handle is not None:
-            _check()
-            data = _fmhost.read(self._handle, 1 << 20)
+            data = self._read_chunk(1 << 20)
             if not data:
                 self._release()
                 break
@@ -118,9 +134,20 @@ def _open(method, url, headers, body, timeout):
     """Sends one request. Returns (body stream, status, reason, header list, cookies, final address)."""
     _check()
     if hasattr(body, 'read'):
-        body = body.read()
+        body = body.read(MAX_REQUEST_BYTES + 1)
     elif body is not None and not isinstance(body, (bytes, bytearray)):
-        body = body.encode() if isinstance(body, str) else b''.join(body)
+        if isinstance(body, str):
+            body = body.encode()
+        else:
+            chunks = bytearray()
+            for chunk in body:
+                _check()
+                if len(chunk) > MAX_REQUEST_BYTES - len(chunks):
+                    raise OSError("The extractor request exceeds the size limit.")
+                chunks.extend(chunk)
+            body = chunks
+    if body is not None and len(body) > MAX_REQUEST_BYTES:
+        raise OSError("The extractor request exceeds the size limit.")
     request = {'method': method, 'url': url, 'headers': headers, 'timeout': min(120, max(1, timeout or 20))}
     handle, answer = _fmhost.open(_job(), json.dumps(request), bytes(body or b''))
     answer = json.loads(answer)
