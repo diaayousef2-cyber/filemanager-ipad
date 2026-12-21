@@ -317,7 +317,15 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             // VLC plays an edited recording's whole file (what was trimmed away too, then stops):
             // Apple's decoder plays exactly its edit.
             if editedRecording { usingVLC = false }
-            if usingVLC || !playable { usingVLC = true; startVLC(); return }
+            if usingVLC || !playable {
+                usingVLC = true
+                // When Repeat 1 is already selected, prepare the continuous
+                // source before opening VLC, so even its first boundary does
+                // not need a two-decoder handoff.
+                let movie = await initialRepeatMovie(for: asset)
+                try Task.checkCancellation(); guard !stopped, usingVLC else { return }
+                startVLC(movie: movie); return
+            }
             try await startNative(asset)
         } catch is CancellationError {} catch { if !stopped { self.error = error.localizedDescription } }
     }
@@ -524,11 +532,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         pause(user: false); ended?()
     }
 
-    private func startVLC() {
+    private func startVLC(movie: RepeatMovie? = nil) {
         teardownNative()
+        if let movie {
+            repeatMovie = movie; repeatBuildAttempted = true; repeatBuildMuted = muted
+            duration = movie.duration; loopApplied = wantedLoop(length: movie.duration)
+        }
         // Opened at the remembered place: no picture of the file's start first.
-        frontHasStartOption = restoreSeconds > 0.5
-        let vlc = makeVLCPlayer(start: frontHasStartOption ? restoreSeconds : nil, paused: false)
+        frontHasStartOption = movie == nil && restoreSeconds > 0.5
+        let vlc = makeVLCPlayer(start: frontHasStartOption ? restoreSeconds : nil, paused: false, movie: movie)
+        if movie != nil { vlc.timeChangeUpdateInterval = 0.05 }
         self.vlc = vlc
         vlcSlots = [vlc, nil]; setFront(0)
         if let view = slotViews[0]?.view { attach(view: view, slot: 0) }
@@ -1417,6 +1430,29 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         return raw.truncatingRemainder(dividingBy: period)
     }
 
+    nonisolated private static func buildRepeatMovie(_ source: OpenFile, length: Double, silent: Bool) -> RepeatMovie? {
+        guard let bytes = try? source.data(limit: RepeatMovie.byteLimit), !Task.isCancelled else { return nil }
+        return (try? RepeatMovie.build(bytes, expectedDuration: length)) ??
+            (silent ? try? RepeatMovie.build(bytes, expectedDuration: length, omitAudio: true) : nil)
+    }
+
+    private func initialRepeatMovie(for asset: AVURLAsset) async -> RepeatMovie? {
+        guard wantsPlay, !streamed, file.entry.kind == .video, loop?.complete != true, loopsItself(),
+              (UserDefaults.standard.object(forKey: Self.seamlessVLCKey) as? Bool ?? true),
+              ["mp4", "m4v", "mov"].contains((file.entry.name as NSString).pathExtension.lowercased()),
+              file.entry.size <= Int64(RepeatMovie.byteLimit),
+              let length = try? await asset.load(.duration).seconds, length.isFinite, length > 0, length <= 3,
+              !Task.isCancelled, !stopped else { return nil }
+        let source = file, silent = muted
+        // The pure builder is detached, but its work must not survive a
+        // cancelled opening or a vault lock.
+        let build = Task.detached(priority: .userInitiated) { Self.buildRepeatMovie(source, length: length, silent: silent) }
+        let movie = await withTaskCancellationHandler { await build.value } onCancel: { build.cancel() }
+        guard let movie, !stopped, !Task.isCancelled, loopsItself(), loop?.complete != true,
+              !movie.omitsAudio || muted, (UserDefaults.standard.object(forKey: Self.seamlessVLCKey) as? Bool ?? true) else { return nil }
+        return movie
+    }
+
     private func prepareRepeatMovie() {
         guard !repeatBuildAttempted, isShortVideoRepeat, !streamed, playing, !scrubbing,
               vlcSpare != nil || Self.spares < 4,
@@ -1425,11 +1461,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         repeatBuildAttempted = true; repeatBuildMuted = muted
         let source = file, length = duration, generation = repeatGeneration, silent = muted
         repeatBuild = Task.detached(priority: .userInitiated) { [weak self] in
-            let movie: RepeatMovie?
-            if let bytes = try? source.data(limit: RepeatMovie.byteLimit), !Task.isCancelled {
-                movie = (try? RepeatMovie.build(bytes, expectedDuration: length)) ??
-                    (silent ? try? RepeatMovie.build(bytes, expectedDuration: length, omitAudio: true) : nil)
-            } else { movie = nil }
+            let movie = Self.buildRepeatMovie(source, length: length, silent: silent)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, !self.stopped, self.repeatGeneration == generation else { return }

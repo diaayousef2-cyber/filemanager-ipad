@@ -296,14 +296,14 @@ import FileManagerCore
     }
 
     func testVLCTwoSecondRepeatOne() async throws {
-        try await runContinuousRepeatFixture(name: "2s", passes: 9, verifySound: false)
+        try await runContinuousRepeatFixture(name: "2s", passes: 9, verifySound: false, direct: false)
     }
 
     func testVLCMutedAudioClipContinuousRepeat() async throws {
-        try await runContinuousRepeatFixture(name: "fallback", passes: 5, verifySound: true)
+        try await runContinuousRepeatFixture(name: "fallback", passes: 5, verifySound: true, direct: true)
     }
 
-    private func runContinuousRepeatFixture(name: String, passes: Int, verifySound: Bool) async throws {
+    private func runContinuousRepeatFixture(name: String, passes: Int, verifySound: Bool, direct: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
         let stage = model.stage
@@ -317,13 +317,20 @@ import FileManagerCore
         window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
         window.windowLevel = .alert + 1; window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
-        model.present(try await model.open(entry))
+        if direct {
+            var state = PreviewWorkspace.fresh
+            state.usingVLC = true; state.repeatMode = .one; state.wasPlaying = true
+            XCTAssertTrue(stage.open(try await model.open(entry), queue: [entry], state: state))
+        } else { model.present(try await model.open(entry)) }
         let p = try XCTUnwrap(stage.mainItem?.playback)
         try await waitUntil("ready") { p.duration > 0 }
-        p.switchDecoder()
-        try await waitUntil("VLC draws") { (p.vlc?.videoSize.width ?? 0) > 0 && p.seekable && p.seconds > 0.1 }
-        p.repeatMode = .one
+        if !direct {
+            p.switchDecoder()
+            try await waitUntil("VLC draws") { (p.vlc?.videoSize.width ?? 0) > 0 && p.seekable && p.seconds > 0.1 }
+            p.repeatMode = .one
+        }
         try await waitUntil("continuous VLC input") { p.continuousRepeat && p.vlc?.hasVideoOut == true }
+        if direct { XCTAssertEqual(p.vlcPlayers.count, 1, "repeat was prepared before the first VLC frame") }
         let decoder = try XCTUnwrap(p.vlc)
         XCTAssertEqual(p.duration, 2, accuracy: 0.01)
         var lastPass = -1, cuts = 0, previousCut: CFTimeInterval?

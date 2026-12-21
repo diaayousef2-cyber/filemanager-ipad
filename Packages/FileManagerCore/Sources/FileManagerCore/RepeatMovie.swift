@@ -113,7 +113,7 @@ public struct RepeatMovie: Sendable {
             let tables = try boxes(one(boxes(one(mdia, "minf").body), "stbl").body)
             let sizes = try one(tables, "stsz").body
             let count = try int(sizes, 8)
-            guard count > 0, count <= maxSamples - totalSamples else { throw invalid() }
+            guard count > 0, count <= 10_000, count <= maxSamples - totalSamples else { throw invalid() }
             totalSamples += count
         }
         guard videos == 1, totalSamples > 0 else { throw invalid() }
@@ -167,6 +167,18 @@ public struct RepeatMovie: Sendable {
         let tkhd = try one(children, "tkhd")
         let tf = try timeFields(tkhd.body, track: true)
         guard try uint(tkhd.body, tf.duration, tf.width) == c.movieTicks else { throw invalid() }
+        var mediaStart: Int64 = 0
+        let editBoxes = children.filter { $0.type == "edts" }
+        guard editBoxes.count <= 1 else { throw invalid() }
+        if let edits = editBoxes.first {
+            let edit = try one(boxes(edits.body), "elst").body
+            let version = try uint(edit, 0, 1), width = version == 0 ? 4 : 8
+            guard version <= 1, try int(edit, 4) == 1, edit.count == 8 + width * 2 + 4,
+                  try uint(edit, 8, width) == c.movieTicks, try uint(edit, 8 + width * 2) == 0x10000 else { throw invalid() }
+            let time = try uint(edit, 8 + width, width)
+            guard time <= (width == 4 ? UInt64(Int32.max) : UInt64(Int64.max)) else { throw invalid() }
+            mediaStart = Int64(time)
+        }
         for child in children {
             var body = child.body
             switch child.type {
@@ -177,10 +189,6 @@ public struct RepeatMovie: Sendable {
                 let version = try uint(edit, 0, 1), w = version == 0 ? 4 : 8
                 // Only the single rate-one edit of an untrimmed track. A
                 // nonzero media start can account for reordered video frames.
-                guard version <= 1, try int(edit, 4) == 1, edit.count == 8 + w * 2 + 4,
-                      try uint(edit, 8, w) == c.movieTicks,
-                      try uint(edit, 8 + w * 2) == 0x10000,
-                      try uint(edit, 8 + w, w) <= UInt64(Int64.max) else { throw invalid() }
                 body = try box("elst", repeatDuration(edit, field: 8, width: w, repeats: c.repeats))
             case "mdia":
                 let contents = try boxes(body), mdhd = try one(contents, "mdhd"), mf = try timeFields(mdhd.body)
@@ -200,7 +208,7 @@ public struct RepeatMovie: Sendable {
                               location.type == "url ", try uint(location.body, 0) == 1 else { throw invalid() }
                         value = Data()
                         for item in list {
-                            let revised = item.type == "stbl" ? try rewriteTables(item.body, context: c, ticks: ticks, base: base) : item.body
+                            let revised = item.type == "stbl" ? try rewriteTables(item.body, context: c, ticks: ticks, mediaStart: mediaStart, base: base) : item.body
                             value.append(try box(item.type, revised))
                         }
                     }
@@ -214,7 +222,51 @@ public struct RepeatMovie: Sendable {
         return result
     }
 
-    private static func rewriteTables(_ input: Data, context c: Context, ticks: UInt64, base: Int) throws -> Data {
+    /// The first and last displayed samples must be exactly one pass apart,
+    /// including reordered pictures. Reject hidden edits, overlaps and gaps
+    /// instead of expanding them into a long timeline.
+    private static func validatePresentation(_ tables: [Box], samples: Int, ticks: UInt64, mediaStart: Int64) throws {
+        let time = try one(tables, "stts").body
+        guard try uint(time, 0) == 0 else { throw invalid() }
+        let count = try table(time, stride: 8)
+        var lengths: [Int64] = []
+        lengths.reserveCapacity(samples)
+        for i in 0..<count {
+            let n = try int(time, 8 + i * 8), delta = try uint(time, 12 + i * 8)
+            guard n > 0, n <= samples - lengths.count, delta > 0 else { throw invalid() }
+            lengths.append(contentsOf: repeatElement(Int64(delta), count: n))
+        }
+        guard lengths.count == samples, lengths.reduce(0, +) == Int64(ticks),
+              mediaStart >= 0, mediaStart <= Int64(ticks) else { throw invalid() }
+        var offsets: [Int64] = []
+        if let composition = tables.first(where: { $0.type == "ctts" }) {
+            let data = composition.body, version = try uint(data, 0, 1), runs = try table(data, stride: 8)
+            guard version <= 1 else { throw invalid() }
+            offsets.reserveCapacity(samples)
+            for i in 0..<runs {
+                let n = try int(data, 8 + i * 8), value = try uint(data, 12 + i * 8)
+                guard n > 0, n <= samples - offsets.count else { throw invalid() }
+                let offset = version == 0 ? Int64(value) : Int64(Int32(bitPattern: UInt32(value)))
+                offsets.append(contentsOf: repeatElement(offset, count: n))
+            }
+            guard offsets.count == samples else { throw invalid() }
+        }
+        var pts: [(Int64, Int64)] = [], decode: Int64 = 0
+        pts.reserveCapacity(samples)
+        for i in 0..<samples {
+            let start = decode + (offsets.isEmpty ? 0 : offsets[i])
+            pts.append((start, start + lengths[i])); decode += lengths[i]
+        }
+        pts.sort { $0.0 < $1.0 }
+        var next = mediaStart
+        for (start, end) in pts {
+            guard start == next else { throw invalid() }
+            next = end
+        }
+        guard next == mediaStart + Int64(ticks) else { throw invalid() }
+    }
+
+    private static func rewriteTables(_ input: Data, context c: Context, ticks: UInt64, mediaStart: Int64, base: Int) throws -> Data {
         let tables = try boxes(input)
         guard Set(tables.map(\.type)).count == tables.count,
               tables.allSatisfy({ ["stsd", "stts", "ctts", "stsc", "stsz", "stco", "co64", "stss", "sdtp"].contains($0.type) }) else { throw invalid() }
@@ -222,6 +274,7 @@ public struct RepeatMovie: Sendable {
         let fixed = try int(sizes, 4), samples = try int(sizes, 8)
         guard samples > 0, samples <= maxSamples / c.repeats,
               sizes.count == 12 + (fixed == 0 ? samples * 4 : 0) else { throw invalid() }
+        try validatePresentation(tables, samples: samples, ticks: ticks, mediaStart: mediaStart)
         let chunkTables = tables.filter { $0.type == "stco" || $0.type == "co64" }
         guard chunkTables.count == 1, let chunks = chunkTables.first else { throw invalid() }
         let width = chunks.type == "stco" ? 4 : 8, chunkCount = try table(chunks.body, stride: width)
