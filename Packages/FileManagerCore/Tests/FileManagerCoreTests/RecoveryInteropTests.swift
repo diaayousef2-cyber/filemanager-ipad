@@ -55,7 +55,7 @@ final class RecoveryInteropTests: XCTestCase {
         let files = try await vault.allFiles(), note = try XCTUnwrap(files.first { $0.name == "note.txt" })
         try await vault.saveText(note.id, text: "edited note uses a fresh content UUID")
         let media = try XCTUnwrap(files.first { $0.name == "video?.mp4" })
-        try await vault.savePlaylists([MediaPlaylist(name: "Encrypted collection", entries: [PlaylistReference(item: media.id)])])
+        try await vault.savePlaylists([FileAlbum(name: "Encrypted collection", entries: [PlaylistReference(item: media.id)])])
         func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
         let expected: [String: Any] = ["passcode": "2468", "files": [
             "Café/video?.mp4": hex(data), "CON.txt": hex(Data()), "note.txt": hex(Data("edited note uses a fresh content UUID".utf8))

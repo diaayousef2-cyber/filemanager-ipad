@@ -45,7 +45,7 @@ jobs:
         run: |
           scope=()
           if [[ "$VAULT_ONLY" == true ]]; then
-            scope=(--filter 'SecurityTests|LibraryOperationsTests|OperationSupportTests|CrossingTests|TransferCoreTests|ThumbnailTests|RecoveryInteropTests|DownloadPlaylistTests')
+            scope=(--filter 'SecurityTests|LibraryOperationsTests|OperationSupportTests|CrossingTests|TransferCoreTests|ThumbnailTests|RecoveryInteropTests|DownloadPlaylistTests|PlaybackPolicyTests')
           fi
           swift test --package-path Packages/FileManagerCore "${scope[@]}"
       - name: Build sideloadable IPA
@@ -60,8 +60,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # UI tests are run by hand on the iPad.
           - {suite: FileManagerTests, os: macos-26}
+          - {suite: FileManagerUITests, os: macos-26}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 110
     steps:

@@ -89,6 +89,8 @@ public actor VaultStore {
         let mainID: UUID
         let ledger: VaultLedger
         let inventory: Inventory
+        let albumSession = UUID()
+        var albumCache: [FileAlbum]?
         var spare: SpareLibrary?
         var marked = false
         var needsRecovery = false
@@ -784,29 +786,45 @@ public actor VaultStore {
         }
     }
 
-    // MARK: Playlists
+    // MARK: Albums (portable, encrypted metadata; never file contents)
 
-    public func playlists() throws -> [MediaPlaylist] {
+    public func playlists() throws -> [FileAlbum] {
         let s = try current()
+        if let cached = s.albumCache { return cached }
         let url = s.directory.appendingPathComponent("playlists.dat")
-        guard fm.fileExists(atPath: url.path) else { return [] }
-        return try Self.decodePlaylists(at: url, key: s.master)
+        let lists = fm.fileExists(atPath: url.path) ? try Self.decodePlaylists(at: url, key: s.master) : []
+        s.albumCache = lists
+        return lists
     }
-    public func savePlaylists(_ lists: [MediaPlaylist]) throws {
+    public func albumSnapshot() throws -> (albums: [FileAlbum], token: UUID) {
         let s = try current()
-        try MediaPlaylist.validate(lists, privateMode: true)
+        return (try playlists(), s.albumSession)
+    }
+    /// One actor hop for all references, rather than enumerating the entire library.
+    public func albumItems(_ ids: [UUID]) throws -> [LibraryItem] {
+        let inventory = try current().inventory
+        return ids.compactMap { inventory.isVisible($0) ? inventory[$0] : nil }
+    }
+    public func savePlaylists(_ lists: [FileAlbum], session token: UUID? = nil) throws {
+        let s = try current()
+        if let token, token != s.albumSession { throw FMError.locked }
+        if try playlists() == lists { return }
+        try FileAlbum.validate(lists, privateMode: true)
         let data = try JSONEncoder().encode(lists)
         guard data.count < 32 * 1_048_576 - 28 else { throw FMError.tooLarge }
-        try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/playlists/v1".utf8))
-            .write(to: s.directory.appendingPathComponent("playlists.dat"), options: [.atomic, .completeFileProtection])
+        let url = s.directory.appendingPathComponent("playlists.dat")
+        try FileSystemSupport.publish(KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/playlists/v1".utf8)),
+                                      to: url, replacing: fm.fileExists(atPath: url.path))
+        try FileSystemSupport.synchronizeDirectory(s.directory)
+        s.albumCache = lists
     }
-    private static func decodePlaylists(at url: URL, key: SymmetricKey) throws -> [MediaPlaylist] {
+    private static func decodePlaylists(at url: URL, key: SymmetricKey) throws -> [FileAlbum] {
         let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard flags.isRegularFile == true, flags.isSymbolicLink != true else { throw FMError.invalidData }
         let sealed = try BoundedIO.read(url, limit: 32 * 1_048_576)
         let data = try KeyDerivation.open(sealed, key: key, aad: Data("FileManager/playlists/v1".utf8))
-        let lists = try JSONDecoder().decode([MediaPlaylist].self, from: data)
-        try MediaPlaylist.validate(lists, privateMode: true); return lists
+        let lists = try JSONDecoder().decode([FileAlbum].self, from: data)
+        try FileAlbum.validate(lists, privateMode: true); return lists
     }
 
     // MARK: Picture groups

@@ -365,7 +365,7 @@ public struct SmartRules: Codable, Equatable, Sendable {
             switch self { case .name: return "Name"; case .newest: return "Newest first"; case .oldest: return "Oldest first"; case .largest: return "Largest first"; case .random: return "Random" }
         }
     }
-    /// `FileKind` raw values among video, audio, image. Empty means all media.
+    /// File kind raw values; empty means every regular file.
     public var kinds: [String] = []
     /// A folder key (public path, or a private folder's UUID string). Nil: the whole library.
     public var folder: String?
@@ -378,8 +378,8 @@ public struct SmartRules: Codable, Equatable, Sendable {
     public init() {}
 
     public func validate() throws {
-        let allowed: Set<String> = ["video", "audio", "image"]
-        guard kinds.count <= 3, Set(kinds).count == kinds.count, kinds.allSatisfy(allowed.contains), nameContains.utf8.count <= 256,
+        let allowed = Set(FileKind.allCases.filter { $0 != .folder }.map(\.rawValue))
+        guard kinds.count <= allowed.count, Set(kinds).count == kinds.count, kinds.allSatisfy(allowed.contains), nameContains.utf8.count <= 256,
               (folder?.utf8.count ?? 0) <= 4096, modifiedWithinDays.map({ (1...36_500).contains($0) }) ?? true,
               limit.map({ (1...10_000).contains($0) }) ?? true else { throw FMError.invalidData }
     }
@@ -399,10 +399,10 @@ public struct SmartCandidate: Sendable {
 }
 
 public enum SmartPlaylistEngine {
-    public static let media: Set<String> = ["video", "audio", "image"]
+    public static let fileKinds = Set(FileKind.allCases.filter { $0 != .folder }.map(\.rawValue))
     /// Indices of matching candidates in playlist order.
     public static func evaluate(_ rules: SmartRules, candidates: [SmartCandidate], now: Date, entropy: UInt64) -> [Int] {
-        let kinds = rules.kinds.isEmpty ? media : Set(rules.kinds)
+        let kinds = rules.kinds.isEmpty ? fileKinds : Set(rules.kinds)
         let query = rules.nameContains.trimmingCharacters(in: .whitespaces)
         let since = rules.modifiedWithinDays.map { now.addingTimeInterval(-Double($0) * 86_400) }
         var matches = candidates.indices.filter { index in

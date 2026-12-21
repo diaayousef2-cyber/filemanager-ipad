@@ -43,10 +43,10 @@ import FileManagerCore
             place.append(action("Extract To…", "arrow.up.bin") { model.sheet = .destination(DestinationRequest(items: [entry], mode: .extract)) })
         }
 
+        if targets.allSatisfy({ model.albumReference($0) != nil }) { place.append(action("Add to Album…", "rectangle.stack.badge.plus") { model.playlistCandidate = AlbumDestinationRequest(entries: targets) }) }
         var media: [UIMenuElement] = []
         if single, entry.kind.media {
             media.append(action("Open as Picture", "pip.enter") { model.openPicture(entry) })
-            media.append(action("Add to Playlist", "text.badge.plus") { model.playlistCandidate = entry })
             if entry.kind == .video, !entry.inTrash { media.append(action("Thumbnail…", "photo.badge.checkmark") { model.thumbnailCandidate = entry }) }
         }
         // Several videos join; one becomes a GIF or a smaller copy.

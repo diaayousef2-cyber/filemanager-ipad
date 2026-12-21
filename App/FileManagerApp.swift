@@ -113,6 +113,8 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var vaultID: UUID?
     /// A video's chosen thumbnail (still or live, with its crop); nil is automatic.
     var thumbnail: ThumbnailChoice?
+    /// Optional presentation-specific disk/memory slot. The original file identity is unchanged.
+    var thumbnailIdentity: String?
     /// Private files: where the content is stored (changes only when the content does).
     var storage: UUID?
     /// Visible children, for folders.
@@ -237,11 +239,11 @@ final class AppModel: ObservableObject {
     private(set) lazy var stage = MediaStage(app: self)
     /// A full-screen player or a document covers the app: live tiles and web media rest.
     private(set) var contentHidden = false
-    @Published var playlists: [MediaPlaylist] = []
+    @Published var playlists: [FileAlbum] = []
     @Published var playlistLoadFailed = false
     @Published var loadingPlaylists = true
     @Published var playlistLibrary = false
-    @Published var playlistCandidate: ExplorerEntry?
+    @Published var playlistCandidate: AlbumDestinationRequest?
     /// Saved picture groups of the open library, read the first time they are needed.
     @Published var pictureGroups: [PictureGroup] = []
     @Published var pictureGroupsState = PictureGroupsState.unread
@@ -255,6 +257,7 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(muteAllMedia, forKey: "muteAllMedia"); MediaSession.shared.globalMute = muteAllMedia; browser.setGlobalMute(muteAllMedia); privateBrowser?.setGlobalMute(muteAllMedia) }
     }
     var playlistGeneration = UUID()
+    var privateAlbumSession: UUID?
     /// Playlist saves run one after another, so an older list never overwrites a newer one.
     var playlistSave: Task<Void, Never>?
     @Published var obscured = false

@@ -965,7 +965,7 @@ enum SleepTimer: Hashable {
         return true
     }
 
-    private func repeatMode(for item: MediaItem, list: MediaPlaylist?) -> PlaybackRepeat {
+    private func repeatMode(for item: MediaItem, list: FileAlbum?) -> PlaybackRepeat {
         list.map { $0.mode == .repeatOne ? .one : ($0.mode == .once ? .off : .all) } ?? item.playback?.repeatMode ?? .off
     }
 
@@ -978,10 +978,10 @@ enum SleepTimer: Hashable {
         return (queue, mode, shuffle)
     }
 
-    func playlist(of item: MediaItem) -> MediaPlaylist? { app?.playlists.first { $0.id == item.playlistID } }
+    func playlist(of item: MediaItem) -> FileAlbum? { app?.playlists.first { $0.id == item.playlistID } }
 
     /// Saved playlists changed: windows playing one follow its mode and contents.
-    func playlistsChanged(_ lists: [MediaPlaylist]) {
+    func playlistsChanged(_ lists: [FileAlbum]) {
         for item in items.values {
             guard let id = item.playlistID else { continue }
             guard let list = lists.first(where: { $0.id == id }) else { item.playlistID = nil; continue }
@@ -991,7 +991,8 @@ enum SleepTimer: Hashable {
             }
             let token = generation
             Task { [weak self, weak item] in
-                guard let self, let app = self.app, let queue = try? await app.playlistEntries(list), self.generation == token, let item, item.playlistID == id else { return }
+                guard let self, let app = self.app, let queue = try? await app.playlistEntries(list), self.generation == token, let item, item.playlistID == id,
+                      let current = app.playlists.first(where: { $0.id == id }), current.entries == list.entries, current.rules == list.rules else { return }
                 item.queue = queue
             }
         }

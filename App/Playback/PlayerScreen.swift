@@ -371,8 +371,8 @@ struct PlayerScreen: View {
                 }
             }
             Section {
-                Button("Add to Playlist…", systemImage: "text.badge.plus") { model.playlistCandidate = item.file.entry }
-                Button("Open Playlists…", systemImage: "music.note.list") { model.playlistLibrary = true }
+                Button("Add to Album…", systemImage: "text.badge.plus") { model.playlistCandidate = AlbumDestinationRequest(entries: [item.file.entry]) }
+                Button("Open Albums…", systemImage: "rectangle.stack") { model.playlistLibrary = true }
                 if let playback {
                     Button(item.kind == .audio ? "Audio Tools…" : "Edit Video…", systemImage: "slider.horizontal.3") { playback.pause(); tools = true }
                     if item.kind == .video, !playback.usingVLC, !playback.streamed {

@@ -29,8 +29,8 @@ struct RootView: View {
         .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .sheet(item: $model.thumbnailCandidate) { entry in ThumbnailEditor(entry: entry) }
         .sheet(isPresented: $model.paletteShown) { CommandPalette() }
-        .sheet(isPresented: $model.playlistLibrary) { PlaylistLibraryView() }
-        .sheet(item: $model.playlistCandidate) { entry in PlaylistDestinationPicker(entry: entry) }
+        .sheet(isPresented: $model.playlistLibrary) { AlbumLibraryView() }
+        .sheet(item: $model.playlistCandidate) { request in AlbumDestinationPicker(request: request) }
         .fullScreenCover(isPresented: $unlocking, onDismiss: unlockDismissed) { VaultAccessView().modifier(StatusBarClearance()) }
         .onAppear { generation = model.presentationID; reconcile() }
         .onChange(of: model.unlockPrompt) { _, _ in reconcile() }

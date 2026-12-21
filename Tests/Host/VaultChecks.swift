@@ -47,6 +47,7 @@ struct VaultChecks {
         let cases = arguments.count > 2 ? Int(arguments[2]) ?? 50_000 : 50_000
         print("VAULT_CHECKS seed=0x" + String(seed, radix: 16) + " cases=\(cases)")
         let started = Date()
+        albumFuzz(seed: seed, steps: cases)
         passcodeChecks()
         fileSnifferChecks(seed: seed, cases: max(2_000, cases / 2))
         attemptChecks(seed: seed &+ 1)
@@ -69,6 +70,27 @@ struct VaultChecks {
         print(String(format: "VAULT_CHECKS time %.1f s", Date().timeIntervalSince(started)))
         print(failures == 0 ? "VAULT_CHECKS passed" : "VAULT_CHECKS failed: \(failures) problem(s)")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    static func albumFuzz(seed: UInt64, steps: Int) {
+        var state = seed, album = FileAlbum(name: "Fuzz"), expected: [PlaylistReference] = []
+        let refs = (0..<128).map { PlaylistReference(path: "Documents/item-\($0).txt") }
+        for i in 0..<steps {
+            state = state &* 6364136223846793005 &+ 1
+            let ref = refs[Int((state >> 32) % UInt64(refs.count))]
+            switch state % 4 {
+            case 0: album.add([ref, ref]); if !expected.contains(ref) { expected.append(ref) }
+            case 1: album.remove([ref]); expected.removeAll { $0 == ref }
+            case 2: if expected.contains(ref) { album.setStyle(AlbumShortcutStyle(source: ref, alias: "Item \(i)")) }
+            default: if let old = expected.first {
+                album.relink(old, to: ref)
+                if old != ref { if expected.contains(ref) { expected.removeFirst() } else { expected[0] = ref } }
+            }
+            }
+            expect(album.entries == expected, "album ordering and deduplication at \(i)")
+            expect((try? FileAlbum.validate([album], privateMode: false)) != nil, "valid album after transition \(i)")
+        }
+        print("ALBUM_FUZZ \(steps) transitions")
     }
 
     // MARK: Passcode, recovery key, attempts

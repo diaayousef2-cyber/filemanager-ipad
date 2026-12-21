@@ -314,10 +314,16 @@ extension AppModel {
         guard source != destination else { return }
         ResumeCenter.shared.relocate(from: source, to: destination)
         await folderOrder.relocate(from: source, to: destination)
-        let token = inVault ? nil : UUID()
-        if let token { playlistGeneration = token }
-        let next = try await publicPlaylists.relocate(from: source, to: destination)
-        if let next, let token, !inVault, token == playlistGeneration { playlists = next; loadingPlaylists = false }
+        if !inVault, !loadingPlaylists, !playlistLoadFailed {
+            if let next = FileAlbum.relocated(playlists, from: source, to: destination) {
+                savePlaylists(next)
+                await playlistSave?.value
+            }
+        } else {
+            await playlistSave?.value
+            _ = try await publicPlaylists.relocate(from: source, to: destination)
+            if !inVault { await loadPlaylists() }
+        }
         await relocatePictureGroups(from: source, to: destination)
     }
 

@@ -10,6 +10,7 @@ struct ThumbnailEditor: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let entry: ExplorerEntry
+    var onSave: ((ThumbnailChoice?) -> Void)? = nil
     @StateObject private var playback = EditorPlayback()
     @State private var mode = Mode.automatic
     @State private var still = 0.0
@@ -256,6 +257,7 @@ struct ThumbnailEditor: View {
         case .still: choice = .still(at: max(0, still), crop: crop)
         case .live: choice = ThumbnailChoice(mode: .live, start: start, end: end, frames: count, crop: crop)
         }
+        if let onSave { onSave(choice); dismiss(); return }
         // Unchanged: nothing to write.
         if choice == nil, entry.thumbnail == nil { dismiss(); return }
         model.setThumbnail(entry, choice: choice)

@@ -149,6 +149,7 @@ final class FrameSet: NSObject, @unchecked Sendable {
     /// The item on disk: private items by their ID; public items with a choice by the choice
     /// (it moves with the file), otherwise by their place.
     static func item(_ entry: ExplorerEntry) -> String {
+        if let identity = entry.thumbnailIdentity { return identity }
         if let id = entry.vaultID { return id.uuidString }
         if let choice = entry.thumbnail, choice.revision != ThumbnailChoice.legacy { return "choice:" + choice.revision.uuidString }
         return "path:" + (entry.publicPath ?? entry.id)
@@ -157,8 +158,8 @@ final class FrameSet: NSObject, @unchecked Sendable {
     /// Private content is named by its storage ID (a rename or move keeps it); public files by
     /// their modification date and size.
     static func variant(_ entry: ExplorerEntry) -> String {
-        let content = entry.storage.map { $0.uuidString } ?? "\(entry.modified.timeIntervalSinceReferenceDate)"
-        return "r1|" + content + "|\(entry.size)|" + (entry.kind == .video ? entry.thumbnail?.variant ?? "auto" : "file")
+        let content = entry.storage.map { $0.uuidString } ?? "\(entry.modified.timeIntervalSinceReferenceDate)" + (entry.thumbnailIdentity == nil ? "" : "|" + (entry.publicPath ?? entry.id))
+        return "r1|" + content + "|\(entry.size)|" + (entry.kind == .video ? entry.thumbnail?.variant ?? "auto" : (entry.kind == .image ? entry.thumbnail?.variant ?? "file" : "file"))
     }
     private static func slot(live: Bool, bucket: Int) -> String { (live ? "l" : "s") + String(bucket) }
     private static func memoryKey(_ entry: ExplorerEntry, session: UUID, slot: String) -> String {
@@ -361,9 +362,9 @@ final class FrameSet: NSObject, @unchecked Sendable {
         let entry = file.entry
         switch entry.kind {
         case .image:
-            if let url = file.url { return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithURL(url as CFURL, nil), side: bucket) } }
+            if let url = file.url { return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithURL(url as CFURL, nil), side: bucket, crop: entry.thumbnail?.crop) } }
             guard let data = try? await BackgroundWork.run({ try file.data(limit: DeviceBudget.imageBytes) }), !Task.isCancelled else { return nil }
-            return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithData(data as CFData, nil), side: bucket) }
+            return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithData(data as CFData, nil), side: bucket, crop: entry.thumbnail?.crop) }
         case .video:
             guard let source = VideoSource(file) else { return nil }
             let choice = entry.thumbnail
@@ -461,16 +462,17 @@ enum SquareRenderer {
         return render(image, crop: .top(aspect: Double(image.width) / Double(image.height)), side: side)
     }
     /// The middle square of a picture file, decoded at just the size needed.
-    static func image(_ source: CGImageSource?, side: Int) -> CGImage? {
+    static func image(_ source: CGImageSource?, side: Int, crop: ThumbnailCrop? = nil) -> CGImage? {
         guard let source, CGImageSourceGetCount(source) > 0 else { return nil }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let width = (properties?[kCGImagePropertyPixelWidth] as? Double) ?? Double(side)
         let height = (properties?[kCGImagePropertyPixelHeight] as? Double) ?? Double(side)
-        let longest = Int(ceil(Double(side) * max(width, height) / max(1, min(width, height))))
+        let zoom = crop.flatMap { $0.valid ? min(8, 1 / max($0.width, $0.height)) : nil } ?? 1
+        let longest = Int(min(4096, ceil(Double(side) * max(width, height) / max(1, min(width, height)) * zoom)))
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: max(side, longest),
                                         kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
         guard let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return render(picture, crop: nil, side: side)
+        return render(picture, crop: crop, side: side)
     }
 }
 

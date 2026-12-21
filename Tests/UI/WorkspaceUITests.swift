@@ -18,15 +18,16 @@ import XCTest
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
         _ = pausedPlayer(app)
-        app.buttons["player.more"].tap(); app.buttons["Open Playlists…"].tap()
+        app.buttons["player.more"].tap(); app.buttons["Open Albums…"].tap()
         let name = "Mixed " + UUID().uuidString.prefix(6)
-        let field = app.textFields["playlists.name"]
+        app.buttons["New"].tap(); app.buttons["New Album"].tap()
+        let field = app.alerts.textFields["Name"]
         XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
-        app.buttons["playlists.create"].tap()
+        app.alerts.buttons["Create"].tap()
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10))
-        app.navigationBars["Playlists"].buttons["Done"].tap()
+        app.navigationBars["Albums"].buttons["Done"].tap()
         func addPlaying() {
-            app.buttons["player.more"].tap(); app.buttons["Add to Playlist…"].tap()
+            app.buttons["player.more"].tap(); app.buttons["Add to Album…"].tap()
             let target = app.buttons[name].firstMatch; XCTAssertTrue(target.waitForExistence(timeout: 5)); target.tap()
         }
         addPlaying()
@@ -37,13 +38,14 @@ import XCTest
         let more = app.buttons["player.more"]
         if !more.waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.tap() }
         addPlaying()
-        app.buttons["player.more"].tap(); app.buttons["Open Playlists…"].tap()
+        app.buttons["player.more"].tap(); app.buttons["Open Albums…"].tap()
         app.staticTexts[name].firstMatch.tap()
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 2.mp4"].firstMatch.exists)
         attach("Playlist from the player", app)
-        let playList = app.buttons["Play playlist"]
+        app.buttons["Album options"].tap()
+        let playList = app.buttons["Play Media"]
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: playList)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed); playList.tap()
         XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))

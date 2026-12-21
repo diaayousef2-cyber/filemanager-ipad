@@ -501,7 +501,7 @@ enum PlaybackChecks {
                                       modified: base.addingTimeInterval(-Double(random.int(0...90)) * 86_400 - 1), size: Int64(random.int(0...100)))
             }
             var rules = SmartRules()
-            rules.kinds = Array(Set(["video", "audio", "image"].filter { _ in random.chance(40) }))
+            rules.kinds = Array(Set(kinds.filter { _ in random.chance(40) }))
             rules.folder = random.chance(50) ? random.pick(folders) : nil
             rules.includeSubfolders = random.chance(50)
             rules.nameContains = random.chance(30) ? "trip" : ""
@@ -510,7 +510,7 @@ enum PlaybackChecks {
             rules.limit = random.chance(30) ? random.int(1...20) : nil
             check((try? rules.validate()) != nil, "generated rules are valid")
             let result = SmartPlaylistEngine.evaluate(rules, candidates: candidates, now: base, entropy: random.next())
-            let allowed = rules.kinds.isEmpty ? Set(["video", "audio", "image"]) : Set(rules.kinds)
+            let allowed = rules.kinds.isEmpty ? Set(kinds) : Set(rules.kinds)
             let reference = Set(candidates.indices.filter { index in
                 let item = candidates[index]
                 if !allowed.contains(item.kind) { return false }
@@ -528,7 +528,7 @@ enum PlaybackChecks {
             case .name, .random: break
             }
         }
-        var bad = SmartRules(); bad.kinds = ["pdf"]; check((try? bad.validate()) == nil, "kinds limited to media")
+        var bad = SmartRules(); bad.kinds = ["folder"]; check((try? bad.validate()) == nil, "rules include files, not folders")
         bad = SmartRules(); bad.limit = 0; check((try? bad.validate()) == nil, "limit range")
     }
 }

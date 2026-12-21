@@ -6,7 +6,7 @@ final class DownloadPlaylistTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = PublicPlaylistStore(url: root.appendingPathComponent("Playlists.json"))
-        try await store.save([MediaPlaylist(name: "Mixed", entries: [PlaylistReference(path: "Projects/Nested/video.mp4"), PlaylistReference(path: "Pictures/photo.png"), PlaylistReference(path: "Projects-2/still.png")])])
+        try await store.save([FileAlbum(name: "Mixed", entries: [PlaylistReference(path: "Projects/Nested/video.mp4"), PlaylistReference(path: "Pictures/photo.png"), PlaylistReference(path: "Projects-2/still.png")])])
         let moved = try await store.relocate(from: "Projects", to: "Documents/Work")
         XCTAssertEqual(moved?.first?.entries[0].path, "Documents/Work/Nested/video.mp4")
         XCTAssertEqual(moved?.first?.entries[2].path, "Projects-2/still.png")
@@ -87,7 +87,7 @@ final class DownloadPlaylistTests: XCTestCase {
         let bytes = Data(repeating: 0x39, count: 2 * 1_048_576 + 7)
         try await vault.importData(bytes, name: "movie.mp4", parent: nil)
         let item = try await vault.allFiles()[0]
-        let lists = [MediaPlaylist(name: "Secret playlist title", mode: .repeatAll, entries: [PlaylistReference(item: item.id)])]
+        let lists = [FileAlbum(name: "Secret playlist title", mode: .repeatAll, entries: [PlaylistReference(item: item.id)])]
         try await vault.savePlaylists(lists)
         let metadata = try Data(contentsOf: root.appendingPathComponent("Index/playlists.dat"))
         XCTAssertNil(metadata.range(of: Data("Secret playlist title".utf8)))
@@ -101,9 +101,9 @@ final class DownloadPlaylistTests: XCTestCase {
         try await restored.restore(from: root.appendingPathComponent("Index"), passcode: password)
         let read = try await restored.playlists(); XCTAssertEqual(read.first?.entries, lists[0].entries); XCTAssertEqual(read.first?.mode, .repeatAll)
         var bad = lists; bad[0].entries = [PlaylistReference(path: "../escape")]
-        XCTAssertThrowsError(try MediaPlaylist.validate(bad, privateMode: false))
-        XCTAssertThrowsError(try MediaPlaylist.validate(bad, privateMode: true))
-        bad = lists; bad[0].slides = .nan; XCTAssertThrowsError(try MediaPlaylist.validate(bad, privateMode: true))
+        XCTAssertThrowsError(try FileAlbum.validate(bad, privateMode: false))
+        XCTAssertThrowsError(try FileAlbum.validate(bad, privateMode: true))
+        bad = lists; bad[0].slides = .nan; XCTAssertThrowsError(try FileAlbum.validate(bad, privateMode: true))
         let blob = root.appendingPathComponent("Index/" + item.storageID.uuidString.lowercased() + ".dat")
         var corrupt = try Data(contentsOf: blob); corrupt[80] ^= 1; try corrupt.write(to: blob)
         try await vault.unlock(passcode: password)
@@ -111,5 +111,59 @@ final class DownloadPlaylistTests: XCTestCase {
         do { try await vault.exportDecrypted(to: refused); XCTFail("Damaged backup must not export") } catch { }
         XCTAssertFalse(FileManager.default.fileExists(atPath: refused.path))
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".FileManager-export-") })
+    }
+    func testVirtualAlbumsPreserveOriginalsAndAppearance() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Report.pdf")
+        let bytes = Data("a document".utf8); try bytes.write(to: file)
+        let ref = PlaylistReference(path: "Report.pdf"), art = PlaylistReference(path: "Pictures/cover.jpg")
+        var parent = FileAlbum(name: "Collection"), child = FileAlbum(name: "Child", parentID: nil)
+        child.parentID = parent.id
+        XCTAssertEqual(parent.add([ref, ref]), 1)
+        XCTAssertEqual(parent.add([ref]), 0)
+        var appearance = AlbumAppearance(); appearance.tileSize = 280; appearance.liveThumbnails = false
+        parent.appearance = appearance
+        let still = ThumbnailChoice.still(at: 0, crop: .centered(aspect: 2))
+        parent.cover = AlbumCover(source: art, thumbnail: still)
+        parent.setStyle(AlbumShortcutStyle(source: ref, alias: "Reference", artwork: AlbumCover(source: art, thumbnail: still)))
+        XCTAssertFalse(FileAlbum.canMove(parent.id, to: child.id, in: [parent, child]))
+        XCTAssertEqual(FileAlbum.descendants(of: parent.id, in: [parent, child]), [parent.id, child.id])
+        try FileAlbum.validate([parent, child], privateMode: false)
+        let storeURL = root.appendingPathComponent("albums.json"), store = PublicPlaylistStore(url: storeURL)
+        try await store.save([parent, child])
+        let before = try storeURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        try await store.save([parent, child])
+        let after = try storeURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        XCTAssertEqual(before, after)
+        let stored = try await store.load(); XCTAssertEqual(stored, [parent, child])
+        let moved = try XCTUnwrap(FileAlbum.relocated(stored, from: "Pictures", to: "New"))
+        XCTAssertEqual(moved[0].cover?.source.path, "New/cover.jpg")
+        XCTAssertEqual(moved[0].style(for: ref)?.artwork?.source.path, "New/cover.jpg")
+        var edited = moved[0]; edited.remove([ref]); XCTAssertTrue(edited.entries.isEmpty); XCTAssertNil(edited.shortcutStyles)
+        XCTAssertNotNil(edited.cover)
+        try await store.save([edited, child]); XCTAssertEqual(try Data(contentsOf: file), bytes)
+        var cyclic = parent; cyclic.parentID = child.id
+        XCTAssertThrowsError(try FileAlbum.validate([cyclic, child], privateMode: false))
+    }
+
+    func testPrivateAlbumRejectsOldSessionAndRetainsIndependentStyles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        try await vault.importData(Data("original".utf8), name: "report.txt", parent: nil)
+        let item = try await vault.allFiles()[0], reference = PlaylistReference(item: item.id)
+        var album = FileAlbum(name: "Private collection", entries: [reference])
+        album.setStyle(AlbumShortcutStyle(source: reference, alias: "Only in this album"))
+        let old = try await vault.albumSnapshot()
+        try await vault.savePlaylists([album], session: old.token)
+        await vault.lock(); try await vault.unlock(passcode: "2468")
+        let current = try await vault.albumSnapshot()
+        XCTAssertEqual(current.albums, [album]); XCTAssertNotEqual(current.token, old.token)
+        do { try await vault.savePlaylists([], session: old.token); XCTFail("Stale save crossed lock") } catch {}
+        let items = try await vault.albumItems([item.id]); XCTAssertEqual(items.map(\.id), [item.id])
+        let stored = try await vault.playlists(); XCTAssertEqual(stored, [album])
     }
 }

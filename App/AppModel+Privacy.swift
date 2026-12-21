@@ -186,7 +186,8 @@ extension AppModel {
         let closingBrowser = privateBrowser
         closingBrowser?.beginVaultLock()
         privateBrowser = nil
-        playlistGeneration = UUID(); playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false
+        let pendingAlbums = playlistSave
+        playlistGeneration = UUID(); privateAlbumSession = nil; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false
         forgetPictureGroups()
         destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
         if clipboard?.vault == true { clipboard = nil }
@@ -194,7 +195,7 @@ extension AppModel {
         returnPublic()
         importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; DocumentPickerPresenter.shared.dismiss()
         presentationID = UUID()
-        ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; MusicLibrary.forgetPrivate(); Task { await Waveform.shared.clear() }
+        ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; Task { await Waveform.shared.clear() }
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
         // Closing the preview above stopped the players, which noted their positions.
         let positions = ResumeCenter.shared.takePrivate()
@@ -205,6 +206,7 @@ extension AppModel {
             // Private downloads stop and save their sealed state before the library closes.
             await downloads.closePrivate()
             await closingBrowser?.finishVaultLock()
+            await pendingAlbums?.value
             await positions.pending?.value
             if let book = positions.book { try? await vault.saveResumeBook(book) }
             if let workspace, let sealed = try? await vault.sealWorkspace(workspace) {

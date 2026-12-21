@@ -82,6 +82,36 @@ import FileManagerCore
         XCTAssertTrue(model.entries.isEmpty)
         XCTAssertEqual(TimeText.parse("1:05.5"), 65.5)
     }
+    func testAlbumsShortcutOnlyOperationsAndPersistence() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        let path = "Projects/Report.txt", original = try model.publicStore.fileURL(path)
+        let bytes = Data("important file".utf8); try bytes.write(to: original)
+        let entries = try await model.publicStore.list("Projects")
+        let entry = AppModel.entry(try XCTUnwrap(entries.first { $0.name == "Report.txt" }))
+        let ref = try XCTUnwrap(model.albumReference(entry))
+        model.createAlbum("Collection", parent: nil, adding: [entry, entry])
+        let first = try XCTUnwrap(model.playlists.first?.id)
+        model.createAlbum("Nested", parent: first)
+        let nested = try XCTUnwrap(model.playlists.last?.id)
+        model.changeAlbum(first) { album in
+            var appearance = AlbumAppearance(); appearance.layout = .list; appearance.liveThumbnails = false
+            album.appearance = appearance
+            album.setStyle(AlbumShortcutStyle(source: ref, alias: "Notes"))
+        }
+        model.transferAlbumShortcuts([ref], from: first, to: nested, move: false)
+        model.transferAlbumShortcuts([ref], from: first, to: nested, move: true)
+        await model.playlistSave?.value
+        XCTAssertEqual(model.playlists.first(where: { $0.id == first })?.entries, [])
+        let album = try XCTUnwrap(model.playlists.first(where: { $0.id == nested }))
+        XCTAssertEqual(album.entries, [ref]); XCTAssertEqual(album.style(for: ref)?.alias, "Notes")
+        let resolved = try await model.albumEntries(album); XCTAssertEqual(resolved.map(\.publicPath), [path])
+        let reloaded = AppModel.testing(root); await reloaded.start()
+        XCTAssertEqual(reloaded.playlists, model.playlists)
+        reloaded.removeAlbum(first); await reloaded.playlistSave?.value
+        XCTAssertTrue(reloaded.playlists.isEmpty); XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
     private func settle(_ model: AppModel) async throws {
         // Let refreshes scheduled by navigation start before waiting on them.
         try await Task.sleep(for: .milliseconds(50))

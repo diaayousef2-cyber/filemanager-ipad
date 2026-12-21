@@ -79,8 +79,8 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(SmartPlaylistEngine.evaluate(rules, candidates: items, now: now, entropy: 0), [1, 0])
         rules.includeSubfolders = false
         XCTAssertEqual(SmartPlaylistEngine.evaluate(rules, candidates: items, now: now, entropy: 0), [0])
-        var list = MediaPlaylist(name: "Smart", rules: rules); try MediaPlaylist.validate([list], privateMode: false)
+        var list = FileAlbum(name: "Smart", rules: rules); try FileAlbum.validate([list], privateMode: false)
         list.entries = [PlaylistReference(path: "x.mp4")]
-        XCTAssertThrowsError(try MediaPlaylist.validate([list], privateMode: false), "smart playlists have no fixed entries")
+        XCTAssertThrowsError(try FileAlbum.validate([list], privateMode: false), "smart playlists have no fixed entries")
     }
 }

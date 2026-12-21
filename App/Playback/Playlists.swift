@@ -1,54 +1,147 @@
 import SwiftUI
 import FileManagerCore
 
+struct AlbumDestinationRequest: Identifiable {
+    let id = UUID()
+    let entries: [ExplorerEntry]
+}
+
 extension AppModel {
     func loadPlaylists() async {
-        let token = playlistGeneration, privateMode = inVault
-        loadingPlaylists = true
+        let token = UUID(), privateMode = inVault
+        playlistGeneration = token; loadingPlaylists = true
         defer { if token == playlistGeneration { loadingPlaylists = false } }
+        await playlistSave?.value
+        guard token == playlistGeneration, privateMode == inVault else { return }
         do {
-            let lists: [MediaPlaylist]
-            if privateMode { lists = try await vault.playlists() }
-            else { lists = try await publicPlaylists.load() }
-            guard token == playlistGeneration, privateMode == inVault else { return }; playlists = lists; playlistLoadFailed = false
-        } catch { if token == playlistGeneration, privateMode == inVault { playlistLoadFailed = true; notice = "Playlists could not be read: " + error.localizedDescription } }
+            let lists: [FileAlbum]
+            if privateMode {
+                let snapshot = try await vault.albumSnapshot()
+                guard token == playlistGeneration, inVault else { return }
+                privateAlbumSession = snapshot.token; lists = snapshot.albums
+            } else {
+                lists = try await publicPlaylists.load()
+                guard token == playlistGeneration, !inVault else { return }
+                privateAlbumSession = nil
+            }
+            playlists = lists; playlistLoadFailed = false
+        } catch {
+            guard token == playlistGeneration, privateMode == inVault else { return }
+            playlistLoadFailed = true; notice = "Albums could not be read: " + error.localizedDescription
+        }
     }
-    func savePlaylists(_ next: [MediaPlaylist]) {
-        guard !playlistLoadFailed else { notice = "The existing playlist data could not be verified. Back it up before restoring it; this app will not overwrite it with an empty collection."; return }
-        guard !loadingPlaylists else { return }; playlistGeneration = UUID()
-        let token = playlistGeneration, privateMode = inVault, previous = playlistSave, epoch = self.epoch
+
+    /// Optimistically display each mutation immediately, so several fast edits are
+    /// based on the latest in-memory state, not a stale disk completion. Writes
+    /// are serialized; the vault actor also requires the exact open-session token.
+    func savePlaylists(_ next: [FileAlbum]) {
+        guard !playlistLoadFailed else { notice = "Saved albums could not be verified; nothing was overwritten."; return }
+        guard !loadingPlaylists, next != playlists else { return }
+        let privateMode = inVault, session = privateAlbumSession
+        guard !privateMode || session != nil else { return }
+        let before = playlists
+        playlists = next; playlistGeneration = UUID()
+        let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+        if before.count != next.count || next.contains(where: { album in
+            guard let prior = old[album.id] else { return true }
+            return prior.entries != album.entries || prior.rules != album.rules || prior.mode != album.mode
+        }) { stage.playlistsChanged(next) }
+        let token = playlistGeneration, previous = playlistSave, epoch = self.epoch
         playlistSave = Task {
             await previous?.value
             do {
-                try MediaPlaylist.validate(next, privateMode: privateMode)
-                if privateMode { try await self.vault.savePlaylists(next) }
+                if privateMode { try await self.vault.savePlaylists(next, session: session) }
                 else { try await self.publicPlaylists.save(next) }
-                guard token == self.playlistGeneration, privateMode == self.inVault else { return }; self.playlists = next
-                self.stage.playlistsChanged(next)
-            } catch is CancellationError {} catch { if epoch == self.epoch { self.notice = FileJob.message(error) } }
+                guard token == self.playlistGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
+            } catch {
+                guard token == self.playlistGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
+                // Read the last successful commit instead of guessing which of the
+                // preceding edits persisted. Never overwrite unreadable metadata.
+                let saved: [FileAlbum]?
+                if privateMode { let snapshot = try? await self.vault.albumSnapshot(); saved = snapshot?.token == session ? snapshot?.albums : nil }
+                else { saved = try? await self.publicPlaylists.load() }
+                guard token == self.playlistGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
+                if let saved { self.playlists = saved; self.stage.playlistsChanged(saved) } else { self.playlistLoadFailed = true }
+                self.notice = FileJob.message(error)
+            }
         }
     }
+
     func createPlaylist(_ name: String, adding entry: ExplorerEntry? = nil, rules: SmartRules? = nil) {
-        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        var list = MediaPlaylist(name: value, rules: rules)
-        if let entry, rules == nil { list.entries = [PlaylistReference(path: entry.publicPath, item: entry.vaultID)] }
-        if rules != nil { list.mode = .repeatAll }
-        savePlaylists(playlists + [list])
+        createAlbum(name, parent: nil, adding: entry.map { [$0] } ?? [], rules: rules)
     }
-    func addToPlaylist(_ entry: ExplorerEntry, id: UUID) {
-        guard entry.kind.media, (entry.vaultID != nil) == inVault, let index = playlists.firstIndex(where: { $0.id == id }), !playlists[index].smart else { return }
-        let reference = PlaylistReference(path: entry.publicPath, item: entry.vaultID)
+    func createAlbum(_ name: String, parent: UUID?, adding entries: [ExplorerEntry] = [], rules: SmartRules? = nil) {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, parent == nil || playlists.contains(where: { $0.id == parent }) else { return }
+        do {
+            let siblingNames = Set(playlists.filter { $0.parentID == parent }.map { FileNaming.key($0.name) })
+            let unique = try FileNaming.unique(value, folder: true) { siblingNames.contains(FileNaming.key($0)) }
+            var album = FileAlbum(name: unique, parentID: parent, rules: rules)
+            if rules == nil { album.add(entries.compactMap(albumReference)) } else { album.mode = .repeatAll }
+            savePlaylists(playlists + [album])
+        } catch { notice = FileJob.message(error) }
+    }
+    /// Albums of the open library can reference any of its files or folders. Private
+    /// metadata never contains a public path and public metadata never contains a vault ID.
+    func albumReference(_ entry: ExplorerEntry) -> PlaylistReference? {
+        guard !entry.inTrash else { return nil }
+        if inVault { return entry.vaultID.map { PlaylistReference(item: $0) } }
+        return entry.publicPath.map { PlaylistReference(path: $0) }
+    }
+    func changeAlbum(_ id: UUID, _ edit: (inout FileAlbum) -> Void) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        var next = playlists; edit(&next[index]); savePlaylists(next)
+    }
+    func addToPlaylist(_ entry: ExplorerEntry, id: UUID) { addToAlbum([entry], id: id) }
+    func addToAlbum(_ entries: [ExplorerEntry], id: UUID) {
+        let refs = entries.compactMap(albumReference)
+        changeAlbum(id) { $0.add(refs) }
+    }
+    func removeAlbum(_ id: UUID) {
+        let ids = FileAlbum.descendants(of: id, in: playlists)
+        savePlaylists(playlists.filter { !ids.contains($0.id) })
+    }
+    func renameAlbum(_ id: UUID, name: String) {
+        guard let album = playlists.first(where: { $0.id == id }) else { return }
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try PathPolicy.filename(value)
+            guard !playlists.contains(where: { $0.id != id && $0.parentID == album.parentID && FileNaming.key($0.name) == FileNaming.key(value) }) else { throw FMError.conflict }
+            changeAlbum(id) { $0.name = value }
+        } catch { notice = FileJob.message(error) }
+    }
+    func moveAlbum(_ id: UUID, to parent: UUID?) {
+        guard FileAlbum.canMove(id, to: parent, in: playlists), let album = playlists.first(where: { $0.id == id }) else { return }
+        do {
+            let names = Set(playlists.filter { $0.parentID == parent && $0.id != id }.map { FileNaming.key($0.name) })
+            let name = try FileNaming.unique(album.name, folder: true) { names.contains(FileNaming.key($0)) }
+            changeAlbum(id) { $0.parentID = parent; $0.name = name }
+        } catch { notice = FileJob.message(error) }
+    }
+    /// Transfer references and their independent appearance in one metadata commit.
+    func transferAlbumShortcuts(_ refs: Set<PlaylistReference>, from source: UUID, to target: UUID, move: Bool) {
+        guard source != target, let from = playlists.firstIndex(where: { $0.id == source }),
+              let to = playlists.firstIndex(where: { $0.id == target }), !playlists[from].smart, !playlists[to].smart else { return }
         var next = playlists
-        if !next[index].entries.contains(reference) { next[index].entries.append(reference); savePlaylists(next) }
+        let ordered = next[from].entries.filter(refs.contains), existing = Set(next[to].entries)
+        next[to].add(ordered)
+        let styles = next[from].shortcutStyles ?? []
+        for style in styles where refs.contains(style.source) && !existing.contains(style.source) {
+            next[to].setStyle(style)
+        }
+        if move { next[from].remove(refs) }
+        savePlaylists(next)
     }
 
-    /// Every media file of the open library, with what smart rules look at.
-    func mediaLibrary() async throws -> [(entry: ExplorerEntry, candidate: SmartCandidate)] {
-        if inVault {
-            let files = try await vault.allFiles().filter { $0.kind.media }
+    /// Every regular file, with metadata needed for a deliberately requested smart album.
+    /// Manual albums never call this full-library scan.
+    func albumLibrary(onlyMedia: Bool = false) async throws -> [(entry: ExplorerEntry, candidate: SmartCandidate)] {
+        let token = epoch, privateMode = inVault
+        let result: [(ExplorerEntry, SmartCandidate)]
+        if privateMode {
+            let files = try await vault.allFiles().filter { !onlyMedia || $0.kind.media }
             let folders = try await vault.folders()
-            return try await BackgroundWork.run {
+            result = try await BackgroundWork.run {
                 let parents = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0.parent) })
                 return files.map { item in
                     var chain: [String] = [], cursor = item.parent, depth = 0
@@ -56,39 +149,73 @@ extension AppModel {
                     return (Self.entry(item), SmartCandidate(name: item.name, kind: item.kind.rawValue, ancestors: chain.reversed(), modified: item.modified, size: item.size))
                 }
             }
-        }
-        let files = try await publicStore.allFiles().filter { $0.kind.media }
-        return try await BackgroundWork.run {
-            files.map { item in
-                var chain: [String] = []
-                for part in item.path.split(separator: "/").dropLast() { chain.append(chain.last.map { $0 + "/" + part } ?? String(part)) }
-                return (Self.entry(item), SmartCandidate(name: item.name, kind: item.kind.rawValue, ancestors: chain, modified: item.modified, size: item.size))
+        } else {
+            let files = try await publicStore.allFiles().filter { !onlyMedia || $0.kind.media }
+            result = try await BackgroundWork.run {
+                files.map { item in
+                    var chain: [String] = []
+                    for part in item.path.split(separator: "/").dropLast() { chain.append(chain.last.map { $0 + "/" + part } ?? String(part)) }
+                    return (Self.entry(item), SmartCandidate(name: item.name, kind: item.kind.rawValue, ancestors: chain, modified: item.modified, size: item.size))
+                }
             }
         }
+        guard token == epoch, privateMode == inVault else { throw FMError.locked }
+        return result
     }
-
-    func playlistEntries(_ list: MediaPlaylist) async throws -> [ExplorerEntry] {
-        let library = try await mediaLibrary()
+    func mediaLibrary() async throws -> [(entry: ExplorerEntry, candidate: SmartCandidate)] {
+        try await albumLibrary(onlyMedia: true)
+    }
+    /// Direct resolution proportional to this album, not to a 200 GB library.
+    func resolveAlbumReferences(_ references: [PlaylistReference]) async throws -> [PlaylistReference: ExplorerEntry] {
+        let token = epoch, privateMode = inVault, publicStore = publicStore
+        let resolved: [PlaylistReference: ExplorerEntry]
+        if privateMode {
+            let files = try await vault.albumItems(references.compactMap(\.item))
+            resolved = Dictionary(files.map { (PlaylistReference(item: $0.id), Self.entry($0)) }, uniquingKeysWith: { a, _ in a })
+        } else {
+            resolved = try await BackgroundWork.run {
+                var result: [PlaylistReference: ExplorerEntry] = [:]
+                result.reserveCapacity(references.count)
+                for (index, reference) in references.enumerated() {
+                    if index & 255 == 0 { try Task.checkCancellation() }
+                    guard let path = reference.path, let url = try? publicStore.fileURL(path),
+                          let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]),
+                          v.isSymbolicLink != true, v.isRegularFile == true || v.isDirectory == true else { continue }
+                    let folder = v.isDirectory == true
+                    result[reference] = ExplorerEntry(id: path, name: url.lastPathComponent, kind: folder ? .folder : FileKind(extension: url.pathExtension),
+                        size: folder ? 0 : Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast, publicPath: path, created: v.creationDate, location: PublicStore.parent(of: path))
+                }
+                return result
+            }
+        }
+        guard token == epoch, privateMode == inVault else { throw FMError.locked }
+        return resolved
+    }
+    func albumEntries(_ list: FileAlbum) async throws -> [ExplorerEntry] {
         if let rules = list.rules {
+            let library = try await albumLibrary()
             let candidates = library.map(\.candidate), entropy = UInt64.random(in: .min ... .max)
             let indices = try await BackgroundWork.run { SmartPlaylistEngine.evaluate(rules, candidates: candidates, now: Date(), entropy: entropy) }
             return indices.map { library[$0].entry }
         }
-        let byID = Dictionary(library.map { ($0.entry.vaultID?.uuidString ?? $0.entry.publicPath ?? $0.entry.id, $0.entry) }, uniquingKeysWith: { first, _ in first })
-        return list.entries.compactMap { byID[$0.item?.uuidString ?? $0.path ?? ""] }
+        let resolved = try await resolveAlbumReferences(list.entries)
+        return list.entries.compactMap { resolved[$0] }
+    }
+    func playlistEntries(_ list: FileAlbum) async throws -> [ExplorerEntry] {
+        try await albumEntries(list).filter { MediaStage.supported($0) }
     }
     func playPlaylist(_ id: UUID) {
         guard let list = playlists.first(where: { $0.id == id }) else { return }
-        let token = playlistGeneration
+        let token = epoch
         attempt {
             let entries = try await self.playlistEntries(list)
-            guard token == self.playlistGeneration else { throw FMError.locked }
-            guard !entries.isEmpty else { throw FMError.unsupported(list.smart ? "No media matches this smart playlist's rules yet." : "This playlist has no available media. Add files or restore any missing originals.") }
+            guard token == self.epoch else { throw FMError.locked }
+            guard !entries.isEmpty else { throw FMError.unsupported("This album has no playable media. Its other files can still be opened individually.") }
             try await self.play(entries, playlist: id, mode: list.mode)
         }
     }
-    /// Plays a queue (a playlist, an album) from its first item, or a random one when shuffling.
     func play(_ entries: [ExplorerEntry], playlist: UUID?, mode: PlaylistMode) async throws {
+        guard !entries.isEmpty else { return }
         let initial = mode == .shuffle ? Int.random(in: entries.indices) : 0
         let token = epoch
         let file = try await open(entries[initial])
@@ -97,148 +224,358 @@ extension AppModel {
         var state = PreviewWorkspace(); state.repeatMode = mode == .repeatOne ? .one : (mode == .repeatAll || mode == .shuffle ? .all : .off); state.shuffle = mode == .shuffle
         playlistLibrary = false; stage.open(file, queue: entries, playlist: playlist, state: state)
     }
-}
-
-struct PlaylistToolbarButton: View {
-    @EnvironmentObject private var model: AppModel
-    var identifier = "playlists.open"
-    var body: some View {
-        Button { model.playlistLibrary = true } label: { Image(systemName: "music.note.list") }
-            .accessibilityLabel("Playlists").accessibilityIdentifier(identifier)
-    }
-}
-
-struct PlaylistLibraryView: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var query = ""
-    @State private var smart = false
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Label(model.inVault ? "Private playlists" : "Your playlists", systemImage: model.inVault ? "lock.shield" : "music.note.list")
-                    Text("Mix photos, GIFs, videos and audio. Playlists reference your originals and do not duplicate them.").font(.caption).foregroundStyle(.secondary)
-                    NavigationLink { MusicLibraryView() } label: { Label("Albums & Artists", systemImage: "square.stack") }
-                        .accessibilityIdentifier("playlists.music")
-                }
-                if model.loadingPlaylists { ProgressView("Loading playlists…") }
-                Section("New playlist") {
-                    TextField("Playlist name", text: $name).accessibilityIdentifier("playlists.name")
-                    Button("Create playlist", systemImage: "plus") {
-                        model.createPlaylist(name)
-                        name = ""
-                    }
-                    .accessibilityIdentifier("playlists.create")
-                    .disabled(model.loadingPlaylists || model.playlistLoadFailed || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("New smart playlist…", systemImage: "sparkles.rectangle.stack") { smart = true }
-                        .disabled(model.loadingPlaylists || model.playlistLoadFailed)
-                }
-                ForEach(model.playlists.filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { list in
-                    NavigationLink { PlaylistDetailView(id: list.id) } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: list.smart ? "sparkles.rectangle.stack" : list.mode.symbol).font(.title2).foregroundStyle(.indigo).frame(width: 36)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(list.name).font(.headline)
-                                Text(list.smart ? "Smart · \(list.mode.title)" : "\(list.entries.count) items · \(list.mode.title)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }.padding(.vertical, 6)
-                    }.contextMenu {
-                        Button("Play", systemImage: "play.fill") { model.playPlaylist(list.id) }
-                        Button("Delete playlist", systemImage: "trash", role: .destructive) { model.savePlaylists(model.playlists.filter { $0.id != list.id }) }
-                    }
-                }
-                if model.playlists.isEmpty { ContentUnavailableView("Start a collection", systemImage: "music.note.list", description: Text("Create a playlist, then use Add to playlist on any media item. Smart playlists fill themselves from rules.")) }
-            }.navigationTitle("Playlists").searchable(text: $query, prompt: "Find a playlist")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-                .alert("Playlists", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) { Button("OK") { model.notice = nil } } message: { Text(model.notice ?? "") }
-                .sheet(isPresented: $smart) { SmartRulesEditor(title: "New smart playlist", name: "", rules: SmartRules()) { name, rules in model.createPlaylist(name, rules: rules) } }
+    func openAlbumEntry(_ entry: ExplorerEntry, album: FileAlbum, queue: [ExplorerEntry]) {
+        playlistLibrary = false
+        if entry.folder { openFolder(entry); return }
+        let token = epoch
+        attempt {
+            let file = try await self.open(entry)
+            guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            if MediaStage.supported(entry) {
+                let playable = queue.filter { MediaStage.supported($0) }
+                var state = PreviewWorkspace(); state.repeatMode = album.mode == .repeatOne ? .one : (album.mode == .once ? .off : .all); state.shuffle = album.mode == .shuffle
+                self.stage.open(file, queue: playable, playlist: album.id, state: state)
+            } else { self.present(file) }
         }
     }
 }
 
-struct PlaylistDetailView: View {
+struct AlbumToolbarButton: View {
+    @EnvironmentObject private var model: AppModel
+    var body: some View {
+        Button { model.playlistLibrary = true } label: { Label("Albums", systemImage: "rectangle.stack") }
+            .accessibilityLabel("Albums").accessibilityIdentifier("playlists.open")
+    }
+}
+
+struct AlbumLibraryView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack { AlbumBrowser(parent: nil).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } } }
+    }
+}
+
+private struct AlbumBrowser: View {
+    @EnvironmentObject private var model: AppModel
+    let parent: UUID?
+    @State private var query = ""
+    @State private var name = ""
+    @State private var creating = false
+    @State private var smart = false
+    @State private var deleting: FileAlbum?
+    @State private var confirmDelete = false
+    private var albums: [FileAlbum] {
+        model.playlists.filter { $0.parentID == parent && (query.isEmpty || $0.name.localizedStandardContains(query)) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    var body: some View {
+        ScrollView {
+            if model.loadingPlaylists { ProgressView("Loading albums") }
+            if model.playlistLoadFailed { ContentUnavailableView("Albums unavailable", systemImage: "exclamationmark.triangle", description: Text("Saved album data was not overwritten.")) }
+            if albums.isEmpty && !model.loadingPlaylists && !model.playlistLoadFailed {
+                ContentUnavailableView("No albums", systemImage: "rectangle.stack.badge.plus", description: Text("Collect shortcuts to any files or folders without taking up more storage for the originals."))
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 230), spacing: 16)], spacing: 16) {
+                ForEach(albums) { album in
+                    NavigationLink { AlbumDetailView(id: album.id) } label: { AlbumCard(album: album) }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Play media", systemImage: "play.fill") { model.playPlaylist(album.id) }
+                            Button("Delete Album", systemImage: "trash", role: .destructive) { deleting = album; confirmDelete = true }
+                        }
+                }
+            }.padding()
+        }
+        .background(Design.canvas).navigationTitle("Albums").searchable(text: $query, prompt: "Find albums")
+        .toolbar { ToolbarItem(placement: .primaryAction) { Menu("New", systemImage: "plus") {
+            Button("New Album", systemImage: "rectangle.stack.badge.plus") { name = ""; creating = true }
+            Button("Smart Album", systemImage: "sparkles") { smart = true }
+        }.disabled(model.loadingPlaylists || model.playlistLoadFailed) } }
+        .alert("New Album", isPresented: $creating) { TextField("Name", text: $name); Button("Create") { model.createAlbum(name, parent: parent) }; Button("Cancel", role: .cancel) {} }
+        .alert("Delete album and nested albums?", isPresented: $confirmDelete) {
+            Button("Delete shortcuts only", role: .destructive) { if let deleting { model.removeAlbum(deleting.id) }; deleting = nil }; Button("Cancel", role: .cancel) {}
+        } message: { Text("Original files and folders are not deleted.") }
+        .sheet(isPresented: $smart) { SmartRulesEditor(title: "New smart album", name: "", rules: SmartRules()) { name, rules in model.createAlbum(name, parent: parent, rules: rules) } }
+    }
+}
+
+private struct AlbumCard: View {
+    @EnvironmentObject private var model: AppModel
+    let album: FileAlbum
+    @State private var picture: ExplorerEntry?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Group {
+                if let picture {
+                    TileImage(entry: picture, style: TileStyle(tileSize: 200, session: model.presentationID), model: model)
+                } else {
+                    Rectangle().fill(Color.indigo.opacity(0.12)).overlay {
+                        Image(systemName: album.smart ? "sparkles.rectangle.stack" : "rectangle.stack").font(.largeTitle).foregroundStyle(.indigo)
+                    }
+                }
+            }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 14))
+            Text(album.name).font(.headline).lineLimit(1)
+            Text(album.smart ? "Smart album" : "\(album.entries.count) shortcuts").font(.caption).foregroundStyle(.secondary)
+        }
+        .task(id: CoverKey(cover: album.cover, first: Array(album.entries.prefix(24)), live: album.display.liveThumbnails, session: model.presentationID)) {
+            picture = nil
+            let refs = album.cover.map { [$0.source] } ?? Array(album.entries.prefix(24))
+            guard let resolved = try? await model.resolveAlbumReferences(refs), !Task.isCancelled,
+                  var candidate = refs.compactMap({ resolved[$0] }).first(where: { $0.kind == .image || $0.kind == .video }) else { return }
+            candidate.thumbnail = album.cover?.thumbnail
+            if candidate.thumbnail != nil { candidate.thumbnailIdentity = "album-cover-" + album.id.uuidString }
+            if !album.display.liveThumbnails { candidate.thumbnail = stillChoice(candidate.thumbnail) }
+            picture = candidate
+        }
+    }
+    private struct CoverKey: Equatable { let cover: AlbumCover?; let first: [PlaylistReference]; let live: Bool; let session: UUID }
+}
+
+private func stillChoice(_ choice: ThumbnailChoice?) -> ThumbnailChoice? {
+    guard let choice else { return nil }
+    guard choice.mode == .live else { return choice }; return ThumbnailChoice(mode: .still, revision: choice.revision, start: choice.start, crop: choice.crop)
+}
+
+private struct AlbumRow: Identifiable {
+    let ref: PlaylistReference
+    let original: ExplorerEntry?
+    let image: ExplorerEntry?
+    let title: String
+    var id: PlaylistReference { ref }
+}
+
+struct AlbumDetailView: View {
     @EnvironmentObject private var model: AppModel
     let id: UUID
     @State private var resolved: [PlaylistReference: ExplorerEntry] = [:]
     @State private var matches: [ExplorerEntry] = []
     @State private var loading = false
-    @State private var adding = false
-    @State private var choosingMusic = false
-    @State private var editingRules = false
+    @State private var search = ""
+    @State private var sheet: Sheet?
+    @State private var prompt: Prompt?
+    @State private var promptShown = false
     @State private var name = ""
-    @State private var renaming = false
-    private var list: MediaPlaylist? { model.playlists.first { $0.id == id } }
-    private func change(_ edit: (inout MediaPlaylist) -> Void) {
-        guard let index = model.playlists.firstIndex(where: { $0.id == id }) else { return }
-        var next = model.playlists; edit(&next[index]); model.savePlaylists(next)
+    @State private var selected: Set<PlaylistReference> = []
+    @State private var selecting = false
+    private enum Sheet: Identifiable {
+        case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(ExplorerEntry, PlaylistReference?), relink(PlaylistReference)
+        var id: String { String(describing: self) }
+    }
+    private enum Prompt { case rename, child, alias(PlaylistReference) }
+    private var album: FileAlbum? { model.playlists.first { $0.id == id } }
+    private struct LoadKey: Equatable { let entries: [PlaylistReference]; let art: [PlaylistReference]; let rules: SmartRules?; let epoch: UUID }
+    private var loadKey: LoadKey { LoadKey(entries: album?.entries ?? [], art: album?.shortcutStyles?.compactMap { $0.artwork?.source } ?? [], rules: album?.rules, epoch: model.epoch) }
+    private var rows: [AlbumRow] {
+        guard let album else { return [] }
+        let styles = Dictionary(uniqueKeysWithValues: (album.shortcutStyles ?? []).map { ($0.source, $0) })
+        let refs = album.smart ? matches.compactMap { model.albumReference($0) } : album.entries
+        let sources = album.smart ? Dictionary(matches.compactMap { entry in model.albumReference(entry).map { ($0, entry) } }, uniquingKeysWith: { a, _ in a }) : resolved
+        var rows = refs.map { ref -> AlbumRow in
+            let original = sources[ref], style = styles[ref]
+            let art = style?.artwork.flatMap { resolved[$0.source] }
+            var image = art ?? original
+            image?.thumbnail = art != nil ? style?.artwork?.thumbnail : style?.thumbnail
+            if !album.display.liveThumbnails { image?.thumbnail = stillChoice(image?.thumbnail) }
+            if let style, style.artwork != nil || style.thumbnail != nil { image?.thumbnailIdentity = "album-" + id.uuidString + "-" + (style.cacheID?.uuidString ?? ref.item?.uuidString ?? ref.path ?? "") }
+            return AlbumRow(ref: ref, original: original, image: image, title: style?.alias ?? original?.name ?? "Missing original")
+        }.filter { search.isEmpty || $0.title.localizedStandardContains(search) }
+        let order = album.display.order
+        if order != .manual {
+            rows.sort { a, b in
+                let result: ComparisonResult
+                switch order {
+                case .manual, .name: result = a.title.localizedStandardCompare(b.title)
+                case .kind: result = (a.original?.kind.rawValue ?? "").compare(b.original?.kind.rawValue ?? "")
+                case .size: let x = a.original?.size ?? -1, y = b.original?.size ?? -1; result = x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
+                case .modified: result = (a.original?.modified ?? .distantPast).compare(b.original?.modified ?? .distantPast)
+                }
+                if result == .orderedSame { return a.title.localizedStandardCompare(b.title) == .orderedAscending }
+                return album.display.ascending ? result == .orderedAscending : result == .orderedDescending
+            }
+        }
+        return rows
     }
     var body: some View {
-        List {
-            if let list {
-                Section {
-                    Button("Play playlist", systemImage: "play.fill") { model.playPlaylist(id) }.disabled((list.smart ? matches.isEmpty : resolved.isEmpty))
-                    Picker("Playback", selection: Binding(get: { list.mode }, set: { mode in change { $0.mode = mode } })) { ForEach(PlaylistMode.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) } }.accessibilityIdentifier("playlist.mode")
-                    if list.smart { Button("Edit rules", systemImage: "slider.horizontal.3") { editingRules = true } }
-                    else { Button("Add media", systemImage: "plus") { adding = true } }
-                    Button("Rename playlist", systemImage: "pencil") { name = list.name; renaming = true }
-                }
-                Section("Slideshow") {
-                    Picker("Photo duration", selection: Binding(get: { list.slides }, set: { seconds in change { $0.slides = seconds } })) { ForEach([2.0, 4, 6, 10, 15, 30, 60], id: \.self) { Text("\(Int($0)) seconds").tag($0) } }
-                    Picker("Transition", selection: Binding(get: { list.transition ?? .plain }, set: { value in change { $0.transition = value == .plain ? nil : value } })) {
-                        ForEach(SlideshowTransition.allCases, id: \.self) { Text($0.title).tag($0) }
+        let visibleRows = rows
+        Group {
+            if let album {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Label(album.smart ? "Smart album" : "\(album.entries.count) shortcuts", systemImage: "rectangle.stack")
+                            Spacer()
+                            if loading { ProgressView() }
+                        }.font(.subheadline).foregroundStyle(.secondary)
+                        let children = model.playlists.filter { $0.parentID == id && (search.isEmpty || $0.name.localizedStandardContains(search)) }
+                        if !children.isEmpty {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 14)]) {
+                                ForEach(children) { child in NavigationLink { AlbumDetailView(id: child.id) } label: { AlbumCard(album: child) }.buttonStyle(.plain) }
+                            }
+                        }
+                        if visibleRows.isEmpty && !loading && children.isEmpty { ContentUnavailableView("Empty album", systemImage: "rectangle.stack", description: Text("Add shortcuts or create a nested album.")) }
+                        if album.display.layout == .grid {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: album.display.tileSize), spacing: 12)], spacing: 12) {
+                                ForEach(visibleRows) { row in cell(row, album: album, grid: true) }
+                            }
+                        } else {
+                            LazyVStack(spacing: 5) { ForEach(visibleRows) { row in cell(row, album: album, grid: false) }; }
+                        }
+                    }.padding()
+                }.background(Design.canvas)
+                    .searchable(text: $search, prompt: "Find shortcuts")
+                    .toolbar {
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            if selecting {
+                                Button("Done") { selecting = false; selected.removeAll() }
+                                Menu("Actions", systemImage: "ellipsis.circle") {
+                                    Button("Select All Visible", systemImage: "checkmark.circle") { selected.formUnion(visibleRows.map(\.ref)) }
+                                    Button("Copy shortcuts to Album", systemImage: "doc.on.doc") { sheet = .target(false) }
+                                    Button("Move shortcuts to Album", systemImage: "folder") { sheet = .target(true) }
+                                    Button("Remove shortcuts", systemImage: "minus.circle", role: .destructive) { let refs = selected; model.changeAlbum(id) { $0.remove(refs) }; selected.removeAll(); selecting = false }
+                                }
+                            } else {
+                                if !album.smart { Button("Add", systemImage: "plus") { sheet = .add } }
+                                Menu("Album options", systemImage: "ellipsis.circle") {
+                                    Button("Appearance & Playback", systemImage: "slider.horizontal.3") { sheet = .settings }
+                                    Button("Choose Cover", systemImage: "photo") { sheet = .cover }
+                                    if let cover = album.cover { Button("Edit Cover", systemImage: "crop") { Task { if let values = try? await model.resolveAlbumReferences([cover.source]), let entry = values[cover.source], model.playlistLibrary { sheet = .edit(entry, nil) } } }; Button("Reset Cover", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.cover = nil } } }
+                                    Button("New Nested Album", systemImage: "folder.badge.plus") { ask(.child, "") }
+                                    Button("Rename Album", systemImage: "pencil") { ask(.rename, album.name) }
+                                    Button("Move Album", systemImage: "folder") { sheet = .moveAlbum }
+                                    if album.smart { Button("Edit Rules", systemImage: "sparkles") { sheet = .rules } }
+                                    else { Button("Select Shortcuts", systemImage: "checkmark.circle") { selecting = true } }
+                                    Button("Play Media", systemImage: "play.fill") { model.playPlaylist(id) }
+                                }
+                            }
+                        }
                     }
-                    Button { choosingMusic = true } label: {
-                        LabeledContent("Background music") { Text(list.music.map { reference in reference.path.map { ($0 as NSString).lastPathComponent } ?? "Private audio" } ?? "None") }
-                    }
-                    if list.music != nil { Button("Remove music", role: .destructive) { change { $0.music = nil } } }
-                }
-                if list.smart {
-                    Section("Matching now · \(matches.count)") {
-                        ForEach(matches.prefix(500)) { item in Label(item.name, systemImage: item.kind.symbol) }
-                        if matches.isEmpty && !loading { Text("Nothing matches these rules yet. They are checked again every time you play.").foregroundStyle(.secondary) }
+            } else { ContentUnavailableView("Album removed", systemImage: "rectangle.stack") }
+        }
+        .navigationTitle(album?.name ?? "Album")
+        .task(id: loadKey) { await reload(loadKey) }
+        .sheet(item: $sheet) { value in editor(value) }
+        .alert("Name", isPresented: $promptShown) {
+            TextField("Name", text: $name); Button("Save") { applyPrompt() }; Button("Cancel", role: .cancel) {}
+        }
+    }
+    private func cell(_ row: AlbumRow, album: FileAlbum, grid: Bool) -> some View {
+        Button {
+            if selecting { if !selected.insert(row.ref).inserted { selected.remove(row.ref) } }
+            else if let original = row.original { model.openAlbumEntry(original, album: album, queue: rows.compactMap(\.original)) }
+            else if !album.smart { sheet = .relink(row.ref) }
+        } label: {
+            Group {
+                if grid {
+                    VStack(alignment: .leading, spacing: 6) {
+                        artwork(row, album: album, side: album.display.tileSize).aspectRatio(1, contentMode: .fit)
+                        if !album.display.hideNames { Text(displayName(row, album)).font(.subheadline).lineLimit(2) }
                     }
                 } else {
-                    Section("Media · \(list.entries.count)") {
-                        ForEach(Array(list.entries.enumerated()), id: \.element) { index, reference in
-                            let item = resolved[reference]
-                            Label(item?.name ?? "Missing original", systemImage: item?.kind.symbol ?? "exclamationmark.triangle").foregroundStyle(item == nil ? Color.secondary : Color.primary)
-                                .accessibilityIdentifier("playlist.item." + (item?.name ?? "missing-\(index)"))
-                                .swipeActions { Button("Remove", role: .destructive) { change { $0.entries.remove(at: index) } } }
-                        }.onMove { indices, destination in change { $0.entries.move(fromOffsets: indices, toOffset: destination) } }
+                    HStack(spacing: 12) {
+                        artwork(row, album: album, side: 56).frame(width: 56, height: 56)
+                        VStack(alignment: .leading) { Text(displayName(row, album)).font(.body); Text(row.original?.kind.rawValue.capitalized ?? "Missing original").font(.caption).foregroundStyle(.secondary) }
+                        Spacer()
                     }
                 }
-            }
-            if loading { ProgressView() }
-        }.navigationTitle(list?.name ?? "Playlist").toolbar { if list?.smart == false { EditButton() } }
-            .task(id: refreshKey) {
-                guard let list else { return }
-                loading = true; defer { loading = false }
-                do {
-                    let entries = try await model.playlistEntries(list)
-                    if list.smart { matches = entries }
-                    else { resolved = Dictionary(entries.map { (PlaylistReference(path: $0.publicPath, item: $0.vaultID), $0) }, uniquingKeysWith: { first, _ in first }) }
-                } catch { model.notice = error.localizedDescription }
-            }
-            .alert("Rename playlist", isPresented: $renaming) { TextField("Name", text: $name); Button("Save") { change { $0.name = name.trimmingCharacters(in: .whitespacesAndNewlines) } }; Button("Cancel", role: .cancel) {} }
-            .sheet(isPresented: $adding) { PlaylistMediaPicker(id: id, audioOnly: false) { _ in } }
-            .sheet(isPresented: $choosingMusic) { PlaylistMediaPicker(id: id, audioOnly: true) { entry in change { $0.music = PlaylistReference(path: entry.publicPath, item: entry.vaultID) } } }
-            .sheet(isPresented: $editingRules) {
-                if let list, let rules = list.rules {
-                    SmartRulesEditor(title: "Edit rules", name: list.name, rules: rules) { name, rules in change { $0.name = name; $0.rules = rules } }
+            }.padding(6).contentShape(Rectangle())
+                .background(selected.contains(row.ref) ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier("playlist.item." + (row.original?.name ?? "missing"))
+            .contextMenu {
+                if !album.smart {
+                    Button("Rename Shortcut", systemImage: "pencil") { ask(.alias(row.ref), row.title) }
+                    Button("Choose Shortcut Picture", systemImage: "photo") { sheet = .artwork(row.ref) }
+                    if let original = row.original, original.kind == .image || original.kind == .video {
+                        Button("Use Original as Album Cover", systemImage: "rectangle.stack") { model.changeAlbum(id) { $0.cover = AlbumCover(source: row.ref) } }
+                    }
+                    if let image = row.image, image.kind == .video || image.kind == .image {
+                        Button("Edit Thumbnail", systemImage: "crop") { sheet = .edit(image, row.ref) }
+                    }
+                    if album.style(for: row.ref) != nil { Button("Reset Shortcut Appearance", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.setStyle(AlbumShortcutStyle(source: row.ref)) } } }
+                    if row.original == nil { Button("Relink Original", systemImage: "link") { sheet = .relink(row.ref) } }
+                    if album.display.order == .manual {
+                        Button("Move to Beginning", systemImage: "arrow.up.to.line") { model.changeAlbum(id) { $0.entries.removeAll { $0 == row.ref }; $0.entries.insert(row.ref, at: 0) } }
+                        Button("Move to End", systemImage: "arrow.down.to.line") { model.changeAlbum(id) { $0.entries.removeAll { $0 == row.ref }; $0.entries.append(row.ref) } }
+                    }
+                    Button("Remove Shortcut", systemImage: "minus.circle", role: .destructive) { model.changeAlbum(id) { $0.remove([row.ref]) } }
                 }
             }
     }
-    private var refreshKey: String {
-        guard let list else { return "" }
-        let rules = (try? JSONEncoder().encode(list.rules)).map { $0.base64EncodedString() } ?? ""
-        return "\(list.entries.count):\(list.entries.hashValue):\(rules)"
+    private func displayName(_ row: AlbumRow, _ album: FileAlbum) -> String {
+        guard !album.display.showExtensions, album.style(for: row.ref)?.alias == nil, let original = row.original, !original.folder else { return row.title }
+        return (row.title as NSString).deletingPathExtension
     }
-}
+    private func artwork(_ row: AlbumRow, album: FileAlbum, side: Double) -> some View {
+        Group {
+            if let image = row.image { TileImage(entry: image, style: TileStyle(tileSize: side, session: model.presentationID, pictureSide: CGFloat(side)), model: model) }
+            else { Rectangle().fill(Color.secondary.opacity(0.12)).overlay { Image(systemName: "link.badge.plus").foregroundStyle(.secondary) } }
+        }.clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+    private func ask(_ value: Prompt, _ text: String) { prompt = value; name = text; promptShown = true }
+    private func applyPrompt() {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch prompt {
+        case .rename?: model.renameAlbum(id, name: value)
+        case .child?: model.createAlbum(value, parent: id)
+        case .alias(let ref)?:
+            model.changeAlbum(id) { album in var style = album.style(for: ref) ?? AlbumShortcutStyle(source: ref); style.alias = value.isEmpty ? nil : value; album.setStyle(style) }
+        case nil: break
+        }
+    }
+    private func reload(_ key: LoadKey) async {
+        guard let album else { return }
+        loading = true; defer { if key == loadKey { loading = false } }
+        do {
+            let values = try await model.resolveAlbumReferences(key.entries + key.art)
+            let smart = album.smart ? try await model.albumEntries(album) : []
+            guard !Task.isCancelled, key == loadKey else { return }
+            resolved = values; matches = smart
+        } catch { if !Task.isCancelled { model.notice = FileJob.message(error) } }
+    }
+    @ViewBuilder private func editor(_ value: Sheet) -> some View {
+        if let album {
+            switch value {
+            case .add: AlbumFilePicker(title: "Add Shortcuts", mode: .multiple) { model.addToAlbum($0, id: id) }
+            case .cover: AlbumFilePicker(title: "Choose Album Cover", mode: .visual) { entries in
+                if let entry = entries.first, let ref = model.albumReference(entry) { model.changeAlbum(id) { $0.cover = AlbumCover(source: ref) } }
+            }
+            case .artwork(let ref): AlbumFilePicker(title: "Choose Shortcut Picture", mode: .visual) { entries in
+                if let entry = entries.first, let source = model.albumReference(entry) {
+                    model.changeAlbum(id) { album in var style = album.style(for: ref) ?? AlbumShortcutStyle(source: ref); style.artwork = AlbumCover(source: source); album.setStyle(style) }
+                }
+            }
+            case .edit(let entry, let ref):
+                let stored = ref.flatMap { album.style(for: $0) }
+                let choice = ref == nil ? album.cover?.thumbnail : (stored?.artwork != nil ? stored?.artwork?.thumbnail : stored?.thumbnail)
+                let configured = withChoice(entry, choice)
+                if configured.kind == .video { ThumbnailEditor(entry: configured) { saveThumbnail($0, ref) } }
+                else { AlbumImageEditor(entry: configured) { saveThumbnail($0, ref) } }
+            case .settings: AlbumSettingsEditor(album: album) { appearance, mode, slides, transition in model.changeAlbum(id) { $0.appearance = appearance; $0.mode = mode; $0.slides = slides; $0.transition = transition } }
+            case .rules: if let rules = album.rules { SmartRulesEditor(title: "Edit Smart Album", name: album.name, rules: rules) { name, rules in model.renameAlbum(id, name: name); model.changeAlbum(id) { $0.rules = rules } } }
+            case .moveAlbum: AlbumTargetPicker(title: "Move Album", excluded: FileAlbum.descendants(of: id, in: model.playlists), rootAllowed: true, manualOnly: false) { model.moveAlbum(id, to: $0) }
+            case .target(let move): AlbumTargetPicker(title: move ? "Move Shortcuts" : "Copy Shortcuts", excluded: [id], rootAllowed: false, manualOnly: true) { target in
+                if let target { model.transferAlbumShortcuts(selected, from: id, to: target, move: move); selecting = false; selected.removeAll() }
+            }
+            case .relink(let ref): AlbumFilePicker(title: "Relink Original", mode: .single) { entries in
+                if let entry = entries.first, let replacement = model.albumReference(entry) { model.changeAlbum(id) { $0.relink(ref, to: replacement) } }
+            }
+            }
+        }
+    }
+    private func withChoice(_ entry: ExplorerEntry, _ choice: ThumbnailChoice?) -> ExplorerEntry { var value = entry; value.thumbnail = choice; return value }
+    private func saveThumbnail(_ choice: ThumbnailChoice?, _ ref: PlaylistReference?) {
+        model.changeAlbum(id) { album in
+            if let ref {
+                var style = album.style(for: ref) ?? AlbumShortcutStyle(source: ref)
+                if style.artwork != nil { style.artwork?.thumbnailData = choice?.encoded() } else { style.thumbnailData = choice?.encoded() }
+                album.setStyle(style)
+            } else { album.cover?.thumbnailData = choice?.encoded() }
+        }
+    }
 
-/// Rules of a smart playlist: kinds, folder, name, age, order and size.
+}
+/// Rules of a smart album: kinds, folder, name, age, order and size.
 struct SmartRulesEditor: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -248,17 +585,19 @@ struct SmartRulesEditor: View {
     let save: (String, SmartRules) -> Void
     @State private var folders: [(key: String, title: String)] = []
     @State private var preview: Int?
+    @State private var candidates: [SmartCandidate] = []
+    @State private var prepared = false
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Playlist name", text: $name).accessibilityIdentifier("smart.name") }
+                Section { TextField("Album name", text: $name).accessibilityIdentifier("smart.name") }
                 Section("Include") {
-                    ForEach(["video", "audio", "image"], id: \.self) { kind in
+                    ForEach(SmartPlaylistEngine.fileKinds.sorted(), id: \.self) { kind in
                         Toggle(isOn: Binding(get: { rules.kinds.isEmpty || rules.kinds.contains(kind) }, set: { on in
-                            var set = Set(rules.kinds.isEmpty ? ["video", "audio", "image"] : rules.kinds)
-                            if on { set.insert(kind) } else { set.remove(kind) }
-                            rules.kinds = set.count == 3 ? [] : set.sorted()
-                        })) { Label(kind == "video" ? "Videos" : (kind == "audio" ? "Audio" : "Photos and GIFs"), systemImage: FileKind(rawValue: kind)?.symbol ?? "doc") }
+                            var set = Set(rules.kinds.isEmpty ? SmartPlaylistEngine.fileKinds.sorted() : rules.kinds)
+                            if on { set.insert(kind) } else { guard set.count > 1 else { return }; set.remove(kind) }
+                            rules.kinds = set.count == SmartPlaylistEngine.fileKinds.count ? [] : set.sorted()
+                        })) { Label(kind.capitalized, systemImage: FileKind(rawValue: kind)?.symbol ?? "doc") }
                     }
                 }
                 Section("Where") {
@@ -290,7 +629,9 @@ struct SmartRulesEditor: View {
                 }
             }
             .task {
-                guard let library = try? await model.mediaLibrary() else { return }
+                guard let library = try? await model.albumLibrary() else { return }
+                guard !Task.isCancelled else { return }
+                candidates = library.map(\.candidate); prepared = true
                 var seen: [String: String] = [:]
                 if model.inVault {
                     let all = (try? await model.vault.folders()) ?? []
@@ -300,62 +641,232 @@ struct SmartRulesEditor: View {
                 }
                 folders = seen.map { ($0.key, $0.value) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             }
-            .task(id: (try? JSONEncoder().encode(rules))?.base64EncodedString() ?? "") {
+            .task(id: "\(prepared)-" + ((try? JSONEncoder().encode(rules))?.base64EncodedString() ?? "")) {
                 try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled, let library = try? await model.mediaLibrary() else { return }
-                let candidates = library.map(\.candidate), rules = self.rules
-                preview = try? await BackgroundWork.run { SmartPlaylistEngine.evaluate(rules, candidates: candidates, now: Date(), entropy: 0).count }
+                guard !Task.isCancelled, prepared else { return }
+                let candidates = self.candidates, rules = self.rules
+                let count = try? await BackgroundWork.run { SmartPlaylistEngine.evaluate(rules, candidates: candidates, now: Date(), entropy: 0).count }
+                if !Task.isCancelled { preview = count }
             }
         }
     }
 }
 
-struct PlaylistDestinationPicker: View {
+
+private struct AlbumFilePicker: View {
+    enum Mode { case multiple, visual, single }
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    let entry: ExplorerEntry
-    @State private var creating = false
-    @State private var name = ""
+    let title: String
+    let mode: Mode
+    let chosen: ([ExplorerEntry]) -> Void
+    @State private var folders: [ExplorerEntry] = []
+    @State private var items: [ExplorerEntry] = []
+    @State private var selected: [ExplorerEntry] = []
+    @State private var selectedIDs: Set<String> = []
     @State private var query = ""
+    @State private var loading = false
+    @State private var error: String?
+    private struct Key: Equatable { let folder: String?; let query: String; let session: UUID }
+    private var key: Key { Key(folder: folders.last?.id, query: query, session: model.presentationID) }
     var body: some View {
         NavigationStack {
             List {
-                Section { Label(entry.name, systemImage: entry.kind.symbol) }
-                ForEach(model.playlists.filter { !$0.smart && (query.isEmpty || $0.name.localizedStandardContains(query)) }) { list in
-                    Button { model.addToPlaylist(entry, id: list.id); dismiss() } label: {
-                        HStack { Text(list.name); Spacer(); if list.entries.contains(PlaylistReference(path: entry.publicPath, item: entry.vaultID)) { Image(systemName: "checkmark") } }
-                    }.accessibilityLabel(list.name).accessibilityIdentifier("playlist.destination." + list.id.uuidString)
-                        .accessibilityValue(list.entries.contains(PlaylistReference(path: entry.publicPath, item: entry.vaultID)) ? "Already added" : "")
+                if !folders.isEmpty { Button("Up to \(folders.dropLast().last?.name ?? "Library")", systemImage: "chevron.up") { folders.removeLast(); query = "" } }
+                if loading { ProgressView() }
+                if let error { Text(error).foregroundStyle(.secondary) }
+                ForEach(items) { entry in
+                    if entry.folder {
+                        HStack {
+                            Button { folders.append(entry); query = "" } label: { Label(entry.name, systemImage: "folder") }.buttonStyle(.plain)
+                            Spacer()
+                            if mode != .visual {
+                                Button { choose(entry) } label: { Image(systemName: selectedIDs.contains(entry.id) ? "checkmark.circle.fill" : "plus.circle") }
+                                    .buttonStyle(.borderless).accessibilityLabel("Use folder shortcut")
+                            }
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary).font(.caption)
+                        }
+                    } else if mode != .visual || entry.kind == .image || entry.kind == .video {
+                        Button { choose(entry) } label: {
+                            HStack {
+                                Label(entry.name, systemImage: entry.kind.symbol)
+                                Spacer()
+                                if selectedIDs.contains(entry.id) { Image(systemName: "checkmark.circle.fill") }
+                            }
+                        }
+                    }
                 }
-                Button("Create playlist and add", systemImage: "plus") { creating = true }
-            }.navigationTitle("Add to playlist").searchable(text: $query, prompt: "Find a playlist").toolbar { Button("Cancel") { dismiss() } }
-                .alert("New playlist", isPresented: $creating) { TextField("Name", text: $name); Button("Create & add") { model.createPlaylist(name, adding: entry); dismiss() }; Button("Cancel", role: .cancel) {} }
+            }.navigationTitle(folders.last?.name ?? title)
+                .searchable(text: $query, prompt: "Find files")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    if mode == .multiple {
+                        ToolbarItem(placement: .confirmationAction) { Button("Add \(selected.count)") { chosen(selected); dismiss() }.disabled(selected.isEmpty) }
+                    }
+                }
+                .task(id: key) { await load(key) }
+        }
+    }
+    private func choose(_ entry: ExplorerEntry) {
+        guard model.albumReference(entry) != nil else { return }
+        if mode == .multiple {
+            if selectedIDs.insert(entry.id).inserted { selected.append(entry) } else { selectedIDs.remove(entry.id); selected.removeAll { $0.id == entry.id } }
+        } else { chosen([entry]); dismiss() }
+    }
+    private func load(_ token: Key) async {
+        loading = true; error = nil; items = []; defer { if token == key { loading = false } }
+        do {
+            if !query.isEmpty { try await Task.sleep(for: .milliseconds(200)) }
+            let values: [ExplorerEntry]
+            if model.inVault {
+                let files = query.isEmpty ? try await model.vault.list(parent: folders.last?.vaultID) : try await model.vault.search(query)
+                values = files.map(AppModel.entry)
+            } else {
+                let path = folders.last?.publicPath ?? ""
+                let files = query.isEmpty ? try await model.publicStore.list(path) : try await model.publicStore.search(query, in: path)
+                values = files.map(AppModel.entry)
+            }
+            guard !Task.isCancelled, token == key else { return }
+            let filtered = values.filter { model.albumReference($0) != nil }
+            items = filtered.sorted { a, b in a.folder != b.folder ? a.folder : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        } catch { if !Task.isCancelled, token == key { self.error = FileJob.message(error) } }
+    }
+}
+
+private struct AlbumTargetPicker: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let excluded: Set<UUID>
+    let rootAllowed: Bool
+    let manualOnly: Bool
+    let chosen: (UUID?) -> Void
+    @State private var query = ""
+    var body: some View {
+        let index = Dictionary(uniqueKeysWithValues: model.playlists.map { ($0.id, $0) })
+        let targets = model.playlists.filter { !excluded.contains($0.id) && (!manualOnly || !$0.smart) }.map { album in
+            (album, path(album, index: index))
+        }.filter { query.isEmpty || $0.1.localizedStandardContains(query) }.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+        NavigationStack {
+            List {
+                if rootAllowed { Button("Albums Root", systemImage: "rectangle.stack") { chosen(nil); dismiss() } }
+                ForEach(targets, id: \.0.id) { album, name in Button(name, systemImage: "rectangle.stack") { chosen(album.id); dismiss() } }
+            }.navigationTitle(title).searchable(text: $query).toolbar { Button("Cancel") { dismiss() } }
+        }
+    }
+    private func path(_ album: FileAlbum, index: [UUID: FileAlbum]) -> String {
+        var names = [album.name], parent = album.parentID
+        while let id = parent, let next = index[id], names.count < 128 { names.append(next.name); parent = next.parentID }
+        return names.reversed().joined(separator: " / ")
+    }
+}
+
+struct AlbumDestinationPicker: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let request: AlbumDestinationRequest
+    @State private var query = ""
+    @State private var creating = false
+    @State private var name = ""
+    var body: some View {
+        NavigationStack {
+            List {
+                Section { Text("\(request.entries.count) shortcuts · originals stay in the library").foregroundStyle(.secondary) }
+                Button("New Album and Add", systemImage: "plus") { creating = true }
+                let index = Dictionary(uniqueKeysWithValues: model.playlists.map { ($0.id, $0) })
+                ForEach(model.playlists.filter { !$0.smart && (query.isEmpty || $0.name.localizedStandardContains(query)) }) { album in
+                    Button {
+                        model.addToAlbum(request.entries, id: album.id); dismiss()
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(album.name)
+                            if let parent = album.parentID, let container = index[parent] { Text(container.name).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }.navigationTitle("Add to Album").searchable(text: $query).toolbar { Button("Cancel") { dismiss() } }
+                .alert("New Album", isPresented: $creating) {
+                    TextField("Name", text: $name); Button("Create & Add") { model.createAlbum(name, parent: nil, adding: request.entries); dismiss() }; Button("Cancel", role: .cancel) {}
+                }
         }
     }
 }
 
-/// Adds media to a playlist, or (audio only) picks its slideshow music.
-private struct PlaylistMediaPicker: View {
-    @EnvironmentObject private var model: AppModel
+private struct AlbumSettingsEditor: View {
     @Environment(\.dismiss) private var dismiss
-    let id: UUID
-    let audioOnly: Bool
-    let chosen: (ExplorerEntry) -> Void
-    @State private var items: [ExplorerEntry] = []
-    @State private var query = ""
+    @State private var appearance: AlbumAppearance
+    @State private var mode: PlaylistMode
+    @State private var slides: Double
+    @State private var transition: SlideshowTransition
+    let save: (AlbumAppearance, PlaylistMode, Double, SlideshowTransition?) -> Void
+    init(album: FileAlbum, save: @escaping (AlbumAppearance, PlaylistMode, Double, SlideshowTransition?) -> Void) {
+        _appearance = State(initialValue: album.display); _mode = State(initialValue: album.mode); _slides = State(initialValue: album.slides)
+        _transition = State(initialValue: album.transition ?? .plain); self.save = save
+    }
     var body: some View {
         NavigationStack {
-            List(items.filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { item in
-                Button {
-                    if audioOnly { chosen(item); dismiss() } else { model.addToPlaylist(item, id: id) }
-                } label: {
-                    HStack { Label(item.name, systemImage: item.kind.symbol); Spacer(); if !audioOnly, model.playlists.first(where: { $0.id == id })?.entries.contains(PlaylistReference(path: item.publicPath, item: item.vaultID)) == true { Image(systemName: "checkmark") } }
+            Form {
+                Section("Independent appearance") {
+                    Picker("Layout", selection: $appearance.layout) { ForEach(AlbumAppearance.Layout.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
+                    Picker("Sort", selection: $appearance.order) { ForEach(AlbumAppearance.Order.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
+                    if appearance.order != .manual { Toggle("Ascending", isOn: $appearance.ascending) }
+                    if appearance.layout == .grid { Slider(value: $appearance.tileSize, in: 100...320, step: 10) { Text("Thumbnail size") }; LabeledContent("Tile size", value: "\(Int(appearance.tileSize)) pt"); Toggle("Hide names", isOn: $appearance.hideNames) }
+                    Toggle("Show extensions", isOn: $appearance.showExtensions)
+                    Toggle("Allow live thumbnails", isOn: $appearance.liveThumbnails)
+                    Text("Live thumbnails appear only when explicitly chosen. Other thumbnails remain still.").font(.caption).foregroundStyle(.secondary)
                 }
-            }.searchable(text: $query).navigationTitle(audioOnly ? "Choose music" : "Add media").toolbar { Button("Done") { dismiss() } }
-                .task {
-                    do { items = try await model.mediaLibrary().map(\.entry).filter { !audioOnly || $0.kind == .audio } }
-                    catch { model.notice = error.localizedDescription }
+                Section("Optional media playback") {
+                    Picker("Repeat / Shuffle", selection: $mode) { ForEach(PlaylistMode.allCases, id: \.self) { Text($0.title).tag($0) } }
+                    Stepper("Photo duration: \(Int(slides)) seconds", value: $slides, in: 1...60)
+                    Picker("Transition", selection: $transition) { ForEach(SlideshowTransition.allCases, id: \.self) { Text($0.title).tag($0) } }
                 }
+            }.navigationTitle("Album Settings").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { save(appearance, mode, slides, transition == .plain ? nil : transition); dismiss() } }
+            }
+        }
+    }
+}
+
+private struct AlbumImageEditor: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let entry: ExplorerEntry
+    let save: (ThumbnailChoice?) -> Void
+    @State private var image: UIImage?
+    @State private var placement = CropPlacement()
+    @State private var failure = false
+    private var aspect: Double { image.map { Double($0.size.width / max(1, $0.size.height)) } ?? 1 }
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                if let image {
+                    GeometryReader { geometry in
+                        let side = min(geometry.size.width, geometry.size.height)
+                        let p = placement.clamped(aspect: aspect), size = CropPlacement.size(aspect: aspect, zoom: p.zoom)
+                        Image(uiImage: image).resizable().frame(width: side * size.width, height: side * size.height)
+                            .offset(x: side * p.offsetX, y: side * p.offsetY)
+                            .frame(width: side, height: side).clipped().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }.aspectRatio(1, contentMode: .fit).frame(maxWidth: 480)
+                    Slider(value: $placement.zoom, in: 1...8) { Text("Zoom") }
+                    Slider(value: $placement.offsetX, in: -4...4) { Text("Horizontal") }
+                    Slider(value: $placement.offsetY, in: -4...4) { Text("Vertical") }
+                    Button("Reset Crop") { save(nil); dismiss() }
+                } else if failure { ContentUnavailableView("Cannot open photo", systemImage: "photo.badge.exclamationmark") } else { ProgressView("Loading photo") }
+            }.padding().navigationTitle("Picture Crop").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { save(.still(at: 0, crop: placement.crop(aspect: aspect))); dismiss() }.disabled(image == nil) }
+            }
+        }.task {
+            let session = model.presentationID
+            guard let file = try? await model.open(entry) else { failure = true; return }
+            defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
+            let result: UIImage?
+            if let url = file.url { result = await ThumbnailWorker.shared.image(url: url, dimension: 1024) }
+            else if let data = try? await BackgroundWork.run({ try file.data(limit: DeviceBudget.imageBytes) }) { result = await ThumbnailWorker.shared.image(data: data, dimension: 1024) }
+            else { result = nil }
+            guard !Task.isCancelled, session == model.presentationID else { return }
+            image = result; failure = result == nil; placement = CropPlacement(crop: entry.thumbnail?.crop, aspect: aspect)
         }
     }
 }
