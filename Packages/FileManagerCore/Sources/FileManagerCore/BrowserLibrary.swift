@@ -228,12 +228,12 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
         return doomed.count
     }
 
-    /// Bookmarks (not folders) whose title or address contains every word of `query`.
+    /// Bookmarks and folders whose title or address contains every word of `query`.
     public func search(_ query: String, limit: Int = 200) -> [BrowserBookmark] {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return [] }
         var result: [BrowserBookmark] = []
-        for item in items where !item.isFolder {
+        for item in items {
             let text = (item.title + " " + (item.address ?? "")).lowercased()
             if words.allSatisfy(text.contains) { result.append(item); if result.count == limit { break } }
         }

@@ -533,6 +533,10 @@ struct BrowserPageMenu: View {
             Section {
                 if model.canReopenTab { Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward", action: model.reopenTab) }
                 if compact, !model.incognito { Button("Open Incognito", systemImage: "eye.slash", action: model.enterIncognito) }
+                if model.popupOrigin(tab) != nil {
+                    Button("Block This Pop-up…", systemImage: "hand.raised") { model.focus(tab); context.present(.popups) }
+                }
+                Button("Pop-up Manager", systemImage: "macwindow.badge.plus") { model.focus(tab); context.present(.popups) }
                 Button("Browser Settings", systemImage: "gearshape") { context.present(.settings) }.accessibilityIdentifier("browser.settings")
             }
         } label: { BrowserIcon(symbol: "ellipsis.circle") }

@@ -50,6 +50,7 @@ private struct BookmarkFolderView: View {
     @State private var folderName = ""
     @State private var removing: BrowserBookmark?
     @State private var targeted: UUID?
+    @State private var dragged: UUID?
     @Environment(\.dismiss) private var dismiss
 
     private var title: String { folder.flatMap { model.bookmarks.item($0)?.title } ?? "Bookmarks" }
@@ -59,7 +60,7 @@ private struct BookmarkFolderView: View {
             BrowserPanelError(model: model)
             if !query.isEmpty {
                 let found = model.bookmarks.search(query)
-                ForEach(found) { item in bookmarkRow(item) }
+                ForEach(found) { item in draggableRow(item) }
                 if found.isEmpty { ContentUnavailableView.search(text: query) }
             } else {
                 if folder == nil, model.currentPageURL != nil, !model.incognito {
@@ -72,8 +73,7 @@ private struct BookmarkFolderView: View {
                 Section {
                     let items = model.bookmarks.listed(in: folder)
                     ForEach(items) { item in
-                        Group { if item.isFolder { folderRow(item) } else { bookmarkRow(item) } }
-                            .draggable(BookmarkDrag(owner: model.tabDragToken, id: item.id)) { dragPreview(item) }
+                        draggableRow(item)
                     }
                     // Dropped between rows: exactly there, also within this folder.
                     .onInsert(of: [.browserBookmark]) { index, providers in receive(providers, at: index) }
@@ -141,6 +141,23 @@ private struct BookmarkFolderView: View {
                 Task { @MainActor in model.dropBookmark(drag, in: folder, atListed: index + offset) }
             }
         }
+    }
+
+    private func draggableRow(_ item: BrowserBookmark) -> some View {
+        Group { if item.isFolder { folderRow(item) } else { bookmarkRow(item) } }
+            .opacity(dragged == item.id ? 0 : 1)
+            .draggable(BookmarkDrag(owner: model.tabDragToken, id: item.id)) { dragPreview(item) }
+            .dragConfiguration(DragConfiguration(allowMove: true))
+            .onDragSessionUpdated { session in
+                // Native drag session, including a cancelled drop. Keep the
+                // row's layout as a gap, while its custom preview follows the finger.
+                if case .ended = session.phase {
+                    if dragged == item.id { dragged = nil }
+                } else if case .active = session.phase, dragged != item.id {
+                    dragged = item.id
+                }
+            }
+            .animation(Design.Motion.resolved(Design.Motion.quick), value: dragged == item.id)
     }
 
     private func dragPreview(_ item: BrowserBookmark) -> some View {

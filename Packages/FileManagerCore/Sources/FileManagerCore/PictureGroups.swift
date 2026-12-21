@@ -56,9 +56,11 @@ public enum PictureGroupCover: Codable, Equatable, Sendable {
     case frame(member: UUID, seconds: Double)
     /// One picture playing, silent, while the list is open.
     case live(member: UUID)
+    /// Uses exactly the same crop, still/live frame plan and durable cache as file thumbnails.
+    case custom(member: UUID, thumbnailData: Data?)
 
     public var member: UUID? {
-        switch self { case .mosaic: return nil; case let .frame(member, _), let .live(member): return member }
+        switch self { case .mosaic: return nil; case let .frame(member, _), let .live(member), let .custom(member, _): return member }
     }
 }
 
@@ -113,6 +115,11 @@ public enum PictureGroups {
             let ids = Set(group.members.map(\.id))
             if let member = group.cover.member { guard ids.contains(member) else { throw FMError.invalidData } }
             if case let .frame(_, seconds) = group.cover { guard seconds.isFinite, seconds >= 0 else { throw FMError.invalidData } }
+            if case let .custom(member, bytes) = group.cover {
+                guard let selected = group.members.first(where: { $0.id == member }), selected.kind != "audio",
+                      bytes == nil || bytes.flatMap(ThumbnailChoice.init(encoded:)) != nil else { throw FMError.invalidData }
+                if let choice = bytes.flatMap(ThumbnailChoice.init(encoded:)), choice.mode == .live, selected.kind != "video" { throw FMError.invalidData }
+            }
             guard group.synced.count <= memberLimit, group.synced.allSatisfy(ids.contains) else { throw FMError.invalidData }
             for member in group.members {
                 try reference(member.source)

@@ -50,6 +50,13 @@ struct SettingsView: View {
                     Text("A backup stays encrypted. It opens with your passcode on any iPad and in the Windows recovery tool.")
                 }
             }
+            Section("Browser") {
+                if !model.inVault || model.privateBrowser != nil {
+                    NavigationLink(destination: PopupManager(model: model.activeBrowser, globalOnly: true)) {
+                        Label("Global Pop-up Rules", systemImage: "macwindow.badge.plus")
+                    }
+                }
+            }
             Section("Storage & privacy") {
                 LabeledContent("Transient data", value: "Memory first")
                 LabeledContent("Browser website data", value: "Memory only")

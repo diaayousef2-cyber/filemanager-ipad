@@ -1027,11 +1027,22 @@ struct ShelfView: View {
                 Spacer()
                 Button("Restore All") { stage.restoreAll() }.font(.subheadline.weight(.semibold))
             }.padding(.horizontal, 14).padding(.vertical, 12)
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(items) { item in ShelfRow(stage: stage, live: live, item: item) }
-                }.padding(.horizontal, 8).padding(.bottom, 8)
-            }.frame(maxHeight: 360)
+            // Native swipe actions track the finger and reveal the destructive
+            // red trash affordance; the vertical list keeps scroll arbitration.
+            List {
+                ForEach(items) { item in
+                    ShelfRow(stage: stage, live: live, item: item)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) { stage.close(item.id) } label: { Label("Close", systemImage: "trash") }
+                        }
+                }
+            }
+            .listStyle(.plain).scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 56)
+            .frame(height: min(360, CGFloat(items.count) * 60), alignment: .top)
             Button(role: .destructive) { for item in items { stage.close(item.id) } } label: { Label("Close All", systemImage: "xmark.circle").font(.subheadline) }
                 .padding(.horizontal, 14).padding(.bottom, 12)
         }
@@ -1063,22 +1074,28 @@ private struct ShelfRow: View {
             }
             .buttonStyle(.pressCard)
             .accessibilityLabel("Restore " + item.name).accessibilityIdentifier("shelf.item." + item.name)
-            Button { stage.close(item.id) } label: { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary).frame(width: 32, height: 32) }
-                .buttonStyle(.press).accessibilityLabel("Close " + item.name)
+            // Also available as an accessible action when swipe is impractical.
+
         }
         .padding(6).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityAction(named: Text("Close " + item.name)) { stage.close(item.id) }
     }
 }
 
 /// A put-away window's still (made when first shown here), else its kind's symbol.
 private struct ShelfPoster: View {
+    @EnvironmentObject private var model: AppModel
     @ObservedObject var item: MediaItem
     var body: some View {
         ZStack {
             Design.color(item.kind).opacity(0.35)
             if let poster = item.poster { Image(uiImage: poster).resizable().scaledToFill() }
+            else if let entry = item.groupPosterEntry {
+                TileImage(entry: entry, style: TileStyle(obscured: model.obscured, session: model.presentationID,
+                    pictureSide: 64, allowLiveThumbnails: false), model: model, symbolSize: 15)
+            }
             else { Image(systemName: item.kind.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
         }
-        .onAppear { if item.poster == nil { item.makePoster() } }
+        .onAppear { if item.poster == nil, item.groupPosterEntry == nil { item.makePoster() } }
     }
 }

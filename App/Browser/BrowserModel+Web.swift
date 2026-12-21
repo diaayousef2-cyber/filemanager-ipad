@@ -553,8 +553,7 @@ extension BrowserModel {
         var tree = bookmarks
         do {
             let result = try change(&tree)
-            bookmarks = tree
-            save(.library)
+            if tree != bookmarks { bookmarks = tree; save(.library) }
             return result
         } catch {
             self.error = error.localizedDescription

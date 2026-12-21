@@ -13,7 +13,6 @@ extension AppModel {
     func forgetPictureGroups() {
         pictureGroupGeneration = UUID(); pictureGroups = []; pictureGroupsState = .unread; pictureGroupsShown = false
         pictureGroupEntries = [:]
-        GroupCovers.shared.purge()
     }
 
     func loadPictureGroups(force: Bool = false) async {
@@ -78,11 +77,31 @@ extension AppModel {
                 var next = self.pictureGroups
                 next[index].members = members; next[index].synced = synced; next[index].docks = docks; next[index].cover = .mosaic
                 self.savePictureGroups(next)
+                self.warmPictureGroup(next[index])
                 self.showToast("Updated “\(next[index].name)” · " + Self.count(members.count, "picture"), symbol: "pip.swap")
             } else {
                 let group = PictureGroup(name: trimmed.isEmpty ? PictureGroups.suggestedName(self.pictureGroups) : trimmed, members: members, docks: docks, synced: synced)
                 self.savePictureGroups([group] + self.pictureGroups)
+                self.warmPictureGroup(group)
                 self.showToast("Saved “\(group.name)” · " + Self.count(members.count, "picture"), symbol: "pip.swap")
+            }
+        }
+    }
+
+    /// Warm saved member icons once on explicit save. A cache hit uses no
+    /// decoding or writes; private icons are sealed by ThumbnailLoader.
+    private func warmPictureGroup(_ group: PictureGroup) {
+        let token = epoch
+        Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await self.pictureGroupSave?.value
+            for member in group.members {
+                guard !Task.isCancelled, token == self.epoch,
+                      self.pictureGroups.contains(where: { $0.id == group.id && $0.members == group.members }) else { return }
+                guard let entry = await self.pictureGroupEntry(member.source) else { continue }
+                guard token == self.epoch else { return }
+                let icon = entry.savedGroupIcon(group: group.id, member: member)
+                _ = await ThumbnailLoader.shared.image(for: icon, bucket: ThumbnailPlan.bucket(pixels: 128), model: self, urgent: false)
             }
         }
     }
@@ -93,17 +112,21 @@ extension AppModel {
         if let id = reference.item {
             guard inVault, await vault.isVisible(id), let item = try? await vault.item(id), !item.folder,
                   token == epoch, inVault else { return nil }
-            let entry = Self.entry(item); pictureGroupEntries[reference] = entry; return entry
+            let annotations = (try? await vault.itemAnnotations(for: [id])) ?? [:]
+            guard token == epoch, inVault else { return nil }
+            var entry = Self.entry(item); entry.annotation = annotations[id]
+            pictureGroupEntries[reference] = entry; return entry
         }
         guard !inVault, let path = reference.path, let url = try? publicStore.fileURL(path) else { return nil }
-        let values = await BackgroundWork.optional { () -> (regular: Bool, size: Int, modified: Date?, identity: PublicFileIdentity?) in
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
-            return (values.isRegularFile == true, values.fileSize ?? 0, values.contentModificationDate, PublicFileIdentity.read(url))
+        let values = await BackgroundWork.optional { () -> (regular: Bool, size: Int, modified: Date?, identity: PublicFileIdentity?, thumbnail: ThumbnailChoice?, annotation: ItemAnnotation?) in
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+            return (values.isRegularFile == true && values.isSymbolicLink != true, values.fileSize ?? 0, values.contentModificationDate,
+                    PublicFileIdentity.read(url), PublicStore.thumbnail(at: url), PublicStore.annotation(at: url))
         }
         guard let values, values.regular, token == epoch, !inVault,
               reference.identity == nil || reference.identity == values.identity else { return nil }
         let entry = ExplorerEntry(id: path, name: url.lastPathComponent, kind: FileKind(extension: url.pathExtension), size: Int64(values.size),
-                                  modified: values.modified ?? .distantPast, publicPath: path, publicIdentity: values.identity, location: PublicStore.parent(of: path))
+                                  modified: values.modified ?? .distantPast, publicPath: path, publicIdentity: values.identity, thumbnail: values.thumbnail, annotation: values.annotation, location: PublicStore.parent(of: path))
         pictureGroupEntries[reference] = entry
         return entry
     }
@@ -151,6 +174,7 @@ extension AppModel {
         case .mosaic: break
         case let .frame(member, seconds): copy.cover = map[member].map { .frame(member: $0, seconds: seconds) } ?? .mosaic
         case let .live(member): copy.cover = map[member].map { .live(member: $0) } ?? .mosaic
+        case let .custom(member, bytes): copy.cover = map[member].map { .custom(member: $0, thumbnailData: bytes) } ?? .mosaic
         }
         var next = pictureGroups; next.insert(copy, at: index + 1)
         savePictureGroups(next)

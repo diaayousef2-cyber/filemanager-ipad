@@ -162,6 +162,7 @@ private struct LibraryFile: Codable {
     var statsFlush: Task<Void, Never>?
     /// Incognito copies of shield scopes (memory only; replace saved ones while private sessions use them).
     var incognitoScopes: [String: ShieldScopeSettings] = [:]
+    @Published var incognitoPopupRules = PopupRuleBook()
     /// Anti-adblock methods being tried on sites after a wall (this app session), and those already tried.
     var antiAdblockTrial: [String: ShieldAntiAdblockMethod] = [:]
     var antiAdblockTried: [String: Set<ShieldAntiAdblockMethod>] = [:]
@@ -1242,6 +1243,7 @@ private struct LibraryFile: Codable {
         // Incognito shield and website choices are shared by private sessions and end with the last one.
         if session.incognito == true, !sessions.contains(where: { $0.incognito == true && $0.id != id }) {
             incognitoScopes = [:]
+            incognitoPopupRules = PopupRuleBook()
             incognitoSites = [:]
             HistoryPictures.removeAll()
             // Shown selectors from Incognito leave the compiled lists too.

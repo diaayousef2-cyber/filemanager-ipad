@@ -91,6 +91,10 @@ struct ShieldTabState {
     var procedural: [String] = []
     var host: String?
     var opener: UUID?
+    /// Never overwritten by redirects or later navigation in the pop-up.
+    var popupWasOpened = false
+    var popupSource: URL?
+    var popupInitial: URL?
     /// The page the settings were resolved for.
     var page: URL?
     var effective = ShieldEffectiveSettings()
@@ -601,6 +605,25 @@ extension BrowserModel {
     func shieldAllowsNavigation(_ view: WKWebView, tab: UUID, action: WKNavigationAction, destination: URL) -> Bool {
         let now = Self.now
         var state = shieldTabs[tab] ?? ShieldTabState()
+        // A scripted window may start at about:blank. Its first real navigation
+        // is the initiation URL and must get the same rule check as window.open(url).
+        if state.popupWasOpened, state.popupInitial == nil, HTTPPolicy.allowed(destination) {
+            state.popupInitial = destination
+            shieldTabs[tab] = state
+            if popupDecision(opener: state.popupSource, destination: destination, tab: tab) == .block {
+                state.stats.popups += 1; shieldTabs[tab] = state
+                countShield(tab)
+                if let opener = state.opener {
+                    var parent = shieldTabs[opener] ?? ShieldTabState()
+                    parent.blocked.insert(ShieldBlockedPopup(url: destination, reason: .sitePolicy), at: 0)
+                    parent.blocked = Array(parent.blocked.prefix(12)); parent.stats.popups += 1
+                    shieldTabs[opener] = parent
+                    showShieldNotice(opener, .popups(count: 1, site: state.popupSource?.host ?? "this page", last: destination))
+                }
+                Task { [weak self] in self?.closePopup(tab) }
+                return false
+            }
+        }
         let kind: ShieldPolicy.NavigationKind
         switch action.navigationType {
         case .linkActivated: kind = .link
@@ -670,7 +693,9 @@ extension BrowserModel {
         guard let target, Self.allowed(target) || target.absoluteString == "about:blank" else { return nil }
         let now = Self.now
         var state = shieldTabs[id] ?? ShieldTabState()
-        let openerHost = opener.url?.host ?? ""
+        let sourceURL = opener.url.flatMap { HTTPPolicy.allowed($0) ? $0 : nil }
+            ?? Self.sourceFrame(action)?.request.url.flatMap { HTTPPolicy.allowed($0) ? $0 : nil }
+        let openerHost = sourceURL?.host ?? ""
         let openerSite = shield.site(openerHost)
         let effective = shieldEffective(tab: id)
         let openPopups = sessions.flatMap(\.tabs).count { shieldTabs[$0.id]?.opener == id }
@@ -680,7 +705,16 @@ extension BrowserModel {
             listed: effective.shields && (effective.ads || effective.malware) && shield.blocksPopup(target, opener: openerHost),
             shieldsUp: effective.shields, blockPopups: effective.popups != .allow, sitePolicy: effective.shields ? effective.popups : .allow,
             openPopups: openPopups, recentlyBlocked: state.lastBlocked.map { now - $0 < 30 } ?? false)
-        var verdict = ShieldPolicy.decide(popupRequest, limiter: &popupLimiter, sites: shield.suffixes)
+        let decision = popupDecision(opener: sourceURL, destination: target, tab: id)
+        var verdict: ShieldPopupVerdict
+        switch decision {
+        case .block: verdict = .block(.sitePolicy)
+        case .allow:
+            if openPopups >= ShieldPolicy.popupsPerTab { verdict = .block(.perTabLimit) }
+            else if !popupLimiter.take(openerSite, now: now) { verdict = .block(.flood) }
+            else { verdict = .allow(background: false) }
+        case nil: verdict = ShieldPolicy.decide(popupRequest, limiter: &popupLimiter, sites: shield.suffixes)
+        }
         if case .allow = verdict {
             // Only the visible tab may open windows, and a session holds at most 40 tabs.
             if !(id == selectedTab && opener.window != nil) { verdict = .block(.notTapped) }
@@ -706,12 +740,46 @@ extension BrowserModel {
             auxiliaryTabs.insert(tab.id)
             var child = ShieldTabState()
             child.opener = id
+            child.popupWasOpened = true
+            child.popupSource = sourceURL
+            child.popupInitial = HTTPPolicy.allowed(target) ? target : nil
             child.expected = target.absoluteString
             child.expectedAt = now
             shieldTabs[tab.id] = child
             let view = makeWebView(for: tab, configuration: configuration)
             insertTab(tab, after: id, select: !background)
             return view
+        }
+    }
+
+    func popupDecision(opener: URL?, destination: URL, tab: UUID) -> PopupRule.Decision? {
+        if isIncognito(tab: tab), let temporary = incognitoPopupRules.decision(opener: opener, destination: destination, sites: shield.suffixes) {
+            return temporary
+        }
+        return preferences.shield.popupRules.decision(opener: opener, destination: destination, sites: shield.suffixes)
+    }
+
+    func popupOrigin(_ tab: UUID) -> (source: URL?, initial: URL)? {
+        guard let state = shieldTabs[tab], let initial = state.popupInitial else { return nil }
+        return (state.popupSource, initial)
+    }
+
+    func setPopupRule(_ rule: PopupRule, temporary: Bool) {
+        if temporary {
+            var next = incognitoPopupRules
+            guard next.set(rule) else { error = "The pop-up rule list is full."; return }
+            if next != incognitoPopupRules { incognitoPopupRules = next }
+        } else {
+            var settings = preferences.shield
+            guard settings.popupRules.set(rule) else { error = "The pop-up rule list is full."; return }
+            if settings != preferences.shield { changePreference(\.shield, to: settings) }
+        }
+    }
+    func removePopupRule(_ id: UUID, temporary: Bool) {
+        if temporary { incognitoPopupRules.remove(id) }
+        else {
+            var settings = preferences.shield; settings.popupRules.remove(id)
+            if settings != preferences.shield { changePreference(\.shield, to: settings) }
         }
     }
 

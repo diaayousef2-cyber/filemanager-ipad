@@ -57,6 +57,8 @@ struct MediaStageSnapshot: Codable {
     @Published private(set) var error: String?
     /// A still for the shelf, made when the window is put away. Memory only.
     @Published private(set) var poster: UIImage?
+    /// A saved group's durable (and private, when needed, sealed) cache slot.
+    var groupPosterEntry: ExplorerEntry?
     /// Was playing when the stage hid it: plays again when it is back on screen.
     var resumeWhenShown = false
     var slideElapsed = 0.0
@@ -637,6 +639,7 @@ enum SleepTimer: Hashable {
             let hidden = shelf || member.minimized
             playback.wasPlaying = member.playback.playing && !hidden
             let item = MediaItem(file: file, state: playback, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: member.playlistID)
+            item.groupPosterEntry = file.entry.savedGroupIcon(group: group.id, member: member)
             item.viewport = member.viewport.bounded; item.fill = member.fill
             item.imagePaused = !member.playback.playing || hidden
             item.resumeWhenShown = hidden && member.playback.playing

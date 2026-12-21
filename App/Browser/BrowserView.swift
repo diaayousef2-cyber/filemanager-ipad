@@ -3,7 +3,7 @@ import WebKit
 import FileManagerCore
 
 enum BrowserPanel: String, Identifiable {
-    case sessions, bookmarks, history, media, downloads, settings, addBookmark, clearData, images, site
+    case sessions, bookmarks, history, media, downloads, settings, addBookmark, clearData, images, site, popups
     var id: Self { self }
     /// Opens out of its button; the others are sheets.
     var floating: Bool { self == .media || self == .downloads || self == .site }
@@ -396,6 +396,11 @@ struct BrowserView: View {
         case .downloads:
             if let center = model.downloads { DownloadsView(center: center, browser: model) }
         case .site: BrowserSitePanel(model: model, close: close)
+        case .popups:
+            NavigationStack {
+                PopupManager(model: model)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) } }
+            }
         }
     }
 

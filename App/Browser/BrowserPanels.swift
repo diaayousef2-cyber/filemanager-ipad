@@ -262,6 +262,10 @@ struct BrowserSettingsPanel: View {
                     Text("HTTPS: plain-HTTP sites are tried securely first. “HTTPS only” warns before loading a site that has no secure version.")
                 }
                 ShieldSettingsSection(model: model, shield: model.shield)
+                Section("Pop-ups") {
+                    NavigationLink { PopupManager(model: model) } label: { Label("Pop-up Manager", systemImage: "macwindow.badge.plus") }
+                    NavigationLink { PopupManager(model: model, globalOnly: true) } label: { Label("Global Pop-up Rules", systemImage: "globe") }
+                }
                 Section {
                     Picker("Keep history", selection: preference(\.historyRetention)) {
                         ForEach(BrowserHistoryRetention.allCases) { Text($0.rawValue).tag($0) }

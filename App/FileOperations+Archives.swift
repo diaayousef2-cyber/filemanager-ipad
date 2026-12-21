@@ -86,7 +86,15 @@ extension AppModel {
         guard !items.isEmpty else { return }
         if items.contains(where: { $0.vaultID != nil }) { confirmation = .shareDecrypted(items, stripMetadata: stripMetadata); return }
         if !stripMetadata {
-            do { sheet = .share(try items.compactMap(\.publicPath).map { try publicStore.fileURL($0) }) }
+            do {
+                let urls = try items.map { item -> URL in
+                    guard let path = item.publicPath, !path.isEmpty else { throw FMError.invalidPath }
+                    let url = try publicStore.fileURL(path)
+                    if let expected = item.publicIdentity, PublicFileIdentity.read(url) != expected { throw FMError.conflict }
+                    return url
+                }
+                sheet = .share(urls)
+            }
             catch { notice = error.localizedDescription }
             return
         }

@@ -46,6 +46,20 @@ final class DownloadPlaylistTests: XCTestCase {
         let unrelated = try await store.relocate(from: "Downloads", to: "Documents/Downloads")
         XCTAssertNil(unrelated)
     }
+    func testPictureGroupCustomCoverRoundTripAndPruning() throws {
+        let a = PictureGroupMember(source: PlaylistReference(path: "a.mp4"), name: "a.mp4", kind: "video")
+        let b = PictureGroupMember(source: PlaylistReference(path: "b.jpg"), name: "b.jpg", kind: "image")
+        let choice = ThumbnailChoice(mode: .live, start: 1, end: 3, frames: 12)
+        var group = PictureGroup(name: "Custom", members: [a,b], cover: .custom(member: a.id, thumbnailData: choice.encoded()))
+        try PictureGroups.validate([group], privateMode: false)
+        XCTAssertEqual(try JSONDecoder().decode(PictureGroup.self, from: JSONEncoder().encode(group)), group)
+        XCTAssertEqual(PictureGroups.pruned(group, keeping: [b.id])?.cover, .mosaic)
+        group.cover = .custom(member: b.id, thumbnailData: choice.encoded())
+        XCTAssertThrowsError(try PictureGroups.validate([group], privateMode: false))
+        group.cover = .custom(member: a.id, thumbnailData: Data([1]))
+        XCTAssertThrowsError(try PictureGroups.validate([group], privateMode: false))
+    }
+
     func testPictureGroupsFollowMovesDropDeletedFilesAndRoundTrip() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

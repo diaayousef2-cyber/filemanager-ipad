@@ -51,6 +51,31 @@ final class ShieldTests: XCTestCase {
         XCTAssertNotNil(pattern.webKitFilters())
     }
 
+    func testExplicitPopupRulesUseInitiationPathAndScope() throws {
+        let suffix = PublicSuffixList(text: "com")
+        let opener = URL(string: "https://www.example.com/watch")!
+        let start = URL(string: "https://redirect.com/start?random=1")!
+        let another = URL(string: "https://redirect.com/start?random=2#x")!
+        let end = URL(string: "https://redirect.com/landing")!
+        var book = PopupRuleBook()
+        let global = try XCTUnwrap(PopupRule(decision: .block, openerScope: nil, destination: start, matchPath: true))
+        XCTAssertTrue(book.set(global))
+        XCTAssertEqual(book.decision(opener: opener, destination: another, sites: suffix), .block)
+        XCTAssertNil(book.decision(opener: opener, destination: end, sites: suffix))
+        let site = try XCTUnwrap(PopupRule(decision: .allow, openerScope: .site("example.com"), destination: start, matchPath: false))
+        XCTAssertTrue(book.set(site))
+        XCTAssertEqual(book.decision(opener: opener, destination: another, sites: suffix), .allow)
+        let page = try XCTUnwrap(PopupRule(decision: .block, openerScope: .page(host: "www.example.com", path: "/watch"), destination: start, matchPath: true))
+        XCTAssertTrue(book.set(page))
+        XCTAssertEqual(book.decision(opener: opener, destination: another, sites: suffix), .block)
+        let saved = try JSONDecoder().decode(PopupRuleBook.self, from: JSONEncoder().encode(book))
+        XCTAssertEqual(saved, book)
+        XCTAssertTrue(book.set(page))
+        XCTAssertEqual(saved, book, "No repeated write for identical rule")
+        book.remove(page.id)
+        XCTAssertEqual(book.decision(opener: opener, destination: another, sites: suffix), .allow)
+    }
+
     func testPopupPolicyAndRateLimit() {
         let sites = PublicSuffixList(text: "com")
         var limiter = ShieldRateLimiter(capacity: 3, window: 10)

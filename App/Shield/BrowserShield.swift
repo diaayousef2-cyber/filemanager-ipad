@@ -43,6 +43,7 @@ struct ShieldSettings: Codable, Equatable, Sendable {
     var defaults = ShieldScopeSettings.defaults
     /// Website (`example.com`), domain (`=www.example.com`) and page (`www.example.com/path`) settings.
     var scopes: [String: ShieldScopeSettings] = [:]
+    var popupRules = PopupRuleBook()
     /// Watch pages for anti-adblock walls.
     var detectWalls = true
     /// When a wall appears, reload with the next anti-adblock method (once each) before asking.
@@ -64,6 +65,7 @@ struct ShieldSettings: Codable, Equatable, Sendable {
         let saved = value([String: ShieldScopeSettings].self, .scopes) ?? [:]
         scopes = Dictionary(uniqueKeysWithValues: saved.filter { ShieldScope(key: $0.key) != nil && !$0.value.isEmpty }.sorted { $0.key < $1.key }
             .prefix(Self.maximumScopes).map { ($0.key, $0.value) })
+        popupRules = value(PopupRuleBook.self, .popupRules) ?? PopupRuleBook()
         detectWalls = value(Bool.self, .detectWalls) ?? true
         autoEscalate = value(Bool.self, .autoEscalate) ?? true
         autoUpdate = value(Bool.self, .autoUpdate) ?? true

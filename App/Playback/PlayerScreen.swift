@@ -380,6 +380,10 @@ struct PlayerScreen: View {
                     model.playlistCandidate = AlbumDestinationRequest(entries: [entry])
                 }
                 Button("Open Albums…", systemImage: "rectangle.stack") { model.showAlbums(fromPlayer: true) }
+                Button("Share Original…", systemImage: "square.and.arrow.up") { model.share([item.file.entry]) }
+                if item.kind == .image {
+                    Button("Share Without Location", systemImage: "location.slash") { model.share([item.file.entry], stripMetadata: true) }
+                }
                 if let playback {
                     Button(item.kind == .audio ? "Audio Tools…" : "Edit Video…", systemImage: "slider.horizontal.3") { playback.pause(); tools = true }
                     if item.kind == .video, !playback.usingVLC, !playback.streamed {

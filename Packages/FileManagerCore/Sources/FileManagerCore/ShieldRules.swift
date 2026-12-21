@@ -577,3 +577,88 @@ public enum ShieldListIncludes {
         return pieces.joined(separator: "\n")
     }
 }
+
+// An explicit pop-up exception applies to the ORIGINAL requested destination,
+// not whichever redirect finishes loading. Query tokens and fragments are
+// deliberately ignored; tracking redirects often generate them afresh.
+public struct PopupRule: Codable, Equatable, Identifiable, Sendable {
+    public enum Decision: String, Codable, CaseIterable, Sendable { case block, allow }
+    public var id: UUID
+    public var decision: Decision
+    /// nil means global; otherwise a validated ShieldScope key of the opener.
+    public var openerScope: String?
+    public var destinationHost: String
+    /// nil covers the destination domain and its subdomains. A path is exact.
+    public var destinationPath: String?
+
+    public init?(decision: Decision, openerScope: ShieldScope?, destination: URL, matchPath: Bool) {
+        guard HTTPPolicy.allowed(destination), let rawHost = destination.host else { return nil }
+        let host = PublicSuffixList.normalize(rawHost)
+        guard ShieldScope.isValidHost(host) else { return nil }
+        let path = matchPath ? ShieldScope.pagePath(destination) : nil
+        guard !matchPath || path != nil else { return nil }
+        id = UUID(); self.decision = decision; self.openerScope = openerScope?.key
+        destinationHost = host; destinationPath = path
+    }
+
+    public var valid: Bool {
+        ShieldScope.isValidHost(destinationHost) &&
+        (openerScope == nil || openerScope.flatMap(ShieldScope.init(key:)) != nil) &&
+        (destinationPath.map { ShieldScope.isValidPath($0) && !$0.hasSuffix("*") } ?? true)
+    }
+
+    public var targetLabel: String { destinationHost + (destinationPath ?? " (all paths)") }
+    public var scopeLabel: String { openerScope ?? "Global" }
+
+    fileprivate func matches(opener: URL?, destination: URL, sites: PublicSuffixList) -> Bool {
+        guard valid, let rawHost = destination.host, HTTPPolicy.allowed(destination) else { return false }
+        let host = PublicSuffixList.normalize(rawHost)
+        if let destinationPath {
+            guard host == destinationHost, ShieldScope.pagePath(destination) == destinationPath else { return false }
+        } else if !ShieldDomain.host(host, isWithin: destinationHost) { return false }
+        if let openerScope {
+            guard let scope = ShieldScope(key: openerScope), let opener, let host = opener.host,
+                  scope.covers(host: PublicSuffixList.normalize(host), path: ShieldScope.pagePath(opener) ?? "/", sites: sites) else { return false }
+        }
+        return true
+    }
+
+    fileprivate var rank: Int {
+        let scope = openerScope.flatMap(ShieldScope.init(key:)).map { $0.rank + 1 } ?? 0
+        return scope * 2 + (destinationPath == nil ? 0 : 1)
+    }
+}
+
+public struct PopupRuleBook: Codable, Equatable, Sendable {
+    public static let maximumRules = 2_000
+    public private(set) var rules: [PopupRule] = []
+    public init() {}
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let decoded = try container.decode([PopupRule].self)
+        var ids = Set<UUID>()
+        rules = Array(decoded.prefix(Self.maximumRules).filter { $0.valid && ids.insert($0.id).inserted })
+    }
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rules)
+    }
+    @discardableResult public mutating func set(_ rule: PopupRule) -> Bool {
+        guard rule.valid else { return false }
+        if let index = rules.firstIndex(where: { $0.openerScope == rule.openerScope &&
+            $0.destinationHost == rule.destinationHost && $0.destinationPath == rule.destinationPath }) {
+            if rules[index].decision == rule.decision { return true }
+            var updated = rule; updated.id = rules[index].id; rules[index] = updated; return true
+        }
+        guard rules.count < Self.maximumRules else { return false }
+        rules.append(rule); return true
+    }
+    public mutating func remove(_ id: UUID) { rules.removeAll { $0.id == id } }
+    public func decision(opener: URL?, destination: URL, sites: PublicSuffixList) -> PopupRule.Decision? {
+        var best: PopupRule?
+        for rule in rules where rule.matches(opener: opener, destination: destination, sites: sites) {
+            if best == nil || rule.rank >= best!.rank { best = rule }
+        }
+        return best?.decision
+    }
+}

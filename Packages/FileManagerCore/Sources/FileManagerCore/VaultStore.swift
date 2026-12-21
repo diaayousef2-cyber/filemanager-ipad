@@ -1049,6 +1049,10 @@ public actor VaultStore {
         for (id, annotation) in try itemAnnotations() where annotation.folderArtwork != nil {
             items.insert("folder-artwork-" + id.uuidString)
         }
+        for group in try pictureGroups() {
+            items.insert("group-cover-" + group.id.uuidString)
+            for member in group.members { items.insert("group-member-\(group.id.uuidString)-\(member.id.uuidString)") }
+        }
         for album in try playlists() {
             if album.cover?.thumbnail != nil || album.cover?.automaticThumbnail == true { items.insert(album.coverCacheIdentity) }
             for style in album.shortcutStyles ?? [] where style.artwork != nil || style.thumbnail != nil || style.automaticThumbnail == true {
