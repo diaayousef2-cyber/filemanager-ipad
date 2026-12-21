@@ -426,9 +426,12 @@ import FileManagerCore
         let decoder = try XCTUnwrap(p.vlc)
         var previous = p.seconds, highest = p.seconds, turns = 0
         var lastCut: CFTimeInterval?
+        var rawPrevious = decoder.time.value?.doubleValue ?? -1, rawTurns = 0
         let deadline = CACurrentMediaTime() + 14
         while turns < 3, CACurrentMediaTime() < deadline {
             let current = p.seconds
+            let raw = decoder.time.value?.doubleValue ?? -1
+            if raw >= 0 { if rawPrevious > 1500, raw < 500 { rawTurns += 1 }; rawPrevious = raw }
             highest = max(highest, current)
             if previous > 1.5 && current < 0.5 {
                 turns += 1
@@ -443,6 +446,7 @@ import FileManagerCore
             XCTAssertEqual(p.vlcPlayers.count, 1)
             try await Task.sleep(for: .milliseconds(20))
         }
+        print("VLC_FALLBACK visibleTurns=\(turns) decoderTurns=\(rawTurns) raw=\(rawPrevious) visible=\(p.seconds) playing=\(p.playing)")
         XCTAssertEqual(turns, 3, "native fallback repeats complete passes, without claiming seamless audio")
         XCTAssertFalse(p.continuousRepeat)
     }

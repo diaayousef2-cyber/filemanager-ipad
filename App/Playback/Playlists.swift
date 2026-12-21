@@ -634,6 +634,17 @@ struct AlbumDetailView: View {
     @State private var selecting = false
     @State private var dragged: AlbumDrag?
     @State private var dropTarget: PlaylistReference?
+    @State private var rowFrames: [PlaylistReference: CGRect] = [:]
+    @State private var scrollFrame: CGRect = .zero
+    @State private var handleDrag: AlbumDrag?
+    @GestureState private var handleActive = false
+    private struct RowFrames: PreferenceKey {
+        static let defaultValue: [PlaylistReference: CGRect] = [:]
+        static func reduce(value: inout [PlaylistReference: CGRect], nextValue: () -> [PlaylistReference: CGRect]) {
+            value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+        }
+    }
+    private enum HandleDestination { case before(PlaylistReference), end }
     @State private var animateNextOrder = false
     @State private var requestedOriginalFolder: ExplorerEntry?
     private struct AlbumDrag { let token: UUID; let entries: Set<PlaylistReference>; let epoch: UUID; let revision: UUID }
@@ -706,6 +717,14 @@ struct AlbumDetailView: View {
                                 .accessibilityHidden(true)
                         }
                     }.padding(Design.Space.m)
+                    }
+                    .onPreferenceChange(RowFrames.self) { rowFrames = $0 }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { scrollFrame = $0 }
+                    .onChange(of: handleActive) { _, active in
+                        if !active {
+                            // A cancelled system gesture must not leave a drop indicator or a stale move.
+                            DispatchQueue.main.async { if !handleActive { handleDrag = nil; dropTarget = nil } }
+                        }
                     }
                 }.background(Design.canvas).tint(album.display.resolvedTint.color)
                     .refreshable { await reload(loadKey) }
@@ -824,8 +843,10 @@ struct AlbumDetailView: View {
                 .onDrop(of: [Self.dragType.identifier], isTargeted: Binding(get: { dropTarget == row.ref }, set: { active in
                     if active { dropTarget = row.ref } else if dropTarget == row.ref { dropTarget = nil }
                 })) { acceptDrop($0, before: row.ref) }
+                .background { GeometryReader { geo in Color.clear.preference(key: RowFrames.self, value: [row.ref: geo.frame(in: .global)]) } }
+                .overlay(alignment: grid ? .topLeading : .trailing) { reorderHandle(row, album: album, grid: grid) }
                 .overlay(alignment: grid ? .leading : .top) {
-                    if dropTarget == row.ref, dragged?.entries.contains(row.ref) == false {
+                    if dropTarget == row.ref, (handleDrag ?? dragged)?.entries.contains(row.ref) == false {
                         RoundedRectangle(cornerRadius: 3).fill(album.display.resolvedTint.color)
                             .frame(width: grid ? 4 : nil, height: grid ? nil : 4)
                             .padding(grid ? .vertical : .horizontal, 6).allowsHitTesting(false)
@@ -833,6 +854,50 @@ struct AlbumDetailView: View {
                     }
                 }
         } else { content }
+    }
+    /// The visible grip avoids a long-press context menu competing with a drag.
+    /// The whole card still supports the normal system drag, including edge scrolling.
+    /// This in-place gesture needs no file provider and commits the same stable move once.
+    private func reorderHandle(_ row: AlbumRow, album: FileAlbum, grid: Bool) -> some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(album.display.resolvedTint.color)
+            .frame(width: 44, height: 44)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+            .padding(grid ? 4 : 2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Reorder " + row.title)
+            .accessibilityIdentifier("album.reorder." + (row.original?.name ?? row.title))
+            .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                .updating($handleActive) { _, state, _ in state = true }
+                .onChanged { value in
+                    if handleDrag == nil {
+                        let entries: Set<PlaylistReference> = selecting && selected.contains(row.ref) ? selected : [row.ref]
+                        handleDrag = AlbumDrag(token: UUID(), entries: entries, epoch: model.epoch, revision: resolutionRevision)
+                    }
+                    if case .before(let ref)? = handleDestination(at: value.location) { dropTarget = ref }
+                    else { dropTarget = nil }
+                }
+                .onEnded { value in
+                    defer { handleDrag = nil; dropTarget = nil }
+                    guard let drag = handleDrag, drag.epoch == model.epoch, drag.revision == resolutionRevision,
+                          let active = self.album, !active.smart, (search.isEmpty || active.display.order == .manual),
+                          let destination = handleDestination(at: value.location) else { return }
+                    let target: PlaylistReference?
+                    switch destination { case .before(let ref): target = ref; case .end: target = nil }
+                    guard target.map({ !drag.entries.contains($0) }) ?? true else { return }
+                    animateNextOrder = true
+                    model.reorderAlbumItems(drag.entries, in: id, before: target, basis: search.isEmpty ? visibleRows.map(\.ref) : nil)
+                })
+    }
+    private func handleDestination(at point: CGPoint) -> HandleDestination? {
+        guard scrollFrame.contains(point) else { return nil }
+        for row in visibleRows {
+            if let frame = rowFrames[row.ref], frame.contains(point) { return .before(row.ref) }
+        }
+        if let last = visibleRows.last, let frame = rowFrames[last.ref], point.y >= frame.maxY, point.y < frame.maxY + 36 { return .end }
+        return nil
     }
     private func beginDrag(_ ref: PlaylistReference) -> NSItemProvider {
         let token = UUID()
@@ -877,7 +942,7 @@ struct AlbumDetailView: View {
             let style = TileStyle(tileSize: album.display.tileSize, showExtensions: album.display.showExtensions, obscured: model.obscured, session: model.presentationID, selecting: selecting, pictureSide: grid ? 0 : 44, allowLiveThumbnails: album.display.liveThumbnails, hidesStandardNames: album.display.hideNames)
             let state = ExplorerCellState(entry: entry, style: style, selected: selected.contains(row.ref), highlighted: false, cut: false, artwork: row.image, subtitleOverride: row.original == nil ? "Original unavailable" : nil, tint: album.display.resolvedTint.color)
             if grid { ExplorerGridCell(state: state, model: model) }
-            else { ExplorerListRow(state: state, model: model).padding(6).background(selected.contains(row.ref) ? album.display.resolvedTint.color.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: Design.Radius.control)) }
+            else { ExplorerListRow(state: state, model: model).padding(6).padding(.trailing, !album.smart && (search.isEmpty || album.display.order == .manual) ? 44 : 0).background(selected.contains(row.ref) ? album.display.resolvedTint.color.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: Design.Radius.control)) }
         }.buttonStyle(.pressCard)
             .motion(Design.Motion.quick, value: selected.contains(row.ref))
             .accessibilityLabel(row.title)

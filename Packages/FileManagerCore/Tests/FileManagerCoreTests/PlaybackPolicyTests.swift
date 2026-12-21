@@ -22,6 +22,17 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertLessThan(clock.seconds ?? 100, 1.2, "small biases cannot accumulate")
     }
 
+    func testNativeRepeatAcceptsLateFirstReportWithoutFalseEarlyWrap() {
+        var clock = VLCRepeatClock()
+        clock.reset(seconds: 1.82, at: 10)
+        XCTAssertNil(clock.accept(0.15, at: 10.03, rate: 1, end: 2, mayWrap: true))
+        XCTAssertEqual(clock.accept(0.15, at: 10.22, rate: 1, end: 2, mayWrap: true), 0.15)
+        XCTAssertEqual(clock.accept(0.25, at: 10.32, rate: 1, end: 2, mayWrap: true), 0.25)
+        clock.reset(seconds: 1.82, at: 20)
+        XCTAssertNil(clock.accept(0.15, at: 20.22, rate: 1, end: 2, mayWrap: false))
+        XCTAssertNil(clock.accept(1.1, at: 20.22, rate: 1, end: 2, mayWrap: true))
+    }
+
     func testLoopbackRequestsRefuseTraversalAndParseRanges() {
         let token = "AbCdEfGhIjKlMnOpQrStUv01"
         func parse(_ target: String, _ headers: [String] = []) -> LoopbackHTTP.Parsed {

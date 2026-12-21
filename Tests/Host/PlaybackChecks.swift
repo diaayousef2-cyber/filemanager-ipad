@@ -6,6 +6,11 @@ import Core
 
 enum PlaybackChecks {
     static func run(seed: UInt64, cases: Int) {
+        var native = VLCRepeatClock()
+        native.reset(seconds: 1.82, at: 10)
+        check(native.accept(0.15, at: 10.03, rate: 1, end: 2, mayWrap: true) == nil, "early rewind rejected")
+        check(native.accept(0.15, at: 10.22, rate: 1, end: 2, mayWrap: true) == 0.15, "native repeat accepts delayed first report")
+        check(native.accept(0.25, at: 10.32, rate: 1, end: 2, mayWrap: true) == 0.25, "new native pass advances")
         clockAndTurnFuzz(seed: seed, cases: cases)
         loopbackExamples()
         loopbackFuzz(seed: seed, cases: cases)

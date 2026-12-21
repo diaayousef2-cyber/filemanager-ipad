@@ -101,7 +101,11 @@ import XCTest
         XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(third.waitForExistence(timeout: 10))
         app.buttons["View Options"].tap(); app.buttons["List"].tap()
         XCTAssertTrue(third.waitForExistence(timeout: 10))
-        third.press(forDuration: 0.7, thenDragTo: first)
+        let listReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.exists && third.exists && third.frame.minY > first.frame.maxY }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [listReady], timeout: 8), .completed, "list layout finished before dragging")
+        let grip = app.descendants(matching: .any)["album.reorder.Clip 3.mp4"].firstMatch
+        XCTAssertTrue(grip.waitForExistence(timeout: 5))
+        grip.press(forDuration: 0.05, thenDragTo: first)
         let reordered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in third.exists && first.exists && third.frame.minY < first.frame.minY }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [reordered], timeout: 12), .completed)
         first.press(forDuration: 1.0)
@@ -161,8 +165,9 @@ import XCTest
         row.tap()
         XCTAssertTrue(second.waitForExistence(timeout: 5)); XCTAssertTrue(second.isHittable)
         // Paused, the full-screen bars stay.
-        second.tap()
-        let pause = app.buttons["picture.play.Clip 2.mp4"]; XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        let pause = app.buttons["picture.play.Clip 2.mp4"]
+        if !pause.exists || !pause.isHittable { second.tap() }
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
         if pause.label.hasPrefix("Pause") { pause.tap() }
 
         second.doubleTap()
@@ -183,7 +188,7 @@ import XCTest
         let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
         let canvas = pausedPlayer(app)
         let play = app.buttons["player.play"]
-        let position = app.sliders["Playback position"]
+        let position = app.descendants(matching: .any)["player.position"].firstMatch
         XCTAssertTrue(position.waitForExistence(timeout: 5))
         func seconds() -> Double { Double((position.value as? String ?? "").split(separator: " ").first ?? "") ?? -1 }
         let before = seconds()
@@ -253,6 +258,8 @@ import XCTest
     }
     private func type(_ code: String, _ app: XCUIApplication) {
         for digit in code { app.buttons["passcode.key.\(digit)"].tap() }
+        let submit = app.buttons["passcode.submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 5)); submit.tap()
     }
     /// The app's main window (system and helper windows can come first and be empty).
     private func mainWindow(_ app: XCUIApplication) -> CGRect {

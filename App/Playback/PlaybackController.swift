@@ -1739,7 +1739,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             (file.entry.kind == .audio || spare.videoSize.width > 0)
         // A zero timestamp can precede the creation of the video output.
         // Do not expose an empty slot on a short whole-file repeat.
-        let needsPicture = isShortVideoRepeat && videoSize.width > 0
+        let needsPicture = needsFreshLoopInput && videoSize.width > 0
         let outputReady = !needsPicture || (spare.hasVideoOut && spare.videoSize.width > 0)
         if outputReady, (firstPicture || at.map { LoopTiming.cued(at: $0, start: start, end: loopApplied?.end ?? duration,
                                     fps: loopApplied?.full == true && !needsPicture ? 0 : frameRate) } == true) {
@@ -1763,13 +1763,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if spareAttempts < 4 { settleSpare(spare) } else { spareFailed() }
     }
 
-    /// Leave frame-step mode before positioning the playback clock. A
-    /// playing seek presents the frame preceding the input cursor too, so
-    /// both requests must target the same edge of the first picture.
+    /// Resume the prepared short-loop input from its confirmed paused frame.
+    /// Issuing a second seek after play() can briefly present the previous
+    /// keyframe (outside A-B) before the asynchronous seek has landed.
     private func startSpare(_ spare: VLCMediaPlayer, at start: Double) {
         if spare.rate != effectiveRate { spare.rate = effectiveRate }
         spare.play()
-        if start > 0 && file.entry.kind == .video { spare.time = cueTime(start) }
+        if start > 0 && file.entry.kind == .video && !needsFreshLoopInput { spare.time = cueTime(start) }
     }
 
     /// The loop's end: the waiting player plays on from the start in its own slot, and the one

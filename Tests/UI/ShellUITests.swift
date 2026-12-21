@@ -49,7 +49,11 @@ import XCTest
         }
         XCTAssertTrue(app.buttons["passcode.key.2"].waitForExistence(timeout: 5))
         for digit in passcode { app.buttons["passcode.key.\(digit)"].tap() }
-        if app.staticTexts["Enter It Again"].waitForExistence(timeout: 3) { for digit in passcode { app.buttons["passcode.key.\(digit)"].tap() } }
+        app.buttons["passcode.submit"].tap()
+        if app.staticTexts["Enter It Again"].waitForExistence(timeout: 3) {
+            for digit in passcode { app.buttons["passcode.key.\(digit)"].tap() }
+            app.buttons["passcode.submit"].tap()
+        }
         XCTAssertTrue(app.buttons["library.lock"].waitForExistence(timeout: 15))
         XCTAssertTrue(trash.waitForExistence(timeout: 5)); XCTAssertTrue(settings.exists)
         attach("Root of the private library", app)

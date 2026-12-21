@@ -42,7 +42,7 @@ import FileManagerCore
         XCTAssertEqual(center.item(id)?.state, .completed)
         XCTAssertEqual(center.item(id)?.location, .publicPath("Downloads/Reference clip.mp4"))
         let expected = try await URLSession.shared.data(from: URL(string: "\(server)/Streams/reference.mp4")!).0
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Library/Downloads/Reference clip.mp4")), expected)
+        XCTAssertEqual(try Data(contentsOf: center.publicStore.fileURL("Downloads/Reference clip.mp4")), expected)
     }
 
     /// A playlist entry: only its page is known, so the page is read when the download starts.
@@ -56,7 +56,7 @@ import FileManagerCore
         XCTAssertEqual(center.item(id)?.state, .completed)
         guard case .publicPath(let path)? = center.item(id)?.location else { return XCTFail("not saved: \(String(describing: center.item(id)?.state))") }
         XCTAssertTrue(path.hasPrefix("Downloads/Separate sound"), path)
-        let asset = AVURLAsset(url: root.appendingPathComponent("Library").appendingPathComponent(path))
+        let asset = AVURLAsset(url: try center.publicStore.fileURL(path))
         let video = try await asset.loadTracks(withMediaType: .video), audio = try await asset.loadTracks(withMediaType: .audio)
         XCTAssertEqual(video.count, 1)
         XCTAssertEqual(audio.count, 1)

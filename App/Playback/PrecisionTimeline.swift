@@ -69,6 +69,7 @@ final class PrecisionSlider: UIControl {
         isAccessibilityElement = true
         accessibilityTraits = .adjustable
         accessibilityLabel = "Playback position"
+        accessibilityIdentifier = "player.position"
         accessibilityHint = "Drag upward while scrubbing to slow down. Swipe up or down to seek ten seconds."
         loopLayer.backgroundColor = UIColor.systemYellow.withAlphaComponent(0.55).cgColor
         thumbLayer.backgroundColor = UIColor.white.cgColor

@@ -179,8 +179,14 @@ public struct VLCRepeatClock: Sendable {
             return raw
         }
         let phase = origin + (now - originAt) * rate
+        // A native A-B wrap may report the first new timestamp a few frames
+        // ahead of the old interpolation origin (decoder/notification latency).
+        // Once both old clocks could have reached B, accept a bounded new-pass
+        // anchor rather than rejecting every subsequent timestamp in that pass.
+        let wrapSlack = min(0.25, (end - start) * 0.15)
+        let wrapLimit = start + min((end - start) * 0.5, max(tolerance, projected - end + tolerance) + wrapSlack)
         if mayWrap, min(projected, phase) >= end - tolerance, raw < previous - tolerance,
-           raw >= start - 0.001, raw <= start + max(tolerance, projected - end + tolerance) {
+           raw >= start - 0.001, raw <= wrapLimit {
             reset(seconds: raw, at: now); acceptedFirst = true; return raw
         }
         guard raw >= previous - tolerance, raw <= min(projected, phase) + tolerance else { return nil }
