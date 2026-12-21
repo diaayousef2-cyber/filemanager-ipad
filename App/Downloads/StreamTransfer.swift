@@ -435,7 +435,7 @@ final class StreamTransfer: @unchecked Sendable {
         guard let result = try await refresh(track, current) else { return false }
         let fresh = result.pieces
         return lock.withLock {
-            if result.keys != plan.keys, result.keys.count >= plan.keys.count { plan.keys = result.keys; dirty = true }
+            if result.keys != plan.keys, result.keys.count >= plan.keys.count { plan.keys = result.keys; plan.journalRevision = UUID(); dirty = true }
             var pieces = plan.tracks[track].pieces
             if plan.format == .hls {
                 // Match by media sequence number and kind; a live window may have moved on.
@@ -447,14 +447,14 @@ final class StreamTransfer: @unchecked Sendable {
                         pieces[index].url = renewed.url; pieces[index].range = renewed.range; changed = true
                     }
                 }
-                if changed { plan.tracks[track].pieces = pieces; dirty = true }
+                if changed { plan.tracks[track].pieces = pieces; plan.journalRevision = UUID(); dirty = true }
                 return changed
             }
             guard fresh.count == pieces.count else { return false }
             let changed = zip(fresh, pieces).contains { $0.url != $1.url || $0.range != $1.range }
             if changed {
                 for index in pieces.indices { pieces[index].url = fresh[index].url; pieces[index].range = fresh[index].range }
-                plan.tracks[track].pieces = pieces; dirty = true
+                plan.tracks[track].pieces = pieces; plan.journalRevision = UUID(); dirty = true
             }
             return changed
         }
@@ -525,13 +525,14 @@ final class StreamTransfer: @unchecked Sendable {
             }
             guard let result else { continue }
             lock.withLock {
-                if result.keys != plan.keys, result.keys.count >= plan.keys.count { plan.keys = result.keys; dirty = true }
+                if result.keys != plan.keys, result.keys.count >= plan.keys.count { plan.keys = result.keys; plan.journalRevision = UUID(); dirty = true }
                 let known = plan.tracks[track].pieces
                 let last = known.last(where: { !$0.isInit })?.sequence
                 let newer = result.pieces.filter { piece in last.map { piece.sequence > $0 } ?? true }
                 // Segments that left the live window before they were seen: a gap in the recording.
                 if let first = newer.first(where: { !$0.isInit }), let last, first.sequence > last + 1 { plan.tracks[track].regionShift = (plan.tracks[track].regionShift ?? 0) + 1 }
                 let shift = plan.tracks[track].regionShift ?? 0
+                if !newer.isEmpty { plan.journalRevision = UUID() }
                 for var piece in newer {
                     piece.region += shift
                     plan.tracks[track].pieces.append(piece)
@@ -540,7 +541,7 @@ final class StreamTransfer: @unchecked Sendable {
                 if result.live { live = true }
             }
         }
-        lock.withLock { if plan.live != live { plan.live = live; dirty = true } }
+        lock.withLock { if plan.live != live { plan.live = live; plan.journalRevision = UUID(); dirty = true } }
         if !live { return added }
         return true
     }

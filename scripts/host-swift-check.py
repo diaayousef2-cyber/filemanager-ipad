@@ -82,7 +82,7 @@ VAULT_FILES = [
     "ItemAnnotation.swift", "ItemAttributes.swift", "DuplicateSafety.swift", "FolderOrdering.swift",
     "BrowserMediaKind.swift", "TimeText.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaPlaylist.swift", "ExplorerArrangement.swift", "VaultKeys.swift", "InventoryCodec.swift",
     "Inventory.swift", "FileSniffer.swift", "CryptoSupport.swift", "CryptoFile.swift", "StagingArea.swift", "BoundedIO.swift",
-    "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "VaultCrossing.swift", "TransferSpool.swift", "MediaBytes.swift",
+    "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "VaultStore+DownloadPlans.swift", "VaultCrossing.swift", "TransferSpool.swift", "MediaBytes.swift",
     "BackgroundWork.swift", "Checksum.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "Thumbnails.swift", "ThumbnailStore.swift",
 ]
 # Pure files that need nothing beyond Foundation.

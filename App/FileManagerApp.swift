@@ -275,6 +275,8 @@ final class AppModel: ObservableObject {
     @Published var pictureGroupsState = PictureGroupsState.unread
     @Published var pictureGroupsShown = false
     var pictureGroupGeneration = UUID()
+    var pictureGroupRead: (generation: UUID, task: Task<Void, Never>)?
+    var pictureGroupOpenGeneration = UUID()
     /// Saves run one after another, so an older list never overwrites a newer one.
     var pictureGroupSave: Task<Void, Never>?
     /// Superseded group edits are replaced in memory before the next write.
@@ -290,6 +292,7 @@ final class AppModel: ObservableObject {
     var pendingAlbumWrite: AlbumWrite?
     /// Source changes invalidate resolution; appearance-only changes do not.
     var albumSourceRevisions: [UUID: UUID] = [:]
+    var albumRowRevisions: [UUID: UUID] = [:]
     @Published var albumFilesystemRevision = UUID()
     @Published var obscured = false
     @Published var hardwareMonitor = UserDefaults.standard.bool(forKey: "hardwareMonitor") {
@@ -902,25 +905,35 @@ final class AppModel: ObservableObject {
         show(.files)
         if entry.folder { openFolder(entry) } else { reveal(entry); navigate(entry) }
     }
-    func saveGeneratedData(_ data: Data, name: String, source: ExplorerEntry) async throws {
+    /// Capture the token in the initiating UI action, not when a long render eventually
+    /// finishes. Reopening the same backup may give identical item IDs a *new* session.
+    private func mediaParent(for source: ExplorerEntry, session token: UUID?) async throws -> (id: UUID?, token: UUID) {
+        guard let id = source.vaultID, let token, inVault, privateAlbumSession == token else { throw FMError.locked }
+        let item = try await vault.item(id)
+        guard privateAlbumSession == token else { throw FMError.locked }
+        guard !item.folder, item.trashed == nil, source.storage == nil || item.storageID == source.storage else { throw FMError.conflict }
+        return (item.parent, token)
+    }
+    func saveGeneratedData(_ data: Data, name: String, source: ExplorerEntry, session: UUID?) async throws {
         try Task.checkCancellation()
-        if let id = source.vaultID {
-            let item = try await vault.item(id)
-            try await vault.importData(data, name: name, parent: item.parent, uniquing: true)
+        if source.vaultID != nil {
+            let target = try await mediaParent(for: source, session: session)
+            try await vault.importData(data, name: name, parent: target.id, uniquing: true, session: target.token)
         } else {
             let folder = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
             try await publicStore.save(data, named: name, in: folder)
         }
     }
     /// Where frames of a video go: a "<video> Frames" folder beside it, made the first time.
-    enum FrameFolder { case publicPath(String), vault(UUID) }
-    func frameFolder(for source: ExplorerEntry) async throws -> FrameFolder {
-        var stem = String((source.name as NSString).deletingPathExtension.prefix(180)); if stem.isEmpty { stem = "Video" }
-        let name = stem + " Frames"
-        if let id = source.vaultID {
-            let item = try await vault.item(id)
-            if let existing = try await vault.list(parent: item.parent).first(where: { $0.folder && $0.name == name }) { return .vault(existing.id) }
-            return .vault(try await vault.createFolder(name: name, parent: item.parent).id)
+    enum FrameFolder { case publicPath(String), vault(id: UUID, session: UUID) }
+    func frameFolder(for source: ExplorerEntry, session: UUID?) async throws -> FrameFolder {
+        let name = MediaOutputName.stem(source.name, fallback: "Video") + " Frames"
+        if source.vaultID != nil {
+            let target = try await mediaParent(for: source, session: session)
+            if let existing = try await vault.list(parent: target.id).first(where: { $0.folder && $0.name == name }) {
+                return .vault(id: existing.id, session: target.token)
+            }
+            return .vault(id: try await vault.createFolder(name: name, parent: target.id, session: target.token).id, session: target.token)
         }
         let parent = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
         let path = parent.isEmpty ? name : parent + "/" + name
@@ -931,15 +944,15 @@ final class AppModel: ObservableObject {
     func saveFrameImage(_ data: Data, name: String, in folder: FrameFolder) async throws {
         try Task.checkCancellation()
         switch folder {
-        case let .vault(id): try await vault.importData(data, name: name, parent: id, uniquing: true)
+        case let .vault(id, token): try await vault.importData(data, name: name, parent: id, uniquing: true, session: token)
         case let .publicPath(path): try await publicStore.save(data, named: name, in: path)
         }
     }
-    func saveGeneratedFile(_ url: URL, name: String, source: ExplorerEntry) async throws {
+    func saveGeneratedFile(_ url: URL, name: String, source: ExplorerEntry, session: UUID?) async throws {
         try Task.checkCancellation()
-        if let id = source.vaultID {
-            let item = try await vault.item(id)
-            try await vault.importFile(url, name: name, parent: item.parent)
+        if source.vaultID != nil {
+            let target = try await mediaParent(for: source, session: session)
+            try await vault.importFile(url, name: name, parent: target.id, session: target.token)
         } else {
             let folder = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
             try await publicStore.adopt(url, named: name, in: folder)

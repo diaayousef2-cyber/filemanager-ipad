@@ -143,6 +143,8 @@ struct ThumbnailSeed {
     private let flipbooks = NSCache<NSString, FrameSet>()
     private let imageJobs = SharedJobs<UIImage>()
     private let frameJobs = SharedJobs<FrameSet>()
+    private let pinnedJobs = SharedJobs<Bool>()
+    private let pinnedGate = ThumbnailAdmission(bytes: 2, jobs: 2)
     private var sealer: (session: UUID, value: ThumbnailSealer)?
     /// Disk encoding is useful only as a bounded background job. During a fast
     /// scroll, never queue thousands of decoded images or private sealing keys.
@@ -153,7 +155,7 @@ struct ThumbnailSeed {
         let gate = decodeGate
         Task { await gate.promote(ticket); await ThumbnailGate.shared.promote(ticket) }
     }
-    private func cacheLater(_ key: ThumbnailSlot, space: ThumbnailSpace, frames: [CGImage], memoryKey: String, owner: ThumbnailOwner) {
+    private func cacheLater(_ key: ThumbnailSlot, space: ThumbnailSpace, frames: [CGImage], duration: Double?, memoryKey: String, owner: ThumbnailOwner) {
         guard diskJobs[memoryKey] == nil, diskJobs.count < DeviceBudget.thumbnailJobs else { return }
         let store = store
         let id = UUID()
@@ -168,7 +170,7 @@ struct ThumbnailSeed {
                     encoded.append(bytes)
                 }
                 try Task.checkCancellation()
-                store.write(encoded, key: key, in: space)
+                store.write(ThumbnailPacket(frames: encoded, duration: duration).parts, key: key, in: space)
             }
         }
         diskJobs[memoryKey] = CacheWrite(id: id, owner: owner, task: task)
@@ -275,6 +277,41 @@ struct ThumbnailSeed {
             return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: urgent)
         }
     }
+    /// A saved group explicitly requested a persisted dock icon. Ordinary speculative writes
+    /// may be declined under load, and a RAM hit says nothing about the disk. Admit at most
+    /// two explicit saves, coalesce identical requests and never rewrite a valid cache hit.
+    func persistPoster(for entry: ExplorerEntry, bucket: Int, model: AppModel) async {
+        let session = model.presentationID, slot = Self.slot(live: false, bucket: bucket)
+        let key = Self.memoryKey(entry, session: session, slot: slot)
+        let owner = Self.owner(entry, session), gate = pinnedGate
+        _ = await pinnedJobs.value(key, owner: owner, urgent: false) { [weak self, weak model] in
+            guard let self, let model else { return nil }
+            return try? await gate.run(ticket: UUID(), bytes: 1, urgent: false) {
+                await self.persistOne(entry, bucket: bucket, slot: slot, key: key, model: model, session: session)
+            }
+        }
+    }
+    private func persistOne(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, session: UUID) async -> Bool {
+        guard !Task.isCancelled, session == model.presentationID,
+              let space = await space(private: entry.vaultID != nil, model: model),
+              !Task.isCancelled, session == model.presentationID else { return false }
+        let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
+        guard let picture = await image(for: entry, bucket: bucket, model: model, urgent: false)?.cgImage else { return false }
+        if let pending = diskJobs[key] { await pending.task.value }
+        guard !Task.isCancelled, session == model.presentationID else { return false }
+        let seconds = DurationStore.shared.cached(entry, session: session)
+        return (try? await BackgroundWork.run(priority: .utility) {
+            try Task.checkCancellation()
+            if let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: 1)),
+               let packet = ThumbnailPacket(parts: parts, expectedFrames: 1),
+               ThumbnailCodec.decode(packet.frames[0], side: bucket) != nil { return true }
+            guard let data = ThumbnailCodec.encode(picture) else { return false }
+            try Task.checkCancellation()
+            store.write(ThumbnailPacket(frames: [data], duration: seconds).parts, key: disk, in: space)
+            return true
+        }) ?? false
+    }
+
     /// The live frames of `entry` (nil when it has none or they cannot be made).
     func frames(for entry: ExplorerEntry, bucket: Int, model: AppModel, urgent: Bool = true) async -> FrameSet? {
         guard Self.live(entry), !ThumbnailPressure.shared.constrained else { return nil }
@@ -316,7 +353,7 @@ struct ThumbnailSeed {
     /// private library's sealing key. The disk keeps its (sealed) files.
     func memoryWarning() { ThumbnailPressure.shared.received(); purge() }
     func purge() {
-        imageJobs.cancelAll(); frameJobs.cancelAll()
+        imageJobs.cancelAll(); frameJobs.cancelAll(); pinnedJobs.cancelAll()
         images.removeAllObjects(); placeholders.removeAllObjects(); flipbooks.removeAllObjects()
         cancelDiskJobs(); sealer = nil
     }
@@ -325,7 +362,7 @@ struct ThumbnailSeed {
     /// race the newly selected choice by deleting its entire directory.
     func choiceChanged(_ entry: ExplorerEntry, session: UUID) {
         let owner = Self.owner(entry, session)
-        cancelDiskJobs { $0 == owner }; imageJobs.cancel { $0 == owner }; frameJobs.cancel { $0 == owner }
+        cancelDiskJobs { $0 == owner }; imageJobs.cancel { $0 == owner }; frameJobs.cancel { $0 == owner }; pinnedJobs.cancel { $0 == owner }
     }
     /// A permanent deletion retires all variants of only those items.
     func forget(_ entries: [ExplorerEntry], model: AppModel) async {
@@ -334,7 +371,7 @@ struct ThumbnailSeed {
         let session = model.presentationID
         let owners = Set(wanted.map { Self.owner($0, session).identity })
         let matches: (ThumbnailOwner) -> Bool = { owners.contains($0.identity) }
-        cancelDiskJobs(where: matches); imageJobs.cancel(where: matches); frameJobs.cancel(where: matches)
+        cancelDiskJobs(where: matches); imageJobs.cancel(where: matches); frameJobs.cancel(where: matches); pinnedJobs.cancel(where: matches)
         let sealed = wanted.contains { $0.vaultID != nil } ? await space(private: true, model: model) : nil
         let store = store
         let work = wanted.compactMap { entry -> (String, ThumbnailSpace)? in
@@ -361,7 +398,7 @@ struct ThumbnailSeed {
     }
     /// Memory only, keeping the sealing key.
     private func purgeImages() {
-        imageJobs.cancelAll(); frameJobs.cancelAll()
+        imageJobs.cancelAll(); frameJobs.cancelAll(); pinnedJobs.cancelAll()
         images.removeAllObjects(); placeholders.removeAllObjects(); flipbooks.removeAllObjects()
     }
     func diskSize() async -> Int64 {
@@ -380,35 +417,48 @@ struct ThumbnailSeed {
         return .sealed(made)
     }
 
+    private struct Poster: @unchecked Sendable {
+        let picture: CGImage
+        let duration: Double?
+        init?(_ picture: CGImage?, _ duration: Double? = nil) {
+            guard let picture else { return nil }
+            self.picture = picture; self.duration = duration
+        }
+    }
+    private struct Loop: @unchecked Sendable { let pictures: [CGImage]; let duration: Double? }
+
     private func makeImage(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, session: UUID, ticket: UUID, urgent: Bool) async -> UIImage? {
         guard session == model.presentationID, let space = await space(private: entry.vaultID != nil, model: model),
               session == model.presentationID, !Task.isCancelled else { return nil }
         let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
-        var picture = try? await decodeGate.run(ticket: ticket, bytes: ThumbnailAdmission.pixelBytes(side: ThumbnailPlan.buckets.last ?? bucket, frames: 1), urgent: urgent) {
+        var rendered = try? await decodeGate.run(ticket: ticket, bytes: ThumbnailAdmission.pixelBytes(side: ThumbnailPlan.buckets.last ?? bucket, frames: 1), urgent: urgent) {
             try await BackgroundWork.run {
-                if let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: 1)), parts.count == 1,
-                   let hit = ThumbnailCodec.decode(parts[0], side: bucket) { return hit }
+                if let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: 1)),
+                   let packet = ThumbnailPacket(parts: parts, expectedFrames: 1),
+                   let hit = ThumbnailCodec.decode(packet.frames[0], side: bucket) { return Poster(hit, packet.duration) }
                 // A larger cached square already contains all the detail needed for
                 // this cell. Reuse it without rendering the source or writing another slot.
                 for larger in ThumbnailPlan.buckets where larger > bucket {
                     try Task.checkCancellation()
                     var candidate = disk; candidate.slot = "s" + String(larger)
-                    if let parts = store.read(candidate, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: larger, frames: 1)), parts.count == 1,
-                       let hit = ThumbnailCodec.decode(parts[0], side: larger) {
-                        return SquareRenderer.render(hit, crop: nil, side: bucket)
+                    if let parts = store.read(candidate, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: larger, frames: 1)),
+                       let packet = ThumbnailPacket(parts: parts, expectedFrames: 1),
+                       let hit = ThumbnailCodec.decode(packet.frames[0], side: larger) {
+                        return Poster(SquareRenderer.render(hit, crop: nil, side: bucket), packet.duration)
                     }
                 }
-                return nil as CGImage?
+                return nil as Poster?
             }
         }
-        if picture == nil, !Task.isCancelled, let made = await Self.withFile(entry, model: model, session: session, ticket: ticket, urgent: urgent, { file in await Self.renderStill(file, bucket: bucket) }) {
-            picture = made
+        if rendered == nil, !Task.isCancelled, let made = await Self.withFile(entry, model: model, session: session, ticket: ticket, urgent: urgent, { file in await Self.renderStill(file, bucket: bucket) }) {
+            rendered = made
             if !Task.isCancelled, session == model.presentationID {
-                cacheLater(disk, space: space, frames: [made], memoryKey: key, owner: Self.owner(entry, session))
+                cacheLater(disk, space: space, frames: [made.picture], duration: made.duration, memoryKey: key, owner: Self.owner(entry, session))
             }
         }
-        guard let picture, !Task.isCancelled, session == model.presentationID else { return nil }
-        let image = UIImage(cgImage: picture)
+        guard let rendered, !Task.isCancelled, session == model.presentationID else { return nil }
+        if let seconds = rendered.duration { DurationStore.shared.record(seconds, for: entry, session: session) }
+        let picture = rendered.picture, image = UIImage(cgImage: picture)
         images.setObject(image, forKey: key as NSString, cost: picture.bytesPerRow * picture.height)
         rememberPlaceholder(picture, entry: entry, session: session)
         return image
@@ -420,31 +470,34 @@ struct ThumbnailSeed {
               session == model.presentationID, !Task.isCancelled else { return nil }
         let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
         let bytes = ThumbnailAdmission.pixelBytes(side: bucket, frames: choice.frames)
-        var frames: [CGImage] = (try? await decodeGate.run(ticket: ticket, bytes: bytes, urgent: urgent) {
-            try await BackgroundWork.run {
-                guard let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: choice.frames)), parts.count == choice.frames else { return [] as [CGImage] }
-                var result: [CGImage] = []
-                result.reserveCapacity(parts.count)
-                for part in parts {
+        var loop = try? await decodeGate.run(ticket: ticket, bytes: bytes, urgent: urgent) {
+            try await BackgroundWork.run { () throws -> Loop? in
+                guard let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: choice.frames)),
+                      let packet = ThumbnailPacket(parts: parts, expectedFrames: choice.frames) else { return nil }
+                var pictures: [CGImage] = []
+                pictures.reserveCapacity(packet.frames.count)
+                for part in packet.frames {
                     try Task.checkCancellation()
-                    guard let frame = ThumbnailCodec.decode(part, side: bucket) else { return [] }
-                    result.append(frame)
+                    guard let frame = ThumbnailCodec.decode(part, side: bucket) else { return nil }
+                    pictures.append(frame)
                 }
-                return result
-            }
-        }) ?? []
-        if frames.count != choice.frames, !Task.isCancelled {
-            let gate = decodeGate
-            frames = await Self.withFile(entry, model: model, session: session, ticket: ticket, urgent: urgent) { file in
-                (try? await gate.run(ticket: ticket, bytes: bytes, urgent: urgent) {
-                    await Self.renderFrames(file, choice: choice, bucket: bucket, session: session) ?? []
-                }) ?? []
-            } ?? []
-            if frames.count == choice.frames, !Task.isCancelled, session == model.presentationID {
-                cacheLater(disk, space: space, frames: frames, memoryKey: key, owner: Self.owner(entry, session))
+                return Loop(pictures: pictures, duration: packet.duration)
             }
         }
-        guard frames.count >= LiveFramePlan.minimumFrames, !Task.isCancelled, session == model.presentationID else { return nil }
+        if loop == nil, !Task.isCancelled {
+            let gate = decodeGate
+            loop = await Self.withFile(entry, model: model, session: session, ticket: ticket, urgent: urgent) { file in
+                try? await gate.run(ticket: ticket, bytes: bytes, urgent: urgent) {
+                    await Self.renderFrames(file, choice: choice, bucket: bucket)
+                }
+            }
+            if let loop, !Task.isCancelled, session == model.presentationID {
+                cacheLater(disk, space: space, frames: loop.pictures, duration: loop.duration, memoryKey: key, owner: Self.owner(entry, session))
+            }
+        }
+        guard let loop, loop.pictures.count >= LiveFramePlan.minimumFrames, !Task.isCancelled, session == model.presentationID else { return nil }
+        if let seconds = loop.duration { DurationStore.shared.record(seconds, for: entry, session: session) }
+        let frames = loop.pictures
         let set = FrameSet(frames: frames, interval: LiveFramePlan.interval(start: choice.start, end: choice.end, count: frames.count))
         flipbooks.setObject(set, forKey: key as NSString, cost: set.cost)
         rememberPlaceholder(frames[0], entry: entry, session: session)
@@ -467,35 +520,33 @@ struct ThumbnailSeed {
         return await body(file)
     }
 
-    private static func renderStill(_ file: OpenFile, bucket: Int) async -> CGImage? {
+    private static func renderStill(_ file: OpenFile, bucket: Int) async -> Poster? {
         let entry = file.entry
         switch entry.kind {
         case .image:
-            return try? await BackgroundWork.run { SquareRenderer.image(file.imageSource(), side: bucket, crop: entry.thumbnail?.crop) }
+            return try? await BackgroundWork.run { Poster(SquareRenderer.image(file.imageSource(), side: bucket, crop: entry.thumbnail?.crop)) }
         case .video:
             guard let source = VideoSource(file) else { return nil }
             let choice = entry.thumbnail
             let duration = await source.duration()
             let time = choice.map { ThumbnailPlan.stillTime($0.start, duration: duration) } ?? ThumbnailPlan.defaultStillTime(duration: duration)
-            return await source.frames(at: [time], crop: choice?.crop, side: bucket, exact: choice != nil).first
+            return Poster(await source.frames(at: [time], crop: choice?.crop, side: bucket, exact: choice != nil).first, duration)
         case .pdf:
-            return try? await BackgroundWork.run { DocumentRendering.firstPage(file, side: bucket) }
+            return try? await BackgroundWork.run { Poster(DocumentRendering.firstPage(file, side: bucket)) }
         default:
             guard let url = file.url else { return nil }
             let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: bucket, height: bucket), scale: 2, representationTypes: .thumbnail)
             guard let picture = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage else { return nil }
-            return SquareRenderer.top(picture, side: bucket)
+            return Poster(SquareRenderer.top(picture, side: bucket))
         }
     }
 
-    private static func renderFrames(_ file: OpenFile, choice: ThumbnailChoice, bucket: Int, session: UUID) async -> [CGImage]? {
+    private static func renderFrames(_ file: OpenFile, choice: ThumbnailChoice, bucket: Int) async -> Loop? {
         guard let source = VideoSource(file) else { return nil }
         let duration = await source.duration()
-        // The length is known now: tiles and sorting by length need not read it again.
-        if let duration { DurationStore.shared.record(duration, for: file.entry, session: session) }
         let times = LiveFramePlan.times(start: choice.start, end: choice.end, count: choice.frames, duration: duration)
         let frames = await source.frames(at: times, crop: choice.crop, side: bucket, exact: true)
-        return frames.count == times.count ? frames : nil
+        return frames.count == times.count ? Loop(pictures: frames, duration: duration) : nil
     }
 }
 

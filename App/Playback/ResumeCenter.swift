@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import FileManagerCore
 
 /// Where long videos and audio were left, so they start there next time.
@@ -14,6 +19,7 @@ import FileManagerCore
     @Published private(set) var revision = 0
     private var publicURL: URL?
     private var publicBook: ResumeBook?
+    private var publicReadFailed = false
     private var publicDirty = false
     private var publicChanges: Set<String> = []
     private var privateBook: ResumeBook?
@@ -32,15 +38,15 @@ import FileManagerCore
     func configure(publicURL: URL) {
         guard self.publicURL != publicURL else { return }
         if publicDirty { flush(publicRealm: true, privateRealm: false) }
-        self.publicURL = publicURL; lastPublicWrite = nil; publicBook = nil; publicDirty = false; publicChanges.removeAll()
+        self.publicURL = publicURL; lastPublicWrite = nil; publicBook = nil; publicReadFailed = false; publicDirty = false; publicChanges.removeAll()
     }
 
     // MARK: Private library
 
-    func openPrivate(vault: VaultStore) async {
+    func openPrivate(vault: VaultStore, session: UUID? = nil) async {
         let generation = UUID(); privateGeneration = generation
         self.vault = vault
-        let book = await vault.resumeBook()
+        let book = try? await vault.checkedResumeBook(session: session)
         guard privateGeneration == generation else { return }
         privateBook = book; lastPrivateWrite = nil; privateDirty = false; privateChanges.removeAll(); revision += 1
     }
@@ -98,6 +104,7 @@ import FileManagerCore
             if privateBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { privateDirty = true; privateChanges.insert(key) }
         } else {
             if publicBook == nil { _ = loadedPublic() }
+            guard !publicReadFailed else { return }
             if publicBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { publicDirty = true; publicChanges.insert(key) }
         }
         let isPrivate = entry.vaultID != nil
@@ -114,6 +121,7 @@ import FileManagerCore
             privateBook?.forget(key); privateDirty = true; privateChanges.insert(key)
         } else {
             if publicBook == nil { _ = loadedPublic() }
+            guard !publicReadFailed else { return }
             guard publicBook?.position(for: key) != nil || publicChanges.contains(key) else { return }
             publicBook?.forget(key); publicDirty = true; publicChanges.insert(key)
         }
@@ -125,6 +133,19 @@ import FileManagerCore
     /// The open library's positions, most recent first.
     func recent(privateLibrary: Bool, limit: Int = 24) -> [(key: String, point: ResumePoint)] {
         privateLibrary ? (privateBook?.recent(limit: limit) ?? []) : loadedPublic().recent(limit: limit)
+    }
+
+    /// Duplicate cleanup needs membership, not a sorted history or media names.
+    /// An unreadable book is not evidence that every playback position is disposable.
+    func duplicateProtectedKeys(privateLibrary: Bool) throws -> Set<String> {
+        let book: ResumeBook?
+        if privateLibrary { book = privateBook }
+        else {
+            let loaded = loadedPublic()
+            book = publicReadFailed ? nil : loaded
+        }
+        guard let book else { throw FMError.unsupported("Saved playback positions could not be checked. Review the duplicates individually.") }
+        return Set(book.points.keys)
     }
 
     func forgetAll(privateLibrary: Bool) {
@@ -217,7 +238,19 @@ import FileManagerCore
     private func loadedPublic() -> ResumeBook {
         if let publicBook { return publicBook }
         var book = ResumeBook()
-        if let url = publicURL, let data = try? BoundedIO.read(url, limit: 4 * 1_048_576), let decoded = try? ResumeBook.decode(data) { book = decoded }
+        if let url = publicURL {
+            do { book = try ResumeBook.decode(BoundedIO.read(url, limit: 4 * 1_048_576)) }
+            catch {
+                // URLResourceValues can report an unknown file kind for a missing
+                // component, losing ENOENT/ENOTDIR. lstat distinguishes that
+                // provable absence from unreadable existing data, including a link.
+                publicReadFailed = !url.withUnsafeFileSystemRepresentation { path in
+                    guard let path else { return false }
+                    var info = stat()
+                    return lstat(path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+                }
+            }
+        }
         publicBook = book
         return book
     }

@@ -322,10 +322,14 @@ final class TransferHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         if next.value(forHTTPHeaderField: "User-Agent") == nil { next.setValue(Self.defaultAgent, forHTTPHeaderField: "User-Agent") }
         // Cookies for the new address only; secure cookies never go to plain HTTP (mirrors often redirect there).
         next.setValue(HTTPPolicy.request(url, cookies: identity.cookies).value(forHTTPHeaderField: "Cookie"), forHTTPHeaderField: "Cookie")
-        for header in ["Range", "If-Range", "Accept-Encoding", "Accept", "Accept-Language", "Origin"] {
+        for header in ["Range", "If-Range", "Accept-Encoding", "Accept", "Accept-Language"] {
             next.setValue(task.originalRequest?.value(forHTTPHeaderField: header), forHTTPHeaderField: header)
         }
-        if response.url.map({ !HTTPPolicy.sameOrigin($0, url) }) ?? true { next.setValue(nil, forHTTPHeaderField: "Authorization") }
+        if response.url.map({ !HTTPPolicy.sameOrigin($0, url) }) ?? true {
+            next.setValue(nil, forHTTPHeaderField: "Authorization")
+            next.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")
+            next.setValue(nil, forHTTPHeaderField: "Origin")
+        }
         completionHandler(next)
     }
 }

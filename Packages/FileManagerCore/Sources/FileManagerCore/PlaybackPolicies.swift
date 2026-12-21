@@ -542,7 +542,10 @@ public enum FrameMath {
         guard duration.isFinite, duration > 0 else { return 0 }
         let last = count(duration: duration, fps: rate) - 1
         let clamped = min(max(0, frame), last)
-        return min(duration, (Double(clamped) + 0.25) / fps(rate))
+        let start = Double(clamped) / fps(rate)
+        // A partial final frame can end before its usual quarter-frame probe. Stay inside
+        // its actual extent rather than asking the decoder for a frame exactly at EOF.
+        return min(duration.nextDown, start + min(0.25 / fps(rate), max(0, duration - start) / 2))
     }
     /// 1:02:03:14 (hours only when needed) — the frame within its second last.
     public static func timecode(_ seconds: Double, fps rate: Double) -> String {
@@ -558,11 +561,17 @@ public enum FrameMath {
         let h = min(1, max(0, height))
         return max(0.01, pow(1 - h, 3))
     }
-    /// The frames a range export saves: `from` through `to` (either order), every `every`th, at most `limit`.
-    public static func frames(from: Int, to: Int, every: Int, limit: Int) -> [Int] {
+    /// The range count is constant time even for multi-hour, high-rate media. Saturate
+    /// rather than overflow for the full representable integer range.
+    public static func rangeCount(from: Int, to: Int, every: Int, limit: Int = .max) -> Int {
+        guard limit > 0 else { return 0 }
         let low = max(0, min(from, to)), high = max(0, max(from, to)), step = max(1, every)
-        guard limit > 0 else { return [] }
-        return Array(stride(from: low, through: high, by: step).prefix(limit))
+        return min(limit - 1, (high - low) / step) + 1
+    }
+    /// The frames a range export saves: allocate only when the user actually starts the export.
+    public static func frames(from: Int, to: Int, every: Int, limit: Int) -> [Int] {
+        let low = max(0, min(from, to)), step = max(1, every)
+        return (0..<rangeCount(from: from, to: to, every: every, limit: limit)).map { low + $0 * step }
     }
 }
 

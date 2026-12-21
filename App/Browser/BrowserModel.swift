@@ -146,6 +146,11 @@ private struct LibraryFile: Codable {
     weak var downloads: DownloadCenter?
     /// A browser whose persistent state is sealed by the currently unlocked vault.
     let privateLibrary: Bool
+    /// Captured once while the vault is opened; never replace a revoked key by looking up a newer one.
+    let vaultSession: UUID?
+    /// Native callbacks can complete after the same view reloads the very same URL.
+    private(set) var documentGeneration: [UUID: UInt64] = [:]
+    var pageExports: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
     var webTransfers: [ObjectIdentifier: WebTransfer] = [:]
     /// Addresses handed back to WebKit after the download engine was refused.
     var webKitOnly: Set<URL> = []
@@ -168,7 +173,8 @@ private struct LibraryFile: Codable {
     // Only the encrypted snapshot loaded at unlock seeds WebKit. Changes made
     // during this run must never become a startup script for its next document.
     private var storageSeeds: [UUID: [String: [String: String]]] = [:]
-    private var storageGeneration: [UUID: UInt64] = [:]
+    private var storageEpochs: [UUID: BrowserStorageEpochs] = [:]
+    private var activePurges: [UUID: [UUID: BrowserStoragePurge]] = [:]
     private var storageScripts: [UUID: WKUserScript] = [:]
     private var storageFrames: [UUID: [String: WKFrameInfo]] = [:]
     private var finalStorageCapture: Task<Void, Never>?
@@ -279,6 +285,7 @@ private struct LibraryFile: Codable {
         self.shield = shield ?? BrowserShield()
         vault = nil
         privateLibrary = false
+        vaultSession = nil
         selectedSession = sessions[0].id
         var raw: [BrowserFilePart: Data] = [:], failed: Set<BrowserFilePart> = []
         for (part, url) in [(BrowserFilePart.sessions, sessionsURL), (.library, libraryURL), (.history, historyURL)] {
@@ -300,13 +307,14 @@ private struct LibraryFile: Codable {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.trimMemory() } }
     }
 
-    init(vault: VaultStore, state: [VaultBrowserPart: Data], unreadable: Set<VaultBrowserPart> = [], shield: BrowserShield? = nil) {
+    init(vault: VaultStore, state: [VaultBrowserPart: Data], unreadable: Set<VaultBrowserPart> = [], session: UUID? = nil, shield: BrowserShield? = nil) {
         // These URLs are used only by the public browser.
         sessionsURL = URL.applicationSupportDirectory.appendingPathComponent("Browser.json")
         historyURL = sessionsURL
         libraryURL = sessionsURL
         self.shield = shield ?? BrowserShield(volatile: true)
         privateLibrary = true
+        vaultSession = session
         self.vault = vault
         selectedSession = sessions[0].id
         loadBrowserParts(state, unreadable: unreadable)
@@ -320,6 +328,8 @@ private struct LibraryFile: Codable {
 
     func beginVaultLock() {
         vaultClosing = true
+        for item in pageExports.values { item.task.cancel() }; pageExports.removeAll()
+        for id in views.keys { translator.stop(id) }
         cancelImageExports(); imageHTTP?.close(); imageHTTP = nil
         for tab in Array(prompts.keys) { resolvePrompts(of: tab) }
         for view in views.values {
@@ -378,10 +388,12 @@ private struct LibraryFile: Codable {
         var reads: [Task<Void, Never>] = []
         func collect(_ view: WKWebView, tab: UUID, profile: UUID, origin: String, frame: WKFrameInfo?) {
             guard seen.insert(profile.uuidString + "|" + origin).inserted else { return }
-            let generation = storageGeneration[profile, default: 0]
+            let generation = storageEpoch(profile, origin: origin)
             reads.append(Task { @MainActor [weak self, weak view] in
                 guard let self, let view, self.views[tab] === view,
-                      let values = await self.readVaultStorage(view, frame: frame, origin: origin, generation: generation) else { return }
+                      let values = await self.readVaultStorage(view, frame: frame, origin: origin, generation: generation),
+                      self.views[tab] === view, let index = self.tabLocation(tab)?.0, self.sessions[index].id == profile,
+                      generation == self.storageEpoch(profile, origin: origin) else { return }
                 self.noteVaultStorage(values, origin: origin, tab: tab)
             })
         }
@@ -450,7 +462,7 @@ private struct LibraryFile: Codable {
             // An outstanding platform completion must not keep an entire closed
             // profile (passwords, website storage, pages or pictures) alive.
             credentials = [:]; trustExceptions = [:]; visitGrants = [:]
-            storageSeeds = [:]; storageScripts = [:]; storageGeneration = [:]; storageFrames = [:]; vaultSiteData = VaultBrowserWebsiteData()
+            storageSeeds = [:]; storageScripts = [:]; storageEpochs = [:]; activePurges = [:]; storageFrames = [:]; vaultSiteData = VaultBrowserWebsiteData()
             shieldTabs = [:]; incognitoScopes = [:]; incognitoSites = [:]; siteSettings = [:]
             interactionStates = [:]; cookieRevision = [:]; dirtyCookies = []
             bookmarks = BookmarkTree(); history = BrowsingHistory(); preferences = BrowserPreferences()
@@ -842,7 +854,10 @@ private struct LibraryFile: Codable {
               let quoted = try? JSONEncoder().encode(String(decoding: data, as: UTF8.self)) else { return }
         // JSON.parse preserves legitimate localStorage keys such as "__proto__";
         // embedding dictionary JSON as a JS object literal does not.
-        let js = VaultBrowserWebsiteData.makeScript(String(decoding: quoted, as: UTF8.self), generation: storageGeneration[profile, default: 0])
+        let epochs = storageEpochs[profile] ?? BrowserStorageEpochs()
+        guard let hostMap = try? JSONEncoder().encode(epochs.hosts.mapValues { String($0) }),
+              let hosts = try? JSONEncoder().encode(String(decoding: hostMap, as: UTF8.self)) else { return }
+        let js = VaultBrowserWebsiteData.makeScript(String(decoding: quoted, as: UTF8.self), generation: epochs.base, hosts: String(decoding: hosts, as: UTF8.self))
         let script = WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: VaultBrowserWebsiteData.world)
         storageScripts[profile] = script
         controller.addUserScript(script)
@@ -855,7 +870,7 @@ private struct LibraryFile: Codable {
               URL(string: reported).flatMap(VaultBrowserWebsiteData.origin) == origin,
               let kind = body["kind"] as? String else { return }
         let profile = sessions[index].id
-        guard body["generation"] as? String == String(storageGeneration[profile, default: 0]) else { return }
+        guard body["generation"] as? String == String(storageEpoch(profile, origin: origin)) else { return }
         if !message.frameInfo.isMainFrame, ["ready", "seed", "snapshot"].contains(kind),
            storageFrames[tab]?[origin] != nil || (storageFrames[tab]?.count ?? 0) < 16 {
             storageFrames[tab, default: [:]][origin] = message.frameInfo
@@ -882,34 +897,66 @@ private struct LibraryFile: Codable {
 
     private func noteVaultStorage(_ values: [String: String], origin: String, tab: UUID) {
         guard privateLibrary, !tornDown, let (index, _) = tabLocation(tab), sessions[index].incognito != true else { return }
-        if vaultSiteData.update(values, origin: origin, profile: sessions[index].id) { save(.websiteData) }
+        let profile = sessions[index].id
+        guard let host = URL(string: origin)?.host, !isPurging(host: host, profile: profile) else { return }
+        if vaultSiteData.update(values, origin: origin, profile: profile) { save(.websiteData) }
     }
 
     func vaultStoredHosts(_ profile: UUID) -> Set<String> {
         Set((vaultSiteData.storage[profile] ?? [:]).keys.compactMap { URL(string: $0)?.host })
     }
 
-    func clearVaultStorage(_ profile: UUID, origins: Set<String>? = nil) {
-        guard privateLibrary else { return }
+    private func storageEpoch(_ profile: UUID, origin: String) -> UInt64 {
+        storageEpochs[profile]?.epoch(host: URL(string: origin)?.host ?? "") ?? 0
+    }
+
+    private func isPurging(host: String, profile: UUID) -> Bool {
+        activePurges[profile]?.values.contains { $0.matches(host) } == true
+    }
+
+    // An unopened private profile has no underlying persistent WebKit store. Never materialize
+    // and reseed it only to erase something; its sealed snapshot is already handled below.
+    func storeToErase(_ profile: UUID) -> WKWebsiteDataStore? { privateLibrary ? stores[profile] : profileStore(profile) }
+
+    @discardableResult
+    func beginVaultPurge(_ profile: UUID, hosts: Set<String>? = nil) -> UUID? {
+        guard privateLibrary else { return nil }
+        let rule = BrowserStoragePurge(hosts: hosts), id = UUID()
+        activePurges[profile, default: [:]][id] = rule
+        storageEpochs[profile, default: BrowserStorageEpochs()].clear(rule)
+        if stores[profile] != nil { cookieRevision[profile, default: 0] &+= 1 }
+        vaultSiteData.cookies[profile] = vaultSiteData.cookies[profile]?.filter { !rule.matches($0.domain) }
+        vaultSiteData.storage[profile] = vaultSiteData.storage[profile]?.filter { !rule.matches(URL(string: $0.key)?.host ?? "") }
+        storageSeeds[profile] = storageSeeds[profile]?.filter { !rule.matches(URL(string: $0.key)?.host ?? "") }
+        if vaultSiteData.storage[profile]?.isEmpty == true { vaultSiteData.storage[profile] = nil }
+        if vaultSiteData.cookies[profile]?.isEmpty == true { vaultSiteData.cookies[profile] = nil }
+        if storageSeeds[profile]?.isEmpty == true { storageSeeds[profile] = nil }
+        replaceStorageScripts(in: profile)
+        save(.websiteData)
+        return id
+    }
+
+    func finishVaultPurge(_ id: UUID?, profile: UUID) {
+        guard let id, let rule = activePurges[profile]?.removeValue(forKey: id) else { return }
+        if activePurges[profile]?.isEmpty == true { activePurges[profile] = nil }
+        guard browsingAvailable else { return }
         if stores[profile] != nil {
             cookieRevision[profile, default: 0] &+= 1
             dirtyCookies.insert(profile)
+            save(.websiteData)
         }
-        storageGeneration[profile, default: 0] &+= 1
-        if let origins {
-            let keep: (String) -> Bool = { key in
-                guard let host = URL(string: key)?.host else { return false }
-                return !origins.contains { host == $0 || host.hasSuffix("." + $0) }
-            }
-            vaultSiteData.storage[profile] = vaultSiteData.storage[profile]?.filter { keep($0.key) }
-            storageSeeds[profile] = storageSeeds[profile]?.filter { keep($0.key) }
-        } else {
-            vaultSiteData.cookies[profile] = nil
-            vaultSiteData.storage[profile] = nil
-            storageSeeds[profile] = nil
+        // Existing scripts in unaffected origins retain their prior generation. Erased origins can
+        // publish fresh post-clear edits only after WebKit finished removing the original data.
+        func rearm(_ view: WKWebView, origin: String, frame: WKFrameInfo?) {
+            guard let host = URL(string: origin)?.host, rule.matches(host), !isPurging(host: host, profile: profile) else { return }
+            view.callAsyncJavaScript("return globalThis.fmVaultStorageRearm?.(origin, epoch)", arguments: ["origin": origin, "epoch": String(storageEpoch(profile, origin: origin))],
+                                     in: frame, in: VaultBrowserWebsiteData.world, completionHandler: nil)
         }
-        replaceStorageScripts(in: profile)
-        save(.websiteData)
+        for tab in sessions.first(where: { $0.id == profile })?.tabs ?? [] {
+            guard let view = views[tab.id] else { continue }
+            if let origin = view.url.flatMap(VaultBrowserWebsiteData.origin) { rearm(view, origin: origin, frame: nil) }
+            for (origin, frame) in storageFrames[tab.id] ?? [:] { rearm(view, origin: origin, frame: frame) }
+        }
     }
 
     func dataStore(forTab id: UUID) -> WKWebsiteDataStore? {
@@ -1472,7 +1519,10 @@ private struct LibraryFile: Codable {
         if selectedSession == id { selectedSession = lastRegularSession; resetBars(); touch(selectedTab) }
         for tab in session.tabs { forgetTab(tab.id) }
         if session.incognito != true {
-            if privateLibrary { clearVaultStorage(id) } else { removedStores.insert(id) }
+            if privateLibrary {
+                let purge = beginVaultPurge(id); finishVaultPurge(purge, profile: id)
+                storageEpochs[id] = nil; activePurges[id] = nil
+            } else { removedStores.insert(id) }
             save(.history)
             save()
             persistNow()
@@ -1511,6 +1561,10 @@ private struct LibraryFile: Codable {
 
     func started(_ view: WKWebView, tab: UUID) {
         guard views[tab] === view else { return }
+        documentGeneration[tab, default: 0] &+= 1
+        pageExports.removeValue(forKey: tab)?.task.cancel()
+        translator.pageChanged(tab)
+        cancelImageExports(in: tab)
         storageFrames[tab] = nil
         clearPageState(tab)
         clearMedia(in: tab)
@@ -1522,7 +1576,6 @@ private struct LibraryFile: Codable {
         guard views[tab] === view else { return }
         userNavigations.remove(tab)
         pagingOffers.clear(tab)
-        translator.pageChanged(tab)
         dialogGates[tab] = nil
         visitGrants[tab] = visitGrants[tab]?.filter { $0.hasPrefix((siteKey(for: view.url) ?? "") + "|") }
         readerAvailable.remove(tab)
@@ -1707,6 +1760,9 @@ private struct LibraryFile: Codable {
     }
 
     private func unloadView(_ id: UUID, preserveHistory: Bool = false) {
+        documentGeneration[id] = nil
+        pageExports.removeValue(forKey: id)?.task.cancel()
+        if preserveHistory { translator.pageChanged(id) } else { translator.stop(id) }
         storageFrames[id] = nil
         pageObservations[id]?.cancel()
         pageObservations[id] = nil
@@ -1912,7 +1968,7 @@ private struct LibraryFile: Codable {
                     if originallyDirty.contains(id) || stamp != self.cookieRevision[id, default: 0] { self.dirtyCookies.insert(id) }
                     return
                 }
-                let values = VaultBrowserWebsiteData.snapshot(cookies)
+                let values = VaultBrowserWebsiteData.snapshot(cookies.filter { !self.isPurging(host: $0.domain, profile: id) })
                 self.vaultSiteData.cookies[id] = values.isEmpty ? nil : values
             })
         }
@@ -1941,6 +1997,41 @@ private final class VaultCookieObserver: NSObject, WKHTTPCookieStoreObserver {
     init(onChange: @escaping () -> Void) { self.onChange = onChange }
 
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { onChange() }
+}
+
+/// Disk snapshots are keyed by origin, while WebKit's deletion UI groups a registrable domain
+/// with its subdomains. One targeted deletion must never silence another open site's checkpoints.
+struct BrowserStoragePurge {
+    let hosts: Set<String>?
+    init(hosts: Set<String>?) { self.hosts = hosts.map { Set($0.map(Self.normalize)) } }
+    static func normalize(_ host: String) -> String { host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+    func matches(_ host: String) -> Bool {
+        guard let hosts else { return true }
+        let name = Self.normalize(host)
+        return hosts.contains { $0 == name || name.hasSuffix("." + $0) }
+    }
+}
+
+struct BrowserStorageEpochs {
+    private(set) var base: UInt64 = 0, hosts: [String: UInt64] = [:]
+    private var revision: UInt64 = 0
+    mutating func clear(_ rule: BrowserStoragePurge) {
+        revision &+= 1
+        if let names = rule.hosts {
+            // More-specific older tombstones are subsumed by an enclosing-domain erasure.
+            hosts = hosts.filter { !rule.matches($0.key) }
+            for name in names { hosts[name] = revision }
+        } else { base = revision; hosts.removeAll() }
+    }
+    func epoch(host: String) -> UInt64 {
+        var name = BrowserStoragePurge.normalize(host)[...], result = base
+        while !name.isEmpty {
+            if let match = hosts[String(name)] { result = max(result, match) }
+            guard let dot = name.firstIndex(of: ".") else { break }
+            name = name[name.index(after: dot)...]
+        }
+        return result
+    }
 }
 
 private struct VaultBrowserWebsiteData: Codable {
@@ -2023,13 +2114,21 @@ private struct VaultBrowserWebsiteData: Codable {
         return true
     }
 
-    static func makeScript(_ json: String, generation: UInt64) -> String {
+    static func makeScript(_ json: String, generation: UInt64, hosts: String) -> String {
         #"""
         ((saved) => {
           let last, timer;
           const origin = location.origin;
           if (!/^https?:/.test(origin)) return;
-          const generation = "\#(generation)";
+          const hosts = JSON.parse(\#(hosts));
+          let generation = "\#(generation)";
+          for (let host = location.hostname.toLowerCase().replace(/\.$/, ''); host; host = host.includes('.') ? host.slice(host.indexOf('.')+1) : '') {
+            if (Object.hasOwn(hosts,host) && BigInt(hosts[host]) > BigInt(generation)) generation = hosts[host];
+          }
+          globalThis.fmVaultStorageRearm = (expected, epoch) => {
+            if (origin !== expected || !/^\d{1,20}$/.test(epoch) || BigInt(epoch) < BigInt(generation)) return false;
+            generation = epoch; last = undefined; return true;
+          };
           const send = message => window.webkit?.messageHandlers?.vaultStorage?.postMessage({...message, origin, generation});
           try {
             if (Object.hasOwn(saved, origin)) {

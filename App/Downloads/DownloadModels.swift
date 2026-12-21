@@ -111,6 +111,12 @@ struct DownloadRecord: Codable, Sendable {
     var record = false
     var file: FileCheckpoint?
     var plan: StreamPlan?
+    var planReference: DownloadPlanReference?
+    /// In-memory unlock identity; deliberately never decoded from disk.
+    var ownerSession: UUID?
+    enum CodingKeys: String, CodingKey {
+        case id, created, source, page, session, userAgent, title, kind, mediaIntent, name, destination, selection, record, file, plan, planReference, stream, paused, failure, expired, changed, webFallback, replan, extraction, extractedID, captions, finalForm, finalShifts, terminalItem, terminalBytes, webKitResponse
+    }
     var stream: StreamProgress?
     var paused = false
     var failure: String?
@@ -124,7 +130,8 @@ struct DownloadRecord: Codable, Sendable {
     var extraction: URL?
     /// Which of the page's videos it is (`ExtractedVideo.id`).
     var extractedID: String?
-    /// Headers the media address needs.
+    /// Runtime-only. Never serialize browser credentials or extractor-supplied headers.
+    var headerOrigin: URL?
     var headers: [String: String]?
     /// Captions at addresses of their own, saved beside the finished file.
     var captions: [ExtractedSubtitle]?

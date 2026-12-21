@@ -28,6 +28,21 @@ import FileManagerCore
         return ExplorerEntry(id: name, name: name, kind: resolved, size: size, modified: modified, publicPath: name)
     }
 
+    func testReplacingPublicItemAtSamePathDropsOldSelection() async throws {
+        let model = AppModel.testing(root); await model.start()
+        let path = try await model.publicStore.save(Data([1]), named: "Same.txt", in: "Projects")
+        model.openStandardFolder("Projects"); await model.refresh()
+        let item = try XCTUnwrap(model.entries.first { $0.publicPath == path })
+        model.selecting = true; model.addSelection(item)
+        XCTAssertTrue(model.selection.contains(path))
+        let url = try model.publicStore.fileURL(path)
+        try FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appendingPathComponent("Saved.txt"))
+        try Data([2]).write(to: url)
+        await model.refresh(); try await model.settled()
+        XCTAssertFalse(model.selection.contains(path))
+        XCTAssertEqual(try Data(contentsOf: url), Data([2]))
+    }
+
     func testSharedDocumentRootsAndPublicMirror() async throws {
         let model = AppModel.testing(root)
         await model.start()

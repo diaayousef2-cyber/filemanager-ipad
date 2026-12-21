@@ -1,11 +1,30 @@
 import Foundation
 import UIKit
+import WebKit
 import XCTest
 import FileManagerCore
 @testable import FileManager
 
 @MainActor final class BrowserRecoveryTests: XCTestCase {
     private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPwd/v6HwAE3AJ6zM4FjgAAAABJRU5ErkJggg==")!
+
+    func testPagePreviewCachesOnlyMatchingURLAndFaviconFailuresExpire() throws {
+        var limits = IconBackoff(capacity: 3, retry: .seconds(20))
+        let now = ContinuousClock.now
+        for name in ["a", "b", "c", "d"] { limits.record(name, now: now) }
+        XCTAssertFalse(limits.blocked("a", now: now))
+        XCTAssertTrue(limits.blocked("d", now: now))
+        XCTAssertFalse(limits.blocked("fresh", now: now))
+        XCTAssertFalse(limits.blocked("d", now: now.advanced(by: .seconds(20))))
+        let previews = PageImagePreviews()
+        let signed = try XCTUnwrap(URL(string: "https://cdn.example/image?size=200"))
+        let other = try XCTUnwrap(URL(string: "https://cdn.example/image?size=120"))
+        let picture = try XCTUnwrap(UIImage(data: png))
+        previews.store(picture, for: signed)
+        XCTAssertTrue(previews.image(signed) === picture)
+        XCTAssertNil(previews.image(other))
+        XCTAssertNil(PageImagePreviews().image(signed), "unrelated/private picker cannot see another page's cache")
+    }
 
     private func directory() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -116,6 +135,38 @@ import FileManagerCore
         var continuation: CheckedContinuation<Void, Never>?
         func hold() async { entered = true; await withCheckedContinuation { continuation = $0 } }
         func open() { continuation?.resume(); continuation = nil }
+    }
+
+    func testWebpageCaptureCannotFinishAfterSameURLReload() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let browser = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: try BrowserShield.fixture(in: root))
+        let downloads = DownloadCenter.testing(root)
+        browser.downloads = downloads
+        let tab = browser.selectedTab, view = browser.currentView
+        let page = try XCTUnwrap(URL(string: "http://127.0.0.1:8765/browser-controls/first"))
+        browser.navigate(page.absoluteString)
+        let loaded = ContinuousClock.now + .seconds(20)
+        while (view.url != page || view.isLoading) && ContinuousClock.now < loaded { try await Task.sleep(for: .milliseconds(30)) }
+        XCTAssertEqual(view.url, page)
+        let gate = Gate()
+        let old = try XCTUnwrap(browser.saveCapture("old.html", tab: tab, source: page) {
+            await gate.hold(); return Data("old document".utf8)
+        })
+        let entered = ContinuousClock.now + .seconds(3)
+        while !gate.entered && ContinuousClock.now < entered { await Task.yield() }
+        XCTAssertTrue(gate.entered)
+        view.reload()
+        let navigated = ContinuousClock.now + .seconds(5)
+        while !old.isCancelled && ContinuousClock.now < navigated { try await Task.sleep(for: .milliseconds(20)) }
+        gate.open(); await old.value
+        XCTAssertTrue(old.isCancelled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Public/Downloads/old.html").path))
+        let finished = ContinuousClock.now + .seconds(8)
+        while view.isLoading && ContinuousClock.now < finished { try await Task.sleep(for: .milliseconds(20)) }
+        let valid = try XCTUnwrap(browser.saveCapture("new.html", tab: tab, source: page) { Data("new document".utf8) })
+        await valid.value
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/new.html")), Data("new document".utf8))
     }
 
     func testImageExportPreservesOriginalBytesAndRejectsLatePrivateCompletion() async throws {

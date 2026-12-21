@@ -170,7 +170,26 @@ import FileManagerCore
             else { XCTAssertLessThan(alternate, first * 0.06) }
         }
     }
-    private func makeVideo(_ url: URL) async throws {
+    func testGIFMergesConstantVideoAndPreservesEntireHold() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("still.mp4"), url = root.appendingPathComponent("merged.gif")
+        try await makeVideo(source, constant: true)
+        var choice = ExportChoice(); choice.format = .gif; choice.gif.frameRate = 30; choice.gif.compression = .smallest
+        let job = try await VideoRendering.editedJob(asset: AVURLAsset(url: source), edits: VideoEdits(), choice: choice)
+        let duration = try await job.asset.load(.duration).seconds
+        try await MediaEncoder.export(job, to: url) { _ in }
+        let gif = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(gif), 1)
+        XCTAssertNotNil(CGImageSourceCreateImageAtIndex(gif, 0, nil))
+        let contents = try Data(contentsOf: url)
+        let control = try XCTUnwrap(contents.range(of: Data([0x21, 0xf9, 4])))
+        let at = control.upperBound + 1
+        XCTAssertEqual(Int(contents[at]) | Int(contents[at + 1]) << 8, Int((duration * 100).rounded()))
+    }
+
+    private func makeVideo(_ url: URL, constant: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 48])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 48, kCVPixelBufferIOSurfacePropertiesKey as String: [:]])
@@ -187,7 +206,7 @@ import FileManagerCore
             CVPixelBufferLockBaseAddress(buffer, [])
             if let address = CVPixelBufferGetBaseAddress(buffer) {
                 let bytes = address.assumingMemoryBound(to: UInt8.self), stride = CVPixelBufferGetBytesPerRow(buffer)
-                for y in 0..<48 { for x in 0..<64 { let offset = y * stride + x * 4; bytes[offset] = UInt8(40 + x * 2); bytes[offset + 1] = UInt8(40 + y * 3); bytes[offset + 2] = UInt8(100 + frame * 2); bytes[offset + 3] = 255 } }
+                for y in 0..<48 { for x in 0..<64 { let offset = y * stride + x * 4; bytes[offset] = UInt8(40 + x * 2); bytes[offset + 1] = UInt8(40 + y * 3); bytes[offset + 2] = UInt8(100 + (constant ? 0 : frame * 2)); bytes[offset + 3] = 255 } }
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 12)) else { throw writer.error ?? FMError.invalidData }

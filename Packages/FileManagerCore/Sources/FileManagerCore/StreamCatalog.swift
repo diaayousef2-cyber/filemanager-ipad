@@ -203,6 +203,8 @@ public struct StreamPlanPiece: Codable, Hashable, Sendable {
 
 /// The pieces to fetch for a selection.
 public struct StreamPlan: Codable, Sendable {
+    /// Changed only when the ordered plan changes, never on ordinary download progress.
+    public var journalRevision: UUID?
     public var format: StreamFormat
     public var source: URL
     public var tracks: [StreamTrackPlan]
@@ -215,6 +217,7 @@ public struct StreamPlan: Codable, Sendable {
     public var audioOnly: Bool?
 
     public init(format: StreamFormat, source: URL, tracks: [StreamTrackPlan], keys: [HLSKey], live: Bool, duration: Double?, quality: String?) {
+        journalRevision = UUID()
         self.format = format; self.source = source; self.tracks = tracks; self.keys = keys; self.live = live; self.duration = duration; self.quality = quality
     }
 

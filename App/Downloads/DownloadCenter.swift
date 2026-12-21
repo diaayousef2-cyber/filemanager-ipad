@@ -36,6 +36,7 @@ import FileManagerCore
     var running: [UUID: Running] = [:]
     private var privateRemovals: [UUID: Task<Void, Never>] = [:]
     private var privateEpoch = UUID()
+    private(set) var activeVaultSession: UUID?
     private var restoringPrivate: Task<[DownloadRecord], Never>?
     private var admissionsSuspended = false
     var initialCookies: [UUID: [HTTPCookie]] = [:]
@@ -53,6 +54,7 @@ import FileManagerCore
     var hasBackgroundWork: Bool { !running.isEmpty || !externalCancels.isEmpty || !externalPublications.isEmpty }
     var onBackgroundIdle: (@MainActor () -> Void)?
     private var externalPublications = Set<UUID>()
+    private var externalOwners: [UUID: UUID] = [:]
     private var idleFlush: Task<Void, Never>?
     private var receipts: [DownloadReceipt] = []
     private var receiptsLoaded = false, receiptsDirty = false
@@ -108,12 +110,13 @@ import FileManagerCore
 
     /// The private library's download folder (nil: "Downloads" at the top).
     func setVaultFolder(_ id: UUID?) {
-        guard vaultOpen else { return }
+        guard vaultOpen, let session = activeVaultSession else { return }
         Task {
             let name: String
             if let id, let item = try? await vault.item(id) { name = item.name } else { name = "Downloads" }
+            guard vaultOpen, activeVaultSession == session else { return }
             vaultFolder = (id, name)
-            if let data = try? JSONEncoder().encode(VaultDownloadSettings(folder: id)) { try? await vault.saveDownloadSettings(data) }
+            if let data = try? JSONEncoder().encode(VaultDownloadSettings(folder: id)) { try? await vault.saveDownloadSettings(data, session: session) }
         }
     }
 
@@ -145,7 +148,8 @@ import FileManagerCore
         var record = DownloadRecord(id: id, source: request.url, page: request.page, session: request.session, userAgent: request.userAgent, title: request.title,
                                     kind: request.kind, mediaIntent: request.mediaIntent, name: name, destination: request.destination, selection: request.selection,
                                     record: request.record, webFallback: request.webFallback)
-        record.headers = request.headers
+        record.ownerSession = privately ? activeVaultSession : nil
+        record.headers = request.headers; record.headerOrigin = request.url
         if request.extracted {
             record.extraction = request.url
             if let video = request.found { found[id] = (video, Date()); record.extractedID = video.id }
@@ -244,10 +248,10 @@ import FileManagerCore
                 notice = "This download already started saving its output. Resume to finish it, or remove it from Downloads before starting a new copy."
                 return
             }
-            guard await writer.discard(id, privately: privately) else { notice = "The download could not be reset. Try again."; return }
+            guard await writer.discard(id, privately: privately, session: record.ownerSession) else { notice = "The download could not be reset. Try again."; return }
             guard records[id] != nil, running[id] == nil, !privately || vaultOpen else { return }
             record.file = record.kind == .file && record.extraction == nil ? FileCheckpoint(url: record.source, name: record.name) : nil
-            record.plan = nil; record.stream = nil; record.paused = false; record.failure = nil; record.expired = false; record.changed = false
+            record.plan = nil; record.planReference = nil; record.stream = nil; record.paused = false; record.failure = nil; record.expired = false; record.changed = false
             record.finalForm = nil; record.finalShifts = nil; record.terminalItem = nil; record.terminalBytes = nil
             records[id] = record
             update(id) { $0.state = .queued; $0.received = 0; $0.total = nil; $0.pieces = nil }
@@ -259,6 +263,7 @@ import FileManagerCore
     /// Removes a download from the list; unfinished data is deleted, a saved file is kept.
     func remove(_ id: UUID) {
         guard let item = items.first(where: { $0.id == id }) else { return }
+        let session = records[id]?.ownerSession ?? activeVaultSession
         let previous = running[id]?.task
         previous?.cancel()
         items.removeAll { $0.id == id }
@@ -271,7 +276,7 @@ import FileManagerCore
         if unfinished {
             let removal = Task {
                 await previous?.value
-                if !(await writer.discard(id, privately: item.isPrivate)) { notice = "The unfinished download could not be removed from storage." }
+                if !(await writer.discard(id, privately: item.isPrivate, session: session)) { notice = "The unfinished download could not be removed from storage." }
                 privateRemovals[id] = nil
             }
             if item.isPrivate { privateRemovals[id] = removal }
@@ -324,6 +329,7 @@ import FileManagerCore
     /// A download WebKit writes itself (forms, page blobs, refused requests); it joins the list.
     func beginExternal(name: String, source: URL?, privately: Bool, cancel: (@MainActor () -> Void)? = nil) -> UUID {
         let id = UUID()
+        if privately { externalOwners[id] = activeVaultSession }
         var item = DownloadItem(id: id, name: name, state: .downloading, isPrivate: privately, source: source)
         item.external = true
         items.insert(item, at: 0)
@@ -359,6 +365,7 @@ import FileManagerCore
     }
 
     func failExternal(_ id: UUID, error: Error) {
+        externalOwners[id] = nil
         defer { flushIfBackgroundIdle() }
         externalCancels[id] = nil
         var message = error is CancellationError ? "Cancelled" : FileJob.message(error)
@@ -393,9 +400,9 @@ import FileManagerCore
             let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             let saved: Saved
             if item.isPrivate {
-                guard vaultOpen else { throw FMError.locked }
-                let parent = try await vaultParent(for: record, name: name)
-                let made = try await vault.importFile(file, name: name, parent: parent)
+                guard let owner = externalOwners[id], owner == activeVaultSession, vaultOpen else { throw FMError.locked }
+                let parent = try await vaultParent(for: record, name: name, session: owner)
+                let made = try await vault.importFile(file, name: name, parent: parent, session: owner)
                 saved = Saved(location: .vaultItem(made.id), name: made.name, folder: await vaultFolderName(parent), size: size)
             } else {
                 let target = try await publicFolder(for: record, name: name)
@@ -407,8 +414,8 @@ import FileManagerCore
     }
 
     /// Saves bytes made in the app (a page saved as PDF, an article) like a finished download.
-    func saveGenerated(_ data: Data, name: String, privately: Bool) async throws {
-        guard !privately || vaultOpen else { throw FMError.locked }
+    func saveGenerated(_ data: Data, name: String, privately: Bool, session: UUID? = nil) async throws {
+        guard !privately || (session != nil && session == activeVaultSession && vaultOpen) else { throw FMError.locked }
         try Task.checkCancellation()
         let id = beginExternal(name: name, source: nil, privately: privately)
         update(id) { $0.state = .finishing }
@@ -416,21 +423,23 @@ import FileManagerCore
         do {
             let size = Int64(data.count), saved: Saved
             if privately {
-                let parent = try await vaultParent(for: record, name: name)
+                let parent = try await vaultParent(for: record, name: name, session: session)
                 // Do not put a plaintext PDF or article on disk just to read it
                 // back into the vault. importStream writes only the final encrypted bytes.
-                let item = try await vault.importStream(length: size, name: name, parent: parent, source: DataByteSource(data))
+                let item = try await vault.importStream(length: size, name: name, parent: parent, source: DataByteSource(data), session: session)
                 saved = Saved(location: .vaultItem(item.id), name: item.name, folder: await vaultFolderName(parent), size: size)
             } else {
                 let folder = try await publicFolder(for: record, name: name)
                 let path = try await publicStore.save(data, named: name, in: folder)
                 saved = Saved(location: .publicPath(path), name: (path as NSString).lastPathComponent, folder: folder, size: size)
             }
+            guard !privately || (vaultOpen && session == activeVaultSession) else { throw FMError.locked }
             finishExternalRow(id, saved: saved, source: nil)
         } catch { failExternal(id, error: error); throw error }
     }
 
     private func finishExternalRow(_ id: UUID, saved: Saved, source: URL?) {
+        externalOwners[id] = nil
         if case .publicPath(let path) = saved.location {
             remember(DownloadReceipt(id: id, name: saved.name, path: path, date: Date(), size: saved.size, source: source))
         }
@@ -562,7 +571,9 @@ import FileManagerCore
     /// The private library opened: its unfinished downloads come back (paused ones stay paused).
     func openPrivate() async {
         let epoch = UUID()
-        privateEpoch = epoch; vaultOpen = true
+        privateEpoch = epoch; activeVaultSession = nil; vaultOpen = false
+        guard let session = try? await vault.metadataSession(), privateEpoch == epoch else { return }
+        activeVaultSession = session; vaultOpen = true
         restoringPrivate?.cancel(); restoringPrivate = nil
         let settingsData = await vault.downloadSettings()
         guard privateEpoch == epoch else { return }
@@ -581,8 +592,8 @@ import FileManagerCore
             for id in index.ids {
                 guard !Task.isCancelled else { return [] }
                 guard let data = await store.transferState(id, session: index.session), !Task.isCancelled,
-                      let record = try? decoder.decode(DownloadRecord.self, from: data), record.id == id else { continue }
-                restored.append(record)
+                      var record = try? decoder.decode(DownloadRecord.self, from: data), record.id == id else { continue }
+                record.ownerSession = index.session; restored.append(record)
             }
             return restored
         }
@@ -604,7 +615,7 @@ import FileManagerCore
     func closePrivate() async {
         // Stop admitting new private jobs before waiting on cancelled ones.
         // Their completion callbacks call drain(), including during this wait.
-        vaultOpen = false; privateEpoch = UUID()
+        vaultOpen = false; privateEpoch = UUID(); activeVaultSession = nil
         let restore = restoringPrivate
         restoringPrivate = nil; restore?.cancel()
         let privateIDs = Set(items.filter(\.isPrivate).map(\.id)).union(running.compactMap { $0.value.privately ? $0.key : nil })
@@ -623,7 +634,7 @@ import FileManagerCore
         if unsaved.contains(where: { $0.isPrivate }) {
             notice = "Some download progress could not be saved before locking. Previously saved checkpoints were kept."
         }
-        for id in privateIDs { records[id] = nil; initialCookies[id] = nil; forgetFound(id); suspended.remove(id); meters[id] = nil; selections[id] = nil }
+        for id in privateIDs { externalOwners[id] = nil; records[id] = nil; initialCookies[id] = nil; forgetFound(id); suspended.remove(id); meters[id] = nil; selections[id] = nil }
         items.removeAll(where: \.isPrivate)
         if let refreshing, privateIDs.contains(refreshing) { self.refreshing = nil }
         vaultFolder = nil
@@ -640,10 +651,10 @@ import FileManagerCore
         else if let failure = record.failure { item.state = .failed(failure) }
         else if !record.paused { item.state = .queued }
         if let file = record.file { item.received = file.done; item.total = file.total }
-        if let progress = record.stream, let plan = record.plan {
+        if let progress = record.stream, record.plan != nil || record.planReference != nil {
             item.received = progress.tracks.reduce(0) { $0 + $1.length }
-            item.pieces = (progress.tracks.reduce(0) { $0 + $1.appended }, plan.tracks.reduce(0) { $0 + $1.pieces.count })
-            item.detail = plan.quality
+            item.pieces = (progress.tracks.reduce(0) { $0 + $1.appended }, record.plan?.tracks.reduce(0) { $0 + $1.pieces.count } ?? record.planReference?.pieceCount ?? 0)
+            item.detail = record.plan?.quality ?? record.planReference?.quality
         }
         return item
     }

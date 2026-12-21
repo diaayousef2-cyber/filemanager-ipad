@@ -260,6 +260,36 @@ import XCTest
         await restored.finishVaultLock()
     }
 
+    func testErasingOnePrivateOriginPreservesAnotherOpenOriginsNewestEdit() async throws {
+        let (_, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let browser = BrowserModel(vault: vault, state: [:], shield: try BrowserShield.fixture(in: root, volatile: true))
+        let profile = browser.selectedSession
+        let keepPage = browser.currentView
+        let keep = "http://localhost:8765", erase = "http://127.0.0.1:8765"
+        browser.navigate(keep + "/browser-controls/first")
+        try await waitForPage("First browser fixture", in: browser)
+        _ = try await keepPage.evaluateJavaScript("localStorage.setItem('name','old'); true")
+        browser.newTab()
+        browser.navigate(erase + "/browser-controls/second")
+        try await waitForPage("Second browser fixture", in: browser)
+        _ = try await browser.currentView.evaluateJavaScript("localStorage.setItem('delete','yes'); true")
+        let records = await browser.websiteRecords(profile)
+        let target = try XCTUnwrap(records.first { $0.displayName == "127.0.0.1" })
+        await browser.removeWebsiteRecords([target], profile: profile)
+        _ = try await keepPage.evaluateJavaScript("localStorage.setItem('name','latest'); true")
+        browser.beginVaultLock()
+        await browser.finishVaultLock()
+        struct Snapshot: Decodable { let storage: [UUID: [String: [String: String]]] }
+        let state = try await vault.browserState()
+        let data = try XCTUnwrap(state[.websiteData])
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        XCTAssertEqual(snapshot.storage[profile]?[keep]?["name"], "latest")
+        XCTAssertNil(snapshot.storage[profile]?[erase]?["delete"])
+    }
+
     func testPaneReplacementAndClosingRemainConsistentDuringRepeatedDrags() throws {
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }

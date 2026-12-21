@@ -16,7 +16,7 @@ extension EnvironmentValues {
 /// One shared display link. Only surfaces inside their clipped viewport (with
 /// a small scroll prefetch margin) advance. Visibility checks are throttled,
 /// and a cheap, infrequent wake is used when all mounted tiles are offscreen.
-@MainActor final class FlipbookClock {
+@MainActor final class FlipbookClock: ObservableObject {
     static let shared = FlipbookClock()
     private let surfaces = NSHashTable<FlipbookSurface>.weakObjects()
     private var active: [FlipbookSurface] = []
@@ -29,7 +29,8 @@ extension EnvironmentValues {
     private var lastVisibilityCheck: CFTimeInterval = 0
     private var visibilityQueued = false
     private var lastFastScroll: CFTimeInterval = 0
-    var scrollingFast = false { didSet { if oldValue != scrollingFast { update() } } }
+    @Published private(set) var allowsExtraction = true
+    var scrollingFast = false { didSet { if oldValue != scrollingFast { conditionsChanged() } } }
 
     private init() {
         let center = NotificationCenter.default
@@ -38,9 +39,13 @@ extension EnvironmentValues {
             center.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main, using: refresh)
         ]
+        allowsExtraction = allowed
     }
     var still: Bool { UIAccessibility.isReduceMotionEnabled }
     private var allowed: Bool {
@@ -49,6 +54,8 @@ extension EnvironmentValues {
             !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
     private func conditionsChanged() {
+        let canWork = allowed
+        if allowsExtraction != canWork { allowsExtraction = canWork }
         if still { for surface in surfaces.allObjects { surface.resetToFirst() } }
         update()
     }
@@ -202,6 +209,7 @@ final class FlipbookSurface: UIView {
     /// Grace is confined to scroll view bounds; a hidden window is never eligible.
     var nearViewport: Bool {
         guard presentationVisible, let window, !window.isHidden, window.alpha > 0.01, !bounds.isEmpty else { return false }
+        if let scene = window.windowScene, scene.activationState != .foregroundActive { return false }
         let rect = convert(bounds, to: window)
         guard !rect.isNull, !rect.isEmpty, rect.intersects(window.bounds.insetBy(dx: -100, dy: -100)) else { return false }
         var region = window.bounds.insetBy(dx: -100, dy: -100)

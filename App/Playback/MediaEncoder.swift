@@ -194,38 +194,66 @@ enum MediaEncoder {
     private static func gif(_ job: Job, to url: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let duration = try await job.asset.load(.duration).seconds
         let settings = job.gif
-        let times = ExportPlanning.gifTimes(duration: duration, settings: settings)
-        guard !times.isEmpty else { throw FMError.unsupported("There is nothing to make a GIF of.") }
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, times.count, nil) else { throw FMError.invalidData }
-        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: max(0, settings.loops)]] as CFDictionary)
+        guard let frames = ExportPlanning.GIFFramePlan(duration: duration, settings: settings) else {
+            throw FMError.unsupported("This selection is empty or too long to represent as a GIF. Choose a shorter range.")
+        }
         let generator = AVAssetImageGenerator(asset: job.asset)
         generator.videoComposition = job.videoComposition
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: settings.maxSide, height: settings.maxSide)
-        // A frame within half a GIF frame is as good as the exact one, and much faster to find.
-        let slack = CMTime(seconds: settings.speed / max(1, settings.frameRate) / 2, preferredTimescale: 6000)
+        let side = min(1080, max(2, settings.maxSide.isFinite ? settings.maxSide : 540))
+        generator.maximumSize = CGSize(width: side, height: side)
+        // Bound tolerance by the *source* sampling interval. A heavily downsampled export
+        // may jump several seconds; don't let a nearby keyframe replace the intended scene.
+        let gap = frames.forwardCount > 1 ? frames[1].sourceTime : 0
+        let slack = CMTime(seconds: min(0.12, max(0, gap / 2)), preferredTimescale: 60_000)
         generator.requestedTimeToleranceBefore = slack; generator.requestedTimeToleranceAfter = slack
-        defer { generator.cancelAllCGImageGeneration() }
-        let delay = ExportPlanning.gifDelay(settings: settings)
-        let shrink = GIFShrinker(compression: settings.compression)
-        var pending: (image: CGImage, delay: Double, signature: [UInt8])?
-        func flush() {
-            guard let held = pending else { return }
-            CGImageDestinationAddImage(destination, held.image, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: held.delay, kCGImagePropertyGIFUnclampedDelayTime: held.delay]] as CFDictionary)
-            pending = nil
+
+        try Task.checkCancellation()
+        // Only the final animation hits disk. An individual palette-compressed image is encoded
+        // in RAM, then appended as one image block. The frame count may shrink during capture.
+        try Data().write(to: url, options: .withoutOverwriting)
+        do {
+            let file = try FileHandle(forWritingTo: url)
+            do {
+                var writer = GIFAnimationWriter(loops: settings.loops) { try file.write(contentsOf: $0) }
+                let shrink = GIFShrinker(compression: settings.compression)
+                var pending: (image: CGImage, ticks: Int, signature: [UInt8])?
+                func flush() throws {
+                    guard let held = pending else { return }
+                    let bytes = NSMutableData()
+                    guard let dest = CGImageDestinationCreateWithData(bytes as CFMutableData, UTType.gif.identifier as CFString, 1, nil) else { throw FMError.invalidData }
+                    CGImageDestinationAddImage(dest, shrink.prepare(held.image), nil)
+                    guard CGImageDestinationFinalize(dest) else { throw FMError.unsupported("A GIF image could not be encoded.") }
+                    try writer.append(bytes as Data, hundredths: held.ticks)
+                    pending = nil
+                }
+                var lastReported = 0
+                try await withTaskCancellationHandler {
+                    for (index, request) in frames.enumerated() {
+                        try Task.checkCancellation()
+                        let image = try await generator.image(at: CMTime(seconds: request.sourceTime, preferredTimescale: 600_000)).image
+                        let signature = shrink.signature(image)
+                        if let held = pending, shrink.same(held.signature, signature) {
+                            pending?.ticks += request.hundredths
+                        } else {
+                            try autoreleasepool { try flush() }
+                            pending = (image, request.hundredths, signature)
+                        }
+                        let percent = (index + 1) * 98 / frames.count
+                        if percent > lastReported { lastReported = percent; progress(Double(percent) / 100) }
+                    }
+                    try Task.checkCancellation()
+                    try autoreleasepool { try flush() }; try writer.finish()
+                } onCancel: { generator.cancelAllCGImageGeneration() }
+                try file.close()
+            } catch {
+                try? file.close()
+                try Task.checkCancellation(); throw error
+            }
+        } catch {
+            // .withoutOverwriting succeeded before this scope, so never remove someone else's file.
+            try? FileManager.default.removeItem(at: url); throw error
         }
-        for (index, time) in times.enumerated() {
-            try Task.checkCancellation()
-            let frame = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 6000)).image
-            let image = shrink.prepare(frame)
-            let signature = shrink.signature(image)
-            // A frame (almost) the same as the one before only lengthens it.
-            if let held = pending, shrink.same(held.signature, signature) { pending = (held.image, held.delay + delay, held.signature) }
-            else { flush(); pending = (image, delay, signature) }
-            progress(Double(index + 1) / Double(times.count) * 0.97)
-        }
-        flush()
-        guard CGImageDestinationFinalize(destination) else { throw FMError.unsupported("The GIF could not be written.") }
         progress(1)
     }
 }
@@ -234,31 +262,39 @@ enum MediaEncoder {
 /// a quick look at whether two frames differ.
 private final class GIFShrinker {
     let compression: GIFCompression
-    private let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any])
+    private let color = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private lazy var context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: color])
     init(compression: GIFCompression) { self.compression = compression }
 
     func prepare(_ image: CGImage) -> CGImage {
         guard compression.levels > 0 else { return image }
         let source = CIImage(cgImage: image)
         let reduced = source.applyingFilter("CIColorPosterize", parameters: ["inputLevels": compression.levels])
-        return context.createCGImage(reduced, from: source.extent, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) ?? image
+        return context.createCGImage(reduced, from: source.extent, format: .RGBA8, colorSpace: color) ?? image
     }
 
-    /// Whether two frames look the same: their 16 × 16 gray samples differ less than the threshold.
+    /// Compare color, not luminance alone: two entirely different hues can have the same
+    /// gray signature. A small region of strong motion should not disappear in the mean.
     func same(_ first: [UInt8], _ second: [UInt8]) -> Bool {
         guard compression.mergeThreshold > 0, first.count == second.count, !first.isEmpty else { return false }
-        let difference = zip(first, second).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
-        return Double(difference) / Double(first.count) < compression.mergeThreshold
+        var difference = 0, strong = 0
+        for i in stride(from: 0, to: first.count, by: 4) {
+            var d = 0
+            for j in i..<(i + 4) { d = max(d, abs(Int(first[j]) - Int(second[j]))) }
+            difference += d
+            if d >= 32 { strong += 1; if strong >= 3 { return false } }
+        }
+        return Double(difference) / Double(first.count / 4) < compression.mergeThreshold
     }
 
     func signature(_ image: CGImage) -> [UInt8] {
         guard compression.mergeThreshold > 0 else { return [] }
-        var pixels = [UInt8](repeating: 0, count: 256)
+        var pixels = [UInt8](repeating: 0, count: 12 * 12 * 4)
         let made = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
-                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            context.interpolationQuality = .low
-            context.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            guard let context = CGContext(data: buffer.baseAddress, width: 12, height: 12, bitsPerComponent: 8, bytesPerRow: 12 * 4,
+                                          space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .low; context.setBlendMode(.copy)
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 12, height: 12))
             return true
         }
         return made ? pixels : []

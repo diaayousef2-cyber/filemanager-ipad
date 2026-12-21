@@ -2,6 +2,19 @@ import SwiftUI
 import AVFoundation
 import FileManagerCore
 
+/// Leave plenty of bytes for the suffix and FileNaming's collision number. A limit on
+/// Character count alone still overflows a 255-byte filename made of emoji or other scripts.
+enum MediaOutputName {
+    static func stem(_ name: String, fallback: String) -> String {
+        var result = "", used = 0
+        for c in (name as NSString).deletingPathExtension {
+            let n = String(c).utf8.count; guard n <= 180 - used else { break }
+            result.append(c); used += n
+        }
+        return result.isEmpty ? fallback : result
+    }
+}
+
 /// Frame-by-frame mode's readout: the frame number of all of them, the timecode and the rate.
 struct FrameReadout: View {
     @ObservedObject var playback: PlaybackController
@@ -27,15 +40,15 @@ struct FrameReadout: View {
 
     static func save(_ frames: [Int], playback: PlaybackController, entry: ExplorerEntry, model: AppModel, failed: @escaping @MainActor (String) -> Void) {
         guard let asset = playback.asset, !frames.isEmpty else { return }
-        let fps = playback.fps, duration = playback.duration, edits = playback.edits
+        let fps = playback.fps, duration = playback.duration, edits = playback.edits, session = model.privateAlbumSession
         let title = frames.count == 1 ? "Saving frame \(frames[0].formatted())" : "Saving \(frames.count.formatted()) frames"
         model.run(title, symbol: "photo.stack", weight: frames.count == 1 ? .light : .heavy, onError: { failed($0.localizedDescription) }) {
-            let folder = try await model.frameFolder(for: entry)
+            let folder = try await model.frameFolder(for: entry, session: session)
             let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 7680, height: 7680)
             generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
             if !edits.visualIdentity { generator.videoComposition = try await VideoRendering.composition(asset: asset, edits: edits) }
             defer { generator.cancelAllCGImageGeneration() }
-            var stem = String((entry.name as NSString).deletingPathExtension.prefix(160)); if stem.isEmpty { stem = "Video" }
+            let stem = MediaOutputName.stem(entry.name, fallback: "Video")
             let digits = max(4, String(FrameMath.count(duration: duration, fps: fps)).count)
             for frame in frames.prefix(limit) {
                 try Task.checkCancellation()
@@ -59,9 +72,8 @@ struct FrameRangeSheet: View {
     @State private var start = 0
     @State private var end = 0
     @State private var every = 1
-    @State private var problem: String?
     private var last: Int { max(0, playback.frameCount - 1) }
-    private var frames: [Int] { FrameMath.frames(from: start, to: end, every: every, limit: FrameExport.limit) }
+    private var requestedCount: Int { FrameMath.rangeCount(from: start, to: end, every: every) }
     var body: some View {
         NavigationStack {
             Form {
@@ -70,8 +82,8 @@ struct FrameRangeSheet: View {
                     bound("To frame", $end)
                     Stepper(value: $every, in: 1...max(1, last)) { LabeledContent("Every", value: every == 1 ? "frame" : "\(every.formatted()) frames") }
                 } footer: {
-                    Text("\(frames.count.formatted()) PNG images in “\((entry.name as NSString).deletingPathExtension) Frames” beside the video" +
-                         (FrameMath.frames(from: start, to: end, every: every, limit: Int.max).count > FrameExport.limit ? ", the first \(FrameExport.limit) of the range." : ".") +
+                    Text("\(min(requestedCount, FrameExport.limit).formatted()) PNG images in “\((entry.name as NSString).deletingPathExtension) Frames” beside the video" +
+                         (requestedCount > FrameExport.limit ? ", the first \(FrameExport.limit) of the range." : ".") +
                          " " + FrameMath.timecode(FrameMath.time(ofFrame: min(start, end), fps: playback.fps, duration: playback.duration), fps: playback.fps) + " – " +
                          FrameMath.timecode(FrameMath.time(ofFrame: max(start, end), fps: playback.fps, duration: playback.duration), fps: playback.fps))
                 }
@@ -84,7 +96,11 @@ struct FrameRangeSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { FrameExport.save(frames, playback: playback, entry: entry, model: model) { problem = $0 }; dismiss() }.disabled(frames.isEmpty)
+                    Button("Save") {
+                        let frames = FrameMath.frames(from: start, to: end, every: every, limit: FrameExport.limit)
+                        FrameExport.save(frames, playback: playback, entry: entry, model: model) { model.showToast($0, symbol: "exclamationmark.triangle") }
+                        dismiss()
+                    }.disabled(playback.frameCount == 0)
                 }
             }
         }

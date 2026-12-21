@@ -50,8 +50,8 @@ public enum DuplicatePackages {
 extension VaultStore {
     /// Build one in-memory package index, including arbitrary manifest names, renamed
     /// folders, and nested segment subdirectories. Never hash/trash a stream component.
-    public func duplicateCatalog() throws -> DuplicateCatalog<LibraryItem> {
-        let inv = try current().inventory, records = try allFiles()
+    public func duplicateCatalog(session token: UUID? = nil) throws -> DuplicateCatalog<LibraryItem> {
+        let inv = try current(session: token).inventory, records = try allFiles()
         let artwork = inv.items.values.compactMap { $0.folder && inv.isVisible($0.id) ? $0.annotation?.folderArtwork?.source : nil }
         var roots: Set<UUID?> = []
         for item in records where DuplicatePackages.isManifest(item.name) { roots.insert(item.parent) }
@@ -136,8 +136,8 @@ public struct DuplicateReferenceProtection: Sendable {
 extension VaultStore {
     /// Only exact-match candidate IDs need individual customization checks. Folder
     /// artwork references are refreshed from the in-memory inventory, not file bytes.
-    public func customDuplicateItems(_ ids: Set<UUID>) throws -> (protected: Set<UUID>, artwork: [PlaylistReference]) {
-        let inv = try current().inventory
+    public func customDuplicateItems(_ ids: Set<UUID>, session token: UUID? = nil) throws -> (protected: Set<UUID>, artwork: [PlaylistReference]) {
+        let inv = try current(session: token).inventory
         let protected = ids.filter { id in
             guard let item = inv[id], inv.isVisible(id) else { return true }
             return item.thumbnail != nil || item.annotation?.isEmpty == false

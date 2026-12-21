@@ -3,6 +3,14 @@ import XCTest
 @testable import FileManagerCore
 
 final class AlbumPictureGroupTests: XCTestCase {
+    func testDuplicateGroupNameKeepsSuffixAndCompleteUnicodeCharacters() {
+        for original in [String(repeating: "a", count: 600), String(repeating: "👩🏽‍🚀", count: 80), "ordinary"] {
+            let value = PictureGroups.boundedName(original, reserving: " Copy") + " Copy"
+            XCTAssertTrue(value.hasSuffix(" Copy")); XCTAssertLessThanOrEqual(value.utf8.count, PictureGroups.nameLimit)
+            XCTAssertTrue(original.hasPrefix(String(value.dropLast(5))))
+        }
+    }
+
     func testPublicFolderOrderPreservesSiblingsRejectsFaultsAndSkipsUnchangedWrites() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

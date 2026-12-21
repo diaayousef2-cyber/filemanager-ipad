@@ -227,8 +227,8 @@ struct ReaderView: View {
         switch format {
         case .pdf:
             guard let view = surface.view else { return }
-            model.saveReader(article, format: .pdf, view: view)
-        default: model.saveReader(article, format: .html, view: nil)
+            model.saveReader(article, tab: tab, format: .pdf, view: view)
+        default: model.saveReader(article, tab: tab, format: .html, view: nil)
         }
     }
 }

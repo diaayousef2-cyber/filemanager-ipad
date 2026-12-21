@@ -67,6 +67,13 @@ struct MediaStageSnapshot: Codable {
     @Published private(set) var poster: UIImage?
     /// A saved group's durable (and private, when needed, sealed) cache slot.
     var groupPoster: StageGroupPoster?
+    /// A saved shelf tile can display its cached poster without pinning a
+    /// private reader or loading the metadata for its playback queue.
+    var needsGroupSource = false
+    var deferredQueue: [PlaylistReference]?
+    fileprivate var groupSourceTask: Task<Void, Never>?
+    fileprivate var groupQueueTask: Task<Void, Never>?
+    fileprivate var queuedAdvance: (direction: Int, automatic: Bool)?
     var groupPosterEntry: ExplorerEntry? { groupPoster.map { file.entry.savedGroupIcon(group: $0.group, memberID: $0.member, at: $0.seconds) } }
     fileprivate var stageConnected = false
     var displayStarted: Bool { task != nil }
@@ -138,6 +145,7 @@ struct MediaStageSnapshot: Codable {
     func stop() {
         guard !stopped else { return }; stopped = true
         task?.cancel(); task = nil; posterTask?.cancel(); posterTask = nil; posterMaker?.cancel(); posterMaker = nil
+        groupSourceTask?.cancel(); groupSourceTask = nil; groupQueueTask?.cancel(); groupQueueTask = nil; queuedAdvance = nil
         playback?.stop(); image = nil; gifSource = nil; poster = nil
     }
 
@@ -184,7 +192,7 @@ struct MediaStageSnapshot: Codable {
         var state = playback?.stateSnapshot() ?? PreviewWorkspace()
         if resumeWhenShown { state.wasPlaying = true }
         return MediaItemSnapshot(id: id, source: source, playback: state, viewport: viewport.bounded, fill: fill, imagePaused: !resumeWhenShown && imagePaused,
-                                 queue: playlistID == nil ? Array(queue.prefix(5_000)).compactMap(\.vaultID) : [], playlistID: playlistID, groupPoster: groupPoster)
+                                 queue: playlistID == nil ? (deferredQueue?.compactMap(\.item) ?? Array(queue.prefix(5_000)).compactMap(\.vaultID)) : [], playlistID: playlistID, groupPoster: groupPoster)
     }
 }
 
@@ -411,6 +419,7 @@ enum SleepTimer: Hashable {
     private var prepared: (window: UUID, entry: ExplorerEntry, item: MediaItem)?
     private var preparing = false
     private var albumQueueRevision = UUID()
+    private var pendingAlbumQueues = Set<UUID>()
     private var albumQueueTask: Task<Void, Never>?
     private var music: AVPlayer?
     private var musicLoader: EncryptedAssetLoader?
@@ -632,7 +641,7 @@ enum SleepTimer: Hashable {
             } else { playback.playing = !item.imagePaused || item.resumeWhenShown }
             let eligible = item.eligibleQueue(album: true)
             let range = PictureGroups.queueRange(count: eligible.count, position: item.queuePosition(album: true))
-            let queue = eligible.count > 1 ? eligible[range].compactMap(Self.reference) : []
+            let queue = item.deferredQueue ?? (eligible.count > 1 ? eligible[range].compactMap(Self.reference) : [])
             let member = PictureGroupMember(id: window.id, source: reference, name: item.name, kind: item.kind.rawValue, placement: window.mode.placement ?? .floating,
                                             minimized: window.mode.minimized, frame: window.frame, opacity: window.opacity, passThrough: window.passThrough,
                                             fill: item.fill, viewport: item.viewport.bounded, playback: playback, queue: queue, playlistID: item.playlistID)
@@ -650,7 +659,7 @@ enum SleepTimer: Hashable {
     /// Opens a group's pictures, each where it was and playing as it was. `files` holds the
     /// members whose file opened (the stage owns their readers from here on) and each one's queue.
     /// Replacing, the pictures on the stage close first. On the shelf, every picture waits there.
-    func openGroup(_ group: PictureGroup, files: [UUID: (file: OpenFile, queue: [ExplorerEntry])], replacing: Bool, shelf: Bool) {
+    func openGroup(_ group: PictureGroup, files: [UUID: (file: OpenFile, queue: [ExplorerEntry])], replacing: Bool, shelf: Bool, deferredSources: Set<UUID> = [], deferQueues: Bool = false) {
         let members = group.members.filter { files[$0.id] != nil }
         guard !members.isEmpty, app != nil else { files.values.forEach { revoke($0.file) }; return }
         var opened: [UUID: MediaItem] = [:], ids: [UUID] = []
@@ -687,6 +696,8 @@ enum SleepTimer: Hashable {
             let hidden = shelf || member.minimized
             playback.wasPlaying = member.playback.playing && !hidden
             let item = MediaItem(file: file, state: playback, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: member.playlistID)
+            item.needsGroupSource = deferredSources.contains(member.id)
+            if deferQueues && !member.queue.isEmpty { item.deferredQueue = member.queue }
             item.groupPoster = StageGroupPoster(group: group.id, member: member.id, seconds: member.playback.seconds)
             item.viewport = member.viewport.bounded; item.fill = member.fill
             item.imagePaused = !member.playback.playing || hidden
@@ -766,9 +777,74 @@ enum SleepTimer: Hashable {
         // Uncovering a suspended decoder can itself start playback. Hidden
         // items stay suspended until their own window actually reappears.
         guard shown else { return }
+        if item.needsGroupSource { openDeferredSource(item); return }
+        resolveDeferredQueue(item)
         item.playback?.setCovered(false)
         item.start()
         if item.resumeWhenShown { item.resumeWhenShown = false; item.resume() }
+    }
+
+    /// Only reveal opens the backing file. A restore/lock, close, new file in
+    /// the same window, or dismissal while opening cannot publish a late reader.
+    private func openDeferredSource(_ item: MediaItem) {
+        guard item.groupSourceTask == nil, let app else { return }
+        let token = generation, origin = app.fileInteractionSession
+        item.groupSourceTask = Task { [weak self, weak item] in
+            guard let self, let item else { return }
+            defer { item.groupSourceTask = nil }
+            do {
+                let file = try await app.open(item.file.entry)
+                guard !Task.isCancelled, origin == app.fileInteractionSession, token == self.generation,
+                      self.items[item.id] === item, self.visible(self.state).contains(item.id), !self.covers(item) else {
+                    await self.release(file); return
+                }
+                let playback = item.playback?.stateSnapshot() ?? .fresh
+                let live = MediaItem(id: item.id, file: file, state: playback, vault: self.vault, queue: item.queue, playlistID: item.playlistID)
+                live.groupPoster = item.groupPoster; live.deferredQueue = item.deferredQueue; live.viewport = item.viewport
+                live.imagePaused = item.imagePaused; live.resumeWhenShown = item.resumeWhenShown
+                self.replace(item, with: live)
+                self.activate(live, shown: true)
+            } catch {
+                if !Task.isCancelled, self.items[item.id] === item, origin == app.fileInteractionSession { self.live.flash(FileJob.message(error)) }
+            }
+        }
+    }
+
+    /// Resolve a visible window's saved queue once, independently of other
+    /// shelf items. The reference array remains intact if the lookup is cancelled.
+    private func resolveDeferredQueue(_ item: MediaItem) {
+        guard let refs = item.deferredQueue, item.groupQueueTask == nil, let app else { return }
+        let token = generation, origin = app.fileInteractionSession
+        item.groupQueueTask = Task { [weak self, weak item] in
+            guard let self, let item else { return }
+            defer { item.groupQueueTask = nil }
+            do {
+                let found = try await app.resolveGroupReferences(refs)
+                guard !Task.isCancelled, origin == app.fileInteractionSession, token == self.generation,
+                      self.items[item.id] === item, item.deferredQueue != nil else { return }
+                var queue = refs.compactMap { found[$0] }.filter(Self.supported)
+                if let albumID = item.playlistID, let album = app.playlists.first(where: { $0.id == albumID }) {
+                    let style = AlbumStyleIndex(album)
+                    queue = queue.map { entry in
+                        var e = entry; e.albumBound = true
+                        if let ref = Self.reference(e), let info = style.style(for: ref) {
+                            e.albumAlwaysLoop = info.alwaysLoop; e.albumTitle = info.alias; e.thumbnail = info.effectiveThumbnail(original: e.thumbnail)
+                        }
+                        return e
+                    }
+                }
+                item.deferredQueue = nil
+                item.queue = queue.isEmpty ? [item.file.entry] : queue
+                // Controls consume the new lightweight queue indices, not the arrays.
+                item.objectWillChange.send()
+                if let intent = item.queuedAdvance {
+                    item.queuedAdvance = nil; self.advance(item, direction: intent.direction, automatic: intent.automatic)
+                }
+            } catch {
+                item.queuedAdvance = nil
+                if !Task.isCancelled, origin == app.fileInteractionSession, self.items[item.id] === item { self.live.flash(FileJob.message(error)) }
+            }
+        }
     }
 
     private func visible(_ state: StageState) -> Set<UUID> {
@@ -1017,6 +1093,9 @@ enum SleepTimer: Hashable {
     func advance(_ item: MediaItem, direction: Int, automatic: Bool) {
         guard items[item.id] === item, !replacing.contains(item.id), let app else { return }
         if automatic, sleep == .endOfItem, item.id == fullItem?.id { fireSleep(); return }
+        if item.deferredQueue != nil {
+            item.queuedAdvance = (direction, automatic); resolveDeferredQueue(item); return
+        }
         let (queue, mode, shuffle) = queueContext(for: item)
         guard let index = queuePosition(for: item) else {
             // The current shortcut may have been removed while it was playing.
@@ -1098,7 +1177,7 @@ enum SleepTimer: Hashable {
         let full = item.id == fullItem?.id
         if list == nil, item.playback?.playNext == false { return mode != .off || !full }
         guard !full else { return false }
-        return item.eligibleQueue(album: list != nil).count <= 1
+        return (item.deferredQueue?.count ?? item.eligibleQueue(album: list != nil).count) <= 1
     }
 
     private func repeatMode(for item: MediaItem, list: FileAlbum?) -> PlaybackRepeat {
@@ -1119,13 +1198,19 @@ enum SleepTimer: Hashable {
     func playlist(of item: MediaItem) -> FileAlbum? { app?.playlists.first { $0.id == item.playlistID } }
 
     /// Saved playlists changed: windows playing one follow its mode and contents.
-    func playlistsChanged(_ lists: [FileAlbum]) {
+    func playlistsChanged(_ lists: [FileAlbum], changed: Set<UUID>? = nil) {
+        let active = Set(items.values.compactMap(\.playlistID))
+        pendingAlbumQueues.formIntersection(active)
+        let relevant = changed.map { active.intersection($0) } ?? active
+        guard !relevant.isEmpty else { return }
+        pendingAlbumQueues.formUnion(relevant)
         albumQueueTask?.cancel(); albumQueueRevision = UUID()
         dropPrepared()
         let index = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0) })
         var wanted = Set<UUID>()
-        let writable = writableAlbumMembers(for: Array(items.values), in: lists)
-        for item in items.values {
+        let affected = items.values.filter { $0.playlistID.map(pendingAlbumQueues.contains) == true }
+        let writable = writableAlbumMembers(for: affected, in: lists.filter { pendingAlbumQueues.contains($0.id) })
+        for item in affected {
             guard let id = item.playlistID else { continue }
             // Membership can disappear while the current window stays open. A/B can still
             // be rehearsed in memory, but there is no album entry left on which to pin it.
@@ -1135,7 +1220,7 @@ enum SleepTimer: Hashable {
                 if !playback.canPersistLoop { playback.configurePersistentLoop(nil) }
                 else if !wasWritable, let ref = writable[item.id] { playback.configurePersistentLoop(index[id]?.style(for: ref)?.alwaysLoop) }
             }
-            guard let list = index[id] else { continue }
+            guard let list = index[id] else { pendingAlbumQueues.remove(id); continue }
             wanted.insert(id)
             if let playback = item.playback {
                 playback.repeatMode = list.mode == .repeatOne ? .one : (list.mode == .once ? .off : .all)
@@ -1148,8 +1233,12 @@ enum SleepTimer: Hashable {
             guard let self, let app = self.app else { return }
             for id in wanted {
                 guard !Task.isCancelled, self.albumQueueRevision == revision, let list = index[id] else { return }
-                guard let queue = try? await app.playlistEntries(list), !Task.isCancelled, self.albumQueueRevision == revision else { return }
-                for item in self.items.values where item.playlistID == id { item.queue = queue }
+                guard let queue = try? await app.playlistEntries(list) else { continue }
+                guard !Task.isCancelled, self.albumQueueRevision == revision else { return }
+                self.pendingAlbumQueues.remove(id)
+                for item in self.items.values where item.playlistID == id {
+                    item.groupQueueTask?.cancel(); item.groupQueueTask = nil; item.deferredQueue = nil; item.queue = queue
+                }
             }
         }
     }

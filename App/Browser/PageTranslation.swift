@@ -13,64 +13,133 @@ enum PageTranslationScript {
     static let source = #"""
     (() => {
       if (globalThis.fmTranslate) return;
-      const skip = 'script, style, noscript, template, code, pre, kbd, samp, var, textarea, input, select, option, svg, math, [translate="no"], .notranslate, [contenteditable=""], [contenteditable="true"]';
-      const letters = /\p{L}/u;
-      let entries = new Map(), seen = new WeakSet(), next = 1, observer, timer;
-      const roots = new Set();
-      function collect(root, limit = 6000) {
-        const found = [];
-        if (!root) return found;
-        const accept = node => {
-          if (seen.has(node)) return false;
-          const text = node.nodeValue;
-          if (!text || text.trim().length < 2 || !letters.test(text)) return false;
-          const parent = node.parentElement;
-          return !!parent && !parent.closest(skip);
-        };
-        const take = node => {
-          seen.add(node);
-          const id = next++;
-          entries.set(id, {node, original: node.nodeValue});
-          found.push([id, node.nodeValue.trim().slice(0, 4000)]);
-        };
-        if (root.nodeType === Node.TEXT_NODE) { if (accept(root)) take(root); return found; }
-        if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_NODE) return found;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: node => accept(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
-        for (let node; found.length < limit && (node = walker.nextNode());) take(node);
-        return found;
+      const skip = 'script,style,noscript,template,code,pre,kbd,samp,var,textarea,input,select,option,svg,math,[translate="no"],.notranslate,[contenteditable]:not([contenteditable="false"])';
+      const documentID = globalThis.crypto?.randomUUID?.() || (Date.now().toString(36) + Math.random().toString(36));
+      const roots = new Set(), outstanding = new Map(), applied = new Set();
+      let nodes = new WeakMap(), ticket, next = 0, observer, timer, walker, activeRoot, remaining;
+      function queue(root) {
+        if (!root?.isConnected) return;
+        if (roots.size > 256) { roots.clear(); roots.add(document.body); } else roots.add(root);
       }
-      function flush() {
-        timer = undefined;
-        const found = [];
-        for (const root of roots) if (root.isConnected) found.push(...collect(root, 2000 - found.length));
-        roots.clear();
-        if (found.length) globalThis.webkit?.messageHandlers.translation?.postMessage(found);
+      function schedule() {
+        if (ticket && !timer && (roots.size || walker || remaining)) timer = setTimeout(() => {
+          timer = undefined;
+          const items = pump();
+          if (items.length) globalThis.webkit?.messageHandlers.translation?.postMessage({ticket, items});
+        }, 60);
+      }
+      // Streaming cursor: a document can have far more than 6,000 nodes. One bounded batch
+      // crosses the JS bridge at a time, and the native response releases more work.
+      function nextNode() {
+        while (true) {
+          if (walker) {
+            const node = activeRoot.isConnected ? walker.nextNode() : null;
+            if (node) return node;
+            walker = activeRoot = undefined;
+          }
+          const [root] = roots;
+          if (!root) return;
+          roots.delete(root);
+          if (!root.isConnected) continue;
+          if (root.nodeType === 3) return root;
+          if (root.nodeType !== 1 && root.nodeType !== 9) continue;
+          activeRoot = root;
+          walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        }
+      }
+      function group(node) {
+        const original = node.nodeValue, old = nodes.get(node);
+        if (!original || old && (old.original === original || old.written === original) ||
+            !node.parentElement || node.parentElement.closest(skip) || !/\p{L}/u.test(original) || original.trim().length < 2) return;
+        const g = {node: new WeakRef(node), original, at: 0, pieces: [], wait: 0, written: undefined};
+        nodes.set(node,g);
+        return g;
+      }
+      function piece(g, items) {
+        let end = Math.min(g.at + 3000, g.original.length);
+        if (end < g.original.length) {
+          // Do not cut a surrogate pair. Prefer whole words, and preserve all original separators.
+          if (/^[\uDC00-\uDFFF]$/.test(g.original[end])) end--;
+          const edge = Math.max(g.at, end - 400);
+          for (let i = end - 1; i >= edge; i--) if (/\s/u.test(g.original[i])) { end = i + 1; break; }
+        }
+        const raw = g.original.slice(g.at,end); g.at = end;
+        const body = raw.trim(), part = {text: raw};
+        g.pieces.push(part);
+        if (body && /\p{L}/u.test(body)) {
+          const id = ++next;
+          g.wait++;
+          outstanding.set(id, {g, part, lead: raw.slice(0, raw.length - raw.trimStart().length), tail: raw.slice(raw.trimEnd().length)});
+          items.push([id,body]);
+        }
+      }
+      function pump() {
+        const items = [];
+        let work = 0, size = 0;
+        while (outstanding.size < 128 && items.length < 48 && size < 24000 && work++ < 1000) {
+          if (!remaining) {
+            const node = nextNode();
+            if (!node) break;
+            remaining = group(node);
+            if (!remaining) continue;
+          }
+          const g = remaining, before = items.length;
+          piece(g,items);
+          if (items.length !== before) size += items[items.length - 1][1].length;
+          if (g.at >= g.original.length) { remaining = undefined; finish(g); }
+        }
+        if (outstanding.size < 128) schedule();
+        return items;
+      }
+      function finish(g) {
+        if (g.wait || g.at < g.original.length || g.written !== undefined) return;
+        const node = g.node.deref();
+        if (!node?.isConnected || nodes.get(node) !== g || node.nodeValue !== g.original) return;
+        g.written = g.pieces.map(p => p.text).join('');
+        g.pieces = [];
+        if (g.written !== g.original) { applied.add(new WeakRef(g)); node.nodeValue = g.written; }
+      }
+      function restore(owner) {
+        if (!ticket || ticket !== owner) return;
+        ticket = undefined; observer?.disconnect(); observer = undefined;
+        clearTimeout(timer); timer = walker = activeRoot = remaining = undefined; roots.clear(); outstanding.clear();
+        // The page may have edited a translated node. Never erase that subsequent site update.
+        for (const ref of applied) {
+          const g = ref.deref(), node = g?.node.deref();
+          if (node?.isConnected && nodes.get(node) === g && node.nodeValue === g.written) node.nodeValue = g.original;
+        }
+        applied.clear(); nodes = new WeakMap();
       }
       globalThis.fmTranslate = {
-        sample: () => ({text: (document.body?.innerText || document.body?.textContent || '').slice(0, 3000), lang: document.documentElement.lang || ''}),
-        start() {
-          const found = collect(document.body);
-          observer ??= new MutationObserver(records => {
-            for (const record of records) for (const node of record.addedNodes) roots.add(node);
-            if (roots.size && timer === undefined) timer = setTimeout(flush, 350);
+        sample: () => ({documentID, text: (document.body?.innerText || document.body?.textContent || '').slice(0,3000), lang: document.documentElement.lang || ''}),
+        start(doc,owner) {
+          if (doc !== documentID || !owner || !document.body) return [];
+          restore(ticket); ticket = owner; queue(document.body);
+          observer = new MutationObserver(records => {
+            let removed = false;
+            for (const r of records) {
+              if (r.type === 'characterData') queue(r.target);
+              else { for (const node of r.addedNodes) queue(node); removed ||= !!r.removedNodes.length; }
+            }
+            if (removed && applied.size > 256) for (const ref of applied) {
+              const g = ref.deref(); if (!g?.node.deref()?.isConnected) applied.delete(ref);
+            }
+            schedule();
           });
-          observer.observe(document.body, {childList: true, subtree: true});
-          return found;
+          observer.observe(document.body,{childList:true,characterData:true,subtree:true});
+          return pump();
         },
-        apply(pairs) {
-          for (const [id, text] of pairs) {
-            const entry = entries.get(id);
-            if (!entry || !entry.node.isConnected || typeof text !== 'string') continue;
-            const lead = entry.original.match(/^\s*/)[0], tail = entry.original.match(/\s*$/)[0];
-            entry.node.nodeValue = lead + text + tail;
+        apply(owner,pairs) {
+          if (!ticket || ticket !== owner) return;
+          for (const [id,text] of pairs) {
+            const slot = outstanding.get(id);
+            if (!slot || typeof text !== 'string') continue;
+            outstanding.delete(id); slot.part.text = slot.lead + text + slot.tail;
+            slot.g.wait--; finish(slot.g);
           }
+          schedule();
         },
-        restore() {
-          observer?.disconnect(); observer = undefined;
-          clearTimeout(timer); timer = undefined; roots.clear();
-          for (const entry of entries.values()) if (entry.node.isConnected) entry.node.nodeValue = entry.original;
-          entries = new Map(); seen = new WeakSet();
-        },
+        restore,
       };
     })();
     """#
@@ -80,37 +149,44 @@ enum PageTranslationScript {
 /// language pair. A SwiftUI `translationTask` hands out sessions (and asks to download languages).
 @MainActor final class PageTranslator: ObservableObject {
     struct Pair: Equatable { let source: Locale.Language; let target: Locale.Language }
-    struct Batch { let tab: UUID; let pair: Pair; let items: [(Int, String)] }
+    struct Batch { let tab: UUID; let ticket: UUID; let pair: Pair; let items: [(Int, String)] }
 
     @Published private(set) var configuration: TranslationSession.Configuration?
     /// Tabs being translated, with their pair (kept across pages of the tab).
     @Published private(set) var tabs: [UUID: Pair] = [:]
     private var queue: [Batch] = []
+    private(set) var tickets: [UUID: UUID] = [:]
     private var running = false
-    var apply: (UUID, [[Any]]) -> Void = { _, _ in }
+    var apply: (UUID, UUID, [[Any]]) -> Void = { _, _, _ in }
     var failed: (UUID, String) -> Void = { _, _ in }
 
-    func translating(_ tab: UUID) -> Bool { tabs[tab] != nil }
+    func translating(_ tab: UUID) -> Bool { tabs[tab] != nil || tickets[tab] != nil }
+
+    func prepare(_ tab: UUID) -> UUID {
+        pageChanged(tab)
+        let ticket = UUID(); tickets[tab] = ticket
+        return ticket
+    }
 
     func begin(_ tab: UUID, pair: Pair) { tabs[tab] = pair }
 
     func stop(_ tab: UUID) {
         tabs[tab] = nil
-        queue.removeAll { $0.tab == tab }
+        pageChanged(tab)
     }
 
     /// A new page in the tab: what was waiting belonged to the old one.
-    func pageChanged(_ tab: UUID) { queue.removeAll { $0.tab == tab } }
+    func pageChanged(_ tab: UUID) { tickets[tab] = nil; queue.removeAll { $0.tab == tab } }
 
     /// Text of a page to translate, in batches small enough to come back quickly.
     func enqueue(_ tab: UUID, items: [(Int, String)]) {
-        guard let pair = tabs[tab], !items.isEmpty else { return }
+        guard let pair = tabs[tab], let ticket = tickets[tab], !items.isEmpty else { return }
         var batch: [(Int, String)] = [], size = 0
         for item in items {
             batch.append(item); size += item.1.count
-            if batch.count >= 48 || size >= 6_000 { queue.append(Batch(tab: tab, pair: pair, items: batch)); batch = []; size = 0 }
+            if batch.count >= 48 || size >= 6_000 { queue.append(Batch(tab: tab, ticket: ticket, pair: pair, items: batch)); batch = []; size = 0 }
         }
-        if !batch.isEmpty { queue.append(Batch(tab: tab, pair: pair, items: batch)) }
+        if !batch.isEmpty { queue.append(Batch(tab: tab, ticket: ticket, pair: pair, items: batch)) }
         startIfNeeded()
     }
 
@@ -132,23 +208,33 @@ enum PageTranslationScript {
 
     /// Runs while the session lives: every batch of its pair, visible tabs' text first as it was queued.
     func run(_ session: TranslationSession) async {
-        guard let configuration else { return }
+        guard !running, let configuration else { return }
         running = true
         defer { running = false; startIfNeeded() }
         while let index = queue.firstIndex(where: { $0.pair.source == configuration.source && $0.pair.target == configuration.target }) {
             let batch = queue.remove(at: index)
-            guard tabs[batch.tab] == batch.pair else { continue }
+            guard tabs[batch.tab] == batch.pair, tickets[batch.tab] == batch.ticket else { continue }
             let requests = batch.items.map { TranslationSession.Request(sourceText: $0.1, clientIdentifier: String($0.0)) }
             do {
                 let responses = try await Self.translate(Unchecked(value: session), Unchecked(value: requests))
-                guard tabs[batch.tab] == batch.pair else { continue }
-                let pairs: [[Any]] = responses.compactMap { response in response.clientIdentifier.flatMap(Int.init).map { [$0, response.targetText] } }
-                apply(batch.tab, pairs)
+                guard tabs[batch.tab] == batch.pair, tickets[batch.tab] == batch.ticket else { continue }
+                var values: [Int: String] = [:]
+                for response in responses {
+                    if let key = response.clientIdentifier.flatMap(Int.init) { values[key] = response.targetText }
+                }
+                // A missing provider response must release its JS slot too. Keep that piece original.
+                let pairs: [[Any]] = batch.items.map { id, source in [id, values[id] ?? source] }
+                apply(batch.tab, batch.ticket, pairs)
             } catch is CancellationError {
+                if Task.isCancelled, tickets[batch.tab] == batch.ticket { queue.insert(batch, at: 0) }
+                else if tickets[batch.tab] == batch.ticket {
+                    stop(batch.tab); failed(batch.tab, "Cancelled")
+                }
                 return
             } catch {
                 // The person declined the download, or the pair is not available: stop this tab.
                 let tab = batch.tab
+                guard tickets[tab] == batch.ticket else { continue }
                 stop(tab)
                 failed(tab, error.localizedDescription)
             }
@@ -163,37 +249,48 @@ extension BrowserModel {
     }
 
     func showOriginal(_ tab: UUID) {
+        let owner = translator.tickets[tab]?.uuidString ?? ""
         translator.stop(tab)
-        views[tab]?.callAsyncJavaScript("globalThis.fmTranslate?.restore()", arguments: [:], in: nil, in: PageTranslationScript.world, completionHandler: nil)
+        views[tab]?.callAsyncJavaScript("globalThis.fmTranslate?.restore(owner)", arguments: ["owner": owner], in: nil, in: PageTranslationScript.world, completionHandler: nil)
     }
 
     /// Finds the page's language and the person's, then starts translating what the page shows.
     func translate(_ tab: UUID, pair known: PageTranslator.Pair? = nil) async {
-        guard let view = views[tab], pageURL(tab) != nil else { return }
+        guard browsingAvailable, let view = views[tab], let url = pageURL(tab) else { return }
+        let ticket = translator.prepare(tab), generation = documentGeneration[tab, default: 0]
+        func current() -> Bool { browsingAvailable && views[tab] === view && pageURL(tab) == url &&
+            documentGeneration[tab, default: 0] == generation && translator.tickets[tab] == ticket }
+        var started = false
+        defer { if !started && translator.tickets[tab] == ticket { translator.stop(tab) } }
         let script = PageTranslationScript.source
         guard let sample = try? await view.callAsyncJavaScript(script + "\nreturn globalThis.fmTranslate.sample()", arguments: [:], in: nil, contentWorld: PageTranslationScript.world) as? [String: Any],
-              views[tab] === view else { return }
+              let documentID = sample["documentID"] as? String, current() else { return }
         let pair: PageTranslator.Pair
         if let known { pair = known } else {
             guard let found = await Self.translationPair(text: sample["text"] as? String ?? "", declared: sample["lang"] as? String ?? "") else {
+                guard current() else { return }
                 showBanner(tab, BrowserBanner(title: "This page is already in your language.", symbol: "translate")); return
             }
             pair = found
         }
         let status = await LanguageAvailability().status(from: pair.source, to: pair.target)
+        guard current() else { return }
         guard status != .unsupported else {
             showBanner(tab, BrowserBanner(title: "This page’s language can’t be translated on this iPad.", symbol: "translate")); return
         }
         connectTranslator()
         translator.begin(tab, pair: pair)
-        guard let found = try? await view.callAsyncJavaScript("return globalThis.fmTranslate.start()", arguments: [:], in: nil, contentWorld: PageTranslationScript.world) as? [[Any]],
-              views[tab] === view, translator.translating(tab) else { return }
+        guard let found = try? await view.callAsyncJavaScript("return globalThis.fmTranslate?.start(doc, owner)", arguments: ["doc": documentID, "owner": ticket.uuidString], in: nil, contentWorld: PageTranslationScript.world) as? [[Any]],
+              current() else { return }
+        started = true
         translator.enqueue(tab, items: Self.items(found))
     }
 
     /// Text the page added while translated.
     func receiveTranslation(_ message: WKScriptMessage, tab: UUID) {
-        guard message.frameInfo.isMainFrame, translator.translating(tab), let found = message.body as? [[Any]] else { return }
+        guard browsingAvailable, message.frameInfo.isMainFrame, let view = views[tab], message.webView === view,
+              let packet = message.body as? [String: Any], let owner = packet["ticket"] as? String,
+              translator.tickets[tab]?.uuidString == owner, let found = packet["items"] as? [[Any]] else { return }
         translator.enqueue(tab, items: Self.items(found))
     }
 
@@ -205,8 +302,9 @@ extension BrowserModel {
     }
 
     func connectTranslator() {
-        translator.apply = { [weak self] tab, pairs in
-            self?.views[tab]?.callAsyncJavaScript("globalThis.fmTranslate?.apply(pairs)", arguments: ["pairs": pairs], in: nil, in: PageTranslationScript.world, completionHandler: nil)
+        translator.apply = { [weak self] tab, owner, pairs in
+            guard let self, self.browsingAvailable else { return }
+            self.views[tab]?.callAsyncJavaScript("globalThis.fmTranslate?.apply(owner,pairs)", arguments: ["owner": owner.uuidString, "pairs": pairs], in: nil, in: PageTranslationScript.world, completionHandler: nil)
         }
         translator.failed = { [weak self] tab, reason in
             self?.showBanner(tab, BrowserBanner(title: "Translation stopped: " + reason, symbol: "translate"))

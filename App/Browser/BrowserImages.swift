@@ -53,13 +53,35 @@ import FileManagerCore
     }
 }
 
+/// Failed favicons are a brief, bounded backoff, not a permanent ban on future sites.
+struct IconBackoff {
+    let capacity: Int
+    let retry: Duration
+    private var deadlines: [String: ContinuousClock.Instant] = [:]
+    private var slots: [String] = []
+    private var cursor = 0
+    init(capacity: Int = 512, retry: Duration = .seconds(600)) {
+        self.capacity = max(1, capacity); self.retry = retry
+    }
+    func blocked(_ key: String, now: ContinuousClock.Instant = .now) -> Bool {
+        deadlines[key].map { now < $0 } ?? false
+    }
+    mutating func record(_ key: String, now: ContinuousClock.Instant = .now) {
+        if deadlines[key] == nil {
+            if slots.count < capacity { slots.append(key) }
+            else { deadlines[slots[cursor]] = nil; slots[cursor] = key; cursor = (cursor + 1) % capacity }
+        }
+        deadlines[key] = now.advanced(by: retry)
+    }
+}
+
 /// Website icons for tabs, bookmarks and suggestions: fetched once per host without cookies (never for
 /// Incognito pages), shrunk to 64 px, kept in memory only.
 @MainActor final class SiteIconCache: ObservableObject {
     static let limit = 400
     @Published private(set) var icons: [String: UIImage] = [:]
     private var loading: [String: Task<Void, Never>] = [:]
-    private var failed: Set<String> = []
+    private var failed = IconBackoff()
     private var order: [String] = []
     private var generation: UInt64 = 0
     private var http: BoundedHTTPClient?
@@ -77,7 +99,7 @@ import FileManagerCore
     /// Loads a host's icon once: the page's declared icon, else `/favicon.ico`.
     func load(host: String, icon: URL?, page: URL) {
         let key = Self.key(host)
-        guard icons[key] == nil, loading[key] == nil, loading.count < 16, !failed.contains(key), failed.count < 4_000 else { return }
+        guard icons[key] == nil, loading[key] == nil, loading.count < 16, !failed.blocked(key) else { return }
         var candidates: [URL] = []
         if let icon { candidates.append(icon) }
         if var parts = URLComponents(url: page, resolvingAgainstBaseURL: false) {
@@ -95,7 +117,7 @@ import FileManagerCore
             }
             guard let self, !Task.isCancelled, self.generation == ticket else { return }
             loading[key] = nil
-            guard let image else { failed.insert(key); return }
+            guard let image else { failed.record(key); return }
             icons[key] = image
             order.append(key)
             if order.count > Self.limit { icons[order.removeFirst()] = nil }
@@ -106,7 +128,7 @@ import FileManagerCore
         generation &+= 1
         for task in loading.values { task.cancel() }
         loading = [:]; http?.close(); http = nil
-        icons = [:]; order = []; failed = []
+        icons = [:]; order = []; failed = IconBackoff()
     }
 
     private nonisolated static func fetch(_ url: URL, client: BoundedHTTPClient) async -> UIImage? {

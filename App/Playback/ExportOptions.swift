@@ -12,7 +12,10 @@ struct ExportChoice: Codable, Equatable {
         guard let data = UserDefaults.standard.data(forKey: key), let value = try? JSONDecoder().decode(ExportChoice.self, from: data) else { return ExportChoice() }
         return value
     }
-    func remember() { if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key) } }
+    func remember() {
+        guard self != Self.remembered, let data = try? JSONEncoder().encode(self) else { return }
+        UserDefaults.standard.set(data, forKey: Self.key)
+    }
 }
 
 /// The export settings of the editor and Clip Studio, with the size the result will have.
@@ -38,7 +41,12 @@ struct ExportOptionsSection: View {
             }
             LabeledContent("Estimated size") { Text(estimate).monospacedDigit().foregroundStyle(.secondary) }
         } header: { Text("Export") } footer: { Text(footer) }
-        .onChange(of: choice) { _, value in value.remember() }
+        // A slider can change hundreds of times in one gesture. Persist the final choice
+        // after a quiet interval (or on dismissal), never every tick.
+        .task(id: choice) {
+            do { try await Task.sleep(for: .milliseconds(500)); choice.remember() } catch {}
+        }
+        .onDisappear { choice.remember() }
     }
 
     // MARK: Video
@@ -63,7 +71,7 @@ struct ExportOptionsSection: View {
         }
         Picker("Frame rate", selection: $choice.video.frameRate) {
             ForEach(ExportPlanning.frameRates.filter { ($0 ?? 0) <= max(sourceFPS.rounded(), 1) + 0.5 || $0 == nil }, id: \.self) { rate in
-                Text(rate.map { "\(Int($0)) fps" } ?? "Original (\(Int(sourceFPS.rounded())) fps)").tag(rate)
+                Text(rate.map { "\(Int($0)) fps" } ?? "Original (\(ExportPlanning.frameRate(source: sourceFPS, chosen: nil).formatted(.number.precision(.fractionLength(0...3)))) fps)").tag(rate)
             }
         }
         if hasSound { audioRate }
@@ -118,7 +126,7 @@ struct ExportOptionsSection: View {
         }
         var text = "about " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         if choice.format == .video { text += " · " + (Double(bitrate) / 1_000_000).formatted(.number.precision(.fractionLength(1))) + " Mb/s" }
-        if choice.format == .gif { text += " · \(ExportPlanning.gifTimes(duration: duration, settings: choice.gif).count) frames" }
+        if choice.format == .gif { text += " · \(ExportPlanning.GIFFramePlan(duration: duration, settings: choice.gif)?.count ?? 0) frames" }
         return text
     }
     private var footer: String {

@@ -10,6 +10,10 @@ final class Owned<Value>: @unchecked Sendable {
     init(_ value: Value) { self.value = value }
 }
 
+/// Captured exactly once when work starts. Child operations inherit it; a later
+/// unlock must never authorize a stale transfer, even after an actor suspension.
+private enum DownloadScope { @TaskLocal static var session: UUID? }
+
 extension DownloadCenter {
     struct Saved {
         var location: SavedLocation
@@ -29,8 +33,18 @@ extension DownloadCenter {
     // MARK: Running
 
     func execute(_ id: UUID, token: UUID) async {
+        await DownloadScope.$session.withValue(records[id]?.ownerSession) { await executeBound(id, token: token) }
+    }
+
+    private func executeBound(_ id: UUID, token: UUID) async {
         guard var record = records[id], let privately = items.first(where: { $0.id == id })?.isPrivate else { running[id] = nil; return }
         do {
+            if privately { guard let owner = record.ownerSession, owner == activeVaultSession, await vault.matchesSession(owner) else { throw FMError.locked } }
+            if record.plan == nil, let ref = record.planReference {
+                guard let journal = writer.plans else { throw FMError.invalidData }
+                record.plan = try await journal.load(ref, owner: .init(id: id, session: record.ownerSession))
+            }
+            if record.plan != nil, record.plan?.journalRevision == nil { record.plan?.journalRevision = UUID() }
             // A crash may have moved the only staged file into Documents. Resolve
             // the published identity before asking for cookies or trusting a block map.
             var publishedFile: Saved?
@@ -52,12 +66,12 @@ extension DownloadCenter {
             }
             if privately, let terminal = record.terminalItem {
                 let item = try await vault.item(terminal)
-                if !item.folder, try await vault.completedTransferItem(terminal) == nil { throw FMError.invalidData }
+                if !item.folder, try await vault.completedTransferItem(terminal, session: DownloadScope.session) == nil { throw FMError.invalidData }
                 let saved = Saved(location: .vaultItem(item.id), name: item.name, folder: await vaultFolderName(item.parent), size: record.terminalBytes ?? item.size)
                 try await complete(id, record: &record, saved: saved, privately: true)
                 running[id] = nil; drain(); return
             }
-            if privately, record.kind == .file, let item = try await vault.completedTransferItem(id) {
+            if privately, record.kind == .file, let item = try await vault.completedTransferItem(id, session: DownloadScope.session) {
                 publishedFile = Saved(location: .vaultItem(id), name: item.name, folder: await vaultFolderName(item.parent), size: item.size)
             }
             if record.captions?.isEmpty != false, let publishedFile {
@@ -70,7 +84,7 @@ extension DownloadCenter {
             let picked: (ExtractedVideo, ExtractedPicks)?
             if publishedFile != nil || record.finalForm != nil { picked = nil }
             else { picked = try await readPage(&record, id: id, cookies: cookies) }
-            let context = DownloadContext(page: record.page, userAgent: record.userAgent, headers: record.headers ?? [:])
+            let context = DownloadContext(page: record.page, userAgent: record.userAgent, headers: record.headers ?? [:], headerOrigin: record.headerOrigin)
             let http = TransferHTTP(identity: .init(cookies: cookies + (foundCookies[id] ?? []), context: context, player: record.kind == .stream || record.mediaIntent),
                                     connections: settings.connections, cellular: settings.cellular)
             defer { http.close() }
@@ -186,7 +200,7 @@ extension DownloadCenter {
         let latest = merge(record, into: current)
         records[record.id] = latest; writer.save(latest, privately: privately)
         let failed = await writer.flush()
-        guard !failed.contains(.record(record.id, privately: privately)) else {
+        guard !failed.contains(.record(record.id, privately: privately, session: privately ? record.ownerSession : nil)) else {
             throw FMError.unsupported("The download checkpoint could not be saved. Its partial data was kept; resume to retry.")
         }
         try Task.checkCancellation()
@@ -209,7 +223,7 @@ extension DownloadCenter {
         records[id] = nil
         requeue.remove(id)
         initialCookies[id] = nil; forgetFound(id)
-        if !(await writer.discard(id, privately: privately)) {
+        if !(await writer.discard(id, privately: privately, session: record.ownerSession)) {
             notice = "The download was saved. Some temporary files could not be removed yet."
         }
         update(id) { item in
@@ -228,10 +242,10 @@ extension DownloadCenter {
         let folder = writer.folder(id)
         var keys: CryptoBlobKeys?, blobURL: URL?, spoolKey: SymmetricKey?, spoolURL: URL?
         if privately {
-            keys = try await vault.blobKeys(id)
-            blobURL = try await vault.incomingLocation(id, suffix: "dat")
-            spoolKey = try await vault.spoolKey(id)
-            spoolURL = try await vault.incomingLocation(id, suffix: "t0")
+            keys = try await vault.blobKeys(id, session: DownloadScope.session)
+            blobURL = try await vault.incomingLocation(id, suffix: "dat", session: record.ownerSession)
+            spoolKey = try await vault.spoolKey(id, session: DownloadScope.session)
+            spoolURL = try await vault.incomingLocation(id, suffix: "t0", session: record.ownerSession)
         } else {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
@@ -240,7 +254,7 @@ extension DownloadCenter {
         try claimedPublic?.requirePublicPayload(at: dataURL)
         let fileKeys = keys, fileURL = blobURL, sealKey = spoolKey, sealURL = spoolURL
         let makeStore: @Sendable (FileCheckpoint) throws -> BlockStore = { state in
-            if let total = state.total, total > 0 {
+            if let total = state.total, total > 0, state.blocks != nil {
                 try Self.requireSpace(total - state.done, near: fileURL ?? dataURL)
                 if let fileURL, let fileKeys {
                     let fresh = state.done == 0
@@ -249,9 +263,11 @@ extension DownloadCenter {
                 }
                 return try PlainBlockStore(url: dataURL, resuming: claimedPublic)
             }
-            if let sealURL, let sealKey { return SpoolBlockStore(spool: try SealedSpool(url: sealURL, key: sealKey, identity: VaultStore.spoolIdentity(id, track: 0))) }
+            if let sealURL, let sealKey { return SpoolBlockStore(spool: try SealedSpool(url: sealURL, key: sealKey, identity: VaultStore.spoolIdentity(id, track: 0), committedLength: checkpoint.sequential)) }
             try claimedPublic?.requirePublicPayload(at: dataURL)
             let spool = try PlainSpool(url: dataURL)
+            guard spool.length >= checkpoint.sequential else { spool.close(); throw MissingDownloadPayload() }
+            if spool.length > checkpoint.sequential { try spool.truncate(to: checkpoint.sequential); _ = try spool.commit() }
             return SpoolBlockStore(spool: spool, publicIdentity: PublicFileIdentity.read(dataURL))
         }
         let base = record, writer = writer
@@ -283,12 +299,12 @@ extension DownloadCenter {
                 let item: LibraryItem
                 if state.blocks != nil, let total = state.total, total > 0 {
                     guard let blobURL, FileManager.default.fileExists(atPath: blobURL.path) else { throw FMError.invalidData }
-                    item = try await vault.adoptBlob(id, name: name, parent: parent)
+                    item = try await vault.adoptBlob(id, name: name, parent: parent, session: record.ownerSession)
                 } else if let spoolURL, let spoolKey {
-                    let spool = try SealedSpool(url: spoolURL, key: spoolKey, identity: VaultStore.spoolIdentity(id, track: 0))
+                    let spool = try SealedSpool(url: spoolURL, key: spoolKey, identity: VaultStore.spoolIdentity(id, track: 0), committedLength: length)
                     defer { spool.close() }
                     guard spool.length == length else { throw FMError.invalidData }
-                    item = try await vault.importStream(length: length, name: name, parent: parent, source: try spool.reader(), itemID: id)
+                    item = try await vault.importStream(length: length, name: name, parent: parent, source: try spool.reader(), itemID: id, session: record.ownerSession)
                 } else { throw FMError.invalidData }
                 return .saved(Saved(location: .vaultItem(item.id), name: item.name, folder: await vaultFolderName(parent), size: length))
             }
@@ -329,12 +345,13 @@ extension DownloadCenter {
             } else {
                 (plan, selection) = try await planManifest(record, http: http)
             }
-            let old = record.plan
-            if let progress = record.stream, let old, progress.tracks.count == plan.tracks.count, Self.sameMedia(old, plan) {
-                // Same stream with new addresses: keep what was downloaded.
+            // Never splice a different resource onto durable bytes. Even an explicit
+            // replacement link only authorizes inspection, not erasing a partial.
+            if let progress = record.stream, progress.tracks.contains(where: { $0.appended > 0 || $0.length > 0 }) {
+                guard let old = record.plan, progress.tracks.count == plan.tracks.count,
+                      Self.sameMedia(old, plan) else { throw FileChanged() }
             } else {
                 record.stream = StreamProgress(tracks: plan.tracks.count)
-                await resetSpools(id, count: plan.tracks.count, privately: privately)
             }
             record.plan = plan
             record.selection = selection
@@ -357,7 +374,7 @@ extension DownloadCenter {
                                            shifts: record.finalShifts ?? [:], beside: result)
             return result
         }
-        let spools = try await makeSpools(id, count: plan.tracks.count, privately: privately)
+        let spools = try await makeSpools(id, progress: progress, privately: privately)
         defer { spools.forEach { $0.close() } }
         let finished = record.finalForm != nil || (zip(progress.tracks, plan.tracks).allSatisfy { $0.appended == $1.pieces.count } && !plan.live)
         if finished {
@@ -411,33 +428,32 @@ extension DownloadCenter {
         return (try await StreamInspector.plan(inspected, selection: selection, http: http), selection)
     }
 
-    /// Whether a new plan is the same video as the saved one: the same tracks with the same
-    /// pieces, of the same kind and length to the millisecond (renditions of one video share them;
-    /// two episodes practically never do). Only then may saved pieces be continued.
+    /// Similar segment timings identify neither the program nor its rendition.
+    /// Keep exact resource URLs (including query), range and timeline identity.
     nonisolated static func sameMedia(_ old: StreamPlan, _ new: StreamPlan) -> Bool {
-        guard old.format == new.format, old.tracks.count == new.tracks.count else { return false }
+        guard old.format == new.format, old.source == new.source, old.audioOnly == new.audioOnly,
+              old.keys == new.keys, old.tracks.count == new.tracks.count else { return false }
         return zip(old.tracks, new.tracks).allSatisfy { a, b in
-            a.role == b.role && a.pieces.count == b.pieces.count
-                && zip(a.pieces, b.pieces).allSatisfy { $0.isInit == $1.isInit && abs($0.duration - $1.duration) < 0.001 }
+            a.role == b.role && a.playlist == b.playlist && a.language == b.language &&
+            a.representations == b.representations && a.regionBase == b.regionBase &&
+            a.pieces.count == b.pieces.count && zip(a.pieces, b.pieces).allSatisfy { x, y in
+                x.url == y.url && x.range == y.range && x.key == y.key && x.sequence == y.sequence &&
+                x.isInit == y.isInit && x.region == y.region && abs(x.duration - y.duration) < 0.001
+            }
         }
     }
 
-    private func makeSpools(_ id: UUID, count: Int, privately: Bool) async throws -> [TransferSpool] {
+    private func makeSpools(_ id: UUID, progress: StreamProgress, privately: Bool) async throws -> [TransferSpool] {
+        let count = progress.tracks.count
+        guard (1...256).contains(count) else { throw FMError.invalidData }
         if privately {
             var result: [TransferSpool] = []
-            for track in 0..<count { result.append(try await vault.sealedSpool(for: id, track: track)) }
+            for track in 0..<count { result.append(try await vault.sealedSpool(for: id, track: track, committedLength: progress.tracks[track].length, session: DownloadScope.session)) }
             return result
         }
         let folder = writer.folder(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return try (0..<count).map { try PlainSpool(url: folder.appendingPathComponent("t\($0)")) }
-    }
-
-    private func resetSpools(_ id: UUID, count: Int, privately: Bool) async {
-        for track in 0..<max(count, 8) {
-            if privately { if let url = try? await vault.incomingLocation(id, suffix: "t\(track)") { try? FileManager.default.removeItem(at: url) } }
-            else { try? FileManager.default.removeItem(at: writer.folder(id).appendingPathComponent("t\(track)")) }
-        }
     }
 
     /// Joins the tracks into one MP4 (with WebVTT subtitles beside it), or keeps the original
@@ -467,7 +483,7 @@ extension DownloadCenter {
         var saved: Saved?
         var shifts = record.finalShifts ?? [:]
         // Do not read/mux the main media a second time merely to finish sidecars.
-        if privately, record.finalForm == .muxed, let item = try await vault.completedTransferItem(id) {
+        if privately, record.finalForm == .muxed, let item = try await vault.completedTransferItem(id, session: DownloadScope.session) {
             saved = Saved(location: .vaultItem(id), name: item.name, folder: await vaultFolderName(item.parent), size: item.size)
         }
         if saved == nil, supported, record.finalForm != .originals {
@@ -538,7 +554,7 @@ extension DownloadCenter {
         if privately {
             let parent = try await vaultParent(for: record, name: name)
             try Self.requireSpace(summary.length, near: vault.root.appendingPathComponent("x"))
-            let item = try await vault.importStream(length: summary.length, name: name, parent: parent, source: try muxer.value.reader(), itemID: id)
+            let item = try await vault.importStream(length: summary.length, name: name, parent: parent, source: try muxer.value.reader(), itemID: id, session: record.ownerSession)
             return (Saved(location: .vaultItem(item.id), name: item.name, folder: await vaultFolderName(parent), size: summary.length), summary.regionShifts)
         }
         let output = writer.folder(id).appendingPathComponent("output")
@@ -581,7 +597,7 @@ extension DownloadCenter {
             var parent = try await vaultParent(for: record, name: names[0])
             var group: LibraryItem?
             if spools.count > 1 {
-                let folder = try await vault.transferFolder(VaultStore.transferOutputID(record.id, role: "original-folder", index: 0), name: stem, under: parent)
+                let folder = try await vault.transferFolder(VaultStore.transferOutputID(record.id, role: "original-folder", index: 0), name: stem, under: parent, session: record.ownerSession)
                 group = folder; parent = folder.id
             }
             var first: LibraryItem?
@@ -590,8 +606,8 @@ extension DownloadCenter {
                 try Task.checkCancellation()
                 let output = index == 0 ? record.id : VaultStore.transferOutputID(record.id, role: "original-track", index: trackIndices[index])
                 let item: LibraryItem
-                if let existing = try await vault.completedTransferItem(output) { item = existing }
-                else { item = try await vault.importStream(length: entry.0.length, name: names[index], parent: parent, source: try entry.0.reader(), itemID: output) }
+                if let existing = try await vault.completedTransferItem(output, session: DownloadScope.session) { item = existing }
+                else { item = try await vault.importStream(length: entry.0.length, name: names[index], parent: parent, source: try entry.0.reader(), itemID: output, session: DownloadScope.session) }
                 first = first ?? item; total += item.size
             }
             guard let first else { throw FMError.invalidData }
@@ -652,7 +668,7 @@ extension DownloadCenter {
     /// A selected caption may already be published, or atomically staged just
     /// before a crash. Neither case needs the original (possibly expired) URL.
     func restoreSidecar(name: String, beside saved: Saved, privately: Bool, transfer: UUID, output: UUID) async throws -> Bool {
-        if privately { return try await vault.completedTransferItem(output) != nil }
+        if privately { return try await vault.completedTransferItem(output, session: DownloadScope.session) != nil }
         let job = writer.folder(transfer)
         if try await publicStore.recoverDownload(in: job, output: output) != nil { return true }
         let staged = "caption-" + output.uuidString
@@ -668,7 +684,7 @@ extension DownloadCenter {
         if privately {
             guard case .vaultItem(let id) = saved.location else { throw FMError.invalidData }
             let item = try await vault.item(id)
-            _ = try await vault.importData(data, name: name, parent: item.folder ? item.id : item.parent, uniquing: true, itemID: output)
+            _ = try await vault.importData(data, name: name, parent: item.folder ? item.id : item.parent, uniquing: true, itemID: output, session: DownloadScope.session)
         } else {
             let job = writer.folder(transfer), staged = "caption-" + output.uuidString
             let file = try PathPolicy.child(staged, of: job)
@@ -702,20 +718,21 @@ extension DownloadCenter {
     }
 
     /// The private folder a finished download goes to (made when missing).
-    func vaultParent(for record: DownloadRecord, name: String) async throws -> UUID? {
+    func vaultParent(for record: DownloadRecord, name: String, session given: UUID? = nil) async throws -> UUID? {
+        guard let session = given ?? record.ownerSession ?? DownloadScope.session, await vault.matchesSession(session) else { throw FMError.locked }
         var parent: UUID?
         var chosen: UUID?? = nil
         if case .vaultFolder(let id)? = record.destination { chosen = .some(id) }
         else if let folder = vaultFolder?.id ?? nil { chosen = .some(folder) }
         if let chosen, let id = chosen {
             if await vault.isVisible(id), (try? await vault.item(id))?.folder == true { parent = id }
-            else { parent = try await vault.folder(["Downloads"], under: nil) }
+            else { parent = try await vault.folder(["Downloads"], under: nil, session: session) }
         } else if chosen != nil {
             parent = nil
         } else {
-            parent = try await vault.folder(["Downloads"], under: nil)
+            parent = try await vault.folder(["Downloads"], under: nil, session: session)
         }
-        if settings.organizeByKind { parent = try await vault.folder([DownloadSettings.kindFolder(for: name)], under: parent) }
+        if settings.organizeByKind { parent = try await vault.folder([DownloadSettings.kindFolder(for: name)], under: parent, session: session) }
         return parent
     }
 

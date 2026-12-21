@@ -6,8 +6,8 @@ import FileManagerCore
 /// barriers: a later save must never jump back over either one.
 final class RecordWriter: @unchecked Sendable {
     enum Target: Hashable, Sendable {
-        case record(UUID, privately: Bool), receipts
-        var isPrivate: Bool { if case .record(_, true) = self { return true }; return false }
+        case record(UUID, privately: Bool, session: UUID? = nil), receipts
+        var isPrivate: Bool { if case .record(_, true, _) = self { return true }; return false }
     }
     typealias Commit = @Sendable (Target, Data?) async throws -> Void
 
@@ -36,6 +36,7 @@ final class RecordWriter: @unchecked Sendable {
     }
 
     private let root: URL
+    let plans: DownloadPlanJournal?
     private let commit: Commit
     private let lock = NSLock()
     // All queue state is protected by the lock, including scheduling the single drainer.
@@ -44,17 +45,18 @@ final class RecordWriter: @unchecked Sendable {
     // saved; the latest unsaved value gets another chance at a flush boundary.
     private var failures: [Target: Value] = [:], publicDigests: [Target: Data] = [:]
 
-    init(root: URL, commit: @escaping Commit) { self.root = root; self.commit = commit }
+    init(root: URL, plans: DownloadPlanJournal? = nil, commit: @escaping Commit) { self.root = root; self.plans = plans; self.commit = commit }
 
     convenience init(root: URL, vault: VaultStore) {
-        self.init(root: root) { target, data in
+        self.init(root: root, plans: DownloadPlanJournal(root: root, vault: vault)) { target, data in
             let folder: URL, file: URL
             switch target {
-            case .record(let id, true):
-                if let data { try await vault.saveTransferState(id, data) }
-                else { try await vault.discardTransfer(id) }
+            case .record(let id, true, let token):
+                guard let token else { throw FMError.locked }
+                if let data { try await vault.saveTransferState(id, data, session: token) }
+                else { try await vault.discardTransfer(id, session: token) }
                 return
-            case .record(let id, false):
+            case .record(let id, false, _):
                 folder = root.appendingPathComponent(id.uuidString, isDirectory: true)
                 file = folder.appendingPathComponent("record.json")
             case .receipts:
@@ -71,7 +73,7 @@ final class RecordWriter: @unchecked Sendable {
     }
 
     func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
-    func save(_ record: DownloadRecord, privately: Bool) { enqueue(.save(.record(record.id, privately: privately), .record(record))) }
+    func save(_ record: DownloadRecord, privately: Bool) { enqueue(.save(.record(record.id, privately: privately, session: privately ? record.ownerSession : nil), .record(record))) }
     func saveReceipts(_ receipts: [DownloadReceipt]) { enqueue(.save(.receipts, .receipts(receipts))) }
 
     @discardableResult
@@ -79,8 +81,8 @@ final class RecordWriter: @unchecked Sendable {
         await withCheckedContinuation { enqueue(.flush(endingPrivateSession: endingPrivateSession, $0)) }
     }
     @discardableResult
-    func discard(_ id: UUID, privately: Bool) async -> Bool {
-        await withCheckedContinuation { enqueue(.discard(.record(id, privately: privately), $0)) }
+    func discard(_ id: UUID, privately: Bool, session: UUID? = nil) async -> Bool {
+        await withCheckedContinuation { enqueue(.discard(.record(id, privately: privately, session: privately ? session : nil), $0)) }
     }
 
     private func enqueue(_ operation: Operation) {
@@ -119,13 +121,19 @@ final class RecordWriter: @unchecked Sendable {
 
     private func write(_ value: Value, to key: Target) async {
         do {
-            let data = try value.encoded()
+            var control: DownloadRecord?
+            let data: Data
+            if let plans, case .record(let record) = value {
+                let small = try await plans.prepare(record, privately: key.isPrivate)
+                control = small; data = try Value.record(small).encoded()
+            } else { data = try value.encoded() }
             // The vault already deduplicates its sealed states against the session.
             if key.isPrivate { try await commit(key, data) }
             else {
                 let digest = Checksum.sha256(data)
                 if publicDigests[key] != digest { try await commit(key, data); publicDigests[key] = digest }
             }
+            if let control { await plans?.didCommit(control, privately: key.isPrivate) }
             failures[key] = nil
         } catch { failures[key] = value }
     }
@@ -136,12 +144,16 @@ final class RecordWriter: @unchecked Sendable {
             case .save(let key, let value): await write(value, to: key)
             case .discard(let key, let done):
                 failures[key] = nil; publicDigests[key] = nil
-                do { try await commit(key, nil); done.resume(returning: true) }
+                do {
+                    try await commit(key, nil)
+                    if case .record(let id, _, let session) = key { await plans?.discard(id, session: session) }
+                    done.resume(returning: true)
+                }
                 catch { done.resume(returning: false) }
             case .flush(let endingPrivateSession, let done):
                 for (key, value) in failures { await write(value, to: key) }
                 let failed = Set(failures.keys)
-                if endingPrivateSession { for key in failed where key.isPrivate { failures[key] = nil } }
+                if endingPrivateSession { for key in failed where key.isPrivate { failures[key] = nil }; await plans?.closePrivate() }
                 done.resume(returning: failed)
             }
         }

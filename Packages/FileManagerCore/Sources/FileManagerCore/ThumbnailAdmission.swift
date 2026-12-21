@@ -13,6 +13,10 @@ public actor ThumbnailAdmission {
     private var active: [UUID: Int] = [:]
     private var used = 0, visibleStreak = 0
     private var promoted: Set<UUID> = []
+    private var blocked: UUID?
+    private var bypasses = 0
+    // An isolated, allocation-free observation used by scheduling contract tests.
+    var waitingCount: Int { waiting.count }
 
     public init(bytes: Int, jobs: Int) {
         capacity = max(1, bytes); concurrency = max(1, jobs)
@@ -61,12 +65,17 @@ public actor ThumbnailAdmission {
     private func drain() {
         while active.count < concurrency, !waiting.isEmpty {
             let oldestBackground = waiting.firstIndex { !$0.urgent }
-            let index: Int
-            if visibleStreak >= 8, let oldestBackground { index = oldestBackground }
-            else { index = waiting.firstIndex(where: { $0.urgent }) ?? 0 }
-            // Do not let a stream of tiny requests indefinitely bypass a large
-            // waiter. A cancelled admission is returned exactly once.
-            guard waiting[index].bytes <= capacity - used else { return }
+            var index = visibleStreak >= 8 ? (oldestBackground ?? 0) : waiting.firstIndex(where: { $0.urgent }) ?? 0
+            let free = capacity - used
+            if waiting[index].bytes > free {
+                let head = waiting[index].id
+                if blocked != head { blocked = head; bypasses = 0 }
+                // Otherwise a 9 MiB animation can idle all remaining slots while a 64 KiB
+                // poster fits. Admit at most two fitting jobs before reserving for the head.
+                guard bypasses < 2, let fitting = waiting.firstIndex(where: { $0.urgent && $0.bytes <= free })
+                        ?? waiting.firstIndex(where: { $0.bytes <= free }) else { return }
+                index = fitting; bypasses += 1
+            } else { blocked = nil; bypasses = 0 }
             let next = waiting.remove(at: index)
             used += next.bytes; active[next.id] = next.bytes
             visibleStreak = next.urgent && oldestBackground != nil ? min(8, visibleStreak + 1) : 0

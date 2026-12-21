@@ -19,13 +19,24 @@ struct PictureGroupWrite {
 extension AppModel {
     /// A library opened or closed: its groups are read again when next needed.
     func forgetPictureGroups() {
+        pictureGroupRead?.task.cancel(); pictureGroupRead = nil; pictureGroupOpenGeneration = UUID()
         pictureGroupGeneration = UUID(); pictureGroups = []; pictureGroupsState = .unread; pictureGroupsShown = false
     }
 
     func loadPictureGroups(force: Bool = false) async {
-        guard force || pictureGroupsState == .unread || pictureGroupsState == .failed else { return }
         let token = pictureGroupGeneration, privateMode = inVault
+        if let existing = pictureGroupRead, existing.generation == token { await existing.task.value; return }
+        guard force || pictureGroupsState == .unread || pictureGroupsState == .failed || pictureGroupsState == .loading else { return }
         pictureGroupsState = .loading
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.readPictureGroups(token: token, privateMode: privateMode)
+        }
+        pictureGroupRead = (token, task)
+        await task.value
+        if pictureGroupRead?.generation == token { pictureGroupRead = nil }
+    }
+    private func readPictureGroups(token: UUID, privateMode: Bool) async {
         await pictureGroupSave?.value
         guard token == pictureGroupGeneration, privateMode == inVault else { return }
         do {
@@ -142,14 +153,14 @@ extension AppModel {
                 guard member.kind != "audio", let source = sources[member.source],
                       current.members.contains(where: { $0.id == member.id && $0.source == member.source && $0.playback.seconds == member.playback.seconds }) else { continue }
                 let icon = source.savedGroupIcon(group: group.id, member: member)
-                _ = await ThumbnailLoader.shared.image(for: icon, bucket: ThumbnailPlan.bucket(pixels: 128), model: self, urgent: false)
+                await ThumbnailLoader.shared.persistPoster(for: icon, bucket: 128, model: self)
             }
         }
     }
 
     // The album and picture-group resolvers perform exactly the same path, identity and vault
     // visibility checks. Album presentation belongs to the consumer, not a saved group source.
-    private func resolveGroupReferences(_ refs: [PlaylistReference]) async throws -> [PlaylistReference: ExplorerEntry] {
+    func resolveGroupReferences(_ refs: [PlaylistReference]) async throws -> [PlaylistReference: ExplorerEntry] {
         let entries = try await resolveAlbumReferences(refs)
         return entries.compactMapValues { entry in
             guard !entry.folder else { return nil }
@@ -166,22 +177,30 @@ extension AppModel {
     /// the shelf. Members whose file is gone leave the group (and say so).
     func openPictureGroup(_ id: UUID, replacing: Bool, shelf: Bool = false) {
         guard let group = pictureGroups.first(where: { $0.id == id }) else { return }
-        let token = epoch
+        let origin = fileInteractionSession
+        if replacing { pictureGroupOpenGeneration = UUID() }
+        let request = pictureGroupOpenGeneration
         pictureGroupsShown = false
         attempt {
-            var files: [UUID: (file: OpenFile, queue: [ExplorerEntry])] = [:], missing = Set<UUID>()
+            var files: [UUID: (file: OpenFile, queue: [ExplorerEntry])] = [:], missing = Set<UUID>(), deferred: Set<UUID> = []
+            func current() -> Bool { !Task.isCancelled && origin == self.fileInteractionSession && request == self.pictureGroupOpenGeneration }
             func releaseAll() async { for value in files.values { if let reader = value.file.reader { await self.vault.release(reader) } } }
-            let sources = try await self.resolveGroupReferences(PictureGroups.references(in: group, includingQueues: true))
+            // At most the 64 displayed sources; the saved queues may contain
+            // another 64,000 references. Hidden members need no reader or decoder.
+            let sources = try await self.resolveGroupReferences(PictureGroups.references(in: group, includingQueues: false))
             for member in group.members {
-                guard token == self.epoch, !Task.isCancelled else { await releaseAll(); throw CancellationError() }
-                guard let entry = sources[member.source], MediaStage.supported(entry), let file = try? await self.open(entry) else { missing.insert(member.id); continue }
-                files[member.id] = (file, member.queue.compactMap { sources[$0] }.filter(MediaStage.supported))
+                guard current() else { await releaseAll(); throw CancellationError() }
+                guard let entry = sources[member.source], MediaStage.supported(entry) else { missing.insert(member.id); continue }
+                if shelf || member.minimized {
+                    files[member.id] = (OpenFile(entry: entry), []); deferred.insert(member.id)
+                } else if let file = try? await self.open(entry) { files[member.id] = (file, []) }
+                else { missing.insert(member.id) }
             }
-            guard token == self.epoch else { await releaseAll(); throw FMError.locked }
+            guard current() else { await releaseAll(); throw CancellationError() }
             // A temporary decode/permission/identity failure is not a request
             // to delete a saved group or its member. Keep the group intact.
             guard !files.isEmpty else { throw FMError.unsupported("None of the saved pictures are available right now. The group was kept.") }
-            self.stage.openGroup(group, files: files, replacing: replacing, shelf: shelf)
+            self.stage.openGroup(group, files: files, replacing: replacing, shelf: shelf, deferredSources: deferred, deferQueues: true)
             if !missing.isEmpty { self.showToast(Self.count(missing.count, "picture") + " unavailable. Their group entries were kept.", symbol: "exclamationmark.triangle") }
         }
     }
@@ -192,7 +211,7 @@ extension AppModel {
         let members = copy.members.map { member -> PictureGroupMember in var member = member; member.id = UUID(); return member }
         let map = Dictionary(uniqueKeysWithValues: zip(copy.members.map(\.id), members.map(\.id)))
         copy.id = UUID(); copy.created = Date(); copy.members = members
-        copy.name = String((copy.name + " Copy").prefix(PictureGroups.nameLimit / 4))
+        copy.name = PictureGroups.boundedName(copy.name, reserving: " Copy") + " Copy"
         copy.synced = copy.synced.compactMap { map[$0] }
         switch copy.cover {
         case .mosaic: break

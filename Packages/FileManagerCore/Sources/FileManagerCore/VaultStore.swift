@@ -1166,13 +1166,14 @@ public actor VaultStore {
 
     // MARK: Resume positions
 
-    /// Where long videos and audio were left, sealed with the library key. Missing or
-    /// damaged data is an empty book: positions are a convenience, never worth an error.
-    public func resumeBook() -> ResumeBook {
-        guard let s = session else { return ResumeBook() }
-        guard let data = try? readMetadata("resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: 4 * 1_048_576, in: s),
-              let book = try? ResumeBook.decode(data) else { return ResumeBook() }
-        return book
+    /// Ordinary playback can start from the beginning if the position book is unreadable.
+    public func resumeBook() -> ResumeBook { (try? checkedResumeBook()) ?? ResumeBook() }
+    /// Callers that may write positions or propose removing media must distinguish a
+    /// genuinely absent book from an unreadable one. Never replace the latter with empty data.
+    public func checkedResumeBook(session token: UUID? = nil) throws -> ResumeBook {
+        let s = try current(session: token)
+        guard let data = try readMetadata("resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: 4 * 1_048_576, in: s) else { return ResumeBook() }
+        return try ResumeBook.decode(data)
     }
     public func saveResumeBook(_ book: ResumeBook) throws {
         let s = try current()

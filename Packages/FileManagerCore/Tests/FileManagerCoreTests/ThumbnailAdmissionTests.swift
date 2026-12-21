@@ -17,6 +17,33 @@ final class ThumbnailAdmissionTests: XCTestCase {
         func leave(_ cost: Int) { active -= 1; bytes -= cost }
         func snapshot() -> [Int] { [active, bytes, maxActive, maxBytes] }
     }
+    private actor Tally {
+        private(set) var value = 0
+        func increment() { value += 1 }
+    }
+    /// Bounded waits also unwind the held job when a broken scheduler cannot make progress.
+    private func until(_ check: @escaping () async -> Bool) async -> Bool {
+        let end = ContinuousClock.now + .seconds(3)
+        repeat { if await check() { return true }; await Task.yield() } while ContinuousClock.now < end
+        return false
+    }
+    func testTwoSmallPostersUseIdleCapacityThenReserveForTheOlderLargeLoop() async throws {
+        let gate = ThumbnailAdmission(bytes: 100, jobs: 4), began = Latch(), finish = Latch(), tally = Tally()
+        let first = Task { try await gate.run(ticket: UUID(), bytes: 80, urgent: true) { await began.release(); await finish.wait() } }
+        await began.wait()
+        let large = Task { try await gate.run(ticket: UUID(), bytes: 80, urgent: true) {} }
+        let queued = await until { await gate.waitingCount == 1 }
+        let small = (0..<3).map { _ in Task { try await gate.run(ticket: UUID(), bytes: 10, urgent: true) { await tally.increment() } } }
+        let fit = await until {
+            let count = await tally.value, waiting = await gate.waitingCount
+            return count == 2 && waiting == 2
+        }
+        await finish.release()
+        try await first.value; try await large.value
+        for item in small { try await item.value }
+        XCTAssertTrue(queued); XCTAssertTrue(fit, "Exactly two fitting posters should pass before bandwidth is reserved")
+        let total = await tally.value; XCTAssertEqual(total, 3)
+    }
     func testCancellationDoesNotReleaseBytesOfNativeWorkStillRunning() async throws {
         let gate = ThumbnailAdmission(bytes: 100, jobs: 3), begin = Latch(), finish = Latch(), stats = Footprint()
         let first = Task {

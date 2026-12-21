@@ -4,6 +4,7 @@ import FileManagerCore
 /// Prompts, confirmations and sheets driven by `AppModel.prompt`, `.confirmation` and `.sheet`.
 struct ExplorerDialogs: ViewModifier {
     @EnvironmentObject private var model: AppModel
+    @State private var destinationAction: (@MainActor () -> Void)?
     func body(content: Content) -> some View {
         content
             .alert(Text(model.prompt?.title ?? ""), isPresented: promptShown, presenting: model.prompt) { prompt in
@@ -20,12 +21,14 @@ struct ExplorerDialogs: ViewModifier {
             } message: { confirmation in
                 Text(confirmation.message)
             }
-            .sheet(item: $model.sheet) { sheet in
+            .sheet(item: $model.sheet, onDismiss: {
+                let action = destinationAction; destinationAction = nil; action?()
+            }) { sheet in
                 switch sheet {
                 case .info(let items): ItemInfoView(items: items)
                 case .share(let urls): ShareView(items: urls) { model.sheet = nil }
                 case .shareEncrypted(let url): ShareView(items: [url]) { model.sheet = nil }
-                case .destination(let request): DestinationPicker(request: request, model: model)
+                case .destination(let request): DestinationPicker(request: request, model: model) { destinationAction = $0 }
                 case .batchRename(let items): BatchRenameSheet(items: items)
                 case .clipStudio(let items): ClipEditorView(model: model, clips: items).environmentObject(model)
                 }

@@ -22,6 +22,19 @@ extension ExplorerEntry {
 /// A group's picture uses the ordinary thumbnail renderer and its clipping-aware
 /// animation clock, rather than an extra continuously running AVPlayer.
 struct PictureGroupCoverView: View {
+    @EnvironmentObject private var model: AppModel
+    private struct SourceKey: Equatable {
+        var refs: [PlaylistReference]; var session: UUID; var files: UUID
+    }
+    @State private var loadedKey: SourceKey?
+    @State private var loadedSources: [PlaylistReference: ExplorerEntry] = [:]
+    private var key: SourceKey {
+        let refs: [PlaylistReference]
+        if let id = group.cover.member, let member = group.members.first(where: { $0.id == id }) { refs = [member.source] }
+        else { refs = Array(group.members.prefix(4).map(\.source)) }
+        return SourceKey(refs: refs, session: model.presentationID, files: model.albumFilesystemRevision)
+    }
+    private var sources: [PlaylistReference: ExplorerEntry] { loadedKey == key ? loadedSources : [:] }
     let group: PictureGroup
     var corner: CGFloat = Design.Radius.control
     var body: some View {
@@ -44,10 +57,16 @@ struct PictureGroupCoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(.white.opacity(0.08)))
         .accessibilityHidden(true)
+        .task(id: key) {
+            let request = key
+            let result = (try? await model.resolveGroupReferences(request.refs)) ?? [:]
+            guard !Task.isCancelled, key == request else { return }
+            loadedSources = result; loadedKey = request
+        }
     }
     @ViewBuilder private func cover(_ memberID: UUID, choice: ThumbnailChoice?) -> some View {
         if let member = group.members.first(where: { $0.id == memberID }) {
-            MemberPicture(groupID: group.id, member: member, custom: true, choice: choice, side: 192)
+            MemberPicture(groupID: group.id, member: member, custom: true, choice: choice, side: 192, batch: sources)
         } else { mosaic }
     }
     private var mosaic: some View {
@@ -58,7 +77,7 @@ struct PictureGroupCoverView: View {
             let height = (geometry.size.height - CGFloat(rows - 1)) / CGFloat(rows)
             ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
                 let wide = members.count == 3 && index == 2
-                MemberPicture(groupID: group.id, member: member)
+                MemberPicture(groupID: group.id, member: member, batch: sources)
                     .frame(width: wide ? geometry.size.width : width, height: height).clipped()
                     .offset(x: wide ? 0 : CGFloat(index % columns) * (width + 1), y: CGFloat(index / columns) * (height + 1))
             }
@@ -73,6 +92,7 @@ private struct MemberPicture: View {
     var custom = false
     var choice: ThumbnailChoice? = nil
     var side: CGFloat = 64
+    var batch: [PlaylistReference: ExplorerEntry]? = nil
     @State private var resolved: ExplorerEntry?
     private struct Key: Equatable {
         let source: PlaylistReference
@@ -84,7 +104,7 @@ private struct MemberPicture: View {
     var body: some View {
         ZStack {
             Design.color(FileKind(rawValue: member.kind) ?? .video).opacity(0.25)
-            if loaded == key, let resolved {
+            if let resolved = batch.map({ $0[member.source] }) ?? (loaded == key ? resolved : nil) {
                 let visual = presentation(resolved)
                 TileImage(entry: visual, style: TileStyle(obscured: model.obscured, session: model.presentationID,
                     pictureSide: side, allowLiveThumbnails: custom), model: model, symbolSize: 18)
@@ -94,6 +114,7 @@ private struct MemberPicture: View {
             }
         }
         .task(id: key) {
+            guard batch == nil else { return }
             let requested = key
             let entry = await model.pictureGroupEntry(member.source)
             guard !Task.isCancelled, requested == key else { return }

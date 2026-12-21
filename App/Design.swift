@@ -10,19 +10,23 @@ enum DeviceBudget {
 }
 
 /// Bounds work before loading source bytes, so offscreen tasks cannot flood RAM. Urgent work (a
-/// cell on screen) goes before the rest, newest first, so the cells where fast scrolling stops
-/// fill first; other work (prefetching, lengths) keeps its order. A ticket waiting as other work
+/// cell on screen) normally goes before the rest, FIFO within each lane. Background work
+/// already waiting receives a turn after at most eight foreground admissions. A ticket waiting as other work
 /// can be promoted when a cell on screen starts waiting for the same result.
 actor ThumbnailGate {
     static let shared = ThumbnailGate()
-    private var available = DeviceBudget.thumbnailJobs
+    private var available: Int
+    init(jobs: Int = DeviceBudget.thumbnailJobs) { available = max(1, jobs) }
+    var waitingCount: Int { waiters.count }
     private struct Waiter { let ticket: UUID; var urgent: Bool; let continuation: CheckedContinuation<Void, Error> }
     private var waiters: [Waiter] = []
+    private var foregroundStreak = 0
     /// Promoted before they started waiting.
     private var promoted: Set<UUID> = []
     func acquire(ticket: UUID = UUID(), urgent: Bool = false) async throws {
         try Task.checkCancellation()
-        let urgent = urgent || promoted.remove(ticket) != nil
+        let wasPromoted = promoted.remove(ticket) != nil
+        let urgent = urgent || wasPromoted
         if available > 0 { available -= 1; return }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -36,8 +40,12 @@ actor ThumbnailGate {
         else { if promoted.count >= 512 { promoted.removeAll() }; promoted.insert(ticket) }
     }
     func release() {
-        if let index = waiters.lastIndex(where: \.urgent) ?? (waiters.isEmpty ? nil : 0) { waiters.remove(at: index).continuation.resume() }
-        else { available += 1 }
+        guard !waiters.isEmpty else { foregroundStreak = 0; available += 1; return }
+        let background = waiters.firstIndex { !$0.urgent }
+        let index = foregroundStreak >= 8 ? (background ?? 0) : waiters.firstIndex(where: \.urgent) ?? 0
+        let next = waiters.remove(at: index)
+        foregroundStreak = next.urgent && background != nil ? min(8, foregroundStreak + 1) : 0
+        next.continuation.resume()
     }
     private func cancel(_ ticket: UUID) {
         promoted.remove(ticket)

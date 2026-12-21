@@ -22,11 +22,16 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     private(set) var vaultParents: [String: String] = [:]
     let model: AppModel
     let privateLibrary: Bool
-    private let session: UUID
+    let origin: FileInteractionSession
+    let privateSession: UUID?
+    var current: Bool { origin == model.fileInteractionSession && (!privateLibrary || privateSession == model.privateAlbumSession) }
     /// Inside the private library, public folders (its Public folder) carry this prefix, so their
     /// identifiers never meet private ones.
     static let publicPrefix = "public:"
-    init(model: AppModel) { self.model = model; privateLibrary = model.inVault; session = model.presentationID }
+    init(model: AppModel) {
+        self.model = model; privateLibrary = model.inVault
+        origin = model.fileInteractionSession; privateSession = model.privateAlbumSession
+    }
     /// The picker identifier of a public path in this tree.
     func publicID(_ path: String) -> String { privateLibrary ? Self.publicPrefix + path : path }
     /// The public path behind an identifier, or nil for a private folder.
@@ -38,20 +43,19 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     var publicRoot: PickerFolder { PickerFolder(id: Self.publicPrefix, name: "Public", target: .publicFolder("")) }
 
     func load(_ id: String) async {
-        guard session == model.presentationID, children[id] == nil, !loading.contains(id) else { return }
+        guard current, children[id] == nil, !loading.contains(id) else { return }
         loading.insert(id); defer { loading.remove(id) }
         if let path = publicPath(id) {
-            let folders = (try? await model.publicStore.folders(in: path)) ?? []
-            guard session == model.presentationID else { return }
+            guard let folders = try? await model.publicStore.folders(in: path), current, !Task.isCancelled else { return }
             children[id] = folders.map { PickerFolder(id: publicID($0.path), name: $0.name, target: .publicFolder($0.path)) }
         } else {
             if vaultChildren == nil { await loadVault() }
-            guard session == model.presentationID, let vaultChildren else { return }
+            guard current, let vaultChildren else { return }
             children[id] = vaultChildren[id] ?? []
         }
     }
     private func loadVault() async {
-        guard session == model.presentationID, let folders = try? await model.vault.folders(), session == model.presentationID else { vaultChildren = [:]; return }
+        guard current, privateSession != nil, let folders = try? await model.vault.folders(), current, !Task.isCancelled else { return }
         let prepared = try? await BackgroundWork.run {
             var grouped: [String: [PickerFolder]] = [:], parents: [String: String] = [:]
             for (index, folder) in folders.enumerated() {
@@ -66,14 +70,14 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
             }
             return (grouped, parents)
         }
-        guard let prepared, session == model.presentationID else { return }
+        guard let prepared, current, !Task.isCancelled else { return }
         vaultChildren = prepared.0; vaultParents = prepared.1
     }
     /// Folders whose names contain `text`.
     func search(_ text: String) async -> [PickerFolder] {
-        guard session == model.presentationID else { return [] }
+        guard current else { return [] }
         let folders = (try? await model.publicStore.searchFolders(text)) ?? []
-        guard session == model.presentationID else { return [] }
+        guard current else { return [] }
         let publicResults = folders.map { folder in
             PickerFolder(id: publicID(folder.path), name: folder.name, target: .publicFolder(folder.path),
                          location: (privateLibrary ? "Public/" : "") + PublicStore.parent(of: folder.path))
@@ -96,7 +100,7 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
                 }
                 return matches
             }) ?? []
-            guard session == model.presentationID else { return [] }
+            guard current else { return [] }
             return vaultResults + publicResults.prefix(300 - min(300, vaultResults.count))
         }
         return publicResults
@@ -104,20 +108,56 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     /// True for a folder that is, or is inside, one of `blocked`.
     func isInside(_ id: String, _ blocked: Set<String>) -> Bool {
         guard !blocked.isEmpty else { return false }
-        if privateLibrary, id.hasPrefix(Self.publicPrefix) {
-            return blocked.contains { $0.hasPrefix(Self.publicPrefix) && $0 != Self.publicPrefix && (id == $0 || id.hasPrefix($0 + "/")) }
-        }
-        if privateLibrary {
-            var cursor = id, depth = 0
-            while !cursor.isEmpty, depth <= 128 { if blocked.contains(cursor) { return true }; cursor = vaultParents[cursor] ?? ""; depth += 1 }
+        if let path = publicPath(id) {
+            // Walk the path, not the whole selection, for each picker result.
+            var cursor = path
+            while !cursor.isEmpty {
+                if blocked.contains(publicID(cursor)) { return true }
+                cursor = PublicStore.parent(of: cursor)
+            }
             return false
         }
-        return blocked.contains { id == $0 || id.hasPrefix($0 + "/") }
+        var cursor = id, remaining = vaultParents.count + 1
+        while !cursor.isEmpty, remaining > 0 {
+            if blocked.contains(cursor) { return true }
+            cursor = vaultParents[cursor] ?? ""; remaining -= 1
+        }
+        return !cursor.isEmpty // An invalid cyclic parent chain is not a safe destination.
     }
     func reload(_ id: String) {
         children[id] = nil
         if privateLibrary { vaultChildren = nil }
         Task { await load(id) }
+    }
+}
+
+/// Iterators keep work proportional to the displayed outline, not all children in a
+/// wide folder. An explicit stack also supports very deep imported folder hierarchies.
+enum DestinationOutline {
+    struct Row { let folder: PickerFolder; let depth: Int; let blocked: Bool }
+    struct Result { var rows: [Row] = []; var truncated = false }
+    private struct Level { let items: [PickerFolder]; var index: Int; let blocked: Bool }
+    static func visible(roots: [PickerFolder], expanded: Set<String>, children: [String: [PickerFolder]],
+                        blocked: Set<String>, limit: Int = 5_000) -> Result {
+        var result = Result(), seen = Set<String>()
+        for (index, root) in roots.enumerated() {
+            // Even a huge private tree cannot hide its public peer completely.
+            let budget = max(0, limit - (roots.count - index - 1))
+            var stack = [Level(items: [root], index: 0, blocked: false)]
+            while let level = stack.last {
+                guard level.index < level.items.count else { stack.removeLast(); continue }
+                guard result.rows.count < budget else { result.truncated = true; break }
+                let folder = level.items[level.index], depth = stack.count - 1
+                stack[depth].index += 1
+                guard seen.insert(folder.id).inserted else { continue }
+                let inside = level.blocked || blocked.contains(folder.id)
+                result.rows.append(Row(folder: folder, depth: depth, blocked: inside))
+                if expanded.contains(folder.id), let next = children[folder.id], !next.isEmpty {
+                    stack.append(Level(items: next, index: 0, blocked: inside))
+                }
+            }
+        }
+        return result
     }
 }
 
@@ -127,6 +167,8 @@ struct DestinationPicker: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let request: DestinationRequest
+    private let afterDismiss: ((@escaping @MainActor () -> Void) -> Void)?
+    private let blockedIDs: Set<String>
     @StateObject private var tree: FolderTree
     @State private var mode: DestinationRequest.Mode
     @State private var selected: PickerFolder?
@@ -136,8 +178,12 @@ struct DestinationPicker: View {
     @State private var newName = ""
     @State private var browse: BrowseRealm?
     private struct BrowseRealm: Identifiable { let privateMode: Bool; var id: Bool { privateMode } }
-    init(request: DestinationRequest, model: AppModel) {
-        self.request = request
+    init(request: DestinationRequest, model: AppModel, afterDismiss: ((@escaping @MainActor () -> Void) -> Void)? = nil) {
+        self.request = request; self.afterDismiss = afterDismiss
+        let prefix = model.inVault ? FolderTree.publicPrefix : ""
+        blockedIDs = request.mode == .extract ? [] : Set(request.items.lazy.filter(\.folder).compactMap { item in
+            item.vaultID?.uuidString ?? item.publicPath.map { prefix + $0 }
+        })
         _mode = State(initialValue: request.mode)
         _tree = StateObject(wrappedValue: FolderTree(model: model))
     }
@@ -160,7 +206,9 @@ struct DestinationPicker: View {
                         } else {
                             Button("Browse Grid or List…", systemImage: "square.grid.2x2") { browse = BrowseRealm(privateMode: false) }
                         }
-                        ForEach(visibleRows, id: \.folder.id) { item in row(item.folder, depth: item.depth, expandable: true, blocked: item.blocked) }
+                        let outline = visibleRows
+                        ForEach(outline.rows, id: \.folder.id) { item in row(item.folder, depth: item.depth, expandable: true, blocked: item.blocked) }
+                        if outline.truncated { Text("Search or browse to reach folders beyond this outline.").font(.footnote).foregroundStyle(.secondary) }
                     }
                 } else {
                     Section("Results") {
@@ -215,7 +263,7 @@ struct DestinationPicker: View {
                     if let entry = entries.first { selected = pickerFolder(entry, privateMode: realm.privateMode) }
                 }
         }
-        .onChange(of: model.presentationID) { _, _ in selected = nil; results = []; browse = nil; dismiss() }
+        .onChange(of: model.fileInteractionSession) { _, _ in selected = nil; results = []; browse = nil; dismiss() }
     }
 
     private func pickerFolder(_ entry: ExplorerEntry?, privateMode: Bool) -> PickerFolder {
@@ -243,11 +291,6 @@ struct DestinationPicker: View {
         case .choose: return "Choose"
         }
     }
-    /// Folders being moved or copied cannot receive themselves.
-    private var blockedIDs: Set<String> {
-        guard mode != .extract else { return [] }
-        return Set(request.items.filter(\.folder).compactMap { item in item.vaultID?.uuidString ?? item.publicPath.map { tree.publicID($0) } })
-    }
     private var canConfirm: Bool {
         guard let selected, !tree.isInside(selected.id, blockedIDs) else { return false }
         // Moving items into the folder they are already in changes nothing.
@@ -267,20 +310,10 @@ struct DestinationPicker: View {
     }
 
     /// The expanded part of the tree, depth first.
-    private var visibleRows: [(folder: PickerFolder, depth: Int, blocked: Bool)] {
-        let root = PickerFolder(id: "", name: model.rootName, target: model.inVault ? .vaultFolder(nil) : .publicFolder(""))
-        var rows: [(folder: PickerFolder, depth: Int, blocked: Bool)] = []
-        func visit(_ folder: PickerFolder, depth: Int, blocked: Bool) {
-            let inside = blocked || blockedIDs.contains(folder.id)
-            rows.append((folder, depth, inside))
-            guard tree.expanded.contains(folder.id), rows.count < 5_000 else { return }
-            for child in tree.children[folder.id] ?? [] { visit(child, depth: depth + 1, blocked: inside) }
-        }
-        visit(root, depth: 0, blocked: false)
-        // Inside the private library, the public area is a destination too: items going there
-        // are decrypted, items coming from there are encrypted.
-        if model.inVault { visit(tree.publicRoot, depth: 0, blocked: false) }
-        return rows
+    private var visibleRows: DestinationOutline.Result {
+        let root = PickerFolder(id: "", name: model.rootName, target: tree.privateLibrary ? .vaultFolder(nil) : .publicFolder(""))
+        return DestinationOutline.visible(roots: tree.privateLibrary ? [root, tree.publicRoot] : [root],
+            expanded: tree.expanded, children: tree.children, blocked: blockedIDs)
     }
     private func row(_ folder: PickerFolder, depth: Int, expandable: Bool, blocked: Bool) -> some View {
         let isSelected = selected?.id == folder.id && selected?.target == folder.target
@@ -324,14 +357,12 @@ struct DestinationPicker: View {
     }
 
     private func confirm() {
-        guard let selected, canConfirm else { return }
+        guard tree.current, let selected, canConfirm else { return }
         model.rememberDestination(selected)
-        dismiss()
-        if mode == .choose { request.chosen?(selected.target); return }
-        let model = model, items = request.items, mode = mode, target = selected.target
-        // Start once the sheet has closed, so a name-conflict question can appear.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(400))
+        if mode == .choose { dismiss(); request.chosen?(selected.target); return }
+        let model = model, items = request.items, mode = mode, target = selected.target, tree = tree
+        let start: @MainActor () -> Void = {
+            guard tree.current else { return }
             switch mode {
             case .move: model.transfer(items, to: target, copy: false)
             case .copy: model.transfer(items, to: target, copy: true)
@@ -339,6 +370,8 @@ struct DestinationPicker: View {
             case .choose: break
             }
         }
+        if let afterDismiss { afterDismiss(start); dismiss() }
+        else { dismiss(); start() }
     }
     private func createFolder() {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -346,14 +379,18 @@ struct DestinationPicker: View {
         let model = model, tree = tree
         Task {
             do {
+                guard tree.current else { return }
                 let made: PickerFolder
                 switch parent.target {
                 case .publicFolder(let folder):
                     let path = try await model.publicStore.createFolder(name.isEmpty ? "New Folder" : name, in: folder, uniquing: name.isEmpty)
+                    guard tree.current else { return }
                     made = PickerFolder(id: tree.publicID(path), name: (path as NSString).lastPathComponent, target: .publicFolder(path))
                     model.recordUndo("New Folder", privateLibrary: false, [.publicAdded([path])])
                 case .vaultFolder(let id):
-                    let folder = try await model.vault.createFolder(name: name.isEmpty ? "New Folder" : name, parent: id, uniquing: name.isEmpty)
+                    guard let token = tree.privateSession else { throw FMError.locked }
+                    let folder = try await model.vault.createFolder(name: name.isEmpty ? "New Folder" : name, parent: id, uniquing: name.isEmpty, session: token)
+                    guard tree.current else { return }
                     made = PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id))
                     model.recordUndo("New Folder", privateLibrary: true, [.vaultAdded([folder.id])])
                 }
@@ -361,7 +398,7 @@ struct DestinationPicker: View {
                 tree.reload(parent.id)
                 selected = made
                 model.refreshSoon()
-            } catch { model.showToast(FileJob.message(error), symbol: "exclamationmark.triangle.fill") }
+            } catch { if tree.current { model.showToast(FileJob.message(error), symbol: "exclamationmark.triangle.fill") } }
         }
     }
 }

@@ -128,8 +128,8 @@ enum StreamInspector {
                 for rendition in audio { if let url = rendition.url { tracks.append(try await track(url, role: .audio, language: rendition.language, name: rendition.name, variables: master.variables)) } }
             }
             for rendition in subtitles {
-                guard let url = rendition.url, let plan = try? await track(url, role: .subtitle, language: rendition.language, name: rendition.name, variables: master.variables) else { continue }
-                tracks.append(plan)
+                guard let url = rendition.url else { continue } // in-band captions have no separate resource
+                tracks.append(try await track(url, role: .subtitle, language: rendition.language, name: rendition.name, variables: master.variables))
             }
         }
         guard !tracks.isEmpty else { throw FMError.unsupported("Nothing to download for this choice.") }
@@ -139,17 +139,24 @@ enum StreamInspector {
 
     /// A whole-file DASH track becomes 8 MiB ranges, so it is fetched like segments.
     static func split(_ pieces: [StreamPlanPiece], http: TransferHTTP) async throws -> [StreamPlanPiece] {
+        let maximumPieces = 200_000
+        guard pieces.count <= maximumPieces else { throw FMError.invalidData }
         guard pieces.contains(where: { $0.range == nil && !$0.isInit && $0.duration > 60 }) else { return pieces }
         var result: [StreamPlanPiece] = []
         for piece in pieces {
+            guard result.count < maximumPieces else { throw FMError.invalidData }
             guard piece.range == nil, !piece.isInit, piece.duration > 60 else { result.append(piece); continue }
             var request = URLRequest(url: piece.url)
             request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-            let (_, response) = try await http.fetch(request, limit: 2, media: true)
-            guard response.statusCode == 206, let total = response.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap({ Int64($0) }), total > 0 else {
-                result.append(piece); continue
-            }
+            let (probe, response) = try await http.fetch(request, limit: 2, media: true)
+            guard response.statusCode == 206 else { result.append(piece); continue }
+            guard probe.count == 1, let header = response.value(forHTTPHeaderField: "Content-Range"),
+                  let total = DownloadPolicy.resourceLength(contentRange: header),
+                  DownloadPolicy.contentRange(header, expected: 0..<1, total: total) else { throw FMError.invalidData }
             let step: Int64 = 8 * 1_048_576
+            let count = (total - 1) / step + 1
+            guard count <= Int64(maximumPieces - result.count),
+                  UInt64(count - 1) <= UInt64.max - piece.sequence else { throw FMError.invalidData }
             var offset: Int64 = 0
             var position = piece.sequence
             while offset < total {
@@ -159,7 +166,8 @@ enum StreamInspector {
                 part.duration = piece.duration * Double(length) / Double(total)
                 part.sequence = position
                 result.append(part)
-                offset += length; position += 1
+                offset += length
+                if offset < total { position += 1 }
             }
         }
         return result
@@ -173,6 +181,7 @@ enum StreamInspector {
         if plan.format == .hls, let playlist = track.playlist {
             let (body, base) = try await manifest(playlist, http: http)
             guard case .media(let media) = try HLSDocument.parse(body, base: base, imported: track.variables ?? [:]) else { return nil }
+            if let drm = media.drm { throw FMError.unsupported("This video is protected by \(drm) and cannot be saved.") }
             return StreamRefreshResult(pieces: StreamPlan.pieces(media, keys: &keys, firstRegion: track.regionBase), keys: keys, live: media.isLive)
         }
         if plan.format == .dash, let ids = track.representations {
@@ -180,6 +189,7 @@ enum StreamInspector {
             let presentation = try DASHPresentation(data: data, base: final)
             let representations = ids.compactMap { id in presentation.representations.first { $0.id == id } }
             guard representations.count == ids.count else { return nil }
+            if let drm = representations.compactMap(\.drm).first { throw FMError.unsupported("This video is protected by \(drm) and cannot be saved.") }
             var indexes: [String: [StreamPiece]] = [:]
             for representation in representations {
                 guard let index = presentation.plan(representation.id)?.index, let range = index.range else { continue }

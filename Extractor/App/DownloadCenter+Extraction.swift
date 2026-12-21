@@ -38,12 +38,12 @@ extension DownloadCenter {
         record.selection = selection
         record.extractedID = video.id
         record.title = record.title ?? video.title
-        record.headers = main.headers
+        record.headers = main.headers; record.headerOrigin = main.url
         record.captions = picks.subtitles.isEmpty ? nil : picks.subtitles
         if let file = picks.file {
             let quality = video.quality(file)
             let stem = Self.streamName(record.title ?? video.title) + (quality.map { " (\($0))" } ?? "")
-            record.kind = .file; record.mediaIntent = true; record.plan = nil; record.stream = nil
+            record.kind = .file; record.mediaIntent = true; record.plan = nil; record.planReference = nil; record.stream = nil
             record.name = DownloadPolicy.filename(stem + "." + file.ext, mime: nil)
             if record.file == nil { record.file = FileCheckpoint(url: file.url, name: record.name) } else { record.file?.url = file.url }
             record.replan = false
@@ -57,7 +57,14 @@ extension DownloadCenter {
 
     /// The video of a download on its page: a post can hold several.
     private static func same(_ page: ExtractedPage, _ record: DownloadRecord) -> ExtractedVideo? {
-        page.videos.first { $0.id == record.extractedID } ?? page.videos.first { $0.title == record.title } ?? page.videos.first
+        // A post can reorder or replace its videos without changing its page URL.
+        // Never substitute a different title for a previously chosen stable ID.
+        if let id = record.extractedID { return page.videos.first { $0.id == id } }
+        if let title = record.title {
+            let matches = page.videos.filter { $0.title == title }
+            guard matches.count == 1 else { return nil }; return matches[0]
+        }
+        return page.videos.count == 1 ? page.videos[0] : nil
     }
 
     private func readAgain(_ page: URL, id: UUID, identity: MediaExtractor.Identity, record: DownloadRecord) async throws -> ExtractedVideo {

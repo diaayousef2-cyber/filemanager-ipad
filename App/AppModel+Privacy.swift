@@ -121,7 +121,7 @@ extension AppModel {
         try await verify()
         if found != nil { restoringWorkspace = true }
         defer { if epoch == token, privateAlbumSession == session { restoringWorkspace = false } }
-        let privateBrowser = BrowserModel(vault: vault, state: state, unreadable: context.unreadable)
+        let privateBrowser = BrowserModel(vault: vault, state: state, unreadable: context.unreadable, session: session)
         privateBrowser.recoveryMemory = browserDrafts
         privateBrowser.recoveryOwner = context.vaultID
         if browserDrafts.items[context.vaultID] != nil || browserDrafts.failed.contains(context.vaultID) {
@@ -142,7 +142,7 @@ extension AppModel {
         albumNavigationPath = []; await loadPlaylists()
         try await verify()
         forgetPictureGroups()
-        await ResumeCenter.shared.openPrivate(vault: vault)
+        await ResumeCenter.shared.openPrivate(vault: vault, session: session)
         try await verify()
         await downloads.openPrivate()
         try await verify()

@@ -520,7 +520,7 @@ struct ClipEditorView: View {
 
     private func export() {
         guard let source = project.clips.first?.entry else { return }
-        let choice = self.choice
+        let choice = self.choice, session = model.privateAlbumSession
         exporting = true; progress = 0
         exportJob = model.run("Clip Studio export", symbol: "film.stack", onError: { result = $0.localizedDescription; exporting = false }) {
             defer { exporting = false }
@@ -531,8 +531,8 @@ struct ClipEditorView: View {
             let job = try await project.job(choice)
             try await MediaEncoder.export(job, to: pending) { fraction in Task { @MainActor in progress = fraction } }
             let size = (try? pending.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
-            let stem = String((source.name as NSString).deletingPathExtension.prefix(160))
-            try await model.saveGeneratedFile(pending, name: (stem.isEmpty ? "Clips" : stem) + (choice.format == .gif ? "-clips." : "-combined.") + choice.format.ext, source: source)
+            let stem = MediaOutputName.stem(source.name, fallback: "Clips")
+            try await model.saveGeneratedFile(pending, name: stem + (choice.format == .gif ? "-clips." : "-combined.") + choice.format.ext, source: source, session: session)
             result = "Saved a new \(choice.format.ext.uppercased())" + (size.map { " (\($0))" } ?? "") + " beside “\(source.name)”."
         }
     }

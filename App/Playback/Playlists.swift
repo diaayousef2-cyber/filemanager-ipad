@@ -18,22 +18,28 @@ struct AlbumWrite {
 extension AppModel {
     /// Do not make SwiftUI compare a potentially enormous shortcut array for
     /// each selection, scroll, or editor update. Invalidate its sources once.
-    private func recordAlbumSourceChanges(_ next: [FileAlbum], old: [UUID: FileAlbum]) {
-        var revisions: [UUID: UUID] = [:]
-        revisions.reserveCapacity(next.count)
+    @discardableResult private func recordAlbumSourceChanges(_ next: [FileAlbum], old: [UUID: FileAlbum]) -> Set<UUID> {
+        var sources: [UUID: UUID] = [:], rows: [UUID: UUID] = [:], queueChanges = Set<UUID>()
+        sources.reserveCapacity(next.count); rows.reserveCapacity(next.count)
         for album in next {
-            let prior = old[album.id]
-            let art = album.shortcutStyles?.compactMap { $0.artwork?.source }
-            let priorArt = prior?.shortcutStyles?.compactMap { $0.artwork?.source }
-            if let prior,
-               (prior.entries == album.entries || prior.entries.count == album.entries.count && Set(prior.entries) == Set(album.entries)),
-               prior.rules == album.rules,
-               (priorArt == art || Set(priorArt ?? []) == Set(art ?? [])),
-               let revision = albumSourceRevisions[album.id] {
-                revisions[album.id] = revision
-            } else { revisions[album.id] = UUID() }
+            guard let prior = old[album.id], let source = albumSourceRevisions[album.id], let row = albumRowRevisions[album.id] else {
+                sources[album.id] = UUID(); rows[album.id] = UUID(); queueChanges.insert(album.id); continue
+            }
+            // Unrelated albums share COW buffers. Most importantly, do not
+            // traverse every style to allocate two artwork arrays per album.
+            if prior == album { sources[album.id] = source; rows[album.id] = row; continue }
+            let ordered = prior.entries == album.entries, sameStyles = prior.shortcutStyles == album.shortcutStyles
+            let rules = prior.rules == album.rules
+            let membership = ordered || (prior.entries.count == album.entries.count && Set(prior.entries) == Set(album.entries))
+            let artwork = sameStyles || Set(prior.shortcutStyles?.compactMap { $0.artwork?.source } ?? []) == Set(album.shortcutStyles?.compactMap { $0.artwork?.source } ?? [])
+            let sameRows = ordered && rules && sameStyles && prior.display.order == album.display.order && prior.display.ascending == album.display.ascending
+            sources[album.id] = membership && rules && artwork ? source : UUID()
+            rows[album.id] = sameRows ? row : UUID()
+            if !sameRows || prior.mode != album.mode { queueChanges.insert(album.id) }
         }
-        albumSourceRevisions = revisions
+        for id in old.keys where sources[id] == nil { queueChanges.insert(id) }
+        albumSourceRevisions = sources; albumRowRevisions = rows
+        return queueChanges
     }
     func loadPlaylists() async {
         let token = UUID(), privateMode = inVault
@@ -72,12 +78,9 @@ extension AppModel {
         guard !privateMode || session != nil else { return }
         let before = playlists
         let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
-        recordAlbumSourceChanges(next, old: old)
+        let changedQueues = recordAlbumSourceChanges(next, old: old)
         playlistGeneration = UUID(); playlists = next
-        if before.count != next.count || next.contains(where: { album in
-            guard let prior = old[album.id] else { return true }
-            return prior.entries != album.entries || prior.rules != album.rules || prior.mode != album.mode || prior.display.order != album.display.order || prior.display.ascending != album.display.ascending || prior.shortcutStyles != album.shortcutStyles
-        }) { stage.playlistsChanged(next) }
+        if !changedQueues.isEmpty { stage.playlistsChanged(next, changed: changedQueues) }
         pendingAlbumWrite = AlbumWrite(albums: next, privateMode: privateMode, session: session,
                                        generation: playlistGeneration, epoch: epoch)
         guard playlistSave == nil else { return }
@@ -666,8 +669,8 @@ struct AlbumDetailView: View {
     @State private var lastLoadedKey: LoadKey?
     @State private var resolutionRevision = UUID()
     @State private var reconnecting = false
-    private struct RowKey: Equatable { let generation: UUID; let revision: UUID; let query: String }
-    private var rowKey: RowKey { RowKey(generation: model.playlistGeneration, revision: resolutionRevision, query: search) }
+    private struct RowKey: Equatable { let generation: UUID?; let revision: UUID; let query: String }
+    private var rowKey: RowKey { RowKey(generation: model.albumRowRevisions[id], revision: resolutionRevision, query: search) }
     private func rebuildRows(_ key: RowKey) async {
         guard let album else { visibleRows = []; return }
         // A membership addition may be resolving. Don't briefly label an

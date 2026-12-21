@@ -386,8 +386,9 @@ extension BrowserModel {
     /// One small script per finished page in its own content world: article check, icon address, and
     /// whether the page owns overscroll (then pull to refresh stays off).
     func inspectPage(_ view: WKWebView, tab: UUID, url: URL, privately: Bool) {
+        let generation = documentGeneration[tab, default: 0]
         view.callAsyncJavaScript(ReaderScript.probe, arguments: [:], in: nil, in: ReaderScript.world) { [weak self, weak view] result in
-            guard let self, let view, self.views[tab] === view, view.url == url, case .success(let value) = result,
+            guard let self, let view, self.browsingAvailable, self.views[tab] === view, self.documentGeneration[tab, default: 0] == generation, view.url == url, case .success(let value) = result,
                   let info = value as? [String: Any] else { return }
             if info["reader"] as? Bool == true { self.readerAvailable.insert(tab) } else { self.readerAvailable.remove(tab) }
             self.delegates[tab]?.setPullToRefresh(pageAllows: info["overscroll"] as? Bool != true)
@@ -579,8 +580,9 @@ extension BrowserModel {
     func showReader(_ tab: UUID? = nil) {
         let id = tab ?? selectedTab
         guard let view = views[id], let url = view.url, Self.allowed(url) else { return }
+        let generation = documentGeneration[id, default: 0]
         view.callAsyncJavaScript(ReaderScript.extract, arguments: [:], in: nil, in: ReaderScript.world) { [weak self, weak view] result in
-            guard let self, let view, self.views[id] === view, view.url == url else { return }
+            guard let self, let view, self.browsingAvailable, self.views[id] === view, self.documentGeneration[id, default: 0] == generation, view.url == url else { return }
             guard case .success(let value) = result, let article = ReaderArticle(value, url: url) else {
                 self.error = "Reader couldn’t find an article on this page."
                 return
@@ -670,7 +672,11 @@ extension BrowserModel {
         if siteData { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting(Self.cacheTypes)) }
         if cache { types.formUnion(Self.cacheTypes) }
         let start = since ?? .distantPast
-        for profile in profiles {
+        let unique = Set(profiles)
+        var pending: [UUID: UUID] = [:]
+        // Apply all user-selected erasures before yielding once; an immediate vault lock must
+        // checkpoint the cleared snapshot, not whichever profile an asynchronous call reached.
+        for profile in unique {
             if clearHistory {
                 history.remove(session: profile, since: since)
                 clearRecentlyClosed(profile, since: since)
@@ -678,17 +684,21 @@ extension BrowserModel {
             if siteData {
                 trustExceptions[profile] = nil
                 credentials = credentials.filter { !$0.key.hasPrefix(profile.uuidString) }
+                pending[profile] = beginVaultPurge(profile)
             }
-            guard !types.isEmpty, let store = profileStore(profile) else { continue }
+        }
+        for profile in unique {
+            defer { finishVaultPurge(pending[profile], profile: profile) }
+            guard !types.isEmpty, let store = storeToErase(profile) else { continue }
             await awaitProfileCookies(profile)
-            // Vault snapshots represent the current site state as a whole.
-            let cutoff = privateLibrary && siteData ? .distantPast : start
+            let cutoff = privateLibrary && siteData ? Date.distantPast : start
             await store.removeData(ofTypes: types, modifiedSince: cutoff)
-            if siteData { clearVaultStorage(profile) }
         }
         if clearHistory { save(.history) }
         snapshots.removeAll()
-        if siteData { for id in visibleTabs where pageURL(id) != nil { reload(id) } }
+        if browsingAvailable, siteData, unique.contains(selectedSession) {
+            for id in visibleTabs where pageURL(id) != nil { reload(id) }
+        }
     }
 
     struct WebsiteRecord: Identifiable {
@@ -718,13 +728,18 @@ extension BrowserModel {
     }
 
     func removeWebsiteRecords(_ records: [WebsiteRecord], profile: UUID) async {
-        guard let store = profileStore(profile), !records.isEmpty else { return }
-        await awaitProfileCookies(profile)
-        let native = records.flatMap(\.native)
-        if !native.isEmpty {
-            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: native)
+        guard !records.isEmpty else { return }
+        let hosts = Set(records.map(\.displayName))
+        let pending = beginVaultPurge(profile, hosts: hosts)
+        if let store = storeToErase(profile) {
+            await awaitProfileCookies(profile)
+            let native = records.flatMap(\.native)
+            if !native.isEmpty { await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: native) }
         }
-        clearVaultStorage(profile, origins: Set(records.map(\.displayName)))
-        if selectedSession == profile { for id in visibleTabs where pageURL(id) != nil { reload(id) } }
+        finishVaultPurge(pending, profile: profile)
+        let rule = BrowserStoragePurge(hosts: hosts)
+        if browsingAvailable, selectedSession == profile {
+            for id in visibleTabs where pageURL(id)?.host.map(rule.matches) == true { reload(id) }
+        }
     }
 }

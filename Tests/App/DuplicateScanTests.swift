@@ -71,6 +71,57 @@ import FileManagerCore
         XCTAssertTrue(checkedAgain.isEmpty)
     }
 
+    func testOpenFileAndRememberedPlaybackAreKeptAndPublicScanCannotCrossIntoPrivate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["open", "remembered", "plain"] {
+            _ = try await model.publicStore.save(Data("same bytes".utf8), named: name + ".mp4", in: "Documents")
+        }
+        let scan = DuplicateScan(); await scan.start(model: model, similar: false).value
+        let entries = try XCTUnwrap(scan.matches.first).entries
+        func item(_ name: String) throws -> ExplorerEntry { try XCTUnwrap(entries.first { $0.name == name + ".mp4" }) }
+        let opened = try item("open"), saved = try item("remembered"), plain = try item("plain")
+        model.opened = try await model.open(opened)
+        ResumeCenter.shared.note(saved, position: 90, duration: 600)
+        let automatic = try await scan.extraPlainCopies(model: model)
+        XCTAssertEqual(automatic, [plain.id])
+        await ResumeCenter.shared.waitForWrites()
+        let epoch = model.epoch
+        try await model.openTestVault()
+        XCTAssertEqual(model.epoch, epoch)
+        XCTAssertFalse(scan.belongs(to: model))
+        do { _ = try await scan.extraPlainCopies(model: model); XCTFail("An old public result must not authorize private cleanup") }
+        catch is CancellationError {}
+        model.lock(); await model.pendingLock?.value
+    }
+
+    func testUnreadableResumeBookPreventsAutomaticCleanupAndIsNotOverwritten() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("Positions.json"), damaged = Data("incomplete".utf8)
+        try damaged.write(to: url)
+        let center = ResumeCenter(); center.configure(publicURL: url)
+        XCTAssertThrowsError(try center.duplicateProtectedKeys(privateLibrary: false))
+        let entry = ExplorerEntry(id: "file.mp4", name: "file.mp4", kind: .video, size: 1, modified: .distantPast, publicPath: "file.mp4")
+        center.note(entry, position: 90, duration: 600); center.flush(); await center.waitForWrites()
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+
+        let vault = VaultStore(root: root.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+        let session = try await vault.setupSession(passcode: "2468")
+        var book = ResumeBook()
+        _ = book.record(key: UUID().uuidString, name: "kept", position: 90, duration: 600, now: Date())
+        try await vault.saveResumeBook(book)
+        let sideFile = vault.root.appendingPathComponent("resume.dat")
+        try damaged.write(to: sideFile)
+        await center.openPrivate(vault: vault, session: session)
+        XCTAssertThrowsError(try center.duplicateProtectedKeys(privateLibrary: true))
+        XCTAssertNil(center.takePrivate().book)
+        await vault.lock()
+        XCTAssertEqual(try Data(contentsOf: sideFile), damaged)
+    }
+
     func testRemovingExactDuplicatesPreservesOnlyVerifiedSuccessfulReceiptsWithoutRescanning() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()

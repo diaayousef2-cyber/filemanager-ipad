@@ -105,8 +105,8 @@ public enum PictureGroups {
 
     /// Accept complete Unicode characters up to the on-disk byte budget, not a fixed number
     /// of characters (120 emoji, for example, used to fail only after Save).
-    public static func boundedName(_ name: String) -> String {
-        var used = 0
+    public static func boundedName(_ name: String, reserving suffix: String = "") -> String {
+        var used = min(nameLimit, suffix.utf8.count)
         return String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix { character in
             let length = String(character).utf8.count
             guard length <= nameLimit - used else { return false }

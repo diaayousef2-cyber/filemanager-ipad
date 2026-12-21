@@ -5,6 +5,56 @@ import FileManagerCore
 
 @MainActor final class PlaylistTests: XCTestCase {
 
+    func testOpeningSavedShelfDefersPrivateReadersAndQueuesWithoutDroppingTheQueue() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        defer { model.stage.closeAll(); model.lock(); try? FileManager.default.removeItem(at: root) }
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 24)).pngData { ctx in
+            UIColor.green.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 24))
+        }
+        let first = try await model.vault.importData(data, name: "One.png", parent: nil)
+        let second = try await model.vault.importData(data, name: "Two.png", parent: nil)
+        let refs = [PlaylistReference(item: first.id), PlaylistReference(item: second.id)]
+        let member = PictureGroupMember(source: refs[0], name: first.name, kind: "image", queue: refs)
+        let group = PictureGroup(name: "Deferred shelf", members: [member])
+        await model.loadPictureGroups()
+        model.savePictureGroups([group]); await model.pictureGroupSave?.value
+        model.openPictureGroup(group.id, replacing: true, shelf: true)
+        let deadline = Date().addingTimeInterval(10)
+        while model.stage.items.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let hidden = try XCTUnwrap(model.stage.items.values.first)
+        XCTAssertTrue(hidden.needsGroupSource); XCTAssertNil(hidden.file.reader); XCTAssertFalse(hidden.displayStarted)
+        XCTAssertEqual(hidden.deferredQueue, refs); XCTAssertEqual(model.stage.groupMembers().members.first?.queue, refs)
+        XCTAssertEqual(model.stage.snapshot()?.items.first?.queue, [first.id, second.id])
+        model.stage.restore(hidden.id)
+        let finish = Date().addingTimeInterval(10)
+        while Date() < finish {
+            if let shown = model.stage.item(hidden.id), !shown.needsGroupSource, shown.deferredQueue == nil, shown.image != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let shown = try XCTUnwrap(model.stage.item(hidden.id))
+        XCTAssertFalse(shown.needsGroupSource); XCTAssertNotNil(shown.file.reader)
+        XCTAssertEqual(shown.queue.compactMap(\.vaultID), [first.id, second.id]); XCTAssertNotNil(shown.image)
+    }
+
+    func testAlbumAliasRebuildsOnlyItsOwnRowsNotSourceMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start(); await model.loadPlaylists()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = try await model.publicStore.save(Data([1]), named: "Media.txt", in: "Projects")
+        let listed = try await model.publicStore.list("Projects"), entry = AppModel.entry(try XCTUnwrap(listed.first { $0.path == path }))
+        model.createAlbum("One", parent: nil, adding: [entry]); model.createAlbum("Two", parent: nil, adding: [entry])
+        let owner = try XCTUnwrap(model.playlists.first { $0.name == "One" }), other = try XCTUnwrap(model.playlists.first { $0.name == "Two" })
+        let rows = model.albumRowRevisions, sources = model.albumSourceRevisions
+        let ref = try XCTUnwrap(owner.entries.first)
+        model.changeAlbum(owner.id) { $0.setStyle(AlbumShortcutStyle(source: ref, alias: "Caption")) }
+        XCTAssertNotEqual(model.albumRowRevisions[owner.id], rows[owner.id]); XCTAssertEqual(model.albumRowRevisions[other.id], rows[other.id])
+        XCTAssertEqual(model.albumSourceRevisions, sources)
+        model.changeAlbum(owner.id) { $0.name = "Renamed" }
+        XCTAssertEqual(model.albumRowRevisions[other.id], rows[other.id])
+        await model.playlistSave?.value
+    }
+
     func testShelvedGroupOpensNoFullMediaUntilRevealAndKeepsPosterAndResumeIntentAcrossLock() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start(); try await model.openTestVault()

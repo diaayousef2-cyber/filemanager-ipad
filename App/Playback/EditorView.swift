@@ -324,7 +324,7 @@ struct EditorView: View {
 
     private func export() {
         guard let asset = preview.source else { return }
-        let edits = self.edits, choice = self.choice
+        let edits = self.edits, choice = self.choice, session = model.privateAlbumSession
         let name = generatedName(suffix: choice.format == .gif ? "-gif" : "-edited", ext: choice.format.ext)
         let job = UUID(); exportID = job; exporting = true; progress = 0; result = nil
         exportJob = model.run("Exporting “" + name + "”", symbol: "film", onError: { problem = $0.localizedDescription; if exportID == job { exporting = false } }) {
@@ -336,14 +336,14 @@ struct EditorView: View {
             let work = try await VideoRendering.editedJob(asset: asset, edits: edits, choice: choice)
             try await MediaEncoder.export(work, to: pending) { fraction in Task { @MainActor in if exportID == job && exporting { progress = fraction } } }
             let size = (try? pending.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map { " (" + ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) + ")" } ?? ""
-            try await model.saveGeneratedFile(pending, name: name, source: file.entry)
+            try await model.saveGeneratedFile(pending, name: name, source: file.entry, session: session)
             result = (file.entry.vaultID == nil ? "Saved a new file beside the original" : "Saved a new file beside the original in your private library") + size + "."
         }
     }
 
     private func saveFrame() {
         guard let asset = preview.source else { return }
-        let seconds = preview.sourceTime, edits = self.edits
+        let seconds = preview.sourceTime, edits = self.edits, session = model.privateAlbumSession
         model.run("Saving frame", symbol: "camera", weight: .light, onError: { problem = $0.localizedDescription }) {
             let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 3840, height: 3840)
             generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
@@ -351,15 +351,13 @@ struct EditorView: View {
             defer { generator.cancelAllCGImageGeneration() }
             let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
             let data = try await BackgroundWork.run { guard let data = UIImage(cgImage: image).pngData() else { throw FMError.invalidData }; return data }
-            try await model.saveGeneratedData(data, name: generatedName(suffix: "-frame", ext: "png"), source: file.entry)
+            try await model.saveGeneratedData(data, name: generatedName(suffix: "-frame", ext: "png"), source: file.entry, session: session)
             result = "Saved the frame as a new PNG."
         }
     }
 
     private func generatedName(suffix: String, ext: String) -> String {
-        var stem = ""
-        for character in (file.entry.name as NSString).deletingPathExtension { if stem.utf8.count + String(character).utf8.count > 180 { break }; stem.append(character) }
-        return (stem.isEmpty ? "Media" : stem) + suffix + "." + ext
+        MediaOutputName.stem(file.entry.name, fallback: "Media") + suffix + "." + ext
     }
 }
 

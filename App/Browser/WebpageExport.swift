@@ -17,10 +17,11 @@ extension BrowserModel {
     }
 
     func savePage(_ format: WebpageFormat) {
-        let view = currentView
+        guard browsingAvailable else { return }
+        let tab = selectedTab, view = currentView
         guard let source = view.url, Self.allowed(source), !view.isLoading else { error = "Wait for an HTTP or HTTPS page to finish loading."; return }
         let filename = Self.pageFilename(view.title ?? source.host ?? "Webpage", ext: format.ext)
-        saveCapture(filename, status: "Saving page as \(format.rawValue)…") {
+        saveCapture(filename, tab: tab, source: source) {
             let data: Data
             switch format {
             case .pdf:
@@ -42,30 +43,53 @@ extension BrowserModel {
     }
 
     /// Saves a Reader article as a clean PDF (from the reader view) or a self-contained HTML page.
-    func saveReader(_ article: ReaderArticle, format: WebpageFormat, view: WKWebView?) {
+    func saveReader(_ article: ReaderArticle, tab: UUID, format: WebpageFormat, view: WKWebView?) {
         let filename = Self.pageFilename(article.title.isEmpty ? (article.url.host ?? "Article") : article.title, ext: format == .pdf ? "pdf" : "html")
-        let page = article.page(style: preferences.reader)
-        saveCapture(filename, status: "Saving article as \(format == .pdf ? "PDF" : "HTML")…") {
+        let style = preferences.reader
+        saveCapture(filename, tab: tab, source: article.url, article: article.id) {
             if format == .pdf {
                 guard let view else { throw FMError.invalidData }
                 return try await view.pdf(configuration: WKPDFConfiguration())
             }
-            return Data(page.utf8)
+            return Data(article.page(style: style).utf8)
         }
     }
 
     /// Captures the page and saves it like a finished download (in the private library when this
     /// is its browser).
-    private func saveCapture(_ filename: String, status: String, capture: @escaping @MainActor () async throws -> Data) {
-        guard let downloads else { return }
-        let privately = privateLibrary
-        Task { @MainActor in
-            do {
-                let data = try await capture()
-                guard data.count <= 128 * 1_048_576 else { throw FMError.tooLarge }
-                try await downloads.saveGenerated(data, name: filename, privately: privately)
-            } catch { self.error = error.localizedDescription }
+    @discardableResult
+    func saveCapture(_ filename: String, tab: UUID, source: URL, article: UUID? = nil,
+                     capture: @escaping @MainActor () async throws -> Data) -> Task<Void, Never>? {
+        guard browsingAvailable, let downloads, let view = views[tab], view.url == source,
+              !privateLibrary || vaultSession != nil, article == nil || readerArticles[tab]?.id == article else { return nil }
+        guard pageExports[tab] == nil, pageExports.count < 2 else {
+            error = "Finish the current page export before starting another."; return nil
         }
+        let generation = documentGeneration[tab, default: 0], session = vaultSession, privately = privateLibrary
+        let id = UUID()
+        let task = Task { @MainActor [weak self, weak view] in
+            func current() -> Bool {
+                guard !Task.isCancelled, let self, let view else { return false }
+                return self.browsingAvailable && self.views[tab] === view && view.url == source &&
+                    self.documentGeneration[tab, default: 0] == generation &&
+                    (article == nil || self.readerArticles[tab]?.id == article)
+            }
+            defer {
+                // Navigation/cancellation can start a replacement. Do not remove its registry entry.
+                if self?.pageExports[tab]?.id == id { self?.pageExports[tab] = nil }
+            }
+            do {
+                guard current() else { return }
+                let data = try await capture()
+                guard current() else { return }
+                guard !data.isEmpty, data.count <= 128 * 1_048_576 else { throw FMError.tooLarge }
+                try await downloads.saveGenerated(data, name: filename, privately: privately, session: session)
+            } catch {
+                if current() { self?.error = error.localizedDescription }
+            }
+        }
+        pageExports[tab] = (id, task)
+        return task
     }
 
     private static let htmlSnapshot = #"""

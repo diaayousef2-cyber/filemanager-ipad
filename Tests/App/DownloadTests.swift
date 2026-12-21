@@ -121,6 +121,70 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
 
     /// The real direct protocol with a length-less response. Reject a lost final
     /// seven bytes or a failed synchronization; only committed progress may resume.
+    func testPlanJournalKeepsProgressTinyReusesPagesAndDetectsDamage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let center = DownloadCenter.testing(root), writer = center.writer
+        let journal = try XCTUnwrap(writer.plans), id = UUID(), url = URL(string: "https://example.test/master.m3u8")!
+        var plan = StreamPlan(format: .hls, source: url, tracks: [.init(role: .main, pieces: (0..<7200).map {
+            .init(url: url.deletingLastPathComponent().appendingPathComponent("piece-\($0).ts"), range: nil, key: nil,
+                  sequence: UInt64($0), isInit: false, region: 0, duration: 2)
+        })], keys: [], live: false, duration: 14_400, quality: "720p")
+        var record = DownloadRecord(id: id, source: url, kind: .stream, name: "movie")
+        record.plan = plan; record.stream = .init(tracks: 1)
+        record.headers = ["X-Private-Token": "do-not-persist-me"]
+        let dir = writer.folder(id), control = dir.appendingPathComponent("record.json")
+        func objects() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.count == 65 })
+        }
+        writer.save(record, privately: false)
+        let firstFailure = await writer.flush(); XCTAssertTrue(firstFailure.isEmpty)
+        let originalParts = try objects(), initial = try Data(contentsOf: control)
+        XCTAssertEqual(originalParts.count, 30) // 29 pages and one manifest
+        XCTAssertLessThan(initial.count, 4096); XCTAssertFalse(String(decoding: initial, as: UTF8.self).contains("do-not-persist-me"))
+        let first = try JSONDecoder().decode(DownloadRecord.self, from: initial)
+        XCTAssertNil(first.plan); XCTAssertNil(first.headers)
+        let reference = try XCTUnwrap(first.planReference)
+        let restored = try await journal.load(reference, owner: .init(id: id, session: nil))
+        XCTAssertEqual(restored.tracks, plan.tracks)
+        for n in 1...4 {
+            record.stream?.tracks[0].appended = n * 101
+            writer.save(record, privately: false); let failed = await writer.flush(); XCTAssertTrue(failed.isEmpty)
+            XCTAssertEqual(try objects(), originalParts); XCTAssertLessThan(try Data(contentsOf: control).count, 4096)
+        }
+        plan.tracks[0].pieces[7199].url = url.appendingPathComponent("new-tail.ts"); plan.journalRevision = UUID()
+        record.plan = plan; writer.save(record, privately: false)
+        let revisedFailure = await writer.flush(); XCTAssertTrue(revisedFailure.isEmpty)
+        let now = try objects()
+        XCTAssertEqual(originalParts.subtracting(now).count, 2); XCTAssertEqual(now.subtracting(originalParts).count, 2)
+        let newRecord = try JSONDecoder().decode(DownloadRecord.self, from: Data(contentsOf: control))
+        let changed = try XCTUnwrap(newRecord.planReference)
+        let target = try XCTUnwrap(now.first { $0.hasPrefix("p") })
+        try Data("truncated".utf8).write(to: dir.appendingPathComponent(target))
+        do { _ = try await journal.load(changed, owner: .init(id: id, session: nil)); XCTFail("A modified page must not be trusted") }
+        catch { XCTAssertEqual(error as? FMError, .invalidData) }
+    }
+
+    func testWeakEntityComparesEverySavedBlockBeforeClaimingSparseHoles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let size = Int(BlockMap.size) * 4, seed = 57, local = root.appendingPathComponent("partial")
+        let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(size)&seed=\(seed)&etag=weak")!
+        var original = expectedFile(size, seed: seed); original[Int(BlockMap.size) * 2] ^= 0x40
+        try original.write(to: local)
+        var checkpoint = FileCheckpoint(url: url, name: "partial.bin")
+        checkpoint.total = Int64(size); checkpoint.ranges = true; checkpoint.etag = "W/\"same\""
+        checkpoint.blocks = BlockMap(total: Int64(size)); checkpoint.blocks?.insert(0); checkpoint.blocks?.insert(2)
+        let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext())); defer { http.close() }
+        let transfer = FileTransfer(checkpoint: checkpoint, http: http, connections: 8, mediaIntent: false, nameHint: nil,
+                                    makeStore: { _ in try PlainBlockStore(url: local) }, persist: { _ in }, progress: { _, _, _ in })
+        do { _ = try await transfer.run(); XCTFail("A matching first block cannot establish a matching sparse tail") }
+        catch { XCTAssertTrue(error is FileChanged, String(describing: error)) }
+        XCTAssertEqual(transfer.checkpoint.blocks?.done, 2); XCTAssertFalse(transfer.checkpoint.blocks?.contains(1) ?? true)
+        XCTAssertEqual(try Data(contentsOf: local)[Int(BlockMap.size) * 2], original[Int(BlockMap.size) * 2])
+    }
+
     func testUnknownLengthEOFAndSyncFailuresCannotCompleteATruncatedDownload() async throws {
         for fault in [DownloadBlockProbe.Fault.lastWrite, .synchronize, .none] {
             let size = Int(BlockMap.size) + 7, store = DownloadBlockProbe(fault)
@@ -251,7 +315,12 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
             XCTAssertEqual(try Data(contentsOf: model.publicStore.fileURL(path)), data)
         }
         try await model.openTestVault()
-        try await center.saveGenerated(data, name: "Private.txt", privately: true)
+        let session = try await model.vault.metadataSession()
+        do {
+            try await center.saveGenerated(data, name: "Stale.txt", privately: true, session: UUID())
+            XCTFail("A stale page must not import into the open vault")
+        } catch { XCTAssertEqual(error as? FMError, .locked) }
+        try await center.saveGenerated(data, name: "Private.txt", privately: true, session: session)
         let saved = try XCTUnwrap(center.items.first { $0.isPrivate && $0.state == .completed })
         guard case .vaultItem(let id)? = saved.location else { return XCTFail("Private document was not saved inside the vault") }
         let reader = try await model.vault.reader(for: id)
@@ -634,6 +703,18 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         XCTAssertTrue(DownloadCenter.sameMedia(saved, plan([10.01, 10.01, 6.506])))
         XCTAssertFalse(DownloadCenter.sameMedia(saved, plan([10.01, 10.01, 7.2])))
         XCTAssertFalse(DownloadCenter.sameMedia(saved, plan([10.01, 10.01])))
+        // Same segment layout is commonplace across entirely unrelated titles.
+        var different = saved
+        different.tracks[0].pieces[1].url = URL(string: "https://cdn.example.test/v.ts?episode=other")!
+        XCTAssertFalse(DownloadCenter.sameMedia(saved, different))
+        different = saved; different.tracks[0].pieces[0].range = HLSByteRange(offset: 9, length: 123)
+        XCTAssertFalse(DownloadCenter.sameMedia(saved, different))
+        different = saved; different.tracks[0].representations = ["alternate-angle"]
+        XCTAssertFalse(DownloadCenter.sameMedia(saved, different))
+        different = saved; different.tracks[0].pieces[0].sequence = 10
+        XCTAssertFalse(DownloadCenter.sameMedia(saved, different))
+        different = saved; different.tracks[0].pieces[2].duration += 0.0002
+        XCTAssertTrue(DownloadCenter.sameMedia(saved, different))
     }
 
     /// A paused download continues after a relaunch from its saved checkpoint, to the same bytes.

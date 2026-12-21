@@ -84,8 +84,19 @@ final class SpoolBlockStore: BlockStore, @unchecked Sendable {
         guard Int64(block) * BlockMap.size == spool.length else { throw FMError.invalidData }
         try spool.append(data)
     }
-    func read(block: Int, length: Int) throws -> Data? { nil }
-    func synchronize() throws { try spool.commit() }
+    private var replay: MediaByteSource?
+    private var replayBlock = 0
+    func read(block: Int, length: Int) throws -> Data? {
+        if replay == nil || block < replayBlock { replay = try spool.reader(); replayBlock = 0 }
+        guard let replay else { return nil }
+        while replayBlock < block {
+            guard try replay.read(Int(BlockMap.size)).count == Int(BlockMap.size) else { return nil }
+            replayBlock += 1
+        }
+        let bytes = try replay.read(length); replayBlock += 1
+        return bytes.count == length ? bytes : nil
+    }
+    func synchronize() throws { _ = try spool.commit() }
     func reset() throws { if spool.length > 0 { try spool.truncate(to: 0) } }
     func close() { spool.close() }
 }
@@ -117,7 +128,7 @@ struct FileCheckpoint: Codable, Sendable {
     func requirePublicPayload(at url: URL) throws {
         guard let expected = publicPayloadID, let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               attrs[.type] as? FileAttributeType == .typeRegular,
-              PublicFileIdentity(attributes: attrs) == expected,
+              PublicFileIdentity.read(url) == expected,
               let size = attrs[.size] as? NSNumber, size.int64Value >= claimedExtent else { throw MissingDownloadPayload() }
     }
     var complete: Bool {
@@ -182,6 +193,11 @@ final class FileTransfer: @unchecked Sendable {
     private let checkpointInterval: Duration
     private var lastCheckpoint = ContinuousClock.now
     private var firstBlockChecked = false
+    // Without a stable entity validator a retry comes from ONE full response.
+    // Keep the old map until every claimed byte, including late sparse blocks,
+    // compares equal. Bytes written into unclaimed gaps are not checkpointed yet.
+    private var verifiedThrough: Int64 = 0
+    private var wholeOnly = false
 
     init(checkpoint: FileCheckpoint, http: TransferHTTP, connections: Int, mediaIntent: Bool, nameHint: String?, keepsName: Bool = false,
          checkpointInterval: Duration = .seconds(5), makeStore: @escaping @Sendable (FileCheckpoint) throws -> BlockStore,
@@ -214,9 +230,10 @@ final class FileTransfer: @unchecked Sendable {
         // Final data was synced before this snapshot. No validator request or
         // active network connection is required merely to finish publication.
         if state.complete { return .completed(state) }
-        if state.total != nil, state.blocks != nil, state.done > 0 {
-            // Without byte ranges a file cannot continue where it stopped: it starts over.
-            if state.ranges, state.rangesRefused != true { try await verifyResume() } else { try lock.withLock { try restart() } }
+        if state.done > 0 {
+            if state.total != nil, state.blocks != nil, state.ranges, state.strong, state.rangesRefused != true {
+                try await verifyResume()
+            } else { lock.withLock { wholeOnly = true; target = 1 } }
         }
         if let outcome = lock.withLock({ outcome }) { return outcome }
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -225,7 +242,7 @@ final class FileTransfer: @unchecked Sendable {
             group.addTask { try await self.ticker() }
             for await _ in signal { break }
             let extra: Int = lock.withLock {
-                guard outcome == nil, state.ranges, let blocks = state.blocks, blocks.count - blocks.done >= 4 else { return 0 }
+                guard outcome == nil, !wholeOnly, state.ranges, state.strong, let blocks = state.blocks, blocks.count - blocks.done >= 4 else { return 0 }
                 return target - 1
             }
             for index in 0..<extra { group.addTask { try await self.worker(index + 1, first: nil) } }
@@ -276,54 +293,38 @@ final class FileTransfer: @unchecked Sendable {
     /// same strong ETag or the same bytes in a block already saved.
     private func verifyResume() async throws {
         let (url, total, blocks) = lock.withLock { (state.url, state.total ?? 0, state.blocks ?? BlockMap(total: 0)) }
+        guard let validator = lock.withLock({ DownloadPolicy.strongETag(state.etag) }) else { return }
         guard let probeBlock = (blocks.firstGap().map { $0 - 1 }).flatMap({ $0 >= 0 && blocks.contains($0) ? $0 : nil })
                 ?? (0..<blocks.count).last(where: { blocks.contains($0) }) else { return }
         let start = Int64(probeBlock) * BlockMap.size
         let length = Int(min(BlockMap.size, total - start))
         var request = URLRequest(url: url)
         request.setValue("bytes=\(start)-\(start + Int64(length) - 1)", forHTTPHeaderField: "Range")
+        request.setValue(validator, forHTTPHeaderField: "If-Range")
         var clock = RetryClock(limit: 6)
         while true {
             do {
                 let (data, response) = try await http.fetch(request, limit: length + 1, media: true)
                 let span = response.value(forHTTPHeaderField: "Content-Range") ?? ""
-                guard response.statusCode == 206, DownloadPolicy.contentRange(span, expected: start..<(start + Int64(length)), total: total) else {
-                    // No ranges any more, or another length: the saved part cannot be trusted.
-                    try lock.withLock { try restart() }
-                    return
+                let tag = DownloadPolicy.strongETag(response.value(forHTTPHeaderField: "ETag"))
+                if let tag, tag != validator { throw FileChanged() }
+                guard response.statusCode == 206 else {
+                    lock.withLock { wholeOnly = true; target = 1 }; return
                 }
-                let tag = response.value(forHTTPHeaderField: "ETag")
-                let same = lock.withLock { state.strong && tag == state.etag }
-                // The server's ETag says nothing about the on-device bytes.
-                // This validator response already contains the probe block.
+                guard tag == validator, DownloadPolicy.contentRange(span, expected: start..<(start + Int64(length)), total: total) else { throw FileChanged() }
                 let saved = try lock.withLock { try store(for: state).read(block: probeBlock, length: length) }
-                guard let saved else { throw MissingDownloadPayload() }
-                if same, saved != data { throw MissingDownloadPayload() }
-                if !same {
-                    guard saved == data else { throw FileChanged() }
-                    lock.withLock { state.etag = tag; state.modified = response.value(forHTTPHeaderField: "Last-Modified"); dirty = true }
-                }
+                guard let saved, saved == data else { throw MissingDownloadPayload() }
                 return
             } catch let error as HTTPStatusError where error.status == 416 {
-                try lock.withLock { try restart() }
-                return
+                throw FileChanged()
             } catch FMError.tooLarge {
-                // The host answered the range with the whole file: it no longer sends ranges.
-                try lock.withLock { state.ranges = false; try restart() }
-                return
+                // The host ignored the range: compare the entire durable prefix
+                // in one streamed response rather than deleting it or trusting one block.
+                lock.withLock { wholeOnly = true; target = 1 }; return
             } catch {
                 guard try await clock.wait(for: TransferProblem.classify(error)) else { throw error }
             }
         }
-    }
-
-    /// Forgets every saved byte (caller holds the lock).
-    private func restart() throws {
-        try store?.reset()
-        dirty = true
-        state.blocks = state.total.map { BlockMap(total: $0) }
-        state.sequential = 0
-        received = 0
     }
 
     private func store(for checkpoint: FileCheckpoint) throws -> BlockStore {
@@ -402,12 +403,8 @@ final class FileTransfer: @unchecked Sendable {
             // A new request starts at the block boundary: bytes of an interrupted block are dropped.
             received -= Int64(connection.buffer.count)
             connection.buffer = Data()
-            let refused = state.rangesRefused == true
-            if refused, connection.cursor > 0 {
-                // A host without ranges sends the whole file again: start over from byte zero.
-                try restart()
-                connection = Connection(cursor: 0, end: state.blocks?.count ?? Int.max)
-            }
+            let refused = wholeOnly || state.rangesRefused == true || (state.done > 0 && !state.strong)
+            if refused { connection = Connection(cursor: 0, end: state.blocks?.count ?? Int.max); target = 1 }
             connections[id] = connection
             var request = URLRequest(url: state.url)
             let start = Int64(connection.cursor) * BlockMap.size
@@ -419,9 +416,9 @@ final class FileTransfer: @unchecked Sendable {
             } else if start > 0 || state.ranges || state.total == nil {
                 request.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
             }
-            // No If-Range: CDNs whose nodes report different ETags would send the whole file every
-            // time. Each answer's total length is checked instead, and saved bytes are compared when
-            // a download continues later (`verifyResume`).
+            if request.value(forHTTPHeaderField: "Range") != nil, let tag = DownloadPolicy.strongETag(state.etag) {
+                request.setValue(tag, forHTTPHeaderField: "If-Range")
+            }
             return request
         }
         let announce = signal
@@ -453,6 +450,7 @@ final class FileTransfer: @unchecked Sendable {
                     if outcome != nil { return false }
                     flags.wrote = true
                 }
+                if verifiedThrough > 0 { throw FileChanged() }
                 let total = state.total ?? (Int64(connection.cursor) * BlockMap.size + Int64(connection.buffer.count))
                 if state.total == nil { state.total = state.sequential; connection.end = connection.cursor; dirty = true }
                 connections[id] = connection
@@ -499,14 +497,18 @@ final class FileTransfer: @unchecked Sendable {
             if mediaIntent, ["text/html", "application/xhtml+xml"].contains(mime ?? "") { outcome = .page; return }
             let requested = request.value(forHTTPHeaderField: "Range")
             let start = Int64(connections[id]?.cursor ?? 0) * BlockMap.size
+            let tag = DownloadPolicy.strongETag(response.value(forHTTPHeaderField: "ETag"))
+            if let expected = request.value(forHTTPHeaderField: "If-Range"), let tag, expected != tag { throw FileChanged() }
             if response.statusCode == 206 {
                 let span = response.value(forHTTPHeaderField: "Content-Range") ?? ""
-                guard let total = span.split(separator: "/").last.flatMap({ Int64($0) }), total > 0, total <= DownloadPolicy.maximum,
-                      let first = span.dropFirst(6).split(separator: "-").first.flatMap({ Int64($0) }), first == start else {
-                    throw FMError.unsupported("The server returned a different part of the file than asked. The download will try again.")
-                }
+                guard let total = DownloadPolicy.resourceLength(contentRange: span),
+                      let range = requested?.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false),
+                      range.count == 2, let first = Int64(range[0]), first == start else { throw FMError.invalidData }
+                let end = range[1].isEmpty ? total - 1 : Int64(range[1]) ?? -1
+                guard end >= start, end < total, DownloadPolicy.contentRange(span, expected: start..<(end + 1), total: total) else { throw FMError.invalidData }
                 if let known = state.total, known != total { throw FileChanged() }
-                if state.total != nil, let tag = response.value(forHTTPHeaderField: "ETag"), state.etag == nil { state.etag = tag; dirty = true }
+                if let expected = request.value(forHTTPHeaderField: "If-Range"), tag != expected { throw FileChanged() }
+                if tag == nil { target = 1 }
                 if state.total == nil {
                     // First answer: the layout is known now.
                     dirty = true
@@ -522,34 +524,32 @@ final class FileTransfer: @unchecked Sendable {
                 }
                 return
             }
-            // 200: the whole file from the start.
-            if requested != nil, start > 0 || state.blocks?.done ?? 0 > 0 {
-                if id != 0 {
-                    // Another connection's request was not honoured: leave the rest to the first one.
-                    target = 1
-                    connections[id] = nil
-                    throw ConnectionReleased()
-                }
-                try restart()
-            }
-            let length = response.expectedContentLength > 0 && !compressed ? response.expectedContentLength : nil
+            guard response.statusCode == 200 else { throw FMError.invalidData }
+            // The server ignored a secondary range; never write its response at
+            // a nonzero offset. Other active ranges must finish or yield.
+            if id != 0 { target = 1; connections[id] = nil; throw ConnectionReleased() }
+            let length = response.expectedContentLength >= 0 && !compressed ? response.expectedContentLength : nil
             if let length, length > DownloadPolicy.maximum { throw FMError.tooLarge }
             if let length, let known = state.total, known != length { throw FileChanged() }
-            dirty = true
-            state.ranges = response.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased().contains("bytes") == true && length != nil && state.rangesRefused != true
-            state.total = length
-            state.blocks = length.map { BlockMap(total: $0) }
-            state.etag = response.value(forHTTPHeaderField: "ETag")
-            state.modified = response.value(forHTTPHeaderField: "Last-Modified")
-            state.mime = mime
-            state.sequential = 0
+            if let known = state.total, length == nil, state.done > 0, known > 0 { throw FileChanged() }
+            if state.done > 0, let expected = DownloadPolicy.strongETag(state.etag), let tag, tag != expected { throw FileChanged() }
+            if state.sequential > 0, let length, state.sequential > length { throw FileChanged() }
+            let wasSequential = state.blocks == nil && state.sequential > 0
+            verifiedThrough = state.claimedExtent
+            if verifiedThrough > 0 { wholeOnly = true }
+            state.ranges = false
+            if state.total == nil { state.total = length }
+            if state.blocks == nil, !wasSequential { state.blocks = length.map { BlockMap(total: $0) } }
+            // A 200 may omit the validator. Do not adopt a new validator for old bytes.
+            if verifiedThrough == 0 {
+                state.etag = response.value(forHTTPHeaderField: "ETag")
+                state.modified = response.value(forHTTPHeaderField: "Last-Modified")
+            }
+            dirty = true; state.mime = mime
             adoptName(response)
             target = 1
             connections[id] = Connection(cursor: 0, end: length.map { Int(($0 + BlockMap.size - 1) / BlockMap.size) } ?? Int.max)
-            let destination = try store(for: state)
-            // A 200 always begins at zero. A reopened unknown-length spool may
-            // still contain a whole old prefix, even when its last checkpoint did not.
-            if length == nil { try destination.reset() }
+            _ = try store(for: state)
         }
     }
 
@@ -596,7 +596,7 @@ final class FileTransfer: @unchecked Sendable {
     /// Writes the block at the connection's cursor (caller holds the lock).
     private func writeBlock(_ connection: inout Connection, length explicit: Int? = nil) throws {
         let length = explicit ?? connection.buffer.count
-        if state.blocks == nil, state.sequential > DownloadPolicy.maximum - Int64(length) { throw FMError.tooLarge }
+        if state.blocks == nil, Int64(connection.cursor) > (DownloadPolicy.maximum - Int64(length)) / BlockMap.size { throw FMError.tooLarge }
         let block = connection.buffer.prefix(length)
         if !firstBlockChecked, connection.cursor == 0 {
             firstBlockChecked = true
@@ -608,10 +608,25 @@ final class FileTransfer: @unchecked Sendable {
             }
         }
         let store = try store(for: state)
-        let skip = state.blocks?.contains(connection.cursor) == true
-        if !skip { try store.write(block: connection.cursor, Data(block)); dirty = true }
-        if state.blocks != nil { state.blocks?.insert(connection.cursor) } else { state.sequential += Int64(length) }
-        if state.blocks != nil, state.total != nil, !state.ranges { state.sequential += Int64(length) }
+        let start = Int64(connection.cursor) * BlockMap.size, end = start + Int64(length)
+        let skip = state.blocks?.contains(connection.cursor) ?? (start < state.sequential)
+        if skip {
+            guard let old = try store.read(block: connection.cursor, length: length) else { throw MissingDownloadPayload() }
+            guard old.elementsEqual(block) else { throw FileChanged() }
+            received -= Int64(length)
+        } else {
+            try store.write(block: connection.cursor, Data(block))
+            if verifiedThrough == 0 {
+                if state.blocks != nil { state.blocks?.insert(connection.cursor) } else { state.sequential += Int64(length) }
+                dirty = true
+            }
+        }
+        if verifiedThrough > 0, end >= verifiedThrough {
+            // Every old block has now agreed with this one response. Only now
+            // can the previously missing holes be made part of the durable map.
+            if state.blocks != nil { for index in 0...connection.cursor { state.blocks?.insert(index) } }
+            verifiedThrough = 0; dirty = true
+        }
         connection.buffer.removeFirst(length)
         connection.cursor += 1
     }

@@ -25,10 +25,10 @@ const settle = window => new Promise(done => window.setTimeout(done, 400));
   window.eval(source);
   const sample = window.fmTranslate.sample();
   assert.ok(sample.text.includes('مرحبا'));
-  const found = window.fmTranslate.start();
+  const found = window.fmTranslate.start(window.fmTranslate.sample().documentID, 'active');
   const texts = Array.from(found, ([, text]) => text);
   assert.deepEqual(texts, ['مرحبا بالعالم', 'نص', 'عريض', 'هنا', 'رابط'], 'only readable text outside code, fields and no-translate parts');
-  window.fmTranslate.apply(found.map(([id, text]) => [id, text.toUpperCase() === text ? 'T:' + text : 'T:' + text]));
+  window.fmTranslate.apply('active', found.map(([id, text]) => [id, text.toUpperCase() === text ? 'T:' + text : 'T:' + text]));
   assert.equal(window.document.querySelector('h1').textContent, ' T:مرحبا بالعالم ', 'spaces around the text stay');
   assert.equal(window.document.querySelector('code').textContent, 'let x = 1');
   assert.equal(window.document.querySelector('a').getAttribute('href'), '/x');
@@ -38,16 +38,64 @@ const settle = window => new Promise(done => window.setTimeout(done, 400));
   window.document.body.append(added);
   await settle(window);
   assert.equal(posted.length, 1);
-  assert.deepEqual(Array.from(posted[0], ([, text]) => text), ['سطر', 'جديد']);
-  window.fmTranslate.restore();
+  assert.deepEqual(Array.from(posted[0].items, ([, text]) => text), ['سطر', 'جديد']);
+  window.fmTranslate.restore('active');
   assert.equal(window.document.querySelector('h1').textContent, ' مرحبا بالعالم ');
   assert.equal(window.document.querySelector('p').textContent, 'نص عريض هنا');
   // After Show Original nothing more is reported, and a new start sees every text again.
   window.document.body.append(window.document.createElement('p'));
   await settle(window);
   assert.equal(posted.length, 1);
-  assert.equal(window.fmTranslate.start().length, 7);
+  assert.equal(window.fmTranslate.start(window.fmTranslate.sample().documentID, 'active').length, 7);
   window.close();
+}
+// Slow translations cannot overwrite a site edit, a newer run, or a newly loaded document
+// that reuses the same numeric text IDs. A long article must not lose the tail or split Unicode.
+{
+  const original = '  ' + ('long sentence 🙂 with exact spacing. '.repeat(500)) + 'END  ';
+  const dom = new JSDOM('<body><p></p><b>site original</b></body>', {runScripts:'outside-only'});
+  const w = dom.window, p = w.document.querySelector('p'), b = w.document.querySelector('b');
+  try {
+    p.textContent = original;
+    w.eval(source); const t = w.fmTranslate, doc = t.sample().documentID;
+    assert.equal(t.start('another-document','a').length, 0);
+    const items = [...t.start(doc,'a')];
+    assert.ok(items.length > 5 && items.every(([,v]) => v.length <= 3000));
+    assert.ok(items.every(([,v]) => !/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(v)), 'intact UTF-16 pairs');
+    t.apply('stale',items.map(([id]) => [id,'STALE']));
+    assert.equal(p.textContent,original);
+    b.firstChild.nodeValue = 'site edited';
+    t.apply('a',items.map(([id,v]) => [id,v.toUpperCase()]));
+    assert.equal(p.textContent,original.toUpperCase());
+    assert.equal(b.textContent,'site edited');
+    t.restore('a'); assert.equal(p.textContent,original); assert.equal(b.textContent,'site edited');
+    const old = t.start(doc,'old'); t.start(doc,'new');
+    t.apply('old',old.map(([id]) => [id,'STALE'])); t.restore('old');
+    assert.equal(p.textContent,original);
+  } finally { w.close(); }
+}
+{
+  const n = 6_025;
+  const dom = new JSDOM('<body>'+ '<p>hello</p>'.repeat(n)+'</body>', {runScripts:'outside-only'});
+  const w = dom.window;
+  try {
+    w.eval(source); const t = w.fmTranslate; let count = 0, done;
+    const completed = new Promise(resolve => {done = resolve});
+    function process(items) {
+      count += items.length; assert.ok(items.length <= 48);
+      t.apply('bulk',items.map(([id]) => [id,'goodbye']));
+      if (count >= n) done();
+    }
+    w.webkit = {messageHandlers:{translation:{postMessage(p){assert.equal(p.ticket,'bulk'); process(p.items)}}}};
+    process(t.start(t.sample().documentID,'bulk'));
+    let timer;
+    try { await Promise.race([completed,new Promise((_,reject) => {timer = setTimeout(() => reject(Error('queue stopped at '+count)),25_000)})]); }
+    finally {clearTimeout(timer);}
+    assert.equal(count,n);
+    assert.equal(w.document.body.lastElementChild.textContent,'goodbye');
+    t.restore('bulk');
+    assert.equal(w.document.body.lastElementChild.textContent,'hello');
+  } finally { w.close(); }
 }
 // Random documents: ids are unique, apply never throws on stale or odd input, restore is exact.
 for (let index = 0; index < cases; index++) {
@@ -61,10 +109,10 @@ for (let index = 0; index < cases; index++) {
   const { window } = dom;
   window.eval(source);
   const before = window.document.body.innerHTML;
-  const found = window.fmTranslate.start();
+  const found = window.fmTranslate.start(window.fmTranslate.sample().documentID, 'active');
   assert.equal(new Set(found.map(([id]) => id)).size, found.length);
-  window.fmTranslate.apply([...found.map(([id]) => [id, 'x' + next(9)]), [999999, 'stale'], ['bad', 3], [found[0]?.[0] ?? 1, null]]);
-  window.fmTranslate.restore();
+  window.fmTranslate.apply('active', [...found.map(([id]) => [id, 'x' + next(9)]), [999999, 'stale'], ['bad', 3], [found[0]?.[0] ?? 1, null]]);
+  window.fmTranslate.restore('active');
   assert.equal(window.document.body.innerHTML, before);
   window.close();
 }

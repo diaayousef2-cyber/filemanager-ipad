@@ -92,6 +92,8 @@ struct MediaTileImage: View {
     let model: AppModel
     var symbolSize: CGFloat = 38
     @Environment(\.thumbnailPlaybackVisible) private var parentVisible
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var clock = FlipbookClock.shared
     @ObservedObject private var pressure = ThumbnailPressure.shared
     @State private var image: UIImage?
     @State private var frames: FrameSet?
@@ -100,13 +102,14 @@ struct MediaTileImage: View {
     @State private var shown: String?
     @State private var representedSource: String
     private var source: String { ThumbnailLoader.sourceIdentity(entry, session: style.session) }
-    private var wantsLive: Bool { !pressure.constrained && style.allowLiveThumbnails && ThumbnailLoader.live(entry) }
-    private var presentationVisible: Bool { parentVisible && style.presentationVisible }
+    private var wantsLive: Bool { clock.allowsExtraction && !pressure.constrained && style.allowLiveThumbnails && ThumbnailLoader.live(entry) }
+    private var presentationVisible: Bool { scenePhase == .active && parentVisible && style.presentationVisible }
     init(entry: ExplorerEntry, style: TileStyle, model: AppModel, symbolSize: CGFloat = 38) {
         self.entry = entry; self.style = style; self.model = model; self.symbolSize = symbolSize
-        let seed: ThumbnailSeed = style.obscured ? .empty : ThumbnailLoader.shared.seed(entry, bucket: style.bucket, session: style.session, allowLive: style.allowLiveThumbnails && !ThumbnailPressure.shared.constrained)
+        let allowLive = style.allowLiveThumbnails && FlipbookClock.shared.allowsExtraction && !ThumbnailPressure.shared.constrained
+        let seed: ThumbnailSeed = style.obscured ? .empty : ThumbnailLoader.shared.seed(entry, bucket: style.bucket, session: style.session, allowLive: allowLive)
         _representedSource = State(initialValue: ThumbnailLoader.sourceIdentity(entry, session: style.session))
-        _shown = State(initialValue: seed.complete ? Self.shownKey(entry, style) : nil)
+        _shown = State(initialValue: seed.complete ? Self.shownKey(entry, style, live: allowLive && ThumbnailLoader.live(entry)) : nil)
         _frames = State(initialValue: seed.frames)
         _image = State(initialValue: seed.image)
     }
@@ -116,7 +119,7 @@ struct MediaTileImage: View {
         Rectangle().fill(Design.color(entry.kind).opacity(0.08).gradient)
             .overlay { picture }
             .clipped()
-            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured, live: style.allowLiveThumbnails, visible: presentationVisible, pressure: pressure.constrained)) { await load() }
+            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured, live: wantsLive, visible: presentationVisible, pressure: pressure.constrained)) { await load() }
     }
     @ViewBuilder private var picture: some View {
         if !style.obscured, source == representedSource, let frames {
@@ -137,8 +140,8 @@ struct MediaTileImage: View {
         }
     }
     private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool; let live: Bool; let visible: Bool; let pressure: Bool }
-    private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle) -> String {
-        ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString + "|\(style.allowLiveThumbnails)"
+    private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle, live: Bool) -> String {
+        ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString + "|\(live)"
     }
     private func load() async {
         guard !style.obscured, ThumbnailLoader.supports(entry) else { image = nil; frames = nil; shown = nil; return }
@@ -152,7 +155,7 @@ struct MediaTileImage: View {
         // A full-screen movie/browser should not only pause the clock, it
         // should release this tile's interest in expensive frame extraction.
         guard presentationVisible, !Task.isCancelled else { return }
-        let wanted = Self.shownKey(entry, style), requestedSource = source
+        let wanted = Self.shownKey(entry, style, live: wantsLive), requestedSource = source
         let loader = ThumbnailLoader.shared
         if representedSource != requestedSource {
             representedSource = requestedSource
@@ -160,16 +163,15 @@ struct MediaTileImage: View {
             image = loader.placeholder(entry, session: style.session)
         }
         guard shown != wanted else { return }
-        let seed = loader.seed(entry, bucket: style.bucket, session: style.session, allowLive: style.allowLiveThumbnails)
+        let seed = loader.seed(entry, bucket: style.bucket, session: style.session, allowLive: wantsLive)
         if seed.complete {
             frames = seed.frames; image = seed.image; shown = wanted; return
         }
         if let preview = seed.image { image = preview; frames = nil }
         // A cold movie used to stay blank until every requested frame was decoded.
         // Show its chosen poster first and let the live upgrade happen independently.
-        // A warm poster is already the right frame; do not load it twice.
-        if !(wantsLive && seed.image != nil && loader.cached(entry, bucket: style.bucket, session: style.session) != nil),
-           let made = await loader.image(for: entry, bucket: style.bucket, model: model) {
+        // A warm poster returns immediately from RAM without touching the source or disk.
+        if let made = await loader.image(for: entry, bucket: style.bucket, model: model) {
             guard !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
             image = made; frames = nil
             if !wantsLive { shown = wanted; return }
@@ -181,20 +183,30 @@ struct MediaTileImage: View {
     }
 }
 
-/// A video's length on its tile, read once from the file header (shared with sorting by length).
+/// A visible tile and its length label share one poster request. Duration is metadata
+/// inside the existing picture packet, not a new file or a second read of the movie.
 struct LengthLabel: View {
     let entry: ExplorerEntry
-    let session: UUID
+    let style: TileStyle
     let model: AppModel
+    @Environment(\.thumbnailPlaybackVisible) private var parentVisible
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var pressure = ThumbnailPressure.shared
     @State private var seconds: Double?
+    private var visible: Bool { parentVisible && style.presentationVisible && !style.obscured && scenePhase == .active && !pressure.constrained }
+    private struct Key: Equatable { let source: String; let bucket: Int; let visible: Bool }
     var body: some View {
         Group { if let seconds { Text(PlayerTime.text(seconds)).monospacedDigit() } }
-            .task(id: ThumbnailLoader.key(entry, session: session)) {
+            .task(id: Key(source: ThumbnailLoader.key(entry, session: style.session), bucket: style.bucket, visible: visible)) {
+                let session = style.session
                 seconds = entry.duration ?? DurationStore.shared.cached(entry, session: session)
-                if seconds == nil {
-                    let duration = await DurationStore.shared.duration(for: entry, model: model)
-                    if !Task.isCancelled, session == model.presentationID { seconds = duration }
-                }
+                guard seconds == nil, visible, session == model.presentationID else { return }
+                _ = await ThumbnailLoader.shared.image(for: entry, bucket: style.bucket, model: model)
+                guard !Task.isCancelled, session == model.presentationID else { return }
+                if let cached = DurationStore.shared.cached(entry, session: session) { seconds = cached; return }
+                // Old packets and movies that cannot supply a poster still get a length.
+                let duration = await DurationStore.shared.duration(for: entry, model: model)
+                if !Task.isCancelled, session == model.presentationID { seconds = duration }
             }
     }
 }
@@ -237,7 +249,7 @@ struct FileTile: View {
             }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    if entry.kind == .video { Image(systemName: "play.fill"); LengthLabel(entry: entry, session: style.session, model: model) }
+                    if entry.kind == .video { Image(systemName: "play.fill"); LengthLabel(entry: entry, style: style, model: model) }
                 }
                 .font(.system(size: 10, weight: .bold)).foregroundStyle(.white).shadow(color: .black.opacity(0.6), radius: 2)
                 .padding(6)
@@ -398,6 +410,7 @@ struct FilePreview: View {
     @State private var original = ""
     @State private var baseline: Data?
     @State private var baselineIdentity: PublicFileIdentity?
+    @State private var baselineSession: UUID?
     @State private var saving = false
     @State private var error: String?
     @State private var loaded = false
@@ -439,7 +452,7 @@ struct FilePreview: View {
         .alert("Create a temporary decrypted copy?", isPresented: $allowTemp) {
             Button("Create protected copy") { materializeTask = Task { await materialize() } }; Button("Cancel", role: .cancel) {}
         } message: { Text("This viewer requires a file URL. A protected temporary copy will be removed when the viewer closes or the app locks.") }
-        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); temp = nil; pdf = nil; bytes = nil; text = ""; original = ""; baseline = nil; baselineIdentity = nil }
+        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); temp = nil; pdf = nil; bytes = nil; text = ""; original = ""; baseline = nil; baselineIdentity = nil; baselineSession = nil }
     }
     @MainActor private func load() async {
         do {
@@ -453,15 +466,23 @@ struct FilePreview: View {
                 guard !Task.isCancelled, model.opened?.id == file.id else { return }
                 bytes = content
             case .text:
+                let session = model.privateAlbumSession, origin = model.fileInteractionSession
+                if file.reader != nil, session == nil { throw FMError.locked }
                 let loadedDocument = try await BackgroundWork.run { [file] in
                     let identity = file.url.flatMap(PublicFileIdentity.read)
+                    if let expected = file.entry.publicIdentity, identity != expected { throw FMError.conflict }
                     let data = try file.data(limit: 8 * 1_048_576)
                     guard file.url.flatMap(PublicFileIdentity.read) == identity else { throw FMError.conflict }
-                    return (data, Checksum.sha256(data), identity)
+                    guard let decoded = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+                        throw FMError.unsupported("The text encoding is not UTF-8 or UTF-16. Export to open in another editor.")
+                    }
+                    return (decoded, Checksum.sha256(data), identity)
                 }
-                guard let decoded = String(data: loadedDocument.0, encoding: .utf8) ?? String(data: loadedDocument.0, encoding: .utf16) else { throw FMError.unsupported("The text encoding is not UTF-8 or UTF-16. Export to open in another editor.") }
                 try Task.checkCancellation()
-                guard model.opened?.id == file.id else { return }
+                guard origin == model.fileInteractionSession, model.opened?.id == file.id,
+                      file.reader == nil || session == model.privateAlbumSession else { return }
+                let decoded = loadedDocument.0
+                baselineSession = session
                 let workspace = model.previewWorkspace
                 baseline = workspace.note != nil ? workspace.noteBaseline ?? loadedDocument.1 : loadedDocument.1
                 baselineIdentity = workspace.note != nil ? workspace.noteIdentity ?? loadedDocument.2 : loadedDocument.2
@@ -474,7 +495,8 @@ struct FilePreview: View {
     }
     @MainActor private func save() {
         guard !saving, !file.entry.inTrash, let expected = baseline else { return }
-        let content = text, identity = baselineIdentity, token = model.epoch
+        let content = text, identity = baselineIdentity, origin = model.fileInteractionSession, session = baselineSession
+        guard model.opened?.id == file.id, file.reader == nil || (session != nil && session == model.privateAlbumSession) else { return }
         saving = true
         model.startJob("Saving " + file.entry.name, symbol: "square.and.arrow.down", weight: .light,
                        onError: { failure in
@@ -482,16 +504,19 @@ struct FilePreview: View {
                 ? "The original changed while you were editing. Your draft is still here; copy it or reopen the original before replacing it."
                 : failure.localizedDescription
         }, cleanup: { saving = false }) { _ in
-            var rebound: (PublicFileIdentity, PublicFileIdentity)?
-            if let id = file.entry.vaultID { try await model.vault.saveText(id, text: content, expectedDigest: expected) }
-            else if let path = file.entry.publicPath {
+            let digest = try await BackgroundWork.run { Checksum.sha256(Data(content.utf8)) }
+            guard origin == model.fileInteractionSession else { throw CancellationError() }
+            var rebound: (PublicFileIdentity, PublicFileIdentity)?, savedIdentity = identity
+            if let id = file.entry.vaultID {
+                guard let session else { throw FMError.locked }
+                try await model.vault.saveText(id, text: content, expectedDigest: expected, session: session)
+            } else if let path = file.entry.publicPath {
                 let (old, new) = try await model.publicStore.writeText(content, path: path, expectedDigest: expected, expectedIdentity: identity)
-                baselineIdentity = new
+                savedIdentity = new
                 if let old, let new, old != new { rebound = (old, new) }
             }
-            let digest = Checksum.sha256(Data(content.utf8))
-            if token == model.epoch, model.opened?.id == file.id {
-                original = content; baseline = digest
+            if origin == model.fileInteractionSession, model.opened?.id == file.id {
+                original = content; baseline = digest; baselineIdentity = savedIdentity
                 if let new = baselineIdentity { model.opened?.entry.publicIdentity = new }
                 model.previewWorkspace.note = text == content ? nil : text
                 model.previewWorkspace.noteBaseline = text == content ? nil : digest
@@ -501,7 +526,7 @@ struct FilePreview: View {
             // that the document itself failed to save.
             if let path = file.entry.publicPath, let (old, new) = rebound {
                 do { try await model.rebindPublicAlbumOriginal(path: path, from: old, to: new) }
-                catch { if token == model.epoch { model.notice = "Saved the document, but an album shortcut needs relinking." } }
+                catch { if origin == model.fileInteractionSession { model.notice = "Saved the document, but an album item needs relinking." } }
             }
         }
     }
