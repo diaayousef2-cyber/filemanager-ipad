@@ -107,6 +107,47 @@ final class CrossingTests: XCTestCase {
         try await CrossingFuzz.destinationIntegrity(base: base)
     }
 
+    func testResumedMoveKeepsPrivateOriginalWhenOnlyPublicMetadataChanged() async throws {
+        let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: base) }
+        let publicRoot = base.appendingPathComponent("Public")
+        try fm.createDirectory(at: publicRoot, withIntermediateDirectories: true)
+        let vault = VaultStore(root: base.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+        var session = try await vault.setupSession(passcode: "2468")
+        let payload = Data("the media bytes never changed".utf8)
+        for (name, replaceNote) in [("description.mp4", true), ("art.mp4", false)] {
+            let source = try await vault.importData(payload, name: name, parent: nil)
+            let note = ItemAnnotation(note: "original description", alwaysLoop: ABLoop(start: 0.25, end: 1.5))
+            let thumbnail = ThumbnailChoice(mode: .still, start: 1)
+            try await vault.setAnnotation(source.id, value: note, session: session)
+            _ = try await vault.setThumbnail(source.id, choice: thumbnail)
+            let id = try await vault.planIntoPublic([source.id], folder: "", copy: false, destination: "Public")
+            do {
+                _ = try await vault.runCrossing(id, publicRoot: publicRoot, progress: { _ in }) {
+                    if $0 == "removeVault" { throw CancellationError() }
+                }
+                XCTFail("The move ignored cancellation before source retirement.")
+            } catch is CancellationError {}
+            await vault.lock()
+            let destination = publicRoot.appendingPathComponent(name)
+            let stamp = try FileSystemSupport.Stamp(destination)
+            if replaceNote {
+                try ItemAttributes.set(ItemAttributes.annotation, ItemAnnotation(note: "new public edit").encoded(privateMode: false, kind: .video), at: destination.path)
+            } else { try ItemAttributes.set(ItemAttributes.thumbnail, nil, at: destination.path) }
+            XCTAssertEqual(try FileSystemSupport.Stamp(destination).modified, stamp.modified)
+            XCTAssertEqual(try Data(contentsOf: destination), payload)
+            session = try await vault.unlockSession(passcode: "2468")
+            let finished = try await vault.runCrossing(id, publicRoot: publicRoot)
+            XCTAssertEqual(finished.failures.map(\.name), [name])
+            let retained = try await vault.item(source.id)
+            XCTAssertEqual(retained.annotation, note)
+            XCTAssertEqual(retained.thumbnail, thumbnail)
+            if replaceNote { XCTAssertEqual(try ItemAttributes.strictAnnotation(at: destination.path)?.note, "new public edit") }
+            else { XCTAssertNil(try ItemAttributes.strictGet(ItemAttributes.thumbnail, at: destination.path)) }
+        }
+        await vault.lock()
+    }
+
     func testKilledCrossingsResumeWithoutLossOrDuplicates() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("Crossing-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: base) }

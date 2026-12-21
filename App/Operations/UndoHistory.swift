@@ -8,7 +8,7 @@ enum ReversibleChange: Sendable {
     /// Public items moved: original path and new path.
     case publicMoved([PathPair])
     /// Private items moved, with the folder each came from.
-    case vaultMoved([VaultPlace])
+    case vaultMoved([VaultNamedMove])
     case publicRenamed([PathPair])
     case vaultRenamed([VaultName])
     /// Recently Deleted identifiers of public items.
@@ -19,7 +19,6 @@ enum ReversibleChange: Sendable {
     case vaultAdded([UUID])
 
     struct PathPair: Sendable, Equatable { var from: String; var to: String }
-    struct VaultPlace: Sendable, Equatable { var id: UUID; var from: UUID? }
     struct VaultName: Sendable, Equatable { var id: UUID; var from: String; var to: String }
 
     var isEmpty: Bool {
@@ -165,23 +164,15 @@ extension AppModel {
             var back: [ReversibleChange.PathPair] = []
             for pair in pairs {
                 try Task.checkCancellation()
-                let returned = try await publicStore.transfer(pair.to, to: PublicStore.parent(of: pair.from), copy: false, expectedIdentity: checked(pair.to))
+                let returned = try await publicStore.transferPublication(pair.to, to: PublicStore.parent(of: pair.from), copy: false,
+                                                                         named: (pair.from as NSString).lastPathComponent, expectedIdentity: checked(pair.to)).path
                 try await relocatePublicReferences(from: pair.to, to: returned)
                 back.append(.init(from: pair.to, to: returned))
             }
             return .publicMoved(back)
-        case .vaultMoved(let places):
-            var back: [ReversibleChange.VaultPlace] = []
-            // Group by the folder each item returns to: one record change per folder.
-            var groups: [UUID?: [UUID]] = [:], order: [UUID?] = []
-            for place in places {
-                let current = try await vault.item(place.id).parent
-                back.append(.init(id: place.id, from: current))
-                if groups[place.from] == nil { order.append(place.from) }
-                groups[place.from, default: []].append(place.id)
-            }
-            for folder in order { try await vault.transfer(groups[folder] ?? [], to: folder, copy: false, session: session) }
-            return .vaultMoved(back)
+        case .vaultMoved(let moves):
+            let returned = try await vault.moveWithNames(moves, session: session)
+            return .vaultMoved(Swift.zip(moves, returned).map { $0.0.reversed(after: $0.1) })
         case .publicRenamed(let pairs):
             let changes = pairs.map { (path: $0.to, name: ($0.from as NSString).lastPathComponent) }
             for pair in pairs { _ = try checked(pair.to) }

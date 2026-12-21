@@ -260,6 +260,22 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: local)[Int(BlockMap.size) * 2], original[Int(BlockMap.size) * 2])
     }
 
+    func testResumedBinaryCannotBecomeAnotherKindOfJob() async throws {
+        for path in ["/dl/stream/master/master.m3u8", "/dl/file?size=97&seed=17&ctype=text%2Fhtml"] {
+            let url = try XCTUnwrap(URL(string: server + path))
+            var previous = FileCheckpoint(url: url, name: "kept.bin")
+            previous.sequential = BlockMap.size
+            let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext())); defer { http.close() }
+            let transfer = FileTransfer(checkpoint: previous, http: http, connections: 1, mediaIntent: true, nameHint: nil,
+                                        makeStore: { _ in XCTFail("A changed header must not open the partial"); throw FMError.invalidData },
+                                        persist: { _ in XCTFail("The replacement cannot rewrite the checkpoint") }, progress: { _, _, _ in })
+            do { _ = try await transfer.run(); XCTFail("A resumed binary was replaced by a different download") }
+            catch { XCTAssertTrue(error is FileChanged, String(describing: error)) }
+            XCTAssertEqual(transfer.checkpoint.name, "kept.bin")
+            XCTAssertEqual(transfer.checkpoint.sequential, BlockMap.size); XCTAssertNil(transfer.checkpoint.total)
+        }
+    }
+
     func testUnknownLengthEOFAndSyncFailuresCannotCompleteATruncatedDownload() async throws {
         for fault in [DownloadBlockProbe.Fault.lastWrite, .synchronize, .none] {
             let size = Int(BlockMap.size) + 7, store = DownloadBlockProbe(fault)

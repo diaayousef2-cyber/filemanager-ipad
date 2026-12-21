@@ -1,7 +1,8 @@
 import Foundation
 import FileManagerCore
 
-/// At most 32 bounded bodies in memory. The delegate queue serializes mutable state.
+/// Bounded bodies share one process-wide byte and request budget, including across hosts and profiles.
+/// The per-client delegate queue serializes task assembly; caller cancellation never leaks a reservation.
 final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private final class Request: @unchecked Sendable {
         let maximum: Int
@@ -24,14 +25,16 @@ final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Send
         func set(_ value: URLSessionTask) { lock.lock(); task = value; let cancel = cancelled; lock.unlock(); if cancel { value.cancel() } }
         func cancel() { lock.lock(); cancelled = true; let value = task; lock.unlock(); value?.cancel() }
     }
+    private let admission: HTTPBodyAdmission
+    private let scope = HTTPBodyAdmission.Scope()
     private let queue: OperationQueue
     private var tasks: [Int: Request] = [:]
     private let cookies: [HTTPCookie]
     private var closed = false // delegate queue only
     private let context: DownloadContext
     private var session: URLSession!
-    init(cookies: [HTTPCookie], context: DownloadContext = DownloadContext(), configuration: URLSessionConfiguration = .ephemeral) {
-        self.cookies = cookies; self.context = context
+    init(cookies: [HTTPCookie], context: DownloadContext = DownloadContext(), configuration: URLSessionConfiguration = .ephemeral, admission: HTTPBodyAdmission = .shared) {
+        self.admission = admission; self.cookies = cookies; self.context = context
         queue = OperationQueue(); queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .utility
         super.init()
         configuration.urlCache = nil; configuration.httpCookieStorage = nil; configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -40,6 +43,7 @@ final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Send
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
     }
     func close() {
+        admission.close(scope)
         queue.addOperation { [self] in
             guard !closed else { return }
             closed = true; session.invalidateAndCancel()
@@ -63,18 +67,21 @@ final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Send
     }
     private func receive(_ request: URLRequest, maximum: Int, prefixOnly: Bool, cookies: [HTTPCookie], context: DownloadContext) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url, HTTPPolicy.allowed(url) else { throw FMError.invalidData }
+        let id = UUID(), limit = request.httpMethod == "HEAD" ? 0 : maximum
+        try await admission.acquire(id, cost: limit, scope: scope)
+        defer { admission.release(id) }
         let cancellation = Cancellation()
         let result: (Data, HTTPURLResponse) = try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 queue.addOperation { [self] in
-                    guard !closed else { continuation.resume(throwing: CancellationError()); return }
+                    guard !closed, admission.isOpen(scope) else { continuation.resume(throwing: CancellationError()); return }
                     var scoped = request
                     context.apply(to: &scoped)
                     scoped.setValue(HTTPPolicy.request(url, cookies: cookies).value(forHTTPHeaderField: "Cookie"), forHTTPHeaderField: "Cookie")
                     scoped.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
                     let task = session.dataTask(with: scoped)
-                    tasks[task.taskIdentifier] = Request(maximum: maximum, prefixOnly: prefixOnly, cookies: cookies, context: context, continuation: continuation)
+                    tasks[task.taskIdentifier] = Request(maximum: limit, prefixOnly: prefixOnly, cookies: cookies, context: context, continuation: continuation)
                     cancellation.set(task); task.resume()
                 }
             }
@@ -94,7 +101,7 @@ final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Send
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let state = tasks[dataTask.taskIdentifier] else { return }
+        guard let state = tasks[dataTask.taskIdentifier], state.error == nil else { return }
         if state.prefixOnly {
             guard !state.satisfied else { return }
             let remaining = state.maximum - state.body.count
@@ -106,7 +113,10 @@ final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Send
             }
             return
         }
-        guard data.count <= state.maximum - state.body.count else { state.error = FMError.tooLarge; dataTask.cancel(); return }
+        guard data.count <= state.maximum - state.body.count else {
+            state.error = FMError.tooLarge; state.body = Data()
+            dataTask.cancel(); return
+        }
         state.body.append(data)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -114,6 +124,12 @@ final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Send
         if let error = state.error ?? (state.satisfied ? nil : error) { state.continuation.resume(throwing: error) }
         else if let response = state.response { state.continuation.resume(returning: (state.body, response)) }
         else { state.continuation.resume(throwing: FMError.invalidData) }
+    }
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        closed = true; admission.close(scope)
+        let remaining = tasks
+        tasks.removeAll()
+        for request in remaining.values { request.continuation.resume(throwing: error ?? CancellationError()) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard let state = tasks[task.taskIdentifier], let url = request.url, HTTPPolicy.allowed(url), !(response.url?.scheme == "https" && url.scheme == "http") else { completionHandler(nil); return }

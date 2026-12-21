@@ -145,6 +145,32 @@ import FileManagerCore
         await model.vault.lock()
     }
 
+    func testRestoreInstallFailureIsReportedAfterSettingsCloses() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        let source = VaultStore(root: root.appendingPathComponent("Backup"), keys: MemoryDeviceKeyStore())
+        try await source.setup(passcode: "8642")
+        _ = try await source.createText(name: "restored.txt", text: "copy", parent: nil)
+        await source.lock()
+        let original = try await model.vault.createText(name: "original.txt", text: "keep", parent: nil)
+        let session = try XCTUnwrap(model.privateAlbumSession)
+        let ticket = try await model.vault.prepareReplacement(from: source.root, passcode: "8642", session: session)
+        model.lock(); await model.pendingLock?.value
+        // A Files/USB user moves Documents/Private between verification and install.
+        let held = root.appendingPathComponent("MovedOriginal")
+        try FileManager.default.moveItem(at: model.vault.root, to: held)
+        do { try await model.installPreparedBackup(ticket); XCTFail("A failed exchange was reported as success") }
+        catch { XCTAssertTrue(model.notice?.contains("Backup was not installed.") == true) }
+        XCTAssertFalse(model.inVault)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: model.vault.root.path))
+        XCTAssertFalse(model.notice?.contains("original library was kept") == true)
+        try FileManager.default.moveItem(at: held, to: model.vault.root)
+        try await model.unlock("2468")
+        let old = try await model.vault.item(original.id)
+        XCTAssertEqual(old.name, "original.txt")
+        model.lock(); await model.pendingLock?.value
+    }
+
     func testWrongPasscodesLockOutAndPersist() async throws {
         let keys = MemoryDeviceKeyStore()
         let model = AppModel.testing(root, keys: keys)

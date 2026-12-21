@@ -1,4 +1,9 @@
 name: Prepare the Xcode project
+inputs:
+  test-only:
+    description: Select Xcode without rebuilding dependencies for archived simulator products
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -14,20 +19,24 @@ runs:
         xcrun --sdk iphoneos --show-sdk-version | grep -E '^27\.'
         xcrun --sdk iphonesimulator --show-sdk-version | grep -E '^27\.'
     - name: Build tools
+      if: inputs['test-only'] != 'true'
       shell: bash
       run: |
         export HOMEBREW_NO_AUTO_UPDATE=1
         for tool in xcodegen cmake ninja; do command -v "$tool" >/dev/null || brew install "$tool"; done
     - uses: actions/cache@v4
+      if: inputs['test-only'] != 'true'
       with:
         path: build/Dependencies
         key: native-deps-xcode27-${{ runner.arch }}-${{ hashFiles('scripts/prepare-archives.py', 'Extractor/scripts/prepare-python.py', 'Extractor/versions.json', 'Tests/ArchiveFuzz.c') }}
     - uses: actions/cache@v4
+      if: inputs['test-only'] != 'true'
       with:
         path: build/DerivedData/SourcePackages
         key: swift-packages-xcode27-${{ runner.arch }}-${{ hashFiles('project.yml', '**/Package.resolved') }}
         restore-keys: swift-packages-xcode27-${{ runner.arch }}-
     - name: Archive library and project
+      if: inputs['test-only'] != 'true'
       shell: bash
       run: |
         python3 scripts/prepare-archives.py --no-fuzz

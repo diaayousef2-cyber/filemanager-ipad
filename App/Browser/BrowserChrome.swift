@@ -93,8 +93,8 @@ struct BrowserBarContext {
     /// The panel that shows, and the tab whose button it comes from.
     var panel: BrowserPanelRequest?
     var present: (BrowserPanel) -> Void
-    var dismissPanel: () -> Void
-    var content: (BrowserPanel) -> AnyView
+    var dismissPanel: (UUID) -> Void
+    var content: (BrowserPanelRequest) -> AnyView
     var showOverview: () -> Void
     var hold: (TabHold) -> Bool
     var swipeTabs: (UUID, TabSwipePhase) -> Void
@@ -107,8 +107,11 @@ struct BrowserPanelPopover: ViewModifier {
     let tab: UUID
 
     func body(content: Content) -> some View {
-        content.popover(isPresented: Binding(get: { context.panel == BrowserPanelRequest(panel: panel, tab: tab) }, set: { if !$0 { context.dismissPanel() } }), arrowEdge: .top) {
-            context.content(panel).frame(minWidth: 380, idealWidth: 440, minHeight: 480, idealHeight: 640)
+        let request = context.panel.flatMap { $0.panel == panel && $0.tab == tab ? $0 : nil }
+        content.popover(item: Binding(get: { request }, set: { value in
+            if value == nil, let request { context.dismissPanel(request.id) }
+        }), arrowEdge: .top) { presented in
+            context.content(presented).frame(minWidth: 380, idealWidth: 440, minHeight: 480, idealHeight: 640)
         }
     }
 }

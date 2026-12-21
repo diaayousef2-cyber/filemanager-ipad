@@ -9,9 +9,19 @@ enum BrowserPanel: String, Identifiable {
     var floating: Bool { self == .media || self == .downloads || self == .site }
 }
 
-struct BrowserPanelRequest: Equatable {
+struct BrowserPanelRequest: Equatable, Identifiable {
+    let id = UUID()
     let panel: BrowserPanel
-    let tab: UUID
+    let owner: BrowserDocumentStamp
+    var tab: UUID { owner.tab }
+
+    @MainActor func available(in model: BrowserModel) -> Bool {
+        guard model.browsingAvailable, owner.model == model.tabDragToken, owner.profile == model.selectedSession, tab == model.selectedTab else { return false }
+        switch panel {
+        case .site, .images, .addBookmark, .media, .popups: return model.holds(owner)
+        default: return true // Browser-wide lists can stay open when their page reloads.
+        }
+    }
 }
 
 struct BrowserView: View {
@@ -19,10 +29,10 @@ struct BrowserView: View {
     var showFiles: (() -> Void)?
     var lock: (() -> Void)?
     @StateObject private var lift = TabLift()
-    @State private var sheet: BrowserPanel?
+    @State private var sheet: BrowserPanelRequest?
     @State private var panel: BrowserPanelRequest?
     /// What opens once the panel or sheet on screen is gone (one at a time can be presented).
-    @State private var queued: BrowserPanel?
+    @State private var queued: BrowserPanelRequest?
     @State private var topBarHeight = 0.0
     @State private var paneBarHeight = 0.0
     @State private var size = CGSize.zero
@@ -41,8 +51,10 @@ struct BrowserView: View {
             .coordinateSpace(name: "browserDrag")
             .background(Design.canvas)
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(item: $sheet, onDismiss: showQueued) { panel in panelView(panel, close: dismiss) }
-            .modifier(BrowserDownloadSheets(model: model, enabled: panel == nil, finished: { queued = .downloads }, dismissed: showQueued))
+            .sheet(item: presentationBinding(sheet, value: $sheet), onDismiss: showQueued) { request in
+                if request.available(in: model) { panelView(request.panel, close: { closeSheet(request.id) }) }
+            }
+            .modifier(BrowserDownloadSheets(model: model, enabled: panel == nil, finished: { queued = makeRequest(.downloads) }, dismissed: showQueued))
             .sheet(item: $groupDraft) { draft in
                 TabGroupEditor(model: model, draft: draft) { groupDraft = nil }
             }
@@ -52,18 +64,23 @@ struct BrowserView: View {
             .background { BrowserKeyCommands(model: model, focusAddress: { focusedAddress = model.selectedTab }, present: present, showOverview: showOverview) }
             .onChange(of: focusedAddress != nil || panel != nil || lift.held != nil) { _, inUse in model.bars.pin(inUse) }
             .onChange(of: lift.held != nil) { _, held in if held { focusedAddress = nil } }
-            .onChange(of: model.selectedTab) { _, now in
+            .onChange(of: model.selectedTab) { _, _ in
                 model.stopZapper()
-                if let panel, panel.tab != now { self.panel = nil }
+                tabSwipe = nil
+                purgeStaleRequests()
                 if let focusedAddress, !model.visibleTabs.contains(focusedAddress) { self.focusedAddress = nil }
             }
+            .onChange(of: activeDocument) { _, _ in purgeStaleRequests() }
             .onChange(of: model.shieldNotices[model.selectedTab]?.id) { _, id in
                 guard id != nil, let notice = model.shieldNotices[model.selectedTab] else { return }
                 if case .popups(let count, let site, _) = notice.kind {
                     UIAccessibility.post(notification: .announcement, argument: count == 1 ? "Blocked a pop-up from \(site)" : "Blocked \(count) pop-ups from \(site)")
                 }
             }
-            .onDisappear { model.bars.pin(false); model.stopZapper(); model.suspend() }
+            .onDisappear {
+                queued = nil; panel = nil; sheet = nil; tabSwipe = nil
+                lift.cancel(); model.bars.pin(false); model.stopZapper(); model.suspend()
+            }
     }
 
     private func browser(_ geometry: GeometryProxy) -> some View {
@@ -133,7 +150,7 @@ struct BrowserView: View {
     }
 
     private var context: BrowserBarContext {
-        BrowserBarContext(focusedAddress: $focusedAddress, panel: panel, present: present, dismissPanel: { panel = nil }, content: popover,
+        BrowserBarContext(focusedAddress: $focusedAddress, panel: panel, present: present, dismissPanel: { id in if panel?.id == id { panel = nil } }, content: popover,
                           showOverview: showOverview, hold: { lift.handle($0, model: model) }, swipeTabs: swipeTabs)
     }
 
@@ -238,32 +255,34 @@ struct BrowserView: View {
     /// A sideways swipe on the address pulls the neighbouring tab in, following the finger.
     private func swipeTabs(_ tab: UUID, _ phase: TabSwipePhase) {
         let width = max(1, size.width)
-        guard tabSwipe?.settling != true else { return }
+        guard model.browsingAvailable, model.selectedTab == tab, tabSwipe?.settling != true else { return }
         switch phase {
         case .moved(let x):
             guard model.split == nil, !reduceMotion else { return }
-            if tabSwipe == nil { model.captureNow(tab) }
             let neighbour = model.adjacentTab(tab, forward: x < 0)
-            // Past the first and the last tab the page only gives a little.
-            tabSwipe = TabSwipe(x: neighbour == nil ? x / 5 : x, neighbour: neighbour)
+            // The outgoing pane is still live throughout the gesture. selectTab captures it once
+            // on commit; a cancelled swipe should never render an extra full-screen snapshot.
+            var swipe = tabSwipe ?? TabSwipe(profile: model.selectedSession, tab: tab)
+            swipe.x = neighbour == nil ? x / 5 : x; swipe.neighbour = neighbour
+            tabSwipe = swipe
         case .ended(let x, let velocity):
-            let neighbour = model.adjacentTab(tab, forward: x < 0)
-            guard tabSwipe != nil else {
-                if let neighbour, abs(x) > 50 { model.selectTab(neighbour) }
+            let forward = x < 0, neighbour = model.adjacentTab(tab, forward: forward)
+            guard let swipe = tabSwipe else {
+                if model.split == nil, let neighbour, abs(x) > 50 { model.selectTab(neighbour) }
                 return
             }
             tabSwipe?.settling = true
             let far = abs(x + velocity * 0.2) > width * 0.35, flick = abs(x) > 50 && abs(velocity) > 260
             guard let neighbour, far || flick, x * velocity >= -1 else {
-                Design.Motion.run { tabSwipe?.x = 0 } then: { tabSwipe = nil }
+                Design.Motion.run { tabSwipe?.x = 0 } then: { if tabSwipe?.id == swipe.id { tabSwipe = nil } }
                 return
             }
-            Design.Motion.run { tabSwipe?.x = x < 0 ? -width - Self.pageGap : width + Self.pageGap } then: {
-                var quiet = Transaction()
-                quiet.disablesAnimations = true
+            Design.Motion.run { tabSwipe?.x = forward ? -width - Self.pageGap : width + Self.pageGap } then: {
+                guard tabSwipe?.id == swipe.id else { return }
+                var quiet = Transaction(); quiet.disablesAnimations = true
                 withTransaction(quiet) {
-                    model.selectTab(neighbour)
                     tabSwipe = nil
+                    if swipe.canCommit(in: model, neighbour: neighbour, forward: forward) { model.selectTab(neighbour) }
                 }
             }
         }
@@ -340,36 +359,58 @@ struct BrowserView: View {
 
     // MARK: Panels
 
-    private func present(_ destination: BrowserPanel) {
-        focusedAddress = nil
-        model.error = nil
-        if destination == .media { model.scanMedia() }
-        if let open = panel {
-            guard open.panel != destination else { return }
-            queued = destination
-            panel = nil
-        } else if sheet != nil || model.streamRequest != nil || model.detection != nil {
-            queued = destination
-            sheet = nil
-        } else { show(destination) }
+    private var activeDocument: BrowserDocumentStamp? {
+        guard panel != nil || queued != nil || sheet != nil else { return nil }
+        return model.documentStamp(for: model.selectedTab)
     }
 
-    private func show(_ destination: BrowserPanel) {
-        if destination.floating { panel = BrowserPanelRequest(panel: destination, tab: model.selectedTab) } else { sheet = destination }
+    /// Ignore late dismissals of an earlier instance (including reopening the very same panel).
+    private func presentationBinding<T: Identifiable>(_ current: T?, value: Binding<T?>) -> Binding<T?> {
+        Binding(get: { value.wrappedValue }, set: { requested in
+            if requested == nil, let id = current?.id, value.wrappedValue?.id == id { value.wrappedValue = nil }
+        })
+    }
+
+    private func makeRequest(_ destination: BrowserPanel) -> BrowserPanelRequest? {
+        model.documentStamp(for: model.selectedTab).map { BrowserPanelRequest(panel: destination, owner: $0) }
+    }
+
+    private func purgeStaleRequests() {
+        if let queued, !queued.available(in: model) { self.queued = nil }
+        if let sheet, !sheet.available(in: model) { self.sheet = nil }
+        if let panel, !panel.available(in: model) { self.panel = nil }
+    }
+
+    private func present(_ destination: BrowserPanel) {
+        guard let request = makeRequest(destination) else { return }
+        focusedAddress = nil; model.error = nil
+        if let opened = panel ?? sheet {
+            guard opened.panel != destination || !opened.available(in: model) else { return }
+            queued = request; panel = nil; sheet = nil
+        } else if queued != nil || model.streamRequest != nil || model.detection != nil { queued = request }
+        else { show(request) }
+    }
+
+    private func show(_ request: BrowserPanelRequest) {
+        guard request.available(in: model) else { return }
+        if request.panel == .media { model.scanMedia() }
+        if request.panel.floating { panel = request } else { sheet = request }
     }
 
     private func showQueued() {
-        guard let next = queued, panel == nil else { return }
-        queued = nil
-        show(next)
+        guard let next = queued, panel == nil, sheet == nil, model.streamRequest == nil, model.detection == nil else { return }
+        queued = nil; show(next)
     }
 
     /// A floating panel's content, with the sheets that can open over it.
-    private func popover(_ destination: BrowserPanel) -> AnyView {
-        AnyView(panelView(destination, close: { panel = nil })
-            .modifier(BrowserDownloadSheets(model: model, enabled: panel?.panel == destination, finished: { queued = .downloads }, dismissed: {
-                guard let next = queued else { return }
-                if next == panel?.panel { queued = nil } else { panel = nil }
+    private func popover(_ request: BrowserPanelRequest) -> AnyView {
+        guard request.available(in: model) else { return AnyView(EmptyView()) }
+        return AnyView(panelView(request.panel, close: { if panel?.id == request.id { panel = nil } })
+            .modifier(BrowserDownloadSheets(model: model, enabled: panel?.id == request.id, finished: {
+                if request.available(in: model) { queued = makeRequest(.downloads) }
+            }, dismissed: {
+                guard panel?.id == request.id, let next = queued else { return }
+                if next.panel == request.panel { queued = nil } else { panel = nil }
             }))
             .onDisappear(perform: showQueued))
     }
@@ -377,7 +418,7 @@ struct BrowserView: View {
     private func showOverview() {
         guard overview == nil else { return }
         focusedAddress = nil
-        panel = nil
+        queued = nil; panel = nil; tabSwipe = nil; lift.cancel()
         let picture = model.captureNow(model.selectedTab)
         for id in model.visibleTabs where id != model.selectedTab { model.captureNow(id) }
         overview = OverviewRequest(tab: model.selectedTab, picture: picture)
@@ -404,9 +445,9 @@ struct BrowserView: View {
         }
     }
 
-    private func dismiss() {
-        model.error = nil
-        sheet = nil
+    private func closeSheet(_ id: UUID) {
+        guard sheet?.id == id else { return }
+        model.error = nil; sheet = nil
     }
 }
 
@@ -419,12 +460,26 @@ private struct BrowserDownloadSheets: ViewModifier {
     var dismissed: () -> Void
 
     func body(content: Content) -> some View {
-        content
-            .sheet(item: Binding(get: { enabled ? model.streamRequest : nil }, set: { if enabled { model.streamRequest = $0 } }), onDismiss: dismissed) { request in
-                if let center = model.downloads { StreamOptionsSheet(request: request, browser: model, center: center, showDownloads: finished) }
+        let profile = model.selectedSession
+        let stream = enabled ? model.streamRequest : nil, detection = enabled ? model.detection : nil
+        return content
+            .sheet(item: Binding(get: { stream }, set: { value in
+                if value == nil, let id = stream?.id, model.streamRequest?.id == id { model.streamRequest = nil }
+            }), onDismiss: dismissed) { request in
+                if let center = model.downloads {
+                    StreamOptionsSheet(request: request, browser: model, center: center) {
+                        if model.browsingAvailable && model.selectedSession == (request.session ?? profile) { finished() }
+                    }
+                }
             }
-            .sheet(item: Binding(get: { enabled ? model.detection : nil }, set: { if enabled { model.detection = $0 } }), onDismiss: dismissed) { request in
-                if let center = model.downloads { AdvancedDetectionView(request: request, model: model, center: center, showDownloads: finished) }
+            .sheet(item: Binding(get: { detection }, set: { value in
+                if value == nil, let id = detection?.id, model.detection?.id == id { model.detection = nil }
+            }), onDismiss: dismissed) { request in
+                if let center = model.downloads {
+                    AdvancedDetectionView(request: request, model: model, center: center) {
+                        if model.browsingAvailable && model.selectedSession == request.session { finished() }
+                    }
+                }
             }
     }
 }
@@ -439,10 +494,18 @@ struct OverviewRequest: Identifiable {
 /// A swipe on the address bar between tabs.
 enum TabSwipePhase { case moved(CGFloat), ended(CGFloat, velocity: CGFloat) }
 
-private struct TabSwipe {
-    var x: CGFloat
+struct TabSwipe {
+    let id = UUID()
+    let profile: UUID
+    let tab: UUID
+    var x: CGFloat = 0
     var neighbour: UUID?
     var settling = false
+
+    @MainActor func canCommit(in model: BrowserModel, neighbour: UUID, forward: Bool) -> Bool {
+        model.browsingAvailable && model.selectedSession == profile && model.selectedTab == tab && model.split == nil &&
+            model.adjacentTab(tab, forward: forward) == neighbour
+    }
 }
 
 /// A pane that joins or leaves a split from its own side.

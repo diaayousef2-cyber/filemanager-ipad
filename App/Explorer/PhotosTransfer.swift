@@ -27,14 +27,47 @@ struct PickedMedia: Transferable {
     init(staging source: URL) throws {
         try Task.checkCancellation()
         let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, size >= 0 else { throw FMError.invalidData }
+        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw FMError.invalidData }
+        let witness = try DuplicateFileStamp(source)
         let directory = try PhotoStaging()
-        var name = source.lastPathComponent
-        if (try? PathPolicy.filename(name)) == nil { name = "Photo-" + UUID().uuidString }
-        let target = directory.directory.appendingPathComponent(name)
+        let target = directory.directory.appendingPathComponent(Self.name(for: source))
         try FileManager.default.copyItem(at: source, to: target)
+        let copy = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard copy.isRegularFile == true, copy.isSymbolicLink != true, let size = copy.fileSize, size >= 0,
+              values.fileSize == nil || values.fileSize == size, try DuplicateFileStamp(source) == witness else { throw FMError.conflict }
         try Task.checkCancellation()
         staging = directory; url = target; bytes = size
+    }
+    static func name(for source: URL) -> String {
+        let name = source.lastPathComponent
+        return (try? PathPolicy.filename(name)) == nil ? "Photo-" + UUID().uuidString : name
+    }
+}
+
+/// Photos owns its temporary URL only inside FileRepresentation. Capture a tiny
+/// private photo there; a movie, or a provider without a size, owns one protected
+/// staging lease instead. No DataRepresentation may eagerly allocate a full movie.
+struct PickedPrivateMedia: Transferable {
+    let source: VaultImportSource
+    let bytes: Int
+    private let lease: PickedMedia?
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { try Self(receiving: $0.file) }
+        FileRepresentation(importedContentType: .image) { try Self(receiving: $0.file) }
+        FileRepresentation(importedContentType: .data) { try Self(receiving: $0.file) }
+    }
+    init(receiving url: URL) throws {
+        try Task.checkCancellation()
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw FMError.invalidPath }
+        if let size = values.fileSize, (0...VaultImportSource.memoryLimit).contains(size),
+           let small = try VaultImportSource.capturingSmallFile(url, named: PickedMedia.name(for: url)),
+           let count = small.memoryBytes {
+            source = small; bytes = count; lease = nil
+        } else {
+            let copy = try PickedMedia(staging: url)
+            source = .file(copy.url); bytes = copy.bytes; lease = copy
+        }
     }
 }
 
@@ -71,43 +104,69 @@ extension AppModel {
     func importPicked(_ items: [PhotosPickerItem], context: PhotoImportContext) {
         guard !items.isEmpty, (try? context.check(self)) != nil else { return }
         startJob("Importing from Photos", symbol: "photo.on.rectangle") { job in
-            var pending: [PickedMedia] = [], used = 0, done = 0, saved = 0, lastID: String?
+            var pending: [PickedPrivateMedia] = [], used = 0, done = 0, lastID: String?
+            let receipts = ImportReceipts()
+            var recorded = false
+            @MainActor func record(_ published: (vault: [UUID], files: [PublicPublication])) -> UUID? {
+                guard self.fileInteractionSession == context.origin else { return nil }
+                let ids = Dictionary(published.files.map { ($0.path, $0.identity) }, uniquingKeysWith: { _, last in last })
+                return self.recordUndo("Import from Photos", privateLibrary: context.origin.privateMode,
+                    [.vaultAdded(published.vault), .publicAdded(published.files.map(\.path))], publicIdentities: ids)
+            }
             @MainActor func flush(_ parent: UUID?) async throws {
                 guard !pending.isEmpty else { return }
                 try context.check(self)
                 guard let session = context.session else { throw FMError.locked }
-                let result = try await self.vault.importFiles(pending.map(\.url), parent: parent, session: session)
-                // Keep every app-owned source alive until the actor finished reading its bytes.
-                done += pending.count; used = 0; pending.removeAll(keepingCapacity: true)
+                let batch = pending
+                pending.removeAll(keepingCapacity: true); used = 0
+                // Keep large provider-file leases alive even along a throwing/cancellation path.
+                defer { withExtendedLifetime(batch) {} }
+                let result = try await self.vault.importSources(batch.map(\.source), parent: parent, session: session,
+                    committed: { receipts.vaultBatch($0) })
+                done += batch.count
                 for failure in result.failures { job.fail(failure) }
-                saved += result.items.count
                 if let last = result.items.last { lastID = last.id.uuidString }
                 job.report(done, items.count)
             }
-            defer { job.outcome = "Imported " + Self.count(saved, "item") + " from Photos" }
-            for (index, item) in items.enumerated() {
-                try context.check(self)
-                let picked: PickedMedia
+            defer {
+                let published = receipts.snapshot()
+                if !recorded { _ = record(published) }
+                job.outcome = "Imported " + Self.count(published.vault.count + published.files.count, "item") + " from Photos"
+            }
+            @MainActor func receive<T: Transferable>(_ item: PhotosPickerItem, as type: T.Type, index: Int) async throws -> T? {
                 do {
-                    guard let result = try await item.loadTransferable(type: PickedMedia.self) else {
+                    guard let picked = try await item.loadTransferable(type: type) else {
                         throw FMError.unsupported("Photos did not provide this item.")
                     }
-                    picked = result
+                    return picked
                 } catch {
                     if Self.stopsJob(error) { throw error }
-                    job.fail("Photos item " + String(index + 1), error); done += 1; job.report(done, items.count); continue
+                    job.fail("Photos item " + String(index + 1), error)
+                    done += 1; job.report(done, items.count); return nil
                 }
+            }
+            for (index, item) in items.enumerated() {
                 try context.check(self)
-                job.step(picked.url.lastPathComponent, done: done, of: items.count)
                 switch context.target {
                 case .publicFolder(let folder):
+                    guard let picked = try await receive(item, as: PickedMedia.self, index: index) else { continue }
+                    defer { withExtendedLifetime(picked) {} }
+                    try context.check(self)
+                    job.step(picked.url.lastPathComponent, done: done, of: items.count)
                     do {
-                        lastID = try await self.publicStore.adopt(picked.url, named: picked.url.lastPathComponent, in: folder)
-                        withExtendedLifetime(picked) {}
-                        saved += 1
+                        guard let identity = PublicFileIdentity.read(picked.url) else { throw FMError.conflict }
+                        let receipt = try await self.publicStore.importPublication(picked.url, in: folder, consumingCopy: identity)
+                        receipts.published(receipt); lastID = receipt.path
                     } catch { if Self.stopsJob(error) { throw error }; job.fail(picked.url.lastPathComponent, error) }
                     done += 1; job.report(done, items.count)
                 case .vaultFolder(let parent):
+                    // Leave room for the next provider snapshot before asking Photos
+                    // for it, not after both it and the previous batch are resident.
+                    if used > PhotoBatchBudget.bytes - VaultImportSource.memoryLimit { try await flush(parent) }
+                    guard let picked = try await receive(item, as: PickedPrivateMedia.self, index: index) else { continue }
+                    try context.check(self)
+                    job.step(picked.source.name, done: done, of: items.count)
+                    // Batch publication/capacity errors are terminal, not a failed provider item.
                     if PhotoBatchBudget.mustFlush(pending: pending.count, used: used, incoming: picked.bytes) { try await flush(parent) }
                     pending.append(picked); used += picked.bytes
                     if used >= PhotoBatchBudget.bytes || pending.count >= PhotoBatchBudget.count { try await flush(parent) }
@@ -116,7 +175,10 @@ extension AppModel {
             if case .vaultFolder(let parent) = context.target { try await flush(parent) }
             try context.check(self)
             if self.openFolderTarget == context.target { self.highlighted = lastID }
-            self.announce(job, "Imported " + Self.count(saved, "item") + " from Photos", symbol: "photo.on.rectangle", undo: nil)
+            let published = receipts.snapshot(), undo = record(published)
+            recorded = true
+            self.announce(job, "Imported " + Self.count(published.vault.count + published.files.count, "item") + " from Photos",
+                          symbol: "photo.on.rectangle", undo: undo)
         }
     }
 

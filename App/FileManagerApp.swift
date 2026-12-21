@@ -368,7 +368,10 @@ final class AppModel: ObservableObject {
     @Published var selecting = false { didSet { if !selecting { selection = [] } } }
     @Published var selection: Set<String> = [] { didSet { if selection.isEmpty { selectionWitnesses.removeAll() } } }
     private var selectionWitnesses: [String: ExplorerSelectionWitness] = [:]
-    var navigationRequest = UUID()
+    var albumOpenTask: Task<Void, Never>?
+    var navigationRequest = UUID() {
+        didSet { if oldValue != navigationRequest { albumOpenTask?.cancel(); albumOpenTask = nil } }
+    }
     var exportPresentation = UUID()
     private var searchRequest = UUID()
     @Published var clipboard: FileClipboard?

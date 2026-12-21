@@ -50,6 +50,44 @@ public struct VaultImport: Sendable {
     public var failures: [ItemFailure] = []
 }
 
+/// A bounded, owned snapshot of short-lived provider bytes, or a URL whose owner
+/// keeps it alive until import returns. Both use the same durable batch publication.
+public struct VaultImportSource: Sendable {
+    public static let memoryLimit = 4 * 1_048_576
+    fileprivate enum Payload: Sendable { case file(URL), memory(Data, modified: Date, created: Date?) }
+    fileprivate let payload: Payload
+    public let name: String
+    public var memoryBytes: Int? { if case .memory(let data, _, _) = payload { return data.count }; return nil }
+
+    public static func file(_ url: URL, name: String? = nil) -> Self {
+        Self(payload: .file(url), name: name ?? url.lastPathComponent)
+    }
+    /// Only known, regular files no larger than four MiB may enter RAM. The open
+    /// descriptor and provider name must still identify the original after reading.
+    /// A larger file returns nil without opening or reading any payload bytes.
+    public static func capturingSmallFile(_ url: URL, named name: String) throws -> Self? {
+        try Task.checkCancellation()
+        try PathPolicy.filename(name)
+        let original = try FileSystemSupport.Stamp(url)
+        guard original.length <= UInt64(memoryLimit) else { return nil }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        func verify() throws {
+            guard try FileSystemSupport.Stamp(url) == original else { throw FMError.conflict }
+            #if canImport(Darwin) || canImport(Glibc)
+            guard try FileSystemSupport.Stamp(descriptor: handle.fileDescriptor) == original else { throw FMError.conflict }
+            #endif
+        }
+        try verify()
+        let created = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        let data = try BoundedIO.readUpTo(handle, count: Int(original.length) + 1)
+        guard data.count == Int(original.length) else { throw FMError.conflict }
+        try verify()
+        try Task.checkCancellation()
+        return Self(payload: .memory(data, modified: original.modified, created: created), name: name)
+    }
+}
+
 /// What opening the library had to repair. Nothing is ever deleted by a repair.
 public struct VaultRepair: Sendable, Equatable {
     /// Recent changes after a damaged change record were left out.
@@ -1299,13 +1337,26 @@ public actor VaultStore {
 
     // MARK: Metadata
 
-    /// The video's thumbnail choice; nil returns it to the automatic still.
-    public func setThumbnail(_ id: UUID, choice: ThumbnailChoice?) throws {
-        guard choice?.valid ?? true, var item = try inventory[id], !item.folder else { throw FMError.invalidData }
-        guard item.thumbnail != choice else { return }
-        if let old = item.thumbnail, let choice, old.samePresentation(as: choice) { return }
+    /// A thumbnail editor can outlive a content replacement or a second editor.
+    /// Distinguish an automatic (nil revision) baseline from an unwitnessed change.
+    public struct ThumbnailBaseline: Sendable {
+        public let storage: UUID, revision: UUID?
+        public init(storage: UUID, revision: UUID?) { self.storage = storage; self.revision = revision }
+    }
+    /// The media's thumbnail choice; nil returns it to the automatic still.
+    /// Returns whether a journal entry was written and cached artwork needs invalidation.
+    @discardableResult public func setThumbnail(_ id: UUID, choice: ThumbnailChoice?, baseline: ThumbnailBaseline? = nil,
+                                                session token: UUID? = nil) throws -> Bool {
+        let state = try current(session: token)
+        guard choice?.valid ?? true else { throw FMError.invalidData }
+        guard state.inventory.isVisible(id), var item = state.inventory[id], !item.folder else { throw FMError.invalidPath }
+        if let baseline, baseline.storage != item.storageID { throw FMError.conflict }
+        guard item.thumbnail != choice else { return false }
+        if let old = item.thumbnail, let choice, old.samePresentation(as: choice) { return false }
+        if let baseline, baseline.revision != item.thumbnail?.revision { throw FMError.conflict }
         item.thumbnail = choice
         try commit(InventoryChange(upserts: [item]))
+        return true
     }
 
     public func thumbnailSealer(session token: UUID? = nil) throws -> ThumbnailSealer { ThumbnailSealer(master: try current(session: token).master) }
@@ -1414,7 +1465,7 @@ public actor VaultStore {
     /// Encrypts a file into the library. A name already in use receives a numbered suffix.
     @discardableResult
     public func importFile(_ source: URL, name: String? = nil, parent: UUID?, session token: UUID? = nil, committed: @escaping @Sendable ([LibraryItem]) -> Void = { _ in }) async throws -> LibraryItem {
-        let result = try await importBatch([(url: source, name: name)], parent: parent, session: token, committed: committed, progress: { _, _ in })
+        let result = try await importBatch([.file(source, name: name)], parent: parent, session: token, committed: committed, progress: { _, _ in })
         if let failure = result.failures.first { throw FMError.unsupported(failure.message) }
         guard let item = result.items.first else { throw FMError.invalidData }
         return item
@@ -1424,12 +1475,17 @@ public actor VaultStore {
     /// or a lock stay in the library.
     @discardableResult
     public func importFiles(_ sources: [URL], parent: UUID?, session token: UUID? = nil, committed: @escaping @Sendable ([LibraryItem]) -> Void = { _ in }, progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> VaultImport {
-        try await importBatch(sources.map { (url: $0, name: String?.none) }, parent: parent, session: token, committed: committed, progress: progress)
+        try await importBatch(sources.map { .file($0) }, parent: parent, session: token, committed: committed, progress: progress)
+    }
+    @discardableResult public func importSources(_ sources: [VaultImportSource], parent: UUID?, session token: UUID,
+                                                committed: @escaping @Sendable ([LibraryItem]) -> Void = { _ in },
+                                                progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> VaultImport {
+        try await importBatch(sources, parent: parent, session: token, committed: committed, progress: progress)
     }
     /// Encryption runs off the actor, one file at a time, so the library stays responsive;
     /// records are committed on the actor in groups of up to 32 files or once a second, each
     /// time choosing names against the folder as it is then.
-    private func importBatch(_ sources: [(url: URL, name: String?)], parent: UUID?, session token: UUID?, committed: @escaping @Sendable ([LibraryItem]) -> Void, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> VaultImport {
+    private func importBatch(_ sources: [VaultImportSource], parent: UUID?, session token: UUID?, committed: @escaping @Sendable ([LibraryItem]) -> Void, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> VaultImport {
         let s = try current(session: token)
         guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
         let directory = s.directory, master = s.master
@@ -1476,13 +1532,13 @@ public actor VaultStore {
         do {
             for (offset, source) in sources.enumerated() {
                 try Task.checkCancellation()
-                let wanted = source.name ?? source.url.lastPathComponent
+                let wanted = source.name
                 var item = LibraryItem(parent: parent, name: wanted)
                 let target = try StagingArea.freshURL()
                 do {
                     try PathPolicy.filename(wanted)
-                    let id = item.storageID, url = source.url
-                    let facts = try await BackgroundWork.run { try Self.encrypt(url, to: target, master: master, id: id) }
+                    let id = item.storageID
+                    let facts = try await BackgroundWork.run { try Self.encrypt(source, to: target, master: master, id: id) }
                     item.size = facts.size
                     // The original's dates travel with it; `added` is the moment of import.
                     if let modified = facts.modified { item.modified = modified }
@@ -1513,16 +1569,24 @@ public actor VaultStore {
         return result
     }
     /// Encrypts one file and checks the result. Runs off the actor.
-    private static func encrypt(_ source: URL, to destination: URL, master: SymmetricKey, id: UUID) throws -> (size: Int64, modified: Date?, created: Date?) {
-        let scoped = FileSystemSupport.beginAccess(source)
-        defer { if scoped { FileSystemSupport.endAccess(source) } }
-        let values = try? source.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-        try CryptoReader.write(from: source, to: destination, master: master, id: id)
+    private static func encrypt(_ source: VaultImportSource, to destination: URL, master: SymmetricKey, id: UUID) throws -> (size: Int64, modified: Date?, created: Date?) {
+        let modified: Date?, created: Date?
+        switch source.payload {
+        case .file(let url):
+            let scoped = FileSystemSupport.beginAccess(url)
+            defer { if scoped { FileSystemSupport.endAccess(url) } }
+            let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            modified = values?.contentModificationDate; created = values?.creationDate
+            try CryptoReader.write(from: url, to: destination, master: master, id: id)
+        case .memory(let data, let mtime, let birth):
+            modified = mtime; created = birth
+            try CryptoReader.write(data: data, to: destination, master: master, id: id)
+        }
         do {
             let reader = try CryptoReader(url: destination, master: master, expectedID: id)
             defer { reader.revoke() }
             let finite: (Date?) -> Date? = { date in date.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil } }
-            return (Int64(reader.size), finite(values?.contentModificationDate), finite(values?.creationDate))
+            return (Int64(reader.size), finite(modified), finite(created))
         } catch { try? FileManager.default.removeItem(at: destination); throw error }
     }
     @discardableResult

@@ -547,6 +547,8 @@ struct ShieldRuleEditor: View {
     @State var draft: ShieldRuleDraft
     /// nil: the current session decides (Incognito keeps rules in memory); false: always saved.
     var privately: Bool? = nil
+    @State private var profileAtOpen: UUID?
+    @State private var couldNotSave = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -575,6 +577,7 @@ struct ShieldRuleEditor: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(draft.kind.help)
                         if let problem { Text(problem).foregroundStyle(.orange) }
+                        else if couldNotSave { Text("This rule could not be saved. Check the current session and its rule limit.").foregroundStyle(.orange) }
                     }
                 }
             }
@@ -585,11 +588,13 @@ struct ShieldRuleEditor: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Add", action: save).disabled(problem != nil || draft.value.isEmpty) }
             }
         }
+        .onAppear { if profileAtOpen == nil { profileAtOpen = model.selectedSession } }
         .presentationDetents([.medium, .large])
     }
 
     private var scope: ShieldScope? {
-        if draft.scopeIndex < scopes.count { return scopes[draft.scopeIndex] }
+        if scopes.indices.contains(draft.scopeIndex) { return scopes[draft.scopeIndex] }
+        guard draft.scopeIndex == scopes.count else { return nil }
         guard let host = scopes.dropFirst().first?.host else { return nil }
         var path = draft.customPath.trimmingCharacters(in: .whitespaces)
         if !path.hasPrefix("/") { path = "/" + path }
@@ -600,19 +605,16 @@ struct ShieldRuleEditor: View {
     private var problem: String? {
         guard !draft.value.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         if scope == nil { return "Enter a path that starts with /." }
-        if draft.kind.savedOnly && (privately ?? model.incognito) { return "Request rules are saved, so add them in a regular session." }
+        if !BrowserModel.editableRule(draft.kind.keyPath, privately: privately ?? model.incognito) { return "Request rules are saved, so add them in a regular session." }
         return draft.kind.validate(draft.value) == nil ? "This is not a valid \(draft.kind == .hide || draft.kind == .show ? "CSS selector" : draft.kind.savedOnly ? "request pattern" : "page fix")." : nil
     }
 
     private func save() {
-        guard let scope, let value = draft.kind.validate(draft.value) else { return }
-        let keyPath = draft.kind.keyPath
-        model.changeScope(scope, privately: draft.kind.savedOnly ? false : privately) { settings in
-            var list = settings[keyPath: keyPath] ?? []
-            if !list.contains(value) { list.append(value) }
-            settings[keyPath: keyPath] = list
+        guard let owner = profileAtOpen, let scope, let value = draft.kind.validate(draft.value) else { return }
+        let changed = model.editRuleValues(draft.kind.keyPath, scope: scope, privately: privately ?? model.incognito, owner: owner) {
+            if !$0.contains(value) { $0.append(value) }
         }
-        dismiss()
+        if changed { dismiss() } else { couldNotSave = true }
     }
 }
 
@@ -624,7 +626,7 @@ struct ShieldScopeRulesView: View {
 
     var body: some View {
         let host = scopes.dropFirst().first?.host ?? ""
-        let pagePrefixes = model.shieldScopes(for: model.currentView.url, privately: model.incognito).filter(\.isPrefix)
+        let pagePrefixes = model.shieldScopes(for: model.controlPageURL, privately: model.incognito).filter(\.isPrefix)
         let all = (scopes + pagePrefixes + otherPages(host: host)).reduce(into: [ShieldScope]()) { if !$0.contains($1) { $0.append($1) } }
         List {
             ForEach(all, id: \.self) { scope in
@@ -655,7 +657,7 @@ struct ShieldScopeRulesSection: View {
     let privately: Bool
 
     var body: some View {
-        let settings = model.scopeSettings(scope, privately: privately)
+        let settings = model.scopeSettings(scope, privately: privately), owner = model.selectedSession
         let switches = ShieldEffectiveSettings.Switch.allCases.compactMap { field in settings.value(field).map { (field, $0) } }
         Section {
             if settings.isEmpty {
@@ -671,15 +673,22 @@ struct ShieldScopeRulesSection: View {
                 .swipeActions { Button("Clear", systemImage: "xmark", role: .destructive) { model.setShieldSwitch(field, nil, scope: scope, privately: privately) } }
             }
             ForEach(ShieldRuleDraft.Kind.allCases) { kind in
+                let writable = BrowserModel.editableRule(kind.keyPath, privately: privately)
                 ForEach(settings[keyPath: kind.keyPath] ?? [], id: \.self) { value in
                     VStack(alignment: .leading, spacing: 2) {
                         Label(kind.title, systemImage: kind.symbol).font(.caption).foregroundStyle(.secondary)
                         Text(value).font(.footnote.monospaced()).lineLimit(3)
+                        if !writable {
+                            Label("Saved rule · Read-only in Private Browsing", systemImage: "lock")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                     .frame(minHeight: 44, alignment: .leading)
                     .swipeActions {
-                        Button("Delete", systemImage: "trash", role: .destructive) {
-                            model.changeScope(scope, privately: kind.savedOnly ? false : privately) { $0[keyPath: kind.keyPath] = ($0[keyPath: kind.keyPath] ?? []).filter { $0 != value } }
+                        if writable {
+                            Button("Delete", systemImage: "trash", role: .destructive) {
+                                model.editRuleValues(kind.keyPath, scope: scope, privately: privately, owner: owner) { $0.removeAll { $0 == value } }
+                            }
                         }
                     }
                     .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = value } }

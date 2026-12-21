@@ -19,5 +19,7 @@ jobs:
           apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg
           curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs
           python3 -m pip install --break-system-packages tree-sitter tree-sitter-swift -r WindowsRecovery/requirements.txt
+      - name: Simulator build-sharing contract
+        run: python3 Tests/Host/SimulatorPipelineProbe.py
       - name: All host checks
         run: python3 scripts/check.py --require-all

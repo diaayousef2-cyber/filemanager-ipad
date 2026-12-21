@@ -408,3 +408,44 @@ public struct AlbumStyleIndex: Sendable {
         return ref.path.flatMap { unbound[$0] }
     }
 }
+
+/// Identifies the exact picture being cropped. An old editor cannot publish a
+/// crop to a newly chosen cover/artwork, or override a more recent crop. Changes
+/// to the item's alias, A–B loop, or the album's appearance remain independent.
+public struct AlbumArtworkEdit: Equatable, Sendable {
+    public let albumID: UUID
+    public let item: PlaylistReference?
+    public let previous: AlbumCover
+    private let independentSource: Bool
+
+    public init?(album: FileAlbum, item ref: PlaylistReference?) {
+        albumID = album.id; item = ref
+        if let ref {
+            guard !album.smart, album.entries.contains(ref) else { return nil }
+            let style = album.style(for: ref)
+            if let artwork = style?.artwork { previous = artwork; independentSource = true }
+            else {
+                var prior = AlbumCover(source: ref)
+                prior.thumbnailData = style?.thumbnailData; prior.automaticThumbnail = style?.automaticThumbnail
+                previous = prior; independentSource = false
+            }
+        } else {
+            guard let cover = album.cover else { return nil }
+            previous = cover; independentSource = false
+        }
+    }
+    @discardableResult public func apply(_ choice: ThumbnailChoice?, to album: inout FileAlbum) -> Bool {
+        guard Self(album: album, item: item) == self else { return false }
+        if let choice, let before = previous.thumbnail, choice.samePresentation(as: before) { return true }
+        if choice == nil, previous.automaticThumbnail == true { return true }
+        var next = previous
+        next.thumbnailData = choice?.encoded(); next.automaticThumbnail = choice == nil ? true : nil
+        if let item {
+            var style = album.style(for: item) ?? AlbumShortcutStyle(source: item)
+            if independentSource { style.artwork = next }
+            else { style.thumbnailData = next.thumbnailData; style.automaticThumbnail = next.automaticThumbnail }
+            album.setStyle(style)
+        } else { album.cover = next }
+        return true
+    }
+}

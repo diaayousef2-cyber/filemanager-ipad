@@ -13,7 +13,7 @@ struct BrowserSitePanel: View {
             Form {
                 BrowserPanelError(model: model)
                 ShieldSiteSection(model: model, close: close)
-                if let key = model.siteKey(for: model.currentView.url ?? model.currentPageURL) {
+                if let key = model.siteKey(for: model.controlPageURL) {
                     websiteSection(key)
                     permissionSection(key)
                 } else {

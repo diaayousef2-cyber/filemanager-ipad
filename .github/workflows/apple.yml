@@ -40,8 +40,29 @@ jobs:
         env:
           TEST_SCOPE: ${{ inputs.only }}
         run: echo "matrix=$(python3 scripts/simulator-matrix.py "$TEST_SCOPE")" >> "$GITHUB_OUTPUT"
+  simulator-build:
+    runs-on: xcode-27
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - name: Build all simulator tests once
+        run: bash scripts/build-simulator-tests.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileManager-simulator-products
+          path: build/SimulatorProducts.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: simulator-build-log
+          path: build/simulator-build.log
+          if-no-files-found: ignore
   simulator:
-    needs: simulator-plan
+    needs: [simulator-plan, simulator-build]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.simulator-plan.outputs.matrix) }}
@@ -51,9 +72,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prepare
+        with:
+          test-only: 'true'
+      - uses: actions/download-artifact@v4
+        with:
+          name: FileManager-simulator-products
+          path: build
+      - name: Unpack identical simulator products
+        run: |
+          mkdir -p build/TestDerivedData/Build
+          tar -xzf build/SimulatorProducts.tar.gz -C build/TestDerivedData/Build
+          rm -f build/SimulatorProducts.tar.gz
       - name: iPad simulator tests
         env:
           TEST_SCOPE: ${{ matrix.only }}
+          FM_PREBUILT_TESTS: '1'
         run: bash scripts/test-apple.sh "${{ matrix.suite }}" "$TEST_SCOPE"
       - name: Verify all selected tests ran
         env:

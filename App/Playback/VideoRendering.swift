@@ -56,17 +56,37 @@ enum VideoRendering {
         return tracks.first
     }
 
+    /// Place the part of a source track that exists inside a selected movie window. A
+    /// late microphone track or a short audio program must leave silence, not shift
+    /// earlier, fail the whole edit, or extend the cut. The selected window keeps its length.
+    @discardableResult
+    static func insertWindow(_ window: CMTimeRange, of source: AVAssetTrack, at start: CMTime,
+                             into track: AVMutableCompositionTrack) async throws -> Bool {
+        try Task.checkCancellation()
+        let actual = try await source.load(.timeRange)
+        guard actual.isValid, actual.duration.isNumeric, window.isValid, window.duration.isNumeric else { throw FMError.invalidData }
+        let piece = window.intersection(actual)
+        guard piece.isValid, piece.duration > .zero else { return false }
+        let first = start + (piece.start - window.start), last = first + piece.duration, end = start + window.duration
+        if first > start { track.insertEmptyTimeRange(CMTimeRange(start: start, end: first)) }
+        try track.insertTimeRange(piece, of: source, at: first)
+        if last < end { track.insertEmptyTimeRange(CMTimeRange(start: last, end: end)) }
+        return true
+    }
+
     static func trimmed(asset: AVAsset, edits: VideoEdits, audioOnly: Bool = false) async throws -> AVMutableComposition {
         let duration = try await asset.load(.duration).seconds; try edits.validate(duration: duration)
         let composition = AVMutableComposition()
-        let range = CMTimeRange(start: CMTime(seconds: edits.trimStart, preferredTimescale: 600), end: CMTime(seconds: edits.end(duration: duration), preferredTimescale: 600))
+        let range = CMTimeRange(start: CMTime(seconds: edits.trimStart, preferredTimescale: LoopTimeline.timescale), end: CMTime(seconds: edits.end(duration: duration), preferredTimescale: LoopTimeline.timescale))
         if !audioOnly, let source = try await asset.loadTracks(withMediaType: .video).first {
             guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw FMError.invalidData }
-            try track.insertTimeRange(range, of: source, at: .zero); track.preferredTransform = try await source.load(.preferredTransform)
+            if try await insertWindow(range, of: source, at: .zero, into: track) {
+                track.preferredTransform = try await source.load(.preferredTransform)
+            } else { composition.removeTrack(track) }
         }
         if audioOnly || !edits.muted, let source = try await defaultProgram(asset.loadTracks(withMediaType: .audio)) {
             guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw FMError.invalidData }
-            try track.insertTimeRange(range, of: source, at: .zero)
+            if !(try await insertWindow(range, of: source, at: .zero, into: track)) { composition.removeTrack(track) }
         }
         guard !composition.tracks.isEmpty else { throw FMError.unsupported("This file has no compatible track for the selected output.") }
         if edits.speed != 1 { composition.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration), toDuration: CMTimeMultiplyByFloat64(range.duration, multiplier: 1 / edits.speed)) }

@@ -134,6 +134,8 @@ struct TabTouch: UIViewRepresentable {
     var scroll: (Double) -> Void = { _ in }
     private var drifting: Task<Void, Never>?
     private var speed = 0.0
+    private var driftTick: (() -> Void)?
+    var isDrifting: Bool { drifting != nil }
 
     func slotFrame(_ index: Int, in layout: BrowserTabStripLayout) -> CGRect {
         CGRect(x: frame.minX + layout.place(index, offset: max(0, min(layout.furthest, offset))), y: frame.minY + BrowserTabStrip.inset,
@@ -143,15 +145,28 @@ struct TabTouch: UIViewRepresentable {
     /// Scrolls along while a tab is held near an end.
     func drift(_ speed: Double, tick: @escaping () -> Void) {
         self.speed = speed
-        guard speed != 0 else { drifting?.cancel(); drifting = nil; return }
-        guard drifting == nil else { return }
+        guard speed != 0, nextOffset != offset else { stopDrift(); return }
+        driftTick = tick // The latest finger position wins while the same ticker continues.
+        guard !isDrifting else { return }
         drifting = Task { [weak self] in
-            while !Task.isCancelled, let self {
-                let next = max(0, min(self.layout.furthest, self.offset + self.speed))
-                if next != self.offset { self.offset = next; self.scroll(next); tick() }
-                try? await Task.sleep(for: .milliseconds(16))
+            while !Task.isCancelled, self?.advanceDrift() == true {
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
             }
         }
+    }
+
+    func stopDrift() {
+        speed = 0; driftTick = nil
+        drifting?.cancel(); drifting = nil
+    }
+
+    private var nextOffset: Double { min(layout.furthest, max(0, offset + speed)) }
+    private func advanceDrift() -> Bool {
+        let next = nextOffset
+        guard next != offset else { stopDrift(); return false }
+        offset = next; scroll(next); driftTick?()
+        guard speed != 0, nextOffset != offset else { stopDrift(); return false }
+        return true
     }
 }
 
@@ -232,6 +247,11 @@ struct TabTouch: UIViewRepresentable {
         return false
     }
 
+    func cancel() {
+        ruler.stopDrift(); carry.reset()
+        if held != nil || menu || slot != nil || leading != nil { finish() }
+    }
+
     private func overStrip(_ point: CGPoint) -> Bool { ruler.frame.insetBy(dx: -40, dy: -12).contains(point) }
 
     private func begin(_ hold: TabHold, model: BrowserModel) {
@@ -278,7 +298,7 @@ struct TabTouch: UIViewRepresentable {
 
     private func drop(_ held: Held, at point: CGPoint, model: BrowserModel) {
         place(point)
-        ruler.drift(0) {}
+        ruler.stopDrift()
         guard model.ownsDrag(held.item), let source = model.tabs.firstIndex(where: { $0.id == held.item.tab }) else { finish(); return }
         if held.item.fromAddress {
             if overStrip(point) { Design.Motion.run { _ = model.returnPane(held.item) } }
@@ -299,7 +319,7 @@ struct TabTouch: UIViewRepresentable {
 
     /// The tab goes to its place and becomes the one in the strip again.
     private func settle(to frame: CGRect) {
-        ruler.drift(0) {}
+        ruler.stopDrift()
         guard let current = held else { return }
         settling = true
         Design.Motion.run(Design.Motion.lift) {

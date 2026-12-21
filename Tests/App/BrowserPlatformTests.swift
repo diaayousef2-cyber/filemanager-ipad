@@ -221,7 +221,9 @@ import FileManagerCore
         let folder = try XCTUnwrap(browser.newBookmarkFolder("Reading", in: nil))
         browser.addBookmark(title: "Article", address: base + "article", in: folder)
         browser.changeSite("127.0.0.1", privately: false) { $0.zoom = 150 }
-        let group = try XCTUnwrap(browser.newGroup("Work", tint: .teal, tabs: [browser.selectedTab]))
+        var draft = TabGroupDraft(browser, members: [browser.selectedTab])
+        draft.name = "Work"; draft.tint = .teal
+        let group = try browser.applyGroup(draft)
         browser.openSplit()
         browser.changePreference(\.paging, to: .off)
         browser.suspend()
@@ -338,7 +340,9 @@ import FileManagerCore
         XCTAssertLessThanOrEqual(browser.views.count, browser.residentLimit)
         XCTAssertNotNil(browser.views[browser.selectedTab])
 
-        let group = try XCTUnwrap(browser.newGroup("  Research  ", tint: .orange, tabs: [first]))
+        var draft = TabGroupDraft(browser, members: [first])
+        draft.name = "  Research  "; draft.tint = .orange
+        let group = try browser.applyGroup(draft)
         XCTAssertEqual(browser.group(group)?.name, "Research")
         browser.setGroup(group, for: browser.tabs[2].id)
         XCTAssertEqual(browser.tabs.count { $0.group == group }, 2)

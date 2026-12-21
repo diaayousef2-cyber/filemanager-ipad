@@ -13,6 +13,9 @@ struct BrowserDocumentStamp: Equatable {
 }
 
 extension BrowserModel {
+    /// Drawing a settings panel must not wake a dormant page or create a WKWebView for the start page.
+    var controlPageURL: URL? { views[selectedTab]?.url ?? currentPageURL }
+
     func documentStamp(for tab: UUID) -> BrowserDocumentStamp? {
         guard browsingAvailable, let (session, index) = tabLocation(tab) else { return nil }
         let view = views[tab], profile = sessions[session]

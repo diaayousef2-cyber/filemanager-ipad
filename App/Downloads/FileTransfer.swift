@@ -122,7 +122,7 @@ struct FileCheckpoint: Codable, Sendable {
     /// Highest byte the map claims exists, not merely the count of downloaded bytes.
     var claimedExtent: Int64 {
         guard let blocks, let total else { return max(0, sequential) }
-        guard let last = (0..<blocks.count).reversed().first(where: blocks.contains) else { return 0 }
+        guard let last = blocks.lastPresent else { return 0 }
         return max(0, min(total, Int64(last + 1) * BlockMap.size))
     }
     func requirePublicPayload(at url: URL) throws {
@@ -215,7 +215,11 @@ final class FileTransfer: @unchecked Sendable {
         defer { lock.withLock { store?.close(); store = nil } }
         let result: FileOutcome
         do { result = try await transfer() }
-        catch {
+        catch is FileChanged {
+            // New response metadata may describe a replacement entity. Do not commit a mixed
+            // name, total or bitmap over the last verified checkpoint on this failure path.
+            throw FileChanged()
+        } catch {
             // On cancellation save exactly the blocks that reached stable storage.
             // If the sync also failed, callers still see the last durable map.
             try saveCheckpoint(force: true)
@@ -277,7 +281,7 @@ final class FileTransfer: @unchecked Sendable {
     /// and synchronous, so older snapshots cannot overtake newer ones.
     private func saveCheckpoint(force: Bool) throws {
         try lock.withLock {
-            guard dirty, force || ContinuousClock.now - lastCheckpoint >= checkpointInterval else { return }
+            guard dirty, verifiedThrough == 0, force || ContinuousClock.now - lastCheckpoint >= checkpointInterval else { return }
             try store?.synchronize()
             if let identity = store?.publicIdentity { state.publicPayloadID = identity }
             durable = state
@@ -295,7 +299,7 @@ final class FileTransfer: @unchecked Sendable {
         let (url, total, blocks) = lock.withLock { (state.url, state.total ?? 0, state.blocks ?? BlockMap(total: 0)) }
         guard let validator = lock.withLock({ DownloadPolicy.strongETag(state.etag) }) else { return }
         guard let probeBlock = (blocks.firstGap().map { $0 - 1 }).flatMap({ $0 >= 0 && blocks.contains($0) ? $0 : nil })
-                ?? (0..<blocks.count).last(where: { blocks.contains($0) }) else { return }
+                ?? blocks.lastPresent else { return }
         let start = Int64(probeBlock) * BlockMap.size
         let length = Int(min(BlockMap.size, total - start))
         var request = URLRequest(url: url)
@@ -493,8 +497,8 @@ final class FileTransfer: @unchecked Sendable {
             if compressed, response.statusCode == 206 { throw FMError.unsupported("The server compressed a part of the file. Try again with fewer connections.") }
             let mime = response.mimeType?.lowercased()
             let kind = BrowserMediaKind.from(mime: mime)
-            if kind.isManifest { outcome = .manifest(kind); return }
-            if mediaIntent, ["text/html", "application/xhtml+xml"].contains(mime ?? "") { outcome = .page; return }
+            if kind.isManifest { try changeKind(to: .manifest(kind)); return }
+            if mediaIntent, ["text/html", "application/xhtml+xml"].contains(mime ?? "") { try changeKind(to: .page); return }
             let requested = request.value(forHTTPHeaderField: "Range")
             let start = Int64(connections[id]?.cursor ?? 0) * BlockMap.size
             let tag = DownloadPolicy.strongETag(response.value(forHTTPHeaderField: "ETag"))
@@ -553,6 +557,13 @@ final class FileTransfer: @unchecked Sendable {
         }
     }
 
+    /// Sniffing is for a new file, not permission to abandon an already saved partial and
+    /// start another kind of job. Called under the transfer lock for both headers and body.
+    private func changeKind(to next: FileOutcome) throws {
+        guard state.done == 0, durable.done == 0 else { throw FileChanged() }
+        outcome = next
+    }
+
     private func adoptName(_ response: HTTPURLResponse) {
         if keepsName { state.name = DownloadPolicy.filename(state.name, mime: response.mimeType); return }
         let raw = response.suggestedFilename.flatMap { $0.isEmpty || $0 == "Unknown" ? nil : $0 } ?? nameHint ?? state.url.lastPathComponent
@@ -601,8 +612,8 @@ final class FileTransfer: @unchecked Sendable {
         if !firstBlockChecked, connection.cursor == 0 {
             firstBlockChecked = true
             let kind = BrowserMediaKind.from(prefix: block)
-            if kind.isManifest { outcome = .manifest(kind); return }
-            if mediaIntent, StreamPayload.looksLikePage(block) { outcome = .page; return }
+            if kind.isManifest { try changeKind(to: .manifest(kind)); return }
+            if mediaIntent, StreamPayload.looksLikePage(block) { try changeKind(to: .page); return }
             if let container = BrowserMediaKind.containerExtension(block) {
                 state.name = DownloadPolicy.filename(state.name, mime: state.mime, container: container)
             }

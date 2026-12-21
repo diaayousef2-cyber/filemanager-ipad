@@ -11,18 +11,24 @@ extension BrowserTabGroup.Tint {
 /// A tab group being made or changed.
 struct TabGroupDraft: Identifiable {
     let id = UUID()
+    let modelID: UUID
+    let profile: UUID
     var existing: UUID?
+    private(set) var originalMembers: Set<UUID> = []
     var name = ""
     var tint: BrowserTabGroup.Tint
     var members: Set<UUID> = []
 
     @MainActor init(_ model: BrowserModel, members: Set<UUID> = []) {
+        modelID = model.tabDragToken; profile = model.selectedSession
         tint = BrowserTabGroup.Tint.allCases[(model.groups.count + 1) % BrowserTabGroup.Tint.allCases.count]
         self.members = members
     }
     @MainActor init(editing group: BrowserTabGroup, in model: BrowserModel) {
+        modelID = model.tabDragToken; profile = model.selectedSession
         existing = group.id; name = group.name; tint = group.tint
-        members = Set(model.tabs.filter { $0.group == group.id }.map(\.id))
+        let selected = Set(model.tabs.filter { $0.group == group.id }.map(\.id))
+        originalMembers = selected; members = selected
     }
 }
 
@@ -32,6 +38,7 @@ struct TabGroupEditor: View {
     @State var draft: TabGroupDraft
     var close: () -> Void
     @FocusState private var naming: Bool
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
@@ -60,6 +67,9 @@ struct TabGroupEditor: View {
                 }
             }
             .onAppear { if draft.existing == nil { naming = true } }
+            .alert("Couldn’t Save Tab Group", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK") { failure = nil }
+            } message: { Text(failure ?? "") }
         }
         .presentationDetents([.medium, .large])
     }
@@ -93,18 +103,9 @@ struct TabGroupEditor: View {
     }
 
     private func save() {
-        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         Design.Motion.run {
-            if let id = draft.existing {
-                model.updateGroup(id, name: name, tint: draft.tint)
-                for tab in model.tabs {
-                    if draft.members.contains(tab.id) { model.setGroup(id, for: tab.id) } else if tab.group == id { model.setGroup(nil, for: tab.id) }
-                }
-            } else if let id = model.newGroup(name.isEmpty ? "Group \(model.groups.count + 1)" : name, tint: draft.tint, tabs: Array(draft.members)), draft.members.isEmpty {
-                model.newTab()
-                model.setGroup(id, for: model.selectedTab)
-            }
+            do { _ = try model.applyGroup(draft); close() }
+            catch { failure = error.localizedDescription }
         }
-        close()
     }
 }

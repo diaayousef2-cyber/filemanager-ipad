@@ -11,7 +11,7 @@ rm -rf build/SimulatorTests.xcresult
 python3 Tests/Fixtures/server.py --port 8765 --bind 127.0.0.1 --directory Tests/Fixtures > build/web-fixture.log 2>&1 &
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
-device_id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=[x for runtime,group in json.load(sys.stdin)["devices"].items() if "iOS-27" in runtime for x in group if x.get("isAvailable") and "iPad Pro" in x["name"]]; d.sort(key=lambda x:("M4" in x["name"] or "M5" in x["name"],"13-inch" in x["name"]),reverse=True); assert d,"No available iPadOS 27 iPad Pro simulator"; print(d[0]["udid"])')
+device_id=$(bash scripts/simulator-device.sh)
 suite=${1:?target}
 only=${2:-}
 [ -z "$only" ] && [ -f scripts/test-scope.txt ] && only=$(tr -d '\r' < scripts/test-scope.txt | grep -vE '^\s*(#|$)' | paste -sd, - || true)
@@ -26,11 +26,38 @@ if [ -n "$only" ]; then
 else
   filter=(-only-testing "$suite")
 fi
+if [ "${FM_PREBUILT_TESTS:-0}" = "1" ]; then
+  # Check that all shards execute the same exact commit/toolchain.
+  xctestrun=$(python3 - <<'PYTHON'
+import json, pathlib, platform, subprocess
+root=pathlib.Path("build/TestDerivedData/Build/Products")
+manifest=json.loads((root/"filemanager-test-build.json").read_text())
+def out(*args): return subprocess.check_output(args,text=True).strip()
+if (manifest["commit"],manifest["xcode"],manifest["sdk"],manifest["arch"]) != (
+    out("git","rev-parse","HEAD"),out("xcodebuild","-version"),
+    out("xcrun","--sdk","iphonesimulator","--show-sdk-version"),platform.machine()
+):
+    raise SystemExit("Simulator products belong to a different commit, toolchain or architecture.")
+name=manifest["xctestrun"]
+target=root/name
+if pathlib.Path(name).name!=name or target.suffix!=".xctestrun" or not target.is_file():
+    raise SystemExit("Simulator xctestrun artifact is missing.")
+print(target)
+PYTHON
+)
+  cmd=(xcodebuild test-without-building -xctestrun "$xctestrun"
+       -destination "platform=iOS Simulator,id=$device_id"
+       -resultBundlePath build/SimulatorTests.xcresult -parallel-testing-enabled NO
+       "${filter[@]}")
+else
+  cmd=(xcodebuild -project FileManager.xcodeproj -scheme FileManager -configuration Debug
+       -destination "platform=iOS Simulator,id=$device_id" -derivedDataPath build/TestDerivedData
+       -clonedSourcePackagesDirPath build/DerivedData/SourcePackages
+       -resultBundlePath build/SimulatorTests.xcresult -parallel-testing-enabled NO
+       CODE_SIGNING_ALLOWED=NO "${filter[@]}" test)
+fi
 set +e
-xcodebuild -project FileManager.xcodeproj -scheme FileManager -configuration Debug \
-  -destination "platform=iOS Simulator,id=$device_id" -derivedDataPath build/TestDerivedData -clonedSourcePackagesDirPath build/DerivedData/SourcePackages \
-  -resultBundlePath build/SimulatorTests.xcresult -parallel-testing-enabled NO \
-  CODE_SIGNING_ALLOWED=NO ${filter[@]+"${filter[@]}"} test 2>&1 | tee build/xcodebuild.log | awk '/Test Case .* (started|passed|failed)|error:|Testing failed|\*\* / {print; fflush()}'
+"${cmd[@]}" 2>&1 | tee build/xcodebuild.log | awk '/Test Case .* (started|passed|failed)|error:|Testing failed|\*\* / {print; fflush()}'
 status=${PIPESTATUS[0]}
 grep -E 'error:|Test Case .*(passed|failed)|Testing failed|\*\* ' build/xcodebuild.log | sort -u | head -200
 exit $status

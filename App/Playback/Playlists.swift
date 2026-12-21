@@ -119,10 +119,12 @@ extension AppModel {
     /// a player they can be browsed over it, without destroying that player.
     func showAlbums(fromPlayer: Bool = false) {
         guard !unlockPrompt else { return }
+        navigationRequest = UUID()
         if fromPlayer { albumBrowserModal = true }
         else { albumNavigationPath = []; playlistLibrary = true; albumBrowserModal = false }
     }
     func closeAlbums() {
+        navigationRequest = UUID()
         albumBrowserModal = false; playlistLibrary = false; albumNavigationPath = []
     }
     func showAlbumBehindPlayer() {
@@ -348,8 +350,10 @@ extension AppModel {
     func playlistEntries(_ list: FileAlbum) async throws -> [ExplorerEntry] {
         let resolved = list.smart ? [:] : try await resolveAlbumReferences(list.entries + (list.shortcutStyles?.compactMap { $0.artwork?.source } ?? []))
         let matches = list.smart ? try await albumEntries(list) : []
-        let rows = try await BackgroundWork.run { try AlbumRow.build(album: list, sources: resolved, matches: matches, query: "") }
-        return rows.compactMap(\.playableEntry).filter { MediaStage.supported($0) }
+        return try await BackgroundWork.run {
+            let rows = try AlbumRow.build(album: list, sources: resolved, matches: matches, query: "")
+            return try AlbumRow.mediaQueue(rows)
+        }
     }
     func reconnectAlbumOriginals(_ id: UUID) async throws -> Int {
         guard !inVault, let album = playlists.first(where: { $0.id == id }) else { return 0 }
@@ -369,31 +373,72 @@ extension AppModel {
         let index = Dictionary(uniqueKeysWithValues: playlists.map { ($0.id, $0) })
         var path = [id], parent = list.parentID
         while let value = parent, let next = index[value], path.count < 128 { path.append(value); parent = next.parentID }
+        navigationRequest = UUID()
         albumNavigationPath = Array(path.reversed())
+    }
+    /// Pin the tap to this surface and album queue. A delayed directory scan or
+    /// private reader must not reopen a player after Back or over a newer tap.
+    struct AlbumOpenIntent {
+        let request: UUID, library: FileInteractionSession, album: UUID, rows: UUID?
+        let inPage: Bool, inModal: Bool
+    }
+    func beginAlbumOpen(_ id: UUID) -> AlbumOpenIntent {
+        navigationRequest = UUID()
+        return AlbumOpenIntent(request: navigationRequest, library: fileInteractionSession, album: id, rows: albumRowRevisions[id],
+                               inPage: playlistLibrary, inModal: albumBrowserModal)
+    }
+    func ownsAlbumOpen(_ intent: AlbumOpenIntent) -> Bool {
+        navigationRequest == intent.request && fileInteractionSession == intent.library &&
+        playlistLibrary == intent.inPage && albumBrowserModal == intent.inModal &&
+        intent.rows != nil && albumRowRevisions[intent.album] == intent.rows
+    }
+    func runAlbumOpen(_ intent: AlbumOpenIntent, action: @escaping @MainActor () async throws -> Void) {
+        albumOpenTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.navigationRequest == intent.request { self.albumOpenTask = nil } }
+            guard self.ownsAlbumOpen(intent), !Task.isCancelled else { return }
+            do { try await action() }
+            catch is CancellationError {}
+            catch { if self.ownsAlbumOpen(intent) { self.notice = FileJob.message(error) } }
+        }
+    }
+    private func openForAlbum(_ entry: ExplorerEntry, intent: AlbumOpenIntent) async throws -> OpenFile? {
+        guard ownsAlbumOpen(intent) else { return nil }
+        let file: OpenFile
+        do { file = try await open(entry) } catch { if ownsAlbumOpen(intent) { throw error }; return nil }
+        guard ownsAlbumOpen(intent) else { if let reader = file.reader { await vault.release(reader) }; return nil }
+        return file
     }
     func playPlaylist(_ id: UUID) {
         guard let list = playlists.first(where: { $0.id == id }) else { return }
         navigateToAlbum(id)
-        let token = epoch
-        attempt {
-            let entries = try await self.playlistEntries(list)
-            guard token == self.epoch else { throw FMError.locked }
+        let intent = beginAlbumOpen(id)
+        runAlbumOpen(intent) {
+            guard self.ownsAlbumOpen(intent) else { return }
+            let entries: [ExplorerEntry]
+            do { entries = try await self.playlistEntries(list) }
+            catch { if self.ownsAlbumOpen(intent) { throw error }; return }
+            guard self.ownsAlbumOpen(intent) else { return }
             guard !entries.isEmpty else { throw FMError.unsupported("This album has no playable media. Its other files can still be opened individually.") }
-            try await self.play(entries, playlist: id, mode: list.mode)
+            let initial = list.mode == .shuffle ? Int.random(in: entries.indices) : 0
+            guard let file = try await self.openForAlbum(entries[initial], intent: intent) else { return }
+            if self.opened != nil { self.closePreview() }
+            var state = PreviewWorkspace()
+            state.repeatMode = list.mode == .repeatOne ? .one : (list.mode == .repeatAll || list.mode == .shuffle ? .all : .off)
+            state.shuffle = list.mode == .shuffle
+            self.showAlbumBehindPlayer()
+            self.stage.open(file, queue: entries, playlist: id, state: state)
         }
     }
-    func play(_ entries: [ExplorerEntry], playlist: UUID?, mode: PlaylistMode) async throws {
-        guard !entries.isEmpty else { return }
-        let initial = mode == .shuffle ? Int.random(in: entries.indices) : 0
-        let token = epoch
-        let file = try await open(entries[initial])
-        guard token == epoch else { if let reader = file.reader { await vault.release(reader) }; throw FMError.locked }
-        if opened != nil { closePreview() }
-        var state = PreviewWorkspace(); state.repeatMode = mode == .repeatOne ? .one : (mode == .repeatAll || mode == .shuffle ? .all : .off); state.shuffle = mode == .shuffle
-        if playlist != nil { showAlbumBehindPlayer() }
-        stage.open(file, queue: entries, playlist: playlist, state: state)
-    }
     func openAlbumEntry(_ entry: ExplorerEntry, album: FileAlbum, queue: [ExplorerEntry]) {
+        openAlbumEntry(entry, album: album) { try AlbumRow.mediaQueue(queue) }
+    }
+    func openAlbumEntry(_ entry: ExplorerEntry, album: FileAlbum, rows: [AlbumRow]) {
+        // COW passes the existing listing without allocating on tap. In
+        // particular opening a document/folder never builds a playback queue.
+        openAlbumEntry(entry, album: album) { try AlbumRow.mediaQueue(rows) }
+    }
+    private func openAlbumEntry(_ entry: ExplorerEntry, album: FileAlbum, prepare: @escaping @Sendable () throws -> [ExplorerEntry]) {
         if entry.folder {
             if let identity = entry.publicIdentity, let path = entry.publicPath,
                (try? publicStore.fileURL(path)).flatMap(PublicFileIdentity.read) != identity {
@@ -403,14 +448,16 @@ extension AppModel {
             // Explicitly leave album mode before exposing real-file commands.
             closeAlbums(); openFolder(entry); return
         }
-        let token = epoch
-        attempt {
-            let file = try await self.open(entry)
-            guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
+        let intent = beginAlbumOpen(album.id)
+        let playing = MediaStage.supported(entry)
+        runAlbumOpen(intent) {
+            // Prepare before leasing a private reader: Back/cancellation during
+            // a large queue scan cannot leak or open an idle full-size reader.
+            let playable = playing ? try await BackgroundWork.run(prepare) : []
+            guard let file = try await self.openForAlbum(entry, intent: intent) else { return }
             self.navigateToAlbum(album.id)
             self.showAlbumBehindPlayer()
-            if MediaStage.supported(entry) {
-                let playable = queue.filter { MediaStage.supported($0) }
+            if playing {
                 var state = PreviewWorkspace(); state.repeatMode = album.mode == .repeatOne ? .one : (album.mode == .once ? .off : .all); state.shuffle = album.mode == .shuffle
                 self.stage.open(file, queue: playable, playlist: album.id, state: state)
             } else { self.present(file) }
@@ -433,13 +480,17 @@ struct AlbumLibraryView: View {
     @State private var modalPath: [UUID] = []
     @Namespace private var albumMotion
     var body: some View {
-        NavigationStack(path: modal ? $modalPath : $model.albumNavigationPath) {
+        NavigationStack(path: Binding(get: { modal ? modalPath : model.albumNavigationPath }, set: { next in
+            guard next != (modal ? modalPath : model.albumNavigationPath) else { return }
+            model.navigationRequest = UUID()
+            if modal { modalPath = next } else { model.albumNavigationPath = next }
+        })) {
             AlbumBrowser(parent: nil, albumMotion: albumMotion)
                 .navigationDestination(for: UUID.self) { id in
                     if reduceMotion { AlbumDetailView(id: id, albumMotion: albumMotion) }
                     else { AlbumDetailView(id: id, albumMotion: albumMotion).navigationTransition(.zoom(sourceID: id, in: albumMotion)) }
                 }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { if modal { model.albumBrowserModal = false } else { model.closeAlbums() } } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { if modal { model.navigationRequest = UUID(); model.albumBrowserModal = false } else { model.closeAlbums() } } } }
         }.overlay(alignment: .bottom) { if modal { FeedbackOverlay() } }
     }
 }
@@ -597,6 +648,23 @@ struct AlbumRow: Identifiable, Sendable {
         return entry
     }
 
+    nonisolated static func mediaQueue(_ rows: [Self]) throws -> [ExplorerEntry] {
+        var queue: [ExplorerEntry] = []
+        for (index, row) in rows.enumerated() {
+            if index & 255 == 0 { try Task.checkCancellation() }
+            guard row.original?.kind.media == true, let playable = row.playableEntry else { continue }
+            queue.append(playable)
+        }
+        return queue
+    }
+    nonisolated static func mediaQueue(_ entries: [ExplorerEntry]) throws -> [ExplorerEntry] {
+        var queue: [ExplorerEntry] = []
+        for (index, entry) in entries.enumerated() {
+            if index & 255 == 0 { try Task.checkCancellation() }
+            if entry.kind.media { queue.append(entry) }
+        }
+        return queue
+    }
     nonisolated static func build(album: FileAlbum, sources: [PlaylistReference: ExplorerEntry], matches: [ExplorerEntry], query: String) throws -> [Self] {
         let styles = Dictionary(uniqueKeysWithValues: (album.shortcutStyles ?? []).map { ($0.source, $0) })
         let pairs = matches.compactMap { entry -> (PlaylistReference, ExplorerEntry)? in
@@ -681,9 +749,26 @@ struct AlbumDetailView: View {
     @State private var requestedOriginalFolder: ExplorerEntry?
     private struct AlbumDrag { let token: UUID; let entries: Set<PlaylistReference>; let epoch: UUID; let revision: UUID }
     private static let dragType = UTType(exportedAs: "local.personal.filemanager.album-item")
+    @State private var coverEditorRequest = UUID()
+    private struct CropDraft: Identifiable {
+        let id = UUID(), picture: ExplorerEntry, target: AlbumArtworkEdit, origin: FileInteractionSession
+    }
     private enum Sheet: Identifiable {
-        case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(ExplorerEntry, PlaylistReference?), relink(PlaylistReference)
-        var id: String { String(describing: self) }
+        enum Key: Hashable { case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(UUID), relink(PlaylistReference) }
+        case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(CropDraft), relink(PlaylistReference)
+        var id: Key {
+            switch self {
+            case .add: .add
+            case .cover: .cover
+            case .settings: .settings
+            case .rules: .rules
+            case .moveAlbum: .moveAlbum
+            case .target(let move): .target(move)
+            case .artwork(let ref): .artwork(ref)
+            case .edit(let draft): .edit(draft.id)
+            case .relink(let ref): .relink(ref)
+            }
+        }
     }
     private enum Prompt { case rename, child, alias(PlaylistReference) }
     private var album: FileAlbum? { model.playlists.first { $0.id == id } }
@@ -750,7 +835,12 @@ struct AlbumDetailView: View {
                         }
                     }.padding(Design.Space.m)
                     }
-                    .onPreferenceChange(RowFrames.self) { rowFrames = $0 }
+                    .onPreferenceChange(RowFrames.self) { next in
+                        // Do not publish scrolling coordinates into the album
+                        // body while the user is simply browsing.
+                        if handleDrag != nil { rowFrames = next }
+                        else if !rowFrames.isEmpty { rowFrames.removeAll() }
+                    }
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { scrollFrame = $0 }
                     .onChange(of: handleActive) { _, active in
                         if !active {
@@ -780,7 +870,10 @@ struct AlbumDetailView: View {
                                     Button("Appearance & Playback", systemImage: "slider.horizontal.3") { sheet = .settings }
                                     Button("Rename Album", systemImage: "pencil") { ask(.rename, album.name) }
                                     Button("Choose Cover", systemImage: "photo") { sheet = .cover }
-                                    if let cover = album.cover { Button("Edit Cover", systemImage: "crop") { Task { if let values = try? await model.resolveAlbumReferences([cover.source]), let entry = values[cover.source], (model.albumBrowserVisible || model.albumBrowserModal) { sheet = .edit(entry, nil) } } }; Button("Reset Cover", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.cover = nil } } }
+                                    if album.cover != nil {
+                                        Button("Edit Cover", systemImage: "crop") { editCover(album) }
+                                        Button("Reset Cover", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.cover = nil } }
+                                    }
                                     Button("New Nested Album", systemImage: "folder.badge.plus") { ask(.child, "") }
                                     Button("Move Album", systemImage: "folder") { sheet = .moveAlbum }
                                     if album.smart { Button("Edit Rules", systemImage: "sparkles") { sheet = .rules } }
@@ -820,6 +913,7 @@ struct AlbumDetailView: View {
         .task(id: rowKey) { await rebuildRows(rowKey) }
         .motion(Design.Motion.quick, value: selecting)
         .sensoryFeedback(.selection, trigger: selected.count)
+        .onDisappear { coverEditorRequest = UUID() }
         .sheet(item: $sheet) { value in editor(value) }
         .alert("Name", isPresented: $promptShown) {
             TextField("Name", text: $name); Button("Save") { applyPrompt() }; Button("Cancel", role: .cancel) {}
@@ -875,7 +969,13 @@ struct AlbumDetailView: View {
                 .onDrop(of: [Self.dragType.identifier], isTargeted: Binding(get: { dropTarget == row.ref }, set: { active in
                     if active { dropTarget = row.ref } else if dropTarget == row.ref { dropTarget = nil }
                 })) { acceptDrop($0, before: row.ref) }
-                .background { GeometryReader { geo in Color.clear.preference(key: RowFrames.self, value: [row.ref: geo.frame(in: .global)]) } }
+                .background {
+                    // The system drag uses native drop targets. Only the custom
+                    // grip needs frames, and only while a grip actually moves.
+                    if handleDrag != nil {
+                        GeometryReader { geo in Color.clear.preference(key: RowFrames.self, value: [row.ref: geo.frame(in: .global)]) }
+                    }
+                }
                 .overlay(alignment: grid ? .topLeading : .trailing) { reorderHandle(row, album: album, grid: grid) }
                 .overlay(alignment: grid ? .leading : .top) {
                     if dropTarget == row.ref, (handleDrag ?? dragged)?.entries.contains(row.ref) == false {
@@ -966,7 +1066,7 @@ struct AlbumDetailView: View {
             if selecting { if !selected.insert(row.ref).inserted { selected.remove(row.ref) } }
             else if let original = row.playableEntry {
                 if original.folder { requestedOriginalFolder = original }
-                else { model.openAlbumEntry(original, album: album, queue: visibleRows.compactMap(\.playableEntry)) }
+                else { model.openAlbumEntry(original, album: album, rows: visibleRows) }
             }
             else if !album.smart { sheet = .relink(row.ref) }
         } label: {
@@ -996,7 +1096,10 @@ struct AlbumDetailView: View {
                     }
                     if let image = row.image, image.kind == .video || image.kind == .image,
                        row.style?.artwork == nil || row.artworkResolved {
-                        Button("Edit Thumbnail", systemImage: "crop") { sheet = .edit(image, row.ref) }
+                        Button("Edit Thumbnail", systemImage: "crop") {
+                            guard let target = AlbumArtworkEdit(album: album, item: row.ref) else { return }
+                            beginCrop(image, target: target)
+                        }
                     }
                     if let style = row.style, style.thumbnail != nil || style.automaticThumbnail == true || style.artwork != nil {
                         Button("Use Original Thumbnail", systemImage: "arrow.counterclockwise") {
@@ -1052,11 +1155,9 @@ struct AlbumDetailView: View {
                     model.changeAlbum(id) { album in var style = album.style(for: ref) ?? AlbumShortcutStyle(source: ref); style.artwork = AlbumCover(source: source); album.setStyle(style) }
                 }
             }
-            case .edit(let entry, let ref):
-                let choice = ref == nil ? (album.cover.map { $0.effectiveThumbnail(original: entry.thumbnail) } ?? entry.thumbnail) : entry.thumbnail
-                let configured = withChoice(entry, choice)
-                if configured.kind == .video { ThumbnailEditor(entry: configured) { saveThumbnail($0, ref) } }
-                else { ImageThumbnailEditor(entry: configured) { saveThumbnail($0, ref) } }
+            case .edit(let draft):
+                if draft.picture.kind == .video { ThumbnailEditor(entry: draft.picture) { saveThumbnail($0, draft) } }
+                else { ImageThumbnailEditor(entry: draft.picture) { saveThumbnail($0, draft) } }
             case .settings: AlbumSettingsEditor(album: album) { appearance, mode, slides, transition in model.changeAlbum(id) { $0.appearance = appearance; $0.mode = mode; $0.slides = slides; $0.transition = transition } }
             case .rules: if let rules = album.rules { SmartRulesEditor(title: "Edit Smart Album", name: album.name, rules: rules) { name, rules in model.updateSmartAlbum(id, name: name, rules: rules) } }
             case .moveAlbum: AlbumTargetPicker(title: "Move Album", excluded: FileAlbum.descendants(of: id, in: model.playlists), rootAllowed: true, manualOnly: false) { model.moveAlbum(id, to: $0) }
@@ -1069,21 +1170,34 @@ struct AlbumDetailView: View {
             }
         }
     }
-    private func withChoice(_ entry: ExplorerEntry, _ choice: ThumbnailChoice?) -> ExplorerEntry { var value = entry; value.thumbnail = choice; return value }
-    private func saveThumbnail(_ choice: ThumbnailChoice?, _ ref: PlaylistReference?) {
-        model.changeAlbum(id) { album in
-            if let ref {
-                var style = album.style(for: ref) ?? AlbumShortcutStyle(source: ref)
-                let previous = style.artwork != nil ? style.artwork?.thumbnail : style.thumbnail
-                if let choice, let previous, choice.samePresentation(as: previous) { return }
-                if style.artwork != nil { style.artwork?.thumbnailData = choice?.encoded(); style.artwork?.automaticThumbnail = choice == nil ? true : nil } else { style.thumbnailData = choice?.encoded(); style.automaticThumbnail = choice == nil ? true : nil }
-                album.setStyle(style)
-            } else {
-                if let choice, let previous = album.cover?.thumbnail, choice.samePresentation(as: previous) { return }
-                album.cover?.thumbnailData = choice?.encoded()
-                album.cover?.automaticThumbnail = choice == nil ? true : nil
-            }
+    private func editCover(_ album: FileAlbum) {
+        guard let target = AlbumArtworkEdit(album: album, item: nil) else { return }
+        let request = UUID(), origin = model.fileInteractionSession
+        coverEditorRequest = request
+        Task {
+            let source = target.previous.source
+            guard let result = try? await model.resolveAlbumReferences([source]), let picture = result[source],
+                  request == coverEditorRequest, origin == model.fileInteractionSession, sheet == nil,
+                  let live = self.album, AlbumArtworkEdit(album: live, item: nil) == target else { return }
+            beginCrop(picture, target: target)
         }
+    }
+    private func beginCrop(_ image: ExplorerEntry, target: AlbumArtworkEdit) {
+        let source = target.previous.source
+        guard image.kind == .video || image.kind == .image,
+              source.path == image.publicPath, source.item == image.vaultID,
+              source.identity == nil || source.identity == image.publicIdentity else { return }
+        var picture = image
+        picture.thumbnail = target.previous.effectiveThumbnail(original: image.thumbnail)
+        sheet = .edit(CropDraft(picture: picture, target: target, origin: model.fileInteractionSession))
+    }
+    private func saveThumbnail(_ choice: ThumbnailChoice?, _ draft: CropDraft) {
+        guard model.fileInteractionSession == draft.origin, var live = album else { return }
+        guard draft.target.apply(choice, to: &live) else {
+            model.notice = "This picture changed while the editor was open. Its newer thumbnail was kept."
+            return
+        }
+        model.changeAlbum(id) { $0 = live }
     }
 
 }
@@ -1344,6 +1458,7 @@ struct ImageThumbnailEditor: View {
     @State private var image: UIImage?
     @State private var placement = CropPlacement()
     @State private var failure = false
+    @State private var openedScope: ExplorerPresentationScope?
     private var aspect: Double { image.map { Double($0.size.width / max(1, $0.size.height)) } ?? 1 }
     var body: some View {
         NavigationStack {
@@ -1362,20 +1477,23 @@ struct ImageThumbnailEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        guard openedScope?.permitsInteraction(in: model) == true else { return }
                         let previous = entry.thumbnail?.crop
                         let crop = ThumbnailEdit.crop(placement, previous: previous, aspect: aspect)
                         save(crop == previous ? entry.thumbnail : crop.map { .still(at: 0, crop: $0) })
                         dismiss()
-                    }.disabled(image == nil)
+                    }.disabled(image == nil || openedScope?.permitsInteraction(in: model) != true)
                 }
             }
         }.presentationDetents([.large]).presentationSizing(.page).task {
-            let session = model.presentationID
+            let scope = ExplorerPresentationScope.current(model)
+            guard scope.permitsInteraction(in: model) else { return }
+            openedScope = scope
             guard let file = try? await model.open(entry) else { failure = true; return }
             defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
             let result: UIImage?
             result = await ThumbnailWorker.shared.image(file: file, dimension: 1024)
-            guard !Task.isCancelled, session == model.presentationID else { return }
+            guard !Task.isCancelled, scope.permitsInteraction(in: model) else { return }
             image = result; failure = result == nil; placement = CropPlacement(crop: entry.thumbnail?.crop, aspect: aspect)
         }
     }

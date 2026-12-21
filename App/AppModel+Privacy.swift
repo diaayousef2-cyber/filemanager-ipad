@@ -58,6 +58,12 @@ extension AppModel {
         guard inVault, privateAlbumSession == session, !operations.hasActive else { throw FMError.locked }
         lock()
         await pendingLock?.value
+        try await installPreparedBackup(replacement)
+    }
+
+    /// Only the atomic exchange commits a restore. Keep the global notice (the
+    /// lock dismisses Settings) and propagate a failed installation to the caller.
+    func installPreparedBackup(_ replacement: VaultStore.Replacement) async throws {
         do {
             let retained = try await vault.installReplacement(replacement)
             sealedWorkspaces.removeAll()
@@ -65,7 +71,8 @@ extension AppModel {
             hasVault = true
             notice = retained == nil ? "Restore complete. Open the private library using the backup passcode." : "Restore installed. The previous encrypted library was retained at " + (retained?.lastPathComponent ?? "") + " because cleanup could not be verified."
         } catch {
-            notice = "Restore stopped. The original library was kept. " + error.localizedDescription
+            notice = "Backup was not installed. " + error.localizedDescription
+            throw error
         }
     }
 

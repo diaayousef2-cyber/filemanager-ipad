@@ -518,8 +518,11 @@ def load_inventory_v2(directory, master):
                 damaged = True
                 break
             for item_id in removals:
-                gone = by_id.pop(item_id)
-                if not gone["folder"]:
+                # A repeated removal in one accepted record is idempotent,
+                # exactly as in the app. Do not mutate until the entire list
+                # above is known to refer to the pre-record inventory.
+                gone = by_id.pop(item_id, None)
+                if gone is not None and not gone["folder"]:
                     removed.add(gone["blob"])
             for item in upserts:
                 old = by_id.get(item["id"])

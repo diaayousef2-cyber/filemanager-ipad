@@ -28,27 +28,73 @@ final class TransferCoreTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(BlockMap.self, from: Data(#"{"count":5,"bits":"AA=="}"#.utf8)))
     }
 
-    /// Connections never overlap, and together they cover every missing block.
-    func testRegionPlannerSharesWorkWithoutOverlap() {
-        var seed: UInt64 = 0x5EED
-        for _ in 0..<2000 {
-            seed = seed &* 6364136223846793005 &+ 1442695040888963407
-            var map = BlockMap(total: Int64(seed % 200 + 1) * 1_048_576)
-            for block in 0..<map.count where (seed >> UInt64(block % 60)) & 3 == 0 { map.insert(block) }
-            var active: [RegionPlanner.Region] = []
-            for _ in 0..<Int(seed % 16 + 1) {
-                guard let (region, shrinks) = RegionPlanner.next(map: map, active: active) else { break }
-                if let shrinks { active[shrinks].end = region.cursor }
-                active.append(region)
-            }
-            for (index, region) in active.enumerated() {
-                XCTAssertLessThan(region.cursor, region.end)
-                for other in active[(index + 1)...] { XCTAssertTrue(region.end <= other.cursor || other.end <= region.cursor) }
-            }
-            for block in 0..<map.count where !map.contains(block) {
-                XCTAssertTrue(active.contains { block >= $0.cursor && block < $0.end } || active.count >= 16 || active.isEmpty == false)
-            }
+    /// A reference owner table is separate from the bitmap and scheduler under test. Assign,
+    /// split, consume and sometimes release work until every originally missing block is done.
+    private func verifyRegionOwnership(count: Int, slots: Int, seed: UInt64, dense: Bool) throws {
+        var random = seed
+        func next(_ bound: Int) -> Int {
+            random = random &* 6364136223846793005 &+ 1442695040888963407
+            return Int((random >> 32) % UInt64(bound))
         }
+        var map = BlockMap(total: Int64(count) * BlockMap.size)
+        // 1: already durable before starting; 2: newly completed exactly once; 0: still needed.
+        var reference = [UInt8](repeating: 0, count: count)
+        for i in 0..<count where (dense ? next(3) == 0 : i % 8191 == 4) {
+            reference[i] = 1; map.insert(i)
+        }
+        let initiallyPresent = reference.filter { $0 == 1 }.count
+        var active: [RegionPlanner.Region] = [], accepted = 0, rounds = 0
+        while !map.complete {
+            while active.count < slots, let (part, owner) = RegionPlanner.next(map: map, active: active) {
+                guard part.cursor >= 0, part.cursor < part.end, part.end <= count else { return XCTFail("Out-of-bounds claim") }
+                if let owner {
+                    guard active.indices.contains(owner), active[owner].cursor < part.cursor, active[owner].end == part.end
+                    else { return XCTFail("Split changed the wrong owner's span") }
+                    active[owner].end = part.cursor
+                }
+                guard !active.contains(where: { part.cursor < $0.end && $0.cursor < part.end }) else { return XCTFail("Simultaneous ownership") }
+                active.append(part)
+            }
+            guard !active.isEmpty, rounds <= count else { return XCTFail("A missing range became unreachable") }
+            let i = next(active.count)
+            let amount = min(active[i].remaining, 1 + next(dense ? 7 : 257))
+            let stop = active[i].cursor + amount
+            for b in active[i].cursor..<stop {
+                guard reference[b] == 0 else { return XCTFail("Previously complete block claimed twice") }
+                reference[b] = 2; map.insert(b); accepted += 1
+            }
+            active[i].cursor = stop; rounds += 1
+            if active[i].remaining == 0 || next(13) == 0 { active.remove(at: i) }
+            if rounds % 149 == 0 { map = try JSONDecoder().decode(BlockMap.self, from: JSONEncoder().encode(map)) }
+        }
+        XCTAssertEqual(accepted, count - initiallyPresent); XCTAssertFalse(reference.contains(0))
+        XCTAssertNil(map.firstGap()); XCTAssertNil(RegionPlanner.next(map: map, active: active))
+        XCTAssertEqual(map.done, count); XCTAssertEqual(map.lastPresent, count > 0 ? count - 1 : nil)
+    }
+
+    func testRegionPlannerSharesWorkWithoutOverlap() throws {
+        for seed in 1...384 { try verifyRegionOwnership(count: 1 + seed % 257, slots: 1 + seed % 32, seed: UInt64(seed), dense: true) }
+        // Actual 200 GiB address space (204,800 blocks); this test doesn't allocate 200 GiB.
+        try verifyRegionOwnership(count: 200 * 1024, slots: 32, seed: 0xface, dense: false)
+    }
+
+    func testBitmapWordEdgesAndDerivedBoundsSurviveRoundTrip() throws {
+        for count in [0, 1, 63, 64, 65, 127, 128, 129, 511] {
+            var map = BlockMap(total: Int64(count) * BlockMap.size), saved = Set<Int>()
+            for b in 0..<count where b % 5 != 2 { map.insert(b); saved.insert(b) }
+            for item in [map, try JSONDecoder().decode(BlockMap.self, from: JSONEncoder().encode(map))] {
+                XCTAssertEqual(item.lastPresent, saved.max())
+                for start in -1...(count + 1) {
+                    let lower = min(count, max(0, start))
+                    XCTAssertEqual(item.firstGap(from: start), (lower..<count).first { !saved.contains($0) })
+                    XCTAssertEqual(item.gapEnd(from: start), (lower..<count).first(where: saved.contains) ?? count)
+                }
+            }
+            map.removeAll(); XCTAssertNil(map.lastPresent); XCTAssertEqual(map.firstGap(), count == 0 ? nil : 0)
+        }
+        XCTAssertEqual(BlockMap(total: .max).count, Int(DownloadPolicy.maximum / BlockMap.size))
+        XCTAssertEqual(BlockMap(total: .min).count, 0)
+        XCTAssertNil(RegionPlanner.next(map: BlockMap(total: 4 * BlockMap.size), active: [.init(cursor: 0, end: 4)], minimum: .max))
     }
 
     func testPayloadSniffingFindsDisguisedSegments() {

@@ -50,8 +50,9 @@ struct ThumbnailEditor: View {
     @State private var stripMaking = false
     @State private var stripRequest = UUID()
     @State private var configured = false
+    @State private var openedScope: ExplorerPresentationScope?
     private var canSave: Bool {
-        guard configured, playback.ready else { return false }
+        guard configured, playback.ready, openedScope?.permitsInteraction(in: model) == true else { return false }
         return mode != .live || (end - start >= LiveFramePlan.minimumLength - 1e-9 && end <= playback.duration + 1e-9 && !countProblem)
     }
     @FocusState private var countFocused: Bool
@@ -255,8 +256,11 @@ struct ThumbnailEditor: View {
     // MARK: Opening and saving
 
     private func open() async {
+        let scope = ExplorerPresentationScope.current(model)
+        guard scope.permitsInteraction(in: model) else { return }
+        openedScope = scope
         await playback.open(entry, model: model)
-        guard playback.ready else { return }
+        guard !Task.isCancelled, playback.ready, scope.permitsInteraction(in: model) else { return }
         let duration = playback.duration
         let choice = entry.thumbnail
         switch choice?.mode {

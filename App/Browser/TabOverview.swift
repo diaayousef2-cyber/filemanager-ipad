@@ -110,11 +110,9 @@ struct TabOverview: View {
     private func open(_ id: UUID) { leave(from: frames.cards[id].map(CardMetrics.picture), to: id) { model.selectTab(id) } }
 
     private func openNew() {
+        guard model.tabs.count < BrowserModel.tabLimit, filter == nil || model.group(filter) != nil else { return }
         let group = filter
-        leave(from: frames.newTab, to: nil) {
-            model.newTab()
-            if let group { model.setGroup(group, for: model.selectedTab) }
-        }
+        leave(from: frames.newTab, to: nil) { model.newTab(group: group) }
     }
 
     /// Back to the page that was open (or the one that took its place).

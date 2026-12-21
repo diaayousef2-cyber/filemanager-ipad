@@ -331,7 +331,7 @@ extension BrowserModel {
 
     /// The website, domain and page scopes of the current page (least specific first).
     var currentShieldScopes: [ShieldScope] {
-        guard let url = currentView.url ?? currentPageURL, let scopes = ShieldScope.scopes(for: url, sites: shield.suffixes) else { return [] }
+        guard let url = controlPageURL, let scopes = ShieldScope.scopes(for: url, sites: shield.suffixes) else { return [] }
         return scopes
     }
 
@@ -343,6 +343,25 @@ extension BrowserModel {
     }
 
     // MARK: Changing scopes
+
+    /// Saved-only request lists can be viewed, but never modified, by a private site inspector.
+    /// Validate again on commit: a swipe action or sheet can outlive its original profile.
+    static func editableRule(_ field: WritableKeyPath<ShieldScopeSettings, [String]?>, privately: Bool) -> Bool {
+        !privately || (field != \.allow && field != \.block)
+    }
+
+    @discardableResult
+    func editRuleValues(_ field: WritableKeyPath<ShieldScopeSettings, [String]?>, scope: ShieldScope,
+                        privately: Bool, owner: UUID, _ transform: (inout [String]) -> Void) -> Bool {
+        guard browsingAvailable, selectedSession == owner, Self.editableRule(field, privately: privately) else { return false }
+        let original = scopeSettings(scope, privately: privately)[keyPath: field] ?? []
+        var values = original
+        transform(&values)
+        guard values != original else { return true }
+        guard values.count <= ShieldScopeSettings.maximumEntries else { return false }
+        changeScope(scope, privately: privately) { $0[keyPath: field] = values }
+        return (scopeSettings(scope, privately: privately)[keyPath: field] ?? []) == values
+    }
 
     /// Changes one scope and applies it to open tabs on it. `privately` (default: the current session is
     /// Incognito) keeps the change in memory; Settings › Site Settings always edits saved ones. Changes that

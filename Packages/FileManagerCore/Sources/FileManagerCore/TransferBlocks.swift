@@ -9,9 +9,15 @@ public struct BlockMap: Codable, Equatable, Sendable {
     public let count: Int
     private var bits: [UInt64]
     public private(set) var done = 0
+    // Derived in memory only. No extra bytes in public/private checkpoints and no invalidation scans.
+    private var firstMissing = 0
+    private var highest = -1
 
     public init(total: Int64) {
-        count = Int(max(0, (total + Self.size - 1) / Self.size))
+        // Raw lengths may come from out-of-date metadata. The download engine itself caps
+        // resources at one TiB; never overflow or allocate an unbounded bitmap before validation.
+        let length = min(DownloadPolicy.maximum, max(0, total))
+        count = length == 0 ? 0 : Int((length - 1) / Self.size + 1)
         bits = Array(repeating: 0, count: (count + 63) / 64)
     }
     public var complete: Bool { done == count }
@@ -22,26 +28,36 @@ public struct BlockMap: Codable, Equatable, Sendable {
     public mutating func insert(_ block: Int) {
         guard block >= 0, block < count, !contains(block) else { return }
         bits[block >> 6] |= 1 << UInt64(block & 63)
-        done += 1
+        done += 1; highest = max(highest, block)
+        if block == firstMissing { firstMissing = nextBit(from: block + 1, before: count, present: false) }
     }
-    public mutating func removeAll() { bits = Array(repeating: 0, count: bits.count); done = 0 }
-    /// The first missing block at or after `start`.
-    public func firstGap(from start: Int = 0) -> Int? {
-        var block = max(0, start)
-        while block < count {
-            let word = bits[block >> 6] >> UInt64(block & 63)
-            if word == UInt64.max >> UInt64(block & 63) { block = (block | 63) + 1; continue }
-            if !contains(block) { return block }
-            block += 1
+    public mutating func removeAll() { bits = Array(repeating: 0, count: bits.count); done = 0; firstMissing = 0; highest = -1 }
+    /// Index of the next matching bit. A 200 GiB file has only 3,200 words to visit even
+    /// in its worst case. Masking the first word also handles an unaligned seek without a loop.
+    private func nextBit(from start: Int, before limit: Int, present: Bool) -> Int {
+        let start = max(0, start), end = min(count, max(0, limit))
+        guard start < end else { return end }
+        var word = start >> 6
+        let last = (end - 1) >> 6
+        var found = (present ? bits[word] : ~bits[word]) & (UInt64.max << UInt64(start & 63))
+        while true {
+            if found != 0 { return min(end, word * 64 + found.trailingZeroBitCount) }
+            guard word < last else { return end }
+            word += 1; found = present ? bits[word] : ~bits[word]
         }
-        return nil
     }
-    /// The end of the run of missing blocks starting at `start`.
-    public func gapEnd(from start: Int) -> Int {
-        var block = start
-        while block < count, !contains(block) { block += 1 }
-        return block
+    public func firstGap(from start: Int = 0) -> Int? {
+        guard !complete else { return nil }
+        if start <= firstMissing { return firstMissing }
+        let gap = nextBit(from: start, before: count, present: false)
+        return gap < count ? gap : nil
     }
+    /// The exclusive end of the contiguous missing range, optionally stopping at an active worker.
+    public func gapEnd(from start: Int, before limit: Int = .max) -> Int {
+        nextBit(from: start, before: limit, present: true)
+    }
+    /// Highest block the durable bitmap claims, without inspecting every potential empty block.
+    public var lastPresent: Int? { highest >= 0 ? highest : nil }
     /// Runs of missing blocks, in order.
     public var gaps: [Range<Int>] {
         var result: [Range<Int>] = []
@@ -71,6 +87,8 @@ public struct BlockMap: Codable, Equatable, Sendable {
         }
         if count & 63 != 0, let last = bits.last { bits[bits.count - 1] = last & ((1 << UInt64(count & 63)) - 1) }
         done = bits.reduce(0) { $0 + $1.nonzeroBitCount }
+        if let word = bits.lastIndex(where: { $0 != 0 }) { highest = word * 64 + 63 - bits[word].leadingZeroBitCount }
+        firstMissing = nextBit(from: 0, before: count, present: false)
     }
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -89,26 +107,33 @@ public enum RegionPlanner {
         public var cursor: Int
         public var end: Int
         public init(cursor: Int, end: Int) { self.cursor = cursor; self.end = end }
-        public var remaining: Int { max(0, end - cursor) }
+        public var remaining: Int { end > max(0, cursor) ? end - max(0, cursor) : 0 }
     }
 
     /// The next region to start, and the index of an active region whose end moves to its start.
     public static func next(map: BlockMap, active: [Region], minimum: Int = 2) -> (region: Region, shrinks: Int?)? {
-        // A missing run nobody is downloading.
+        guard !map.complete else { return nil }
+        // Skip the entire owned span before examining its bitmap. Splitting one enormous run
+        // 32 ways should not rescan the same 200,000 missing blocks 32 times.
         var block = 0
         while let start = map.firstGap(from: block) {
-            let end = map.gapEnd(from: start)
-            var cursor = start
-            while cursor < end {
-                if let owner = active.first(where: { cursor >= $0.cursor && cursor < $0.end }) { cursor = owner.end; continue }
-                let stop = active.filter { $0.cursor > cursor && $0.cursor < end }.map(\.cursor).min() ?? end
-                return (Region(cursor: cursor, end: stop), nil)
+            var ownedTo = start, stop = map.count
+            for worker in active where worker.cursor < worker.end {
+                if worker.cursor <= start, start < worker.end { ownedTo = max(ownedTo, min(map.count, worker.end)) }
+                else if worker.cursor > start { stop = min(stop, worker.cursor) }
             }
-            block = end
+            if ownedTo > start { block = ownedTo; continue }
+            return (Region(cursor: start, end: map.gapEnd(from: start, before: stop)), nil)
         }
-        // Otherwise share the largest run that is still long enough.
-        guard let (index, largest) = active.enumerated().max(by: { $0.element.remaining < $1.element.remaining }),
-              largest.remaining >= 2 * max(1, minimum) else { return nil }
+        // A normal in-flight span is entirely missing past its cursor and lies inside the map.
+        // Split it in two, returning the original index so the caller can transfer ownership.
+        var best: Int?, largestWidth = 0
+        for (i, worker) in active.enumerated() where worker.cursor >= 0 && worker.end <= map.count && worker.remaining > largestWidth {
+            best = i; largestWidth = worker.remaining
+        }
+        guard let index = best else { return nil }
+        let largest = active[index]
+        guard largest.remaining / 2 >= max(1, minimum) else { return nil }
         let middle = largest.cursor + largest.remaining / 2
         return (Region(cursor: middle, end: largest.end), index)
     }

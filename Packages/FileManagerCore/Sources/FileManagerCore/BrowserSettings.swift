@@ -245,35 +245,61 @@ public struct BrowserResolvedOptions: Equatable, Sendable {
     public let agent: BrowserAgent
     /// The custom name, when `agent` is custom.
     public let customAgent: String?
-    public let origins: [String: BrowserSettingOrigin]
+    // Ordinary navigation and scrolling need the resolved values, not a String-keyed report.
+    // Eight inline enum fields avoid allocating a hash table for every live-options lookup.
+    private struct Sources: Sendable {
+        var websiteMode = BrowserSettingOrigin.browser, appearance = BrowserSettingOrigin.browser
+        var allowJavaScript = BrowserSettingOrigin.browser, zoom = BrowserSettingOrigin.browser
+        var paging = BrowserSettingOrigin.browser, pullToRefresh = BrowserSettingOrigin.browser
+        var passkeys = BrowserSettingOrigin.browser, agent = BrowserSettingOrigin.browser
+    }
+    private let sources: Sources
+    /// Materialize the eight labels only when a caller requests a complete settings report.
+    public var origins: [String: BrowserSettingOrigin] {
+        ["websiteMode": sources.websiteMode, "appearance": sources.appearance,
+         "allowJavaScript": sources.allowJavaScript, "zoom": sources.zoom,
+         "paging": sources.paging, "pullToRefresh": sources.pullToRefresh,
+         "passkeys": sources.passkeys, "agent": sources.agent]
+    }
 
     public init(tab: BrowserTabOptions?, site: BrowserSiteSettings?, websiteMode defaultMode: BrowserWebsiteMode, appearance defaultAppearance: BrowserAppearance,
                 paging defaultPaging: BrowserPagingMode = .overlay, pullToRefresh defaultRefresh: Bool = true, passkeys defaultPasskeys: Bool = false,
                 agent defaultAgent: BrowserAgent = .automatic, customAgent defaultCustom: String? = nil) {
-        var origins: [String: BrowserSettingOrigin] = [:]
-        func pick<T>(_ name: String, _ tabValue: T?, _ siteValue: T?, _ fallback: T) -> T {
-            if let tabValue { origins[name] = .tab; return tabValue }
-            if let siteValue { origins[name] = .site; return siteValue }
-            origins[name] = .browser
+        var sources = Sources()
+        func pick<T>(_ result: inout BrowserSettingOrigin, _ tabValue: T?, _ siteValue: T?, _ fallback: T) -> T {
+            if let tabValue { result = .tab; return tabValue }
+            if let siteValue { result = .site; return siteValue }
             return fallback
         }
-        websiteMode = pick("websiteMode", tab?.websiteMode, site?.websiteMode, defaultMode)
-        appearance = pick("appearance", tab?.appearance, site?.appearance, defaultAppearance)
-        allowJavaScript = pick("allowJavaScript", tab?.allowJavaScript, site?.allowJavaScript, true)
-        zoom = BrowserZoom.clamp(pick("zoom", tab?.zoom, site?.zoom, 100))
-        paging = pick("paging", nil, site?.paging, defaultPaging)
-        pullToRefresh = pick("pullToRefresh", nil, site?.pullToRefresh, defaultRefresh)
-        passkeys = pick("passkeys", nil, site?.passkeys, defaultPasskeys)
+        websiteMode = pick(&sources.websiteMode, tab?.websiteMode, site?.websiteMode, defaultMode)
+        appearance = pick(&sources.appearance, tab?.appearance, site?.appearance, defaultAppearance)
+        allowJavaScript = pick(&sources.allowJavaScript, tab?.allowJavaScript, site?.allowJavaScript, true)
+        zoom = BrowserZoom.clamp(pick(&sources.zoom, tab?.zoom, site?.zoom, 100))
+        paging = pick(&sources.paging, nil, site?.paging, defaultPaging)
+        pullToRefresh = pick(&sources.pullToRefresh, nil, site?.pullToRefresh, defaultRefresh)
+        passkeys = pick(&sources.passkeys, nil, site?.passkeys, defaultPasskeys)
         // A website's custom name goes with its own choice; a custom choice without a name is automatic.
         let siteAgent = site?.agent == .custom && BrowserAgent.cleanCustom(site?.customAgent) == nil ? nil : site?.agent
-        let chosen = pick("agent", nil, siteAgent, defaultAgent)
+        let chosen = pick(&sources.agent, nil, siteAgent, defaultAgent)
         let custom = chosen == .custom ? BrowserAgent.cleanCustom(siteAgent == .custom ? site?.customAgent : defaultCustom) : nil
         agent = chosen == .custom && custom == nil ? .automatic : chosen
         customAgent = custom
-        self.origins = origins
+        self.sources = sources
     }
 
-    public func origin(_ field: String) -> BrowserSettingOrigin { origins[field] ?? .browser }
+    public func origin(_ field: String) -> BrowserSettingOrigin {
+        switch field {
+        case "websiteMode": sources.websiteMode
+        case "appearance": sources.appearance
+        case "allowJavaScript": sources.allowJavaScript
+        case "zoom": sources.zoom
+        case "paging": sources.paging
+        case "pullToRefresh": sources.pullToRefresh
+        case "passkeys": sources.passkeys
+        case "agent": sources.agent
+        default: .browser
+        }
+    }
 
     /// Website version, JavaScript, passkeys and the browser's name take effect only on a fresh load.
     public func requiresReload(from other: Self) -> Bool {

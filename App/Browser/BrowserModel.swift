@@ -1170,8 +1170,11 @@ private struct LibraryFile: Codable {
         dismissBanner(id)
     }
 
-    func newTab(url: URL? = nil, background: Bool = false) {
-        insertTab(newTabEntry(url: url, privateBrowsing: incognito), after: background ? selectedTab : nil, select: !background)
+    func newTab(url: URL? = nil, background: Bool = false, group: UUID? = nil) {
+        guard browsingAvailable, group.map({ id in groups.contains { $0.id == id } }) ?? true else { return }
+        var entry = newTabEntry(url: url, privateBrowsing: incognito)
+        entry.group = group
+        insertTab(entry, after: background ? selectedTab : nil, select: !background)
     }
 
     func newTabEntry(url: URL? = nil, privateBrowsing: Bool = false) -> BrowserTab {
@@ -1402,16 +1405,62 @@ private struct LibraryFile: Codable {
 
     // MARK: Groups
 
+    /// A single model publication and save for the whole edit. A group's membership is independent
+    /// from the strip, its split arrangement, and any concurrent unedited tab assignments.
     @discardableResult
-    func newGroup(_ name: String, tint: BrowserTabGroup.Tint, tabs members: [UUID] = []) -> UUID? {
-        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return nil }
-        guard groups.count < BrowserTabGroup.maximum else { error = "A session can have up to \(BrowserTabGroup.maximum) tab groups."; return nil }
-        let group = BrowserTabGroup(name: String(cleaned.prefix(40)), tint: tint)
-        sessions[sessionIndex].groups = groups + [group]
-        for id in members { setGroup(group.id, for: id) }
-        if !incognito { save() }
-        return group.id
+    func applyGroup(_ draft: TabGroupDraft) throws -> UUID {
+        guard browsingAvailable, draft.modelID == tabDragToken, draft.profile == selectedSession else {
+            throw FMError.unsupported("This browsing session changed. Reopen the group to edit it.")
+        }
+        let si = sessionIndex, previous = selectedTab
+        var state = sessions[si], list = state.groups ?? []
+        let initialList = list
+        let name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        let id: UUID
+        if let original = draft.existing {
+            guard let i = list.firstIndex(where: { $0.id == original }) else { throw FMError.unsupported("This group no longer exists.") }
+            id = original
+            if !name.isEmpty { list[i].name = name }
+            list[i].tint = draft.tint
+        } else {
+            guard list.count < BrowserTabGroup.maximum else {
+                throw FMError.unsupported("A session can have up to \(BrowserTabGroup.maximum) tab groups.")
+            }
+            let group = BrowserTabGroup(name: name.isEmpty ? "Group \(list.count + 1)" : name, tint: draft.tint)
+            id = group.id; list.append(group)
+        }
+        let changes = draft.members.symmetricDifference(draft.originalMembers)
+        // Do not create a phantom empty group if a chosen tab was closed while the editor was up.
+        guard changes.intersection(draft.members).isSubset(of: Set(state.tabs.map(\.id))) else {
+            throw FMError.unsupported("A selected tab was closed. Reopen the editor to choose the remaining tabs.")
+        }
+        var changed = list != initialList
+        for i in state.tabs.indices where changes.contains(state.tabs[i].id) {
+            if draft.members.contains(state.tabs[i].id) {
+                if state.tabs[i].group != id { state.tabs[i].group = id; changed = true }
+            } else if state.tabs[i].group == id { state.tabs[i].group = nil; changed = true }
+        }
+        let open = draft.existing == nil && draft.members.isEmpty
+        if open {
+            guard state.tabs.count < Self.tabLimit else {
+                throw FMError.unsupported("This session already has \(Self.tabLimit) tabs. Choose an existing tab for the group, or close a tab first.")
+            }
+            var entry = newTabEntry(privateBrowsing: state.incognito == true)
+            entry.group = id; state.tabs.append(entry)
+            if var arrangement = split {
+                if arrangement.leading == previous { arrangement.leading = entry.id } else { arrangement.trailing = entry.id }
+                state.split = arrangement
+            }
+            state.selected = entry.id
+            captureNow(previous)
+            views[previous]?.pauseAllMediaPlayback(completionHandler: nil)
+        }
+        guard changed || open else { return id }
+        state.groups = list
+        sessions[si] = state
+        if open, let selected = state.selected { land(on: selected); resetBars(); touch(selected) }
+        if state.incognito != true { save() }
+        return id
     }
 
     func setGroup(_ group: UUID?, for id: UUID) {
@@ -1421,53 +1470,53 @@ private struct LibraryFile: Codable {
         if !incognito { save() }
     }
 
-    func updateGroup(_ id: UUID, name: String? = nil, tint: BrowserTabGroup.Tint? = nil) {
-        guard let index = groups.firstIndex(where: { $0.id == id }) else { return }
-        var list = groups
-        if let name {
-            let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleaned.isEmpty { list[index].name = String(cleaned.prefix(40)) }
-        }
-        if let tint { list[index].tint = tint }
-        sessions[sessionIndex].groups = list
-        if !incognito { save() }
-    }
-
     /// Removes a group; its tabs stay ungrouped, or close with it.
     func deleteGroup(_ id: UUID, closingTabs: Bool) {
-        guard groups.contains(where: { $0.id == id }) else { return }
-        let members = Set(tabs.filter { $0.group == id }.map(\.id))
-        sessions[sessionIndex].groups = groups.filter { $0.id != id }
-        if sessions[sessionIndex].groups?.isEmpty == true { sessions[sessionIndex].groups = nil }
-        for index in sessions[sessionIndex].tabs.indices where sessions[sessionIndex].tabs[index].group == id { sessions[sessionIndex].tabs[index].group = nil }
-        if closingTabs { close(tabs.filter { members.contains($0.id) }, in: sessionIndex, remember: true) }
-        else if !incognito { save() }
+        guard browsingAvailable, let gi = groups.firstIndex(where: { $0.id == id }) else { return }
+        let si = sessionIndex
+        let closing = closingTabs ? tabs.filter { $0.group == id } : []
+        // A single publish for all ungrouped memberships; closing still uses the shared undo/history path.
+        if !closing.isEmpty { close(closing, in: si, remember: true) }
+        var state = sessions[si], list = state.groups ?? []
+        list.remove(at: gi); state.groups = list.isEmpty ? nil : list
+        for i in state.tabs.indices where state.tabs[i].group == id { state.tabs[i].group = nil }
+        sessions[si] = state
+        if state.incognito != true { save() }
     }
 
-    /// Puts tabs of the same website that are in no group yet together, one group per website with
-    /// at least two tabs, and moves each group's tabs next to each other.
+    /// Group ungrouped tabs by site in one transaction, preserving first-appearance order of groups
+    /// and relative order inside each group. No per-tab model sends, redundant saves or O(n²) scans.
     func groupTabsByWebsite() {
-        var sites: [(key: String, tabs: [UUID])] = []
-        for tab in tabs where tab.group == nil {
+        guard browsingAvailable else { return }
+        let si = sessionIndex, previous = selectedTab
+        var state = sessions[si], groups = state.groups ?? []
+        let before = groups.count
+        var indexes: [String: [Int]] = [:], sites: [String] = []
+        for (i, tab) in state.tabs.enumerated() where tab.group == nil {
             guard let key = siteKey(for: URL(string: tab.address)) else { continue }
-            if let index = sites.firstIndex(where: { $0.key == key }) { sites[index].tabs.append(tab.id) } else { sites.append((key, [tab.id])) }
+            if indexes[key] == nil { sites.append(key) }
+            indexes[key, default: []].append(i)
         }
-        for site in sites where site.tabs.count > 1 && groups.count < BrowserTabGroup.maximum {
+        for key in sites {
+            guard groups.count < BrowserTabGroup.maximum else { break }
+            guard let members = indexes[key], members.count > 1 else { continue }
             let tints = BrowserTabGroup.Tint.allCases
-            newGroup(site.key, tint: tints[groups.count % tints.count], tabs: site.tabs)
+            let group = BrowserTabGroup(name: String(key.prefix(40)), tint: tints[groups.count % tints.count])
+            groups.append(group)
+            for i in members { state.tabs[i].group = group.id }
         }
-        // In the order the groups first appear; tabs keep their order within a group.
-        var ordered: [BrowserTab] = [], placed = Set<UUID>()
-        for tab in tabs where !placed.contains(tab.id) {
-            let members = tab.group == nil ? [tab] : tabs.filter { $0.group == tab.group }
-            ordered += members
-            placed.formUnion(members.map(\.id))
+        var buckets: [UUID: [BrowserTab]] = [:], ordered: [BrowserTab] = []
+        for tab in state.tabs { if let id = tab.group { buckets[id, default: []].append(tab) } }
+        ordered.reserveCapacity(state.tabs.count)
+        for tab in state.tabs {
+            if let id = tab.group {
+                if let group = buckets.removeValue(forKey: id) { ordered.append(contentsOf: group) }
+            } else { ordered.append(tab) }
         }
-        guard ordered != tabs else { return }
-        let selected = selectedTab
-        sessions[sessionIndex].tabs = ordered
-        sessions[sessionIndex].selected = selected
-        if !incognito { save() }
+        guard groups.count != before || ordered != state.tabs else { return }
+        state.groups = groups.isEmpty ? nil : groups; state.tabs = ordered; state.selected = previous
+        sessions[si] = state
+        if state.incognito != true { save() }
     }
 
     /// Tabs showing an address another tab already shows (the open one is kept, else the first).

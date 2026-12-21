@@ -100,9 +100,16 @@ public actor PublicStore {
     public let trashRoot: URL
     private var checkedRenames = false
     private nonisolated var renamesRoot: URL { trashRoot.deletingLastPathComponent().appendingPathComponent("Renames", isDirectory: true) }
+    // Display reads are deliberately forgiving; a mutation must distinguish a
+    // missing xattr from an I/O failure. The injectable reader is used only
+    // for explicit edits, never for hot directory listings or previews.
+    private nonisolated let readMutationAttribute: @Sendable (String, String) throws -> Data?
     public init(root: URL, trash: URL) {
-        self.root = root
-        trashRoot = trash
+        self.root = root; trashRoot = trash
+        readMutationAttribute = { try ItemAttributes.strictGet($0, at: $1) }
+    }
+    init(root: URL, trash: URL, readingMutationAttribute: @escaping @Sendable (String, String) throws -> Data?) {
+        self.root = root; trashRoot = trash; readMutationAttribute = readingMutationAttribute
     }
     /// Creates the library and its standard folders, and finishes renames an interruption left
     /// half done (once per launch).
@@ -375,14 +382,23 @@ public actor PublicStore {
 
     @discardableResult
     public func createFolder(_ name: String, in path: String, uniquing: Bool = false) throws -> String {
+        try createFolderPublication(name, in: path, uniquing: uniquing).path
+    }
+    public func createFolderPublication(_ name: String, in path: String, uniquing: Bool = false) throws -> PublicPublication {
         try PathPolicy.filename(name)
         let directory = path.isEmpty ? root : try PathPolicy.child(path, of: root)
-        let final = uniquing ? try FileNaming.unique(name, folder: true) { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) } : name
-        let destination = try PathPolicy.child(Self.join(path, final), of: root)
-        guard !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        guard Self.isDirectory(directory) else { throw FMError.invalidPath }
+        let destination = try PathPolicy.child(Self.join(path, name), of: root)
+        if !uniquing, FileManager.default.fileExists(atPath: destination.path) { throw FMError.conflict }
+        let staged = try StagingArea.freshURL()
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
+        defer { if Self.isDirectory(staged) { try? FileManager.default.removeItem(at: staged) } }
+        if uniquing { return try publishWitnessed(staged, named: name, in: path, style: .number) }
+        guard let identity = PublicFileIdentity.read(staged) else { throw FMError.invalidData }
+        do { try Self.renameExclusively(staged, to: destination) }
+        catch let error as POSIXError where error.code == .EEXIST { throw FMError.conflict }
         try FileSystemSupport.synchronizeDirectory(directory)
-        return Self.join(path, final)
+        return PublicPublication(path: Self.join(path, name), identity: identity)
     }
     /// Copies a file or folder into the library, keeping both when the name is taken. The copy
     /// runs outside the actor; only publishing it under a free name runs inside.
@@ -574,11 +590,13 @@ public actor PublicStore {
         let stamp = try FileSystemSupport.Stamp(url), before = PublicFileIdentity.read(url)
         guard expectedIdentity == nil || expectedIdentity == before else { throw FMError.conflict }
         let current = try BoundedIO.read(url, limit: 8 * 1_048_576)
-        let annotation = ItemAttributes.get(ItemAttributes.annotation, at: url.path)
-        let created = try url.resourceValues(forKeys: [.creationDateKey]).creationDate
         if let expectedDigest, Checksum.sha256(current) != expectedDigest { throw FMError.conflict }
         guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
         if current == data { return (before, before) }
+        // Preserve the original bytes exactly, even if a future version wrote
+        // metadata we cannot decode. An unreadable xattr is not an absent one.
+        let annotation = try readMutationAttribute(ItemAttributes.annotation, url.path)
+        let created = try url.resourceValues(forKeys: [.creationDateKey]).creationDate
         // Small documents are staged and flushed exactly once, then published
         // only if the original has not changed while the staging write ran.
         try FileSystemSupport.publish(data, to: url, replacing: true, prepare: { staged in
@@ -713,7 +731,8 @@ public actor PublicStore {
     public nonisolated func transfer(_ path: String, to folder: String, copy: Bool, expectedIdentity: PublicFileIdentity? = nil) async throws -> String {
         try await transferPublication(path, to: folder, copy: copy, expectedIdentity: expectedIdentity).path
     }
-    public nonisolated func transferPublication(_ path: String, to folder: String, copy: Bool, expectedIdentity: PublicFileIdentity? = nil) async throws -> PublicPublication {
+    public nonisolated func transferPublication(_ path: String, to folder: String, copy: Bool, named desired: String? = nil, expectedIdentity: PublicFileIdentity? = nil) async throws -> PublicPublication {
+        if let desired { guard !copy else { throw FMError.invalidPath }; try PathPolicy.filename(desired) }
         let target = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
         guard Self.isDirectory(target) else { throw FMError.invalidPath }
         if copy { try PathPolicy.validate(path) } else { try Self.checkMutable(path) }
@@ -724,8 +743,9 @@ public actor PublicStore {
         guard lowerFolder != lowerPath, !lowerFolder.hasPrefix(lowerPath + "/") else { throw FMError.unsupported("A folder cannot be placed inside itself.") }
         let parent = Self.parent(of: path)
         if !copy {
-            if parent == folder { return PublicPublication(path: path, identity: initial) }
-            return try await publishWitnessed(source, named: source.lastPathComponent, in: folder, style: .number, expectedSource: initial)
+            let wanted = desired ?? source.lastPathComponent
+            if parent == folder, wanted == source.lastPathComponent { return PublicPublication(path: path, identity: initial) }
+            return try await publishWitnessed(source, named: wanted, in: folder, style: .number, expectedSource: initial)
         }
         if Self.isDirectory(source) {
             let results = try await copyArtworkPublications([(path, folder)], expected: [path: initial])
@@ -819,12 +839,17 @@ public actor PublicStore {
     public nonisolated func setThumbnail(_ path: String, choice: ThumbnailChoice?, expectedIdentity: PublicFileIdentity? = nil) throws {
         let url = try PathPolicy.child(path, of: root)
         if let choice { guard choice.valid else { throw FMError.invalidData } }
-        guard expectedIdentity == nil || expectedIdentity == PublicFileIdentity.read(url) else { throw FMError.conflict }
-        let existing = ItemAttributes.get(ItemAttributes.thumbnail, at: url.path)
-        let legacy = ItemAttributes.get(ItemAttributes.poster, at: url.path)
-        if let choice, let existing, let old = ThumbnailChoice(encoded: existing), old.samePresentation(as: choice), legacy == nil { return }
-        if existing == choice?.encoded(), legacy == nil { return }
-        try ItemAttributes.set(ItemAttributes.thumbnail, choice?.encoded(), at: url.path)
+        guard let identity = PublicFileIdentity.read(url), expectedIdentity == nil || expectedIdentity == identity else { throw FMError.conflict }
+        let existing = try readMutationAttribute(ItemAttributes.thumbnail, url.path)
+        let legacy = try readMutationAttribute(ItemAttributes.poster, url.path)
+        let next = choice?.encoded()
+        let samePresentation: Bool
+        if let choice, let existing, let old = ThumbnailChoice(encoded: existing) { samePresentation = old.samePresentation(as: choice) }
+        else { samePresentation = false }
+        let changeChoice = !samePresentation && existing != next
+        guard changeChoice || legacy != nil else { return }
+        guard PublicFileIdentity.read(url) == identity else { throw FMError.conflict }
+        if changeChoice { try ItemAttributes.set(ItemAttributes.thumbnail, next, at: url.path) }
         if legacy != nil { try ItemAttributes.set(ItemAttributes.poster, nil, at: url.path) }
         try FileSystemSupport.synchronizeItemMetadata(url)
     }
@@ -835,38 +860,43 @@ public actor PublicStore {
     /// One nonrepetitive metadata write, attached to the item so moves and renames
     /// are handled by the filesystem. Never replace unreadable existing metadata.
     public func updateAnnotation(_ path: String, patch: ItemAnnotationPatch, expectedIdentity: PublicFileIdentity? = nil) throws {
-        let url = try PathPolicy.child(path, of: root)
-        let prior = try ItemAttributes.get(ItemAttributes.annotation, at: url.path).map { try ItemAnnotation.decode($0, privateMode: false) }
-        try setAnnotation(path, value: patch.applying(to: prior), expectedIdentity: expectedIdentity)
+        _ = try mutateAnnotation(path, expectedIdentity: expectedIdentity) { patch.applying(to: $0) }
     }
     public func setAnnotation(_ path: String, value: ItemAnnotation?, expectedIdentity: PublicFileIdentity? = nil) throws {
+        _ = try mutateAnnotation(path, expectedIdentity: expectedIdentity) { _ in value }
+    }
+    /// One authoritative, throwing read per edit. A patch never merges into a
+    /// fabricated empty annotation; unrelated notes, loops and artwork survive.
+    @discardableResult
+    private func mutateAnnotation(_ path: String, expectedIdentity: PublicFileIdentity?,
+                                  _ transform: (ItemAnnotation?) -> ItemAnnotation?) throws -> Bool {
         let url = try PathPolicy.child(path, of: root)
         let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
         guard values.isDirectory == true || values.isRegularFile == true,
-              expectedIdentity == nil || expectedIdentity == PublicFileIdentity.read(url) else { throw FMError.conflict }
+              let identity = PublicFileIdentity.read(url), expectedIdentity == nil || expectedIdentity == identity else { throw FMError.conflict }
         let kind: FileKind = values.isDirectory == true ? .folder : FileKind(extension: url.pathExtension)
-        let prior = ItemAttributes.get(ItemAttributes.annotation, at: url.path)
-        let old = try prior.map { try ItemAnnotation.decode($0, privateMode: false) }
-        let next = value.flatMap { $0.isEmpty ? nil : $0 }
-        if old == next { return }
+        let prior = try readMutationAttribute(ItemAttributes.annotation, url.path).map { try ItemAnnotation.decode($0, privateMode: false) }
+        let next = transform(prior).flatMap { $0.isEmpty ? nil : $0 }
+        guard prior != next else { return false }
         let data = try next?.encoded(privateMode: false, kind: kind)
-        guard expectedIdentity == nil || expectedIdentity == PublicFileIdentity.read(url) else { throw FMError.conflict }
+        guard PublicFileIdentity.read(url) == identity else { throw FMError.conflict }
         try ItemAttributes.set(ItemAttributes.annotation, data, at: url.path)
         try FileSystemSupport.synchronizeItemMetadata(url)
+        return true
     }
 
-    /// A path repaired through identity lookup after a move. Compare the
-    /// exact old cover so an in-flight repair cannot overwrite a new user edit.
+    /// Compare and merge the old cover in the same actor step; do not replace
+    /// unrelated metadata or a newer, deliberately chosen picture.
     @discardableResult
     public func repairFolderArtwork(_ path: String, expectedIdentity: PublicFileIdentity,
                                     prior: AlbumCover, replacement: AlbumCover) throws -> Bool {
         let url = try PathPolicy.child(path, of: root)
-        guard PublicFileIdentity.read(url) == expectedIdentity, Self.isDirectory(url),
-              var annotation = ItemAttributes.annotation(at: url.path), annotation.folderArtwork == prior,
-              prior != replacement else { return false }
-        annotation.folderArtwork = replacement
-        try setAnnotation(path, value: annotation, expectedIdentity: expectedIdentity)
-        return true
+        guard prior != replacement, PublicFileIdentity.read(url) == expectedIdentity, Self.isDirectory(url) else { return false }
+        return try mutateAnnotation(path, expectedIdentity: expectedIdentity) { old in
+            guard var note = old, note.folderArtwork == prior else { return old }
+            note.folderArtwork = replacement
+            return note
+        }
     }
 
     // MARK: Recently Deleted
@@ -947,26 +977,22 @@ public actor PublicStore {
     /// Restores items to their folder, or the top level when that folder is gone.
     @discardableResult
     public func restoreFromTrash(_ ids: [UUID]) throws -> [String] {
-        let fm = FileManager.default
-        var restored: [String] = []
-        for id in ids {
-            try Task.checkCancellation()
-            let (entry, payload) = try trashEntry(id)
-            var folder = Self.parent(of: entry.originalPath)
-            if !folder.isEmpty {
-                let original = try? PathPolicy.child(folder, of: root)
-                if original.map(Self.isDirectory) != true { folder = "" }
-            }
-            let target = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
-            let name = try FileNaming.unique(entry.name, folder: entry.folder) { FileManager.default.fileExists(atPath: target.appendingPathComponent($0).path) }
-            try fm.moveItem(at: payload, to: target.appendingPathComponent(name))
-            try FileSystemSupport.synchronizeDirectory(target)
-            try FileSystemSupport.synchronizeDirectory(payload.deletingLastPathComponent())
-            try? fm.removeItem(at: payload.deletingLastPathComponent())
-            try FileSystemSupport.synchronizeDirectory(trashRoot)
-            restored.append(Self.join(folder, name))
+        try ids.map { try restorePublication($0).path }
+    }
+    /// Bind Undo to the payload still inside Recently Deleted, never to an inode
+    /// statted at its public name after returning to a reentrant UI task.
+    public func restorePublication(_ id: UUID) throws -> PublicPublication {
+        try Task.checkCancellation()
+        let (entry, payload) = try trashEntry(id)
+        var folder = Self.parent(of: entry.originalPath)
+        if !folder.isEmpty {
+            let original = try? PathPolicy.child(folder, of: root)
+            if original.map(Self.isDirectory) != true { folder = "" }
         }
-        return restored
+        let published = try publishWitnessed(payload, named: entry.name, in: folder, style: .number)
+        try? FileManager.default.removeItem(at: payload.deletingLastPathComponent())
+        try FileSystemSupport.synchronizeDirectory(trashRoot)
+        return published
     }
     /// Deletes items for good. Each one leaves Recently Deleted at once (a rename); the data
     /// is removed afterwards outside the actor.

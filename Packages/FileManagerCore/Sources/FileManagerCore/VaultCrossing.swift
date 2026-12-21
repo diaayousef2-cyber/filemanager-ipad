@@ -1243,6 +1243,13 @@ extension VaultStore {
             var removals: [UUID] = []
             for file in verified {
                 let node = plan.nodes[file.index]
+                // A restarted job has a fresh ctime snapshot. Files may have
+                // edited only the xattrs: the payload, inode and mtime could
+                // all still match. Never retire the sole original note or cover.
+                guard Self.publishedFileMetadataMatches(node, at: file.url) else {
+                    failures[file.index] = "The public copy’s thumbnail or details changed or could not be verified. Any private original was kept."
+                    continue
+                }
                 guard (try? FileSystemSupport.Stamp(file.url)) == file.stamp else {
                     failures[file.index] = "The destination changed. Any private original was kept."
                     continue
@@ -1267,6 +1274,20 @@ extension VaultStore {
     }
 
     // MARK: Helpers
+
+    /// Check only metadata the transfer promised to preserve. Ordinary files
+    /// do not pay for any xattr reads, and a newer public edit is never undone.
+    private static func publishedFileMetadataMatches(_ node: CrossingPlan.Node, at url: URL) -> Bool {
+        do {
+            if let expected = node.thumbnailData,
+               try ItemAttributes.strictGet(ItemAttributes.thumbnail, at: url.path) != expected { return false }
+            if var expected = node.annotation {
+                expected.folderArtwork = nil  // Same projection as decryptNode.
+                if !expected.isEmpty, try ItemAttributes.strictAnnotation(at: url.path) != expected { return false }
+            }
+            return true
+        } catch { return false }
+    }
 
     static func publicMetadataMatches(_ node: CrossingPlan.Node, url: URL) -> Bool {
         guard node.metadataCaptured == true else { return false }

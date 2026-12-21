@@ -84,6 +84,29 @@ class RecoveryV2Tests(unittest.TestCase):
     def report(self, output):
         return json.loads((output / "recovery-map.json").read_text(encoding="utf-8"))
 
+    def test_known_journal_removals_are_atomic_and_idempotent(self):
+        gone, kept, folder, missing, old_blob, new_blob = (uid(n) for n in range(810, 816))
+        before = [fx.item(gone, "old"), fx.item(kept, "saved", content=old_blob), fx.item(folder, "folder", folder=True)]
+        edited = fx.item(kept, "renamed", content=new_blob)
+        def replay(label, changes):
+            directory = self.run_dir / label
+            # Fixed synthetic, already-known fixture key: only inspect the journal
+            # replay result, not catalog opening or file extraction.
+            fx.write_library(directory, fx.MASTER, fx.SNAPSHOT_ID, before, changes, {},
+                             label=label, catalog_bytes=None)
+            return recover.load_inventory_v2(directory, fx.MASTER)
+        rows, damaged, hints, retired = replay("repeat-removals", [([edited], [gone, folder, gone, folder])])
+        self.assertFalse(damaged)
+        self.assertEqual([(r["id"], r["name"], r["blob"]) for r in rows], [(str(kept), "renamed", str(new_blob))])
+        self.assertEqual(hints, {})
+        self.assertEqual(retired, {str(gone), str(old_blob)})
+        # Validate the entire removal list before changing even its valid prefix.
+        rows, damaged, hints, retired = replay("reject-entire-record", [([edited], [gone, gone, missing])])
+        self.assertTrue(damaged)
+        self.assertEqual([(r["id"], r["name"]) for r in rows],
+                         [(str(gone), "old"), (str(kept), "saved"), (str(folder), "folder")])
+        self.assertEqual(hints, {}); self.assertEqual(retired, set())
+
     def test_unsupported_inventory_flags_abort_recovery(self):
         backup, output = self.copy("unsupported-inventory")
         base = fx.snapshot_plain([fx.item(uid(1), "Old", folder=True)])

@@ -88,6 +88,7 @@ struct BrowserTabStrip: View {
             lift.ruler.scroll = { position.scrollTo(x: $0) }
             if let selected = layout.selected { position.scrollTo(x: layout.centering(selected)) }
         }
+        .onDisappear { lift.ruler.stopDrift(); lift.ruler.scroll = { _ in } }
         .onChange(of: model.selectedTab) { _, _ in
             if let selected = layout.selected { Design.Motion.run { position.scrollTo(x: layout.centering(selected)) } }
         }
