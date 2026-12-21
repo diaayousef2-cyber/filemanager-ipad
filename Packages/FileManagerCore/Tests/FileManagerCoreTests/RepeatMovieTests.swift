@@ -28,6 +28,9 @@ final class RepeatMovieTests: XCTestCase {
         let original = try fixture("2s")
         XCTAssertThrowsError(try RepeatMovie.build(original, expectedDuration: 1))
         XCTAssertThrowsError(try RepeatMovie.build(fixture("fallback"), expectedDuration: 2))
+        let muted = try RepeatMovie.build(fixture("fallback"), expectedDuration: 2, maximumRepeats: 5, omitAudio: true)
+        XCTAssertTrue(muted.omitsAudio)
+        XCTAssertEqual(muted.duration, 2, accuracy: 0.001)
         for count in stride(from: 0, to: original.count, by: 13) {
             XCTAssertThrowsError(try RepeatMovie.build(Data(original.prefix(count)), expectedDuration: 2, maximumRepeats: 2))
         }

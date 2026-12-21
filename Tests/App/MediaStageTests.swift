@@ -296,13 +296,21 @@ import FileManagerCore
     }
 
     func testVLCTwoSecondRepeatOne() async throws {
+        try await runContinuousRepeatFixture(name: "2s", passes: 9, verifySound: false)
+    }
+
+    func testVLCMutedAudioClipContinuousRepeat() async throws {
+        try await runContinuousRepeatFixture(name: "fallback", passes: 5, verifySound: true)
+    }
+
+    private func runContinuousRepeatFixture(name: String, passes: Int, verifySound: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
         let stage = model.stage
         defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
         model.muteAllMedia = true
         let url = try model.publicStore.fileURL("Projects/short.mp4")
-        try WorkspaceDebugFixture.copyLoopVideo(url, name: "2s")
+        try WorkspaceDebugFixture.copyLoopVideo(url, name: name)
         let entry = ExplorerEntry(id: "Projects/short.mp4", name: "short.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/short.mp4")
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
@@ -321,7 +329,7 @@ import FileManagerCore
         var lastPass = -1, cuts = 0, previousCut: CFTimeInterval?
         var previousRaw = -1.0
         let deadline = CACurrentMediaTime() + 25
-        while cuts < 9, CACurrentMediaTime() < deadline {
+        while cuts < passes, CACurrentMediaTime() < deadline {
             let raw = (decoder.time.value?.doubleValue ?? 0) / 1000
             if raw >= 0 {
                 XCTAssertGreaterThanOrEqual(raw + 0.025, previousRaw, "VLC clock rewound")
@@ -349,17 +357,28 @@ import FileManagerCore
             XCTAssertLessThanOrEqual(p.timelinePosition(), 2)
             try await Task.sleep(for: .milliseconds(12))
         }
-        XCTAssertEqual(cuts, 9)
+        XCTAssertEqual(cuts, passes)
         XCTAssertEqual(p.vlcPlayers.count, 1, "only one decoder in steady state")
         p.go(to: 0.75)
-        try await waitUntil("logical seek after many passes") { abs(p.seconds - 0.75) < 0.2 }
+        try await waitUntil("logical seek after many passes") {
+            let raw = (decoder.time.value?.doubleValue ?? -1000) / 1000
+            return raw > 0.5 && raw < 1.15 && abs(p.seconds - 0.75) < 0.4
+        }
         p.pause()
         let paused = p.seconds
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(p.seconds, paused, accuracy: 0.1)
         p.play()
-        p.repeatMode = .off
-        try await waitUntil("original VLC input restored") { !p.continuousRepeat && p.vlc !== decoder }
+        if verifySound {
+            XCTAssertTrue(p.muted)
+            p.unmute()
+            try await waitUntil("original VLC audio restored") { !p.continuousRepeat && p.vlc !== decoder && !(p.vlc?.audioTracks.isEmpty ?? true) }
+            XCTAssertFalse(p.muted)
+            XCTAssertEqual(p.repeatMode, .one)
+        } else {
+            p.repeatMode = .off
+            try await waitUntil("original VLC input restored") { !p.continuousRepeat && p.vlc !== decoder }
+        }
         XCTAssertEqual(p.duration, 2, accuracy: 0.01)
     }
 
@@ -372,7 +391,7 @@ import FileManagerCore
         let model = AppModel.testing(root); await model.start()
         let stage = model.stage
         defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
-        model.muteAllMedia = true
+        model.muteAllMedia = frames != 24
         let url = try model.publicStore.fileURL("Projects/turn.mp4")
         try WorkspaceDebugFixture.copyLoopVideo(url, name: frames == 24 ? "fallback" : (frames == 60 ? "ab2" : "ab3"))
         let entry = ExplorerEntry(id: "Projects/turn.mp4", name: "turn.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/turn.mp4")

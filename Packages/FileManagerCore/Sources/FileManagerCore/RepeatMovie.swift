@@ -10,6 +10,8 @@ public struct RepeatMovie: Sendable {
     public let payload: Data
     public let duration: Double
     public let repeats: Int
+    /// True only when an explicitly muted playback opted to omit audio.
+    public let omitsAudio: Bool
     public var length: UInt64 { UInt64(header.count) + UInt64(payload.count) * UInt64(repeats) }
 
     public static let byteLimit = 32 * 1_048_576
@@ -82,14 +84,14 @@ public struct RepeatMovie: Sendable {
     /// Builds up to an hour of uninterrupted timestamps, bounded by sample count.
     /// The original duration must agree with VLC's duration; each track must
     /// have the same exact pass length (otherwise audio drift or edits can occur).
-    public static func build(_ data: Data, expectedDuration: Double, maximumRepeats: Int = 1800) throws -> RepeatMovie {
+    public static func build(_ data: Data, expectedDuration: Double, maximumRepeats: Int = 1800, omitAudio: Bool = false) throws -> RepeatMovie {
         guard data.startIndex == 0, data.count <= byteLimit, expectedDuration.isFinite, expectedDuration > 0, expectedDuration <= 3,
               maximumRepeats >= 2 else { throw invalid() }
         let root = try boxes(data)
         guard !root.contains(where: { ["moof", "mfra", "mvex"].contains($0.type) }) else { throw invalid() }
         let ftyp = try one(root, "ftyp"), moov = try one(root, "moov"), mdat = try one(root, "mdat")
         guard !mdat.body.isEmpty else { throw invalid() }
-        let movie = try boxes(moov.body)
+        var movie = try boxes(moov.body)
         guard !movie.contains(where: { $0.type == "mvex" }) else { throw invalid() }
         let mvhd = try one(movie, "mvhd"), mf = try timeFields(mvhd.body)
         let scale = try uint(mvhd.body, mf.scale), ticks = try uint(mvhd.body, mf.duration, mf.width)
@@ -98,7 +100,8 @@ public struct RepeatMovie: Sendable {
         guard abs(period - expectedDuration) < 0.005 else { throw invalid() }
         let tracks = movie.filter { $0.type == "trak" }
         guard !tracks.isEmpty, tracks.count <= 8 else { throw invalid() }
-        var totalSamples = 0, videos = 0
+        var totalSamples = 0, videos = 0, omittedAudio = false
+        var omittedTracks = Set<Int>()
         for track in tracks {
             let mdia = try boxes(one(boxes(track.body), "mdia").body)
             let handler = try one(mdia, "hdlr").body
@@ -106,6 +109,7 @@ public struct RepeatMovie: Sendable {
             let kind = String(decoding: handler[8..<12], as: UTF8.self)
             guard kind == "vide" || kind == "soun" else { throw invalid() }
             if kind == "vide" { videos += 1 }
+            if kind == "soun", omitAudio { omittedAudio = true; omittedTracks.insert(track.offset); continue }
             let tables = try boxes(one(boxes(one(mdia, "minf").body), "stbl").body)
             let sizes = try one(tables, "stsz").body
             let count = try int(sizes, 8)
@@ -113,6 +117,7 @@ public struct RepeatMovie: Sendable {
             totalSamples += count
         }
         guard videos == 1, totalSamples > 0 else { throw invalid() }
+        movie.removeAll { $0.type == "trak" && omittedTracks.contains($0.offset) }
         let repeatCount = min(maximumRepeats, maxSamples / totalSamples, Int(3600 / period))
         guard repeatCount >= 2 else { throw invalid() }
         let context = Context(repeats: repeatCount, movieTicks: ticks, movieScale: scale, payloadOffset: mdat.offset, payloadCount: mdat.body.count)
@@ -124,7 +129,7 @@ public struct RepeatMovie: Sendable {
         try append(1, to: &header); header.append(contentsOf: "mdat".utf8)
         try append(UInt64(mdat.body.count) * UInt64(repeatCount) + 16, width: 8, to: &header)
         guard header.count == base, header.count <= 16 * 1_048_576 else { throw invalid() }
-        return RepeatMovie(header: header, payload: mdat.body, duration: period, repeats: repeatCount)
+        return RepeatMovie(header: header, payload: mdat.body, duration: period, repeats: repeatCount, omitsAudio: omittedAudio)
     }
 
     private struct Context {

@@ -1,5 +1,6 @@
 # Actual VLC repeat and neighboring A-B handoffs.
 FileManagerTests/MediaStageTests/testVLCTwoSecondRepeatOne
+FileManagerTests/MediaStageTests/testVLCMutedAudioClipContinuousRepeat
 FileManagerTests/MediaStageTests/testVLCTwoSecondRepeatFallback
 FileManagerTests/MediaStageTests/testVLCTwoSecondABLoop
 FileManagerTests/MediaStageTests/testVLCPreparedLoopHandsOffAndCancelsOnSeek
