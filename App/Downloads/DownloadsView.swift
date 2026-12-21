@@ -193,7 +193,7 @@ struct DownloadRow: View {
             Button(role: .destructive) { center.remove(item.id) } label: { Label("Remove", systemImage: "trash") }
         }
         .swipeActions(edge: .leading) {
-            if item.external {}
+            if item.external || !center.hasResumableRecord(item.id) {}
             else if item.state.active || item.state == .queued { Button { center.pause(item.id) } label: { Label("Pause", systemImage: "pause") }.tint(.orange) }
             else if item.state != .completed { Button { center.resume(item.id) } label: { Label("Resume", systemImage: "play") }.tint(Design.accent) }
         }
@@ -254,7 +254,7 @@ struct DownloadRow: View {
         case .paused: return "Paused · " + size + (item.detail == "Paused in the background" ? " · continues when you return" : "")
         case .failed(let message): return message
         case .expired: return "The link expired. Refresh it to continue from " + Self.bytes(item.received) + "."
-        case .changed: return "The file changed on the server. Restart to download the new version."
+        case .changed: return item.detail ?? "The file changed on the server. Restart to download the new version."
         case .completed:
             var parts = [Self.bytes(item.received)]
             if let folder = item.folderName, !folder.isEmpty { parts.append("in " + (folder as NSString).lastPathComponent) }
@@ -267,7 +267,7 @@ struct DownloadRow: View {
         if item.external, item.state != .completed {
             if item.state.active { button("Cancel", "xmark") { center.remove(item.id) } }
             else if item.source != nil { button("Download Again", "arrow.clockwise") { center.downloadAgain(item.id) } }
-        } else { engineAction }
+        } else if item.state == .completed || center.hasResumableRecord(item.id) { engineAction }
     }
 
     @ViewBuilder private var engineAction: some View {
@@ -304,7 +304,7 @@ struct DownloadRow: View {
             if item.source != nil { Button("Download Again", systemImage: "arrow.down.circle") { center.downloadAgain(item.id) } }
         } else if item.external {
             if !item.state.active, item.source != nil { Button("Download Again", systemImage: "arrow.clockwise") { center.downloadAgain(item.id) } }
-        } else {
+        } else if center.hasResumableRecord(item.id) {
             if item.state.active || item.state == .queued { Button("Pause", systemImage: "pause") { center.pause(item.id) } }
             else { Button("Resume", systemImage: "play") { center.resume(item.id) } }
             if item.live, item.state.active { Button("Stop and Save Recording", systemImage: "stop.circle") { center.stopRecording(item.id) } }

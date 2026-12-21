@@ -2,55 +2,6 @@ import SwiftUI
 import UserNotifications
 import FileManagerCore
 
-/// Saves download records in order, off the main actor: JSON files for the public library,
-/// sealed states inside the private one.
-final class RecordWriter: @unchecked Sendable {
-    private let root: URL
-    private let vault: VaultStore
-    private let queue = DispatchQueue(label: "downloads.records", qos: .utility)
-    private let lock = NSLock()
-    private var chains: [UUID: Task<Void, Never>] = [:]
-
-    init(root: URL, vault: VaultStore) { self.root = root; self.vault = vault }
-
-    func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
-
-    func save(_ record: DownloadRecord, privately: Bool) {
-        guard let data = try? JSONEncoder().encode(record) else { return }
-        if privately {
-            let vault = vault, id = record.id
-            lock.withLock {
-                let previous = chains[id]
-                chains[id] = Task { await previous?.value; try? await vault.saveTransferState(id, data) }
-            }
-        } else {
-            let folder = folder(record.id)
-            queue.async {
-                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try? data.write(to: folder.appendingPathComponent("record.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            }
-        }
-    }
-    /// Waits for every pending write.
-    func flush() async {
-        let pending = lock.withLock { Array(chains.values) }
-        for task in pending { await task.value }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queue.async { done.resume() } }
-    }
-    func discard(_ id: UUID, privately: Bool) async {
-        if privately {
-            let previous = lock.withLock { chains.removeValue(forKey: id) }
-            await previous?.value
-            await vault.discardTransfer(id)
-        } else {
-            let folder = folder(id)
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                queue.async { try? FileManager.default.removeItem(at: folder); done.resume() }
-            }
-        }
-    }
-}
-
 /// Every download of the app: the queue, the engines, where files go, and what survives a
 /// relaunch. Public downloads keep their records under `Application Support/Transfers`; private ones
 /// live sealed inside the private library and exist only while it is open.
@@ -80,7 +31,13 @@ final class RecordWriter: @unchecked Sendable {
     var pageOpener: (@MainActor (URL) -> Void)?
 
     var records: [UUID: DownloadRecord] = [:]
+    private var unreadablePartials: Set<UUID> = []
+    func hasResumableRecord(_ id: UUID) -> Bool { records[id] != nil }
     var running: [UUID: Running] = [:]
+    private var privateRemovals: [UUID: Task<Void, Never>] = [:]
+    private var privateEpoch = UUID()
+    private var restoringPrivate: Task<[DownloadRecord], Never>?
+    private var admissionsSuspended = false
     var initialCookies: [UUID: [HTTPCookie]] = [:]
     /// Advanced Detection: what was found for a download, the cookies that came with it, and a plan
     /// read again for one track that the next may share. Memory only.
@@ -94,12 +51,14 @@ final class RecordWriter: @unchecked Sendable {
     var requeue: Set<UUID> = []
     var inForeground = true
     private var receipts: [DownloadReceipt] = []
+    private var receiptsLoaded = false, receiptsDirty = false
     private var ticker: Task<Void, Never>?
     private var meters: [UUID: (time: ContinuousClock.Instant, bytes: Int64)] = [:]
     private var notificationsAsked = false
 
     struct Running {
         var task: Task<Void, Never>
+        var privately: Bool
         var token = UUID()
         var recording: RecordingControl?
     }
@@ -217,14 +176,14 @@ final class RecordWriter: @unchecked Sendable {
     /// Starts queued downloads while there is room.
     func drain() {
         let limit = settings.activeDownloads
-        while running.count < limit {
+        while !admissionsSuspended, running.count < limit {
             guard let next = items.last(where: { $0.state == .queued && ($0.isPrivate == false || vaultOpen) && running[$0.id] == nil && records[$0.id] != nil }) else { break }
-            launch(next.id)
+            launch(next.id, privately: next.isPrivate)
         }
         updateTicker()
     }
 
-    private func launch(_ id: UUID) {
+    private func launch(_ id: UUID, privately: Bool) {
         renewedFiles.remove(id)
         update(id) { $0.state = .preparing; $0.speed = 0 }
         let token = UUID()
@@ -233,7 +192,7 @@ final class RecordWriter: @unchecked Sendable {
             guard let self else { return }
             await self.execute(id, token: token)
         }
-        running[id] = Running(task: task, token: token, recording: recording)
+        running[id] = Running(task: task, privately: privately, token: token, recording: recording)
     }
 
     // MARK: Controls
@@ -241,6 +200,7 @@ final class RecordWriter: @unchecked Sendable {
     func pause(_ id: UUID) {
         guard var record = records[id] else { return }
         record.paused = true
+        suspended.remove(id)
         records[id] = record
         requeue.remove(id)
         if let task = running[id]?.task { task.cancel() }
@@ -267,13 +227,18 @@ final class RecordWriter: @unchecked Sendable {
     /// Starts over from nothing (after the file changed on the server).
     func restart(_ id: UUID) {
         guard var record = records[id] else { return }
-        running[id]?.task.cancel()
+        let previous = running[id]?.task
+        requeue.remove(id)
+        previous?.cancel()
         let privately = items.first { $0.id == id }?.isPrivate ?? false
         Task {
-            while running[id] != nil { try? await Task.sleep(for: .milliseconds(50)) }
-            await writer.discard(id, privately: privately)
+            await previous?.value
+            guard records[id] != nil, running[id] == nil, !privately || vaultOpen else { return }
+            guard await writer.discard(id, privately: privately) else { notice = "The download could not be reset. Try again."; return }
+            guard records[id] != nil, running[id] == nil, !privately || vaultOpen else { return }
             record.file = record.kind == .file && record.extraction == nil ? FileCheckpoint(url: record.source, name: record.name) : nil
             record.plan = nil; record.stream = nil; record.paused = false; record.failure = nil; record.expired = false; record.changed = false
+            record.finalForm = nil; record.finalShifts = nil; record.terminalItem = nil; record.terminalBytes = nil
             records[id] = record
             update(id) { $0.state = .queued; $0.received = 0; $0.total = nil; $0.pieces = nil }
             save(id)
@@ -284,15 +249,22 @@ final class RecordWriter: @unchecked Sendable {
     /// Removes a download from the list; unfinished data is deleted, a saved file is kept.
     func remove(_ id: UUID) {
         guard let item = items.first(where: { $0.id == id }) else { return }
-        running[id]?.task.cancel()
+        let previous = running[id]?.task
+        previous?.cancel()
         items.removeAll { $0.id == id }
         requeue.remove(id)
         externalCancels.removeValue(forKey: id)?()
-        let unfinished = records.removeValue(forKey: id) != nil
+        let retained = unreadablePartials.remove(id) != nil
+        let unfinished = records.removeValue(forKey: id) != nil || retained
         initialCookies[id] = nil; forgetFound(id)
         if refreshing == id { refreshing = nil }
         if unfinished {
-            Task { while running[id] != nil { try? await Task.sleep(for: .milliseconds(50)) }; await writer.discard(id, privately: item.isPrivate) }
+            let removal = Task {
+                await previous?.value
+                if !(await writer.discard(id, privately: item.isPrivate)) { notice = "The unfinished download could not be removed from storage." }
+                privateRemovals[id] = nil
+            }
+            if item.isPrivate { privateRemovals[id] = removal }
         }
         if !item.isPrivate, receipts.contains(where: { $0.id == id }) { receipts.removeAll { $0.id == id }; saveReceipts() }
         updateTicker()
@@ -385,20 +357,41 @@ final class RecordWriter: @unchecked Sendable {
                 let target = try await publicFolder(for: record, name: name)
                 let path = try await publicStore.adopt(file, named: name, in: target)
                 saved = Saved(location: .publicPath(path), name: (path as NSString).lastPathComponent, folder: target, size: size)
-                remember(DownloadReceipt(id: id, name: saved.name, path: path, date: Date(), size: size, source: item.source))
             }
-            update(id) { $0.state = .completed; $0.name = saved.name; $0.location = saved.location; $0.folderName = saved.folder; $0.received = size; $0.total = size; $0.finished = Date() }
-            if let done = items.first(where: { $0.id == id }) { notifyFinished(done) }
+            finishExternalRow(id, saved: saved, source: item.source)
         } catch { failExternal(id, error: error) }
     }
 
     /// Saves bytes made in the app (a page saved as PDF, an article) like a finished download.
     func saveGenerated(_ data: Data, name: String, privately: Bool) async throws {
-        let staged = try StagingArea.freshURL()
-        try data.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
+        guard !privately || vaultOpen else { throw FMError.locked }
+        try Task.checkCancellation()
         let id = beginExternal(name: name, source: nil, privately: privately)
-        await finishExternal(id, file: staged, name: name)
-        if case .failed(let message)? = items.first(where: { $0.id == id })?.state { throw FMError.unsupported(message) }
+        update(id) { $0.state = .finishing }
+        let record = DownloadRecord(id: id, source: URL(fileURLWithPath: "/"), kind: .file, name: name)
+        do {
+            let size = Int64(data.count), saved: Saved
+            if privately {
+                let parent = try await vaultParent(for: record, name: name)
+                // Do not put a plaintext PDF or article on disk just to read it
+                // back into the vault. importStream writes only the final encrypted bytes.
+                let item = try await vault.importStream(length: size, name: name, parent: parent, source: DataByteSource(data))
+                saved = Saved(location: .vaultItem(item.id), name: item.name, folder: await vaultFolderName(parent), size: size)
+            } else {
+                let folder = try await publicFolder(for: record, name: name)
+                let path = try await publicStore.save(data, named: name, in: folder)
+                saved = Saved(location: .publicPath(path), name: (path as NSString).lastPathComponent, folder: folder, size: size)
+            }
+            finishExternalRow(id, saved: saved, source: nil)
+        } catch { failExternal(id, error: error); throw error }
+    }
+
+    private func finishExternalRow(_ id: UUID, saved: Saved, source: URL?) {
+        if case .publicPath(let path) = saved.location {
+            remember(DownloadReceipt(id: id, name: saved.name, path: path, date: Date(), size: saved.size, source: source))
+        }
+        update(id) { $0.state = .completed; $0.name = saved.name; $0.location = saved.location; $0.folderName = saved.folder; $0.received = saved.size; $0.total = saved.size; $0.finished = Date() }
+        if let done = items.first(where: { $0.id == id }) { notifyFinished(done) }
     }
 
     // MARK: Item updates
@@ -471,34 +464,62 @@ final class RecordWriter: @unchecked Sendable {
     func enteredBackground() { inForeground = false }
     /// Background time is over: save where everything is; it resumes on return.
     func suspend() {
+        admissionsSuspended = true
         for (id, run) in running {
             suspended.insert(id)
             run.task.cancel()
         }
     }
     func becameActive() {
-        inForeground = true
-        let waiting = suspended
-        suspended = []
-        for id in waiting where records[id] != nil { resume(id) }
+        inForeground = true; admissionsSuspended = false
+        for id in suspended {
+            guard let record = records[id], !record.paused,
+                  items.contains(where: { $0.id == id && (!$0.isPrivate || vaultOpen) }) else { continue }
+            suspended.remove(id)
+            // The old cancellation may not have unwound yet. Queue its next
+            // run in fail(), instead of silently leaving the item paused.
+            if running[id] != nil { requeue.insert(id) } else { resume(id) }
+        }
         drain()
     }
 
     /// The private library opened: its unfinished downloads come back (paused ones stay paused).
     func openPrivate() async {
-        vaultOpen = true
+        let epoch = UUID()
+        privateEpoch = epoch; vaultOpen = true
+        restoringPrivate?.cancel(); restoringPrivate = nil
         let settingsData = await vault.downloadSettings()
+        guard privateEpoch == epoch else { return }
         let chosen = settingsData.flatMap { try? JSONDecoder().decode(VaultDownloadSettings.self, from: $0) }?.folder
         var name = "Downloads"
         if let chosen, let item = try? await vault.item(chosen), item.folder { name = item.name }
+        guard privateEpoch == epoch else { return }
         vaultFolder = (chosen, name)
-        let states = await vault.transferStates()
-        guard vaultOpen else { return }
-        for (id, data) in states.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
-            guard let record = try? JSONDecoder().decode(DownloadRecord.self, from: data), record.id == id, records[id] == nil else { continue }
-            records[id] = record
-            items.append(Self.item(for: record, privately: true))
+        guard let index = await vault.transferStateIndex(), privateEpoch == epoch else { return }
+        // Decrypt/decode one checkpoint at a time. Holding all the raw JSONs
+        // alongside every decoded plan could otherwise consume many gigabytes.
+        let store = vault
+        let restore = Task.detached(priority: .utility) { () -> [DownloadRecord] in
+            let decoder = JSONDecoder()
+            var restored: [DownloadRecord] = []
+            for id in index.ids {
+                guard !Task.isCancelled else { return [] }
+                guard let data = await store.transferState(id, session: index.session), !Task.isCancelled,
+                      let record = try? decoder.decode(DownloadRecord.self, from: data), record.id == id else { continue }
+                restored.append(record)
+            }
+            return restored
         }
+        restoringPrivate = restore
+        let restored = await restore.value
+        guard privateEpoch == epoch, vaultOpen else { return }
+        restoringPrivate = nil
+        var rows: [DownloadItem] = []
+        for record in restored where records[record.id] == nil {
+            records[record.id] = record
+            rows.append(Self.item(for: record, privately: true))
+        }
+        items.append(contentsOf: rows)
         items.sort { $0.created > $1.created }
         drain()
     }
@@ -507,12 +528,25 @@ final class RecordWriter: @unchecked Sendable {
     func closePrivate() async {
         // Stop admitting new private jobs before waiting on cancelled ones.
         // Their completion callbacks call drain(), including during this wait.
-        vaultOpen = false
-        let privateIDs = Set(items.filter(\.isPrivate).map(\.id))
+        vaultOpen = false; privateEpoch = UUID()
+        let restore = restoringPrivate
+        restoringPrivate = nil; restore?.cancel()
+        let privateIDs = Set(items.filter(\.isPrivate).map(\.id)).union(running.compactMap { $0.value.privately ? $0.key : nil })
+        for id in privateIDs { externalCancels.removeValue(forKey: id)?() }
+        let removals = Array(privateRemovals.values)
         // Stopped by the lock, not by the person: they continue when the library opens again.
-        for id in privateIDs where running[id] != nil { suspended.insert(id); running[id]?.task.cancel() }
-        while running.keys.contains(where: privateIDs.contains) { try? await Task.sleep(for: .milliseconds(20)) }
-        await writer.flush()
+        let stopping = privateIDs.compactMap { id -> Task<Void, Never>? in
+            guard let task = running[id]?.task else { return nil }
+            suspended.insert(id); task.cancel()
+            return task
+        }
+        for task in stopping { await task.value }
+        for task in removals { await task.value }
+        if let restore { _ = await restore.value }
+        let unsaved = await writer.flush(endingPrivateSession: true)
+        if unsaved.contains(where: { $0.isPrivate }) {
+            notice = "Some download progress could not be saved before locking. Previously saved checkpoints were kept."
+        }
         for id in privateIDs { records[id] = nil; initialCookies[id] = nil; forgetFound(id); suspended.remove(id); meters[id] = nil; selections[id] = nil }
         items.removeAll(where: \.isPrivate)
         if let refreshing, privateIDs.contains(refreshing) { self.refreshing = nil }
@@ -526,7 +560,7 @@ final class RecordWriter: @unchecked Sendable {
                                 isPrivate: privately, source: record.source, page: record.page)
         item.extracted = record.extraction != nil
         if record.expired { item.state = .expired }
-        else if record.changed { item.state = .changed }
+        else if record.changed { item.state = .changed; item.detail = record.failure }
         else if let failure = record.failure { item.state = .failed(failure) }
         else if !record.paused { item.state = .queued }
         if let file = record.file { item.received = file.done; item.total = file.total }
@@ -544,32 +578,43 @@ final class RecordWriter: @unchecked Sendable {
         let root = transferRoot
         Task {
             let loaded: ([DownloadRecord], [DownloadReceipt], [UUID]) = await BackgroundWork.runOrEmpty {
-                var records: [DownloadRecord] = [], orphans: [UUID] = []
+                var records: [DownloadRecord] = [], unreadable: [UUID] = []
                 let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
                 for name in names.prefix(4000) {
                     guard let id = UUID(uuidString: name) else { continue }
-                    let file = root.appendingPathComponent(name).appendingPathComponent("record.json")
+                    let folder = root.appendingPathComponent(name)
+                    guard let attributes = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                          attributes.isDirectory == true, attributes.isSymbolicLink != true else { continue }
+                    let file = folder.appendingPathComponent("record.json")
                     if let data = try? BoundedIO.read(file, limit: 64 * 1_048_576), let record = try? JSONDecoder().decode(DownloadRecord.self, from: data), record.id == id {
                         records.append(record)
-                    } else { orphans.append(id) }
+                    } else { unreadable.append(id) }
+                    // A temporarily unreadable checkpoint is not permission to delete
+                    // the user's partial file. Only an explicit removal clears it.
                 }
                 let receipts = (try? BoundedIO.read(root.appendingPathComponent("Receipts.json"), limit: 4 * 1_048_576))
                     .flatMap { try? JSONDecoder().decode([DownloadReceipt].self, from: $0) } ?? []
-                return (records, receipts, orphans)
+                return (records, receipts, unreadable)
             }
-            // Data without a readable record is removed, unless it belongs to a download started
-            // since launch (its folder can exist a moment before its record is written).
             for id in loaded.2 where records[id] == nil && running[id] == nil && !items.contains(where: { $0.id == id }) {
-                Task { await writer.discard(id, privately: false) }
+                unreadablePartials.insert(id)
+                items.append(DownloadItem(id: id, name: "Unfinished download", state: .failed("Partial files were kept because the resume record couldn’t be read. Relaunch to retry, or remove this item to discard them.")))
             }
             for record in loaded.0 where records[record.id] == nil {
                 records[record.id] = record
                 items.append(Self.item(for: record, privately: false))
             }
             let library = publicStore.root
-            receipts = loaded.1.filter { receipt in
-                (try? PathPolicy.child(receipt.path, of: library)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            // An in-memory save can finish while startup is still reading old receipts.
+            // Merge before the first write so neither side can erase the other.
+            var seen = Set(receipts.map(\.id))
+            receipts += loaded.1.filter { receipt in
+                guard seen.insert(receipt.id).inserted else { return false }
+                return (try? PathPolicy.child(receipt.path, of: library)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
             }
+            if receipts.count > 300 { receipts.removeLast(receipts.count - 300) }
+            receiptsLoaded = true
+            if receiptsDirty { saveReceipts() }
             for receipt in receipts where !items.contains(where: { $0.id == receipt.id }) {
                 items.append(DownloadItem(id: receipt.id, name: (receipt.path as NSString).lastPathComponent, state: .completed, received: receipt.size, total: receipt.size,
                                           created: receipt.date, finished: receipt.date, location: .publicPath(receipt.path),
@@ -588,11 +633,9 @@ final class RecordWriter: @unchecked Sendable {
     }
 
     private func saveReceipts() {
-        let root = transferRoot, list = receipts
-        Task.detached(priority: .utility) {
-            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(list) { try? data.write(to: root.appendingPathComponent("Receipts.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
-        }
+        guard receiptsLoaded else { receiptsDirty = true; return }
+        receiptsDirty = false
+        writer.saveReceipts(receipts)
     }
 
     // MARK: Notifications

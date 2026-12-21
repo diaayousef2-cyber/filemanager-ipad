@@ -107,6 +107,49 @@ import FileManagerCore
         XCTAssertEqual(browser.tabs.count, 2)
     }
 
+    func testInspectBlockedPopupKeepsFirstAddressThroughRedirectsAndBlankWindow() async throws {
+        let (browser, root, window) = try makeBrowser()
+        defer { cleanUp(browser, root, window) }
+        try await waitForShield(browser)
+        let opener = browser.selectedTab
+        let page = try XCTUnwrap(URL(string: fixture + "page"))
+        browser.setPopups(.block, scope: .site("127.0.0.1"))
+        browser.navigate(page.absoluteString)
+        try await waitForPage("Shield fixture", in: browser)
+        let openingView = browser.currentView
+
+        _ = try await openingView.evaluateJavaScript("!!window.open('/browser-shield/first-hop?nonce=1')")
+        let blocked = try XCTUnwrap(browser.currentShieldTab?.blocked.first)
+        XCTAssertEqual(blocked.source, page)
+        XCTAssertEqual(blocked.url?.lastPathComponent, "first-hop")
+        browser.openBlockedPopup(blocked)
+        _ = browser.currentView // mount the tab that was opened by hand
+        try await waitForPage("Ad landing", in: browser)
+        XCTAssertEqual(browser.currentPageURL?.lastPathComponent, "landing")
+        let origin = try XCTUnwrap(browser.popupOrigin(browser.selectedTab))
+        XCTAssertEqual(origin.source, page)
+        XCTAssertEqual(origin.initial, blocked.url)
+        XCTAssertFalse(browser.auxiliaryTabs.contains(browser.selectedTab), "opening once does not grant the site a window handle")
+
+        let rule = try XCTUnwrap(PopupRule(decision: .block, openerScope: .host("127.0.0.1"), destination: origin.initial, matchPath: true))
+        XCTAssertTrue(browser.setPopupRule(rule, temporary: false))
+        browser.selectTab(opener)
+        browser.setPopups(.allow, scope: .site("127.0.0.1"))
+        try await waitForPage("Shield fixture", in: browser)
+        // Even though the website may open windows, a blank shell must still
+        // honor the explicit rule on its first HTTP address, before the redirect.
+        let opened = try await openingView.evaluateJavaScript("""
+            (() => { const w = window.open('about:blank'); if (!w) return false;
+                     w.location.href = '/browser-shield/first-hop?nonce=2'; return true; })()
+            """) as? Bool
+        XCTAssertEqual(opened, true)
+        try await wait {
+            browser.selectedTab == opener &&
+            browser.currentShieldTab?.blocked.first?.url?.query == "nonce=2" && browser.auxiliaryTabs.isEmpty
+        }
+        XCTAssertEqual(browser.tabs.count, 2)
+    }
+
     func testAutoplayAdsStopWithoutTouchingTheMainVideo() async throws {
         let (browser, root, window) = try makeBrowser()
         defer { cleanUp(browser, root, window) }

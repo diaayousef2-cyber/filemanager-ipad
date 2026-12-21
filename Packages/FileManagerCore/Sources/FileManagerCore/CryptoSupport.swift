@@ -62,7 +62,7 @@ enum KeyDerivation {
 /// File operations the vault needs with exact semantics on every platform.
 enum FileSystemSupport {
     /// Capture identity and length without following a link supplied through Files.
-    struct Stamp: Equatable {
+    struct Stamp: Equatable, Sendable {
         let device: UInt64
         let inode: UInt64
         let length: UInt64
@@ -110,10 +110,11 @@ enum FileSystemSupport {
 
     /// Flush the new bytes before publishing a small, irreplaceable metadata file.
     static func publish(_ data: Data, to destination: URL, replacing: Bool,
+                        protection: Data.WritingOptions = .completeFileProtection,
                         prepare: (URL) throws -> Void = { _ in }, validate: () throws -> Void = {}) throws {
         let staged = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: staged) }
-        try data.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
+        try data.write(to: staged, options: [.withoutOverwriting, protection])
         try prepare(staged)
         let handle = try FileHandle(forWritingTo: staged)
         defer { try? handle.close() }
@@ -234,5 +235,20 @@ enum FileSystemSupport {
         var target = url, values = URLResourceValues(); values.isExcludedFromBackup = true
         try? target.setResourceValues(values)
         #endif
+    }
+}
+
+/// Small, permanent app-owned metadata (such as a resumable download checkpoint).
+/// Publish one complete revision after its bytes have reached storage; no
+/// intermediate file is left accessible to a reader.
+public enum DurableMetadata {
+    public static func write(_ data: Data, to url: URL) throws {
+        let parent = url.deletingLastPathComponent()
+        try FileSystemSupport.requireDirectory(parent)
+        let previous = try FileSystemSupport.Stamp.existing(url)
+        try FileSystemSupport.publish(data, to: url, replacing: previous != nil, protection: .completeFileProtectionUntilFirstUserAuthentication) {
+            guard try FileSystemSupport.Stamp.existing(url) == previous else { throw FMError.conflict }
+        }
+        try FileSystemSupport.synchronizeDirectory(parent)
     }
 }

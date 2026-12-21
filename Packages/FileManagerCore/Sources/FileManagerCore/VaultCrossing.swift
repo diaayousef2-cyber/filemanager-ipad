@@ -214,7 +214,7 @@ final class CrossingJournal: @unchecked Sendable {
         return plan
     }
     /// Opens the log for appending, after reading every intact record.
-    init(folder: URL, master: SymmetricKey, id: UUID, readOnly: Bool = false) throws {
+    init(folder: URL, master: SymmetricKey, id: UUID, nodeCount: Int, readOnly: Bool = false) throws {
         self.folder = folder; self.id = id; key = Self.key(master, id)
         let url = folder.appendingPathComponent(Self.logName)
         let original = try FileSystemSupport.Stamp(url)
@@ -227,6 +227,8 @@ final class CrossingJournal: @unchecked Sendable {
             guard length >= 28, length <= 64 * 1024 else { throw FMError.invalidData }
             let plain = try KeyDerivation.open(input.take(length), key: key, aad: recordAAD(sequence))
             let record = try decoder.decode(Record.self, from: plain)
+            guard (0..<nodeCount).contains(record.node) else { throw FMError.invalidData }
+            if let value = record.value, !(0...(1 << 40)).contains(value) { throw FMError.invalidData }
             state.apply(record)
             sequence += 1
             offset = input.offset
@@ -415,7 +417,7 @@ extension VaultStore {
             let folder = root.appendingPathComponent(name, isDirectory: true)
             guard let id = UUID(uuidString: name),
                   let plan = try? CrossingJournal.readPlan(folder, master: s.master, id: id),
-                  let journal = try? CrossingJournal(folder: folder, master: s.master, id: id, readOnly: true) else { continue }
+                  let journal = try? CrossingJournal(folder: folder, master: s.master, id: id, nodeCount: plan.nodes.count, readOnly: true) else { continue }
             let top = plan.nodes.filter { $0.parent == nil }
             result.append(CrossingSummary(id: id, direction: plan.direction, copy: plan.copy, destination: plan.destination, created: plan.created,
                                           firstName: top.first?.name ?? "", topLevelCount: top.count, progress: Self.progress(plan, journal.state)))
@@ -442,7 +444,7 @@ extension VaultStore {
         let folder = crossingFolder(id, s)
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         let plan = try CrossingJournal.readPlan(folder, master: s.master, id: id)
-        let journal = try CrossingJournal(folder: folder, master: s.master, id: id)
+        let journal = try CrossingJournal(folder: folder, master: s.master, id: id, nodeCount: plan.nodes.count)
         // The journal goes only once everything worth keeping is kept; a failure leaves the
         // transfer listed, to be resumed or cancelled again.
         defer { journal.close() }
@@ -473,7 +475,7 @@ extension VaultStore {
                     continue
                 }
                 let partial = folder.appendingPathComponent(target.uuidString.lowercased() + ".dat")
-                if fm.fileExists(atPath: partial.path), Self.completeBlob(partial, master: s.master, id: target), try !sourceMatches(partial) {
+                if fm.fileExists(atPath: partial.path), try Self.completeBlob(partial, master: s.master, id: target), try !sourceMatches(partial) {
                     try beginBlobChanges(s)
                     try fm.moveItem(at: partial, to: blob)
                     salvage.append(index)
@@ -485,14 +487,19 @@ extension VaultStore {
             // at its journaled path, or else beside the transfer's destination.
             for (index, node) in plan.nodes.enumerated() where !node.folder && !journal.state.done.contains(index) {
                 let part = folder.appendingPathComponent("\(index).part")
-                guard fm.fileExists(atPath: part.path), let source = node.sourceID, s.inventory[source] == nil,
-                      (try? fm.attributesOfItem(atPath: part.path))?[.size] as? NSNumber == NSNumber(value: node.size) else { continue }
+                guard fm.fileExists(atPath: part.path), let source = node.sourceID, let storage = node.storage,
+                      try FileSystemSupport.Stamp(part).length == UInt64(node.size) else { continue }
+                let original = Self.blob(storage, in: s.directory)
+                if s.inventory[source]?.storageID == storage, try FileSystemSupport.Stamp.existing(original) != nil,
+                   try Self.completeBlob(original, master: s.master, id: storage) { continue }
                 let path = journal.state.publishing[index] ?? Self.join(plan.folder, node.name)
                 let destination = try PathPolicy.child(path, of: publicRoot)
                 let directory = destination.deletingLastPathComponent()
                 try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
                 let free = (try? Self.freePublicName(destination.lastPathComponent, in: directory, folder: false)) ?? destination.lastPathComponent
                 try fm.moveItem(at: part, to: directory.appendingPathComponent(free))
+                try FileSystemSupport.synchronizeDirectory(directory)
+                try FileSystemSupport.synchronizeDirectory(folder)
             }
         }
     }
@@ -510,7 +517,7 @@ extension VaultStore {
         defer { activeCrossings.remove(id) }
         let folder = crossingFolder(id, s)
         let plan = try CrossingJournal.readPlan(folder, master: s.master, id: id)
-        let journal = try CrossingJournal(folder: folder, master: s.master, id: id)
+        let journal = try CrossingJournal(folder: folder, master: s.master, id: id, nodeCount: plan.nodes.count)
         defer { journal.close() }
         let run = CrossingRun(plan: plan, journal: journal, folder: folder, publicRoot: publicRoot, report: progress, fault: fault)
         run.publish(force: true)
@@ -552,7 +559,7 @@ extension VaultStore {
                 // Recorded, or moved into the library just before an interruption.
                 let blob = Self.blob(target, in: s.directory)
                 let master = s.master
-                let valid = try await BackgroundWork.run { Self.completeBlob(blob, master: master, id: target) }
+                let valid = try await BackgroundWork.run { try Self.completeBlob(blob, master: master, id: target) }
                 guard session === s else { throw FMError.locked }
                 try Task.checkCancellation()
                 guard valid, s.inventory[target].map({ $0.storageID == target }) ?? true else { throw FMError.invalidData }
@@ -880,9 +887,38 @@ extension VaultStore {
             } else {
                 do {
                     let folder = try node.parent.map { try directory(of: $0) } ?? plan.folder
-                    let digest = try await decryptNode(index, node: node, run: run, s: s)
+                    let part = run.folder.appendingPathComponent("\(index).part")
+                    let original = node.storage.map { Self.blob($0, in: s.directory) }
+                    let retained = node.sourceID.flatMap { s.inventory[$0] }?.storageID == node.storage
+                    let originalExists = try original.map { try FileSystemSupport.Stamp.existing($0) != nil } ?? false
+                    let digest: String
+                    if (!retained || !originalExists), let partial = try FileSystemSupport.Stamp.existing(part) {
+                        // A private revision can disappear while a transfer is
+                        // paused. Keep the already complete decrypted draft
+                        // instead of failing the node and erasing its only copy.
+                        guard partial.length == UInt64(node.size) else {
+                            throw CrossingRecoveryError.incompleteOriginal
+                        }
+                        let checksum = try await BackgroundWork.run { try Checksum.digests(of: part, kinds: [.sha256])[.sha256] }
+                        guard session === s else { throw FMError.locked }
+                        guard let checksum, try FileSystemSupport.Stamp(part) == partial else { throw CrossingRecoveryError.unverifiedOriginal }
+                        let output = try FileHandle(forUpdating: part)
+                        defer { try? output.close() }
+                        try FileSystemSupport.synchronizeCommit(output)
+                        try output.close()
+                        digest = checksum
+                    } else {
+                        digest = try await decryptNode(index, node: node, run: run, s: s)
+                    }
                     ready.append((index, folder, digest)); readyBytes += node.size
                 } catch let error where Self.itemProblem(error) {
+                    let part = run.folder.appendingPathComponent("\(index).part")
+                    if let stamp = try FileSystemSupport.Stamp.existing(part), stamp.length == UInt64(node.size),
+                       (error as? FMError) == .invalidData || error is CryptoKitError {
+                        // The ciphertext may have become damaged after this
+                        // draft was completed. Don't erase it on a failed retry.
+                        throw CrossingRecoveryError.unverifiedOriginal
+                    }
                     try run.journal.append([.init(kind: .failed, node: index, text: Self.describe(error))])
                     run.finished(index); run.publish(force: true)
                     continue
@@ -1133,15 +1169,26 @@ extension VaultStore {
     }
 
     /// True when every record of an encrypted file opens.
-    static func completeBlob(_ url: URL, master: SymmetricKey, id: UUID) -> Bool {
-        guard let reader = try? CryptoReader(url: url, master: master, expectedID: id) else { return false }
-        defer { reader.revoke() }
-        var offset: UInt64 = 0
-        while offset < reader.size {
-            guard !Task.isCancelled, let piece = try? reader.read(offset: offset, count: CryptoReader.chunkSize), !piece.isEmpty else { return false }
-            offset += UInt64(piece.count)
+    static func completeBlob(_ url: URL, master: SymmetricKey, id: UUID) throws -> Bool {
+        do {
+            let reader = try CryptoReader(url: url, master: master, expectedID: id)
+            defer { reader.revoke() }
+            var offset: UInt64 = 0
+            while offset < reader.size {
+                try Task.checkCancellation()
+                let piece = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+                guard !piece.isEmpty else { return false }
+                offset += UInt64(piece.count)
+            }
+            return true
+        } catch FMError.invalidData { return false }
+        catch CryptoKitError.authenticationFailure { return false }
+        catch let error as CryptoKitError {
+            #if !canImport(CryptoKit)
+            if case .underlyingCoreCryptoError = error { return false }
+            #endif
+            throw error
         }
-        return true
     }
 
     /// Items the journal left out, in plan order.
@@ -1180,7 +1227,20 @@ extension VaultStore {
     static func itemProblem(_ error: Error) -> Bool {
         if error is CancellationError || outOfSpace(error) { return false }
         if let error = error as? FMError { return error != .locked }
-        return error is CrossingItemError || error is CocoaError || error is POSIXError
+        if error is CrossingItemError { return true }
+        if let error = error as? CocoaError {
+            return [.fileNoSuchFile, .fileReadNoSuchFile, .fileReadCorruptFile, .fileReadInvalidFileName, .fileWriteInvalidFileName].contains(error.code)
+        }
+        if let error = error as? POSIXError { return [.ENOENT, .ENOTDIR, .EISDIR, .ELOOP].contains(error.code) }
+        if let error = error as? CryptoKitError {
+            if case .authenticationFailure = error { return true }
+            #if !canImport(CryptoKit)
+            if case .underlyingCoreCryptoError = error { return true }
+            #endif
+        }
+        // Device protection, I/O and a disconnected provider can affect all
+        // files. Pause with the journal intact; do not mark the whole job failed.
+        return false
     }
     static func outOfSpace(_ error: Error) -> Bool {
         if let error = error as? CocoaError, error.code == .fileWriteOutOfSpace { return true }
@@ -1193,6 +1253,16 @@ extension VaultStore {
         if let error = error as? CrossingItemError { return error.message }
         if let error = error as? FMError { return error.errorDescription ?? "The item could not be transferred." }
         return error.localizedDescription
+    }
+}
+
+enum CrossingRecoveryError: LocalizedError {
+    case incompleteOriginal, unverifiedOriginal
+    var errorDescription: String? {
+        switch self {
+        case .incompleteOriginal: return "The original disappeared and an incomplete copy remains. The transfer was kept for recovery; cancel explicitly to discard it."
+        case .unverifiedOriginal: return "The remaining copy could not be verified. The transfer was kept for recovery."
+        }
     }
 }
 

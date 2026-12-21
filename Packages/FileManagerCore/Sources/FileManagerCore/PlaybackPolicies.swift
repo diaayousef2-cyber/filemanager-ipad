@@ -157,12 +157,13 @@ public struct VLCRepeatClock: Sendable {
     private var origin: Double = 0
     private var originAt: Double = 0
     private var acceptedFirst = false
+    private var correction: (seconds: Double, at: Double)?
 
     public init() {}
     public mutating func reset(seconds: Double? = nil, at: Double = 0) {
         self.seconds = seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         self.at = at.isFinite ? at : 0
-        origin = self.seconds ?? 0; originAt = self.at; acceptedFirst = false
+        origin = self.seconds ?? 0; originAt = self.at; acceptedFirst = false; correction = nil
     }
 
     /// Advance only as fast as this input could have played. A backward
@@ -170,16 +171,20 @@ public struct VLCRepeatClock: Sendable {
     /// A native wrap is permitted only when the previous clock could really
     /// have reached the end; a continuous movie never wraps internally.
     public mutating func accept(_ raw: Double, at now: Double, rate: Double, end: Double,
-                                start: Double = 0, mayWrap: Bool = false) -> Double? {
+                                start: Double = 0, mayWrap: Bool = false, frameTolerance: Double? = nil) -> Double? {
         guard raw.isFinite, now.isFinite, rate.isFinite, rate > 0, rate <= 3,
-              end.isFinite, end > start, raw >= 0, raw <= end else { return nil }
+              end.isFinite, end > start, raw >= 0, raw <= end else { correction = nil; return nil }
         guard let previous = seconds else { reset(seconds: raw, at: now); acceptedFirst = true; return raw }
         guard now >= at else { return nil }
         let elapsed = now - at
-        let tolerance = min(0.3, max(0.1, 0.1 * rate))
+        let strict = frameTolerance.flatMap { $0.isFinite && $0 > 0 ? min(0.1, max(0.001, $0)) : nil }
+        let tolerance = strict ?? min(0.3, max(0.1, 0.1 * rate))
         let projected = previous + elapsed * rate
-        if !acceptedFirst, raw >= previous - tolerance, raw <= projected + max(tolerance, 0.25) {
-            seconds = raw; at = now; origin = raw; originAt = now; acceptedFirst = true
+        if !acceptedFirst, raw >= previous - tolerance, raw <= projected + (strict ?? max(tolerance, 0.25)) {
+            seconds = raw; at = now; acceptedFirst = true
+            // A prepared first picture has a known physical origin. Keep its
+            // wall bound rather than spending the same tolerance twice.
+            if strict == nil { origin = raw; originAt = now }
             return raw
         }
         let phase = origin + (now - originAt) * rate
@@ -193,13 +198,32 @@ public struct VLCRepeatClock: Sendable {
            raw >= start - 0.001, raw <= wrapLimit {
             reset(seconds: raw, at: now); acceptedFirst = true; return raw
         }
+        if let strict, raw > projected + strict, raw <= phase + strict {
+            // One delayed source tick must not permanently pin the thumb or
+            // miss B. The prepared picture gives an independent, immutable
+            // upper bound. Require two *advancing* samples, at the actual
+            // playback rate, inside that bound before refreshing the local
+            // anchor. An isolated jump or a frozen/repeated sample is not proof.
+            if let prior = correction {
+                let dt = now - prior.at, advanced = raw - prior.seconds
+                guard dt > 0 else { return nil }
+                if dt <= 0.5, advanced > 0,
+                   abs(advanced - dt * rate) <= min(strict, max(0.003, dt * rate * 0.35)) {
+                    correction = nil; seconds = raw; at = now; acceptedFirst = true
+                    return raw
+                }
+            }
+            correction = (raw, now)
+            return nil
+        }
+        correction = nil
         guard raw >= previous - tolerance, raw <= min(projected, phase) + tolerance else { return nil }
         // Retain the original anchor across small forward corrections; the
         // tolerance must not accumulate into a false early boundary. Rebase
         // only if the real input has fallen behind the wall clock.
         if raw > previous {
             seconds = raw; at = now
-            if raw < phase - tolerance { origin = raw; originAt = now }
+            if strict == nil, raw < phase - tolerance { origin = raw; originAt = now }
             return raw
         }
         return previous

@@ -243,8 +243,11 @@ extension UIResponder {
     func tearDown() {
         pictures = []
         swipe?.clear()
+        stopPrefetching()
+    }
+    private func stopPrefetching() {
         for token in prefetchTokens.values { ThumbnailLoader.shared.detach(token) }
-        prefetchTokens = [:]
+        prefetchTokens.removeAll()
     }
 
     private func configureDataSource() {
@@ -415,6 +418,10 @@ extension UIResponder {
     func update(_ new: ExplorerCollectionState, reduceMotion: Bool) {
         let old = state
         state = new
+        if !prefetchTokens.isEmpty, new.style.obscured || !new.style.presentationVisible ||
+            old.context != new.context || old.style.session != new.style.session {
+            stopPrefetching()
+        }
         self.reduceMotion = reduceMotion
         if !painting, collectionView.isEditing != new.style.selecting { collectionView.isEditing = new.style.selecting }
         // Covered or locked: no picture of a listing outlives what it showed.
@@ -568,8 +575,9 @@ extension UIResponder {
     // MARK: Prefetching
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        guard !state.style.obscured, state.style.presentationVisible else { return }
         for indexPath in indexPaths {
-            guard let entry = entry(at: indexPath), prefetchTokens[entry.id] == nil, !state.style.obscured,
+            guard let entry = entry(at: indexPath), prefetchTokens[entry.id] == nil,
                   let token = ThumbnailLoader.shared.prefetch(entry, bucket: cellState(entry).style.bucket, model: model) else { continue }
             prefetchTokens[entry.id] = token
         }

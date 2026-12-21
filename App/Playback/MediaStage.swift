@@ -43,7 +43,8 @@ struct MediaStageSnapshot: Codable {
     }
     func eligibleQueue(album: Bool) -> [ExplorerEntry] { album ? realmQueue : kindQueue }
     func queuePosition(album: Bool) -> Int? { (album ? realmPositions : kindPositions)[file.entry.id] }
-    var playlistID: UUID? { didSet { playback?.syncLoop() } }
+    /// Immutable provenance. A vanished album is not permission to edit the original file.
+    let playlistID: UUID?
     @Published var viewport = MediaViewport()
     /// Resistance shown while fingers pull past the zoom and pan limits; springs back to none.
     @Published var stretch = MediaStretch()
@@ -563,7 +564,7 @@ enum SleepTimer: Hashable {
             let resume = hidden && (saved.playback.wasPlaying && entry.kind != .image || entry.kind == .image && !saved.imagePaused)
             if hidden { playbackState.wasPlaying = false; imagePaused = true }
             var queue: [ExplorerEntry] = []
-            var restoredAlbum: UUID?
+            entry.albumBound = saved.playlistID != nil
             if let albumID = saved.playlistID, let album = app.playlists.first(where: { $0.id == albumID }) {
                 if let known = queues[albumID] { queue = known }
                 else {
@@ -571,7 +572,7 @@ enum SleepTimer: Hashable {
                     queues[albumID] = queue
                 }
                 if let presented = queue.first(where: { $0.vaultID == saved.source }) {
-                    entry = presented; restoredAlbum = albumID
+                    entry = presented
                 }
             } else {
                 let records = (try? await vault.albumItems(Array(saved.queue.prefix(5_000)))) ?? []
@@ -583,7 +584,7 @@ enum SleepTimer: Hashable {
             guard isCurrent() else { break }
             guard let file = try? await app.open(entry) else { continue }
             guard isCurrent() else { await release(file); break }
-            let item = MediaItem(id: saved.id, file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [entry] : queue, playlistID: restoredAlbum, saved: saved)
+            let item = MediaItem(id: saved.id, file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [entry] : queue, playlistID: saved.playlistID, saved: saved)
             item.imagePaused = imagePaused; item.resumeWhenShown = resume
             opened[saved.id] = item
         }
@@ -593,9 +594,10 @@ enum SleepTimer: Hashable {
         for (id, item) in opened where !adopted.contains(id) { item.stop(); revoke(item.file) }
         for id in adopted { if let item = opened[id] { items[id] = item } }
         withAnimation(nil) { state = next }
+        let writable = writableAlbumMembers(for: Array(opened.values), in: app.playlists)
         for id in adopted {
             guard let item = items[id] else { continue }
-            connect(item); item.playback?.setCovered(covers(item)); item.start()
+            connect(item, albumMember: writable[id] != nil); item.playback?.setCovered(covers(item)); item.start()
         }
         if !items.isEmpty { startTicker(); if state.covering { live.showControls() } }
     }
@@ -618,8 +620,10 @@ enum SleepTimer: Hashable {
                 playback.shuffle = snapshot.shuffle; playback.playNext = snapshot.playNext; playback.usingVLC = snapshot.usingVLC
                 playback.playing = snapshot.wasPlaying || item.resumeWhenShown; playback.loop = snapshot.loop; playback.edits = snapshot.edits
             } else { playback.playing = !item.imagePaused || item.resumeWhenShown }
-            let queue = item.queue.count > 1 ? item.queue.prefix(PictureGroups.queueLimit).compactMap(Self.reference) : []
-            let member = PictureGroupMember(source: reference, name: item.name, kind: item.kind.rawValue, placement: window.mode.placement ?? .floating,
+            let eligible = item.eligibleQueue(album: true)
+            let range = PictureGroups.queueRange(count: eligible.count, position: item.queuePosition(album: true))
+            let queue = eligible.count > 1 ? eligible[range].compactMap(Self.reference) : []
+            let member = PictureGroupMember(id: window.id, source: reference, name: item.name, kind: item.kind.rawValue, placement: window.mode.placement ?? .floating,
                                             minimized: window.mode.minimized, frame: window.frame, opacity: window.opacity, passThrough: window.passThrough,
                                             fill: item.fill, viewport: item.viewport.bounded, playback: playback, queue: queue, playlistID: item.playlistID)
             members.append(member)
@@ -640,23 +644,30 @@ enum SleepTimer: Hashable {
         let members = group.members.filter { files[$0.id] != nil }
         guard !members.isEmpty, app != nil else { files.values.forEach { revoke($0.file) }; return }
         var opened: [UUID: MediaItem] = [:], ids: [UUID] = []
+        // Compile only the albums used by this group, once per open. The previous per-row
+        // scans multiplied each saved queue by the full album (and scanned the styles again).
+        let needed = Set(members.compactMap(\.playlistID))
+        var albums: [UUID: AlbumStyleIndex] = [:]
+        if !needed.isEmpty {
+            for album in app?.playlists ?? [] where needed.contains(album.id) { albums[album.id] = AlbumStyleIndex(album) }
+        }
         for member in members {
             guard let source = files[member.id] else { continue }
             var file = source.file, queue = source.queue
-            let album = member.playlistID.flatMap { id in app?.playlists.first { $0.id == id } }
+            let album = member.playlistID.flatMap { albums[$0] }
+            file.entry.albumBound = member.playlistID != nil
             if let album {
-                file.entry.albumBound = true
-                let style = album.style(for: member.source)
-                file.entry.albumAlwaysLoop = style?.alwaysLoop
-                file.entry.albumTitle = style?.alias
-                if let style { file.entry.thumbnail = style.effectiveThumbnail(original: file.entry.thumbnail) }
-                queue = queue.map { entry in
+                func presented(_ entry: ExplorerEntry) -> ExplorerEntry {
                     var value = entry; value.albumBound = true
-                    if let ref = self.albumSource(entry, in: album) {
-                        let style = album.style(for: ref); value.albumAlwaysLoop = style?.alwaysLoop; value.albumTitle = style?.alias
+                    if let reference = Self.reference(entry), let style = album.style(for: reference) {
+                        value.albumAlwaysLoop = style.alwaysLoop
+                        value.albumTitle = style.alias
+                        value.thumbnail = style.effectiveThumbnail(original: entry.thumbnail)
                     }
                     return value
                 }
+                file.entry = presented(file.entry)
+                queue = queue.map(presented)
             }
             var playback = PreviewWorkspace()
             playback.seconds = member.playback.seconds; playback.rate = Float(member.playback.rate); playback.edits = member.playback.edits
@@ -665,7 +676,7 @@ enum SleepTimer: Hashable {
             // Hidden pictures wait paused and play once they are shown.
             let hidden = shelf || member.minimized
             playback.wasPlaying = member.playback.playing && !hidden
-            let item = MediaItem(file: file, state: playback, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: album?.id)
+            let item = MediaItem(file: file, state: playback, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: member.playlistID)
             item.groupPosterEntry = file.entry.savedGroupIcon(group: group.id, member: member)
             item.viewport = member.viewport.bounded; item.fill = member.fill
             item.imagePaused = !member.playback.playing || hidden
@@ -680,7 +691,8 @@ enum SleepTimer: Hashable {
         if preview.state != nil { preview.state = nil }
         apply { state in removed = state.openGroup(windows, docks: group.docks, replacing: replacing).removed }
         for id in removed { if let item = items.removeValue(forKey: id) { teardown(item) } }
-        for item in opened.values { connect(item); item.playback?.setCovered(covers(item)); item.start() }
+        let writable = writableAlbumMembers(for: Array(opened.values), in: app?.playlists ?? [])
+        for item in opened.values { connect(item, albumMember: writable[item.id] != nil); item.playback?.setCovered(covers(item)); item.start() }
         let syncedIDs = group.synced.compactMap { opened[$0]?.id }
         if syncedIDs.count > 1 { for id in syncedIDs { synced.insert(id) }; setSync(syncedIDs[0], true) }
         startTicker()
@@ -1063,12 +1075,20 @@ enum SleepTimer: Hashable {
         dropPrepared()
         let index = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0) })
         var wanted = Set<UUID>()
+        let writable = writableAlbumMembers(for: Array(items.values), in: lists)
         for item in items.values {
             guard let id = item.playlistID else { continue }
-            guard let list = index[id] else { item.playlistID = nil; item.playback?.canPersistLoop = true; continue }
+            // Membership can disappear while the current window stays open. A/B can still
+            // be rehearsed in memory, but there is no album entry left on which to pin it.
+            if let playback = item.playback {
+                let wasWritable = playback.canPersistLoop
+                playback.canPersistLoop = writable[item.id] != nil
+                if !playback.canPersistLoop { playback.configurePersistentLoop(nil) }
+                else if !wasWritable, let ref = writable[item.id] { playback.configurePersistentLoop(index[id]?.style(for: ref)?.alwaysLoop) }
+            }
+            guard let list = index[id] else { continue }
             wanted.insert(id)
             if let playback = item.playback {
-                playback.canPersistLoop = !list.smart
                 playback.repeatMode = list.mode == .repeatOne ? .one : (list.mode == .once ? .off : .all)
                 playback.shuffle = list.mode == .shuffle
             }
@@ -1152,18 +1172,51 @@ enum SleepTimer: Hashable {
     }
 
     private func albumSource(_ entry: ExplorerEntry, in album: FileAlbum) -> PlaylistReference? {
-        album.entries.first { reference in
-            if let id = entry.vaultID { return reference.item == id }
-            guard let path = entry.publicPath, reference.path == path else { return false }
-            return reference.identity == nil || reference.identity == entry.publicIdentity
+        guard let exact = Self.reference(entry) else { return nil }
+        var fallback: PlaylistReference?
+        for reference in album.entries {
+            if reference == exact { return reference }
+            if let path = exact.path, reference.path == path, reference.identity == nil { fallback = reference }
         }
+        return fallback
     }
 
-    private func connect(_ item: MediaItem) {
+    /// Only active windows are indexed. Compute permissions for a whole group in one
+    /// pass per relevant album, rather than scanning a 500k-item album per window.
+    private func writableAlbumMembers(for windows: [MediaItem], in albums: [FileAlbum]) -> [UUID: PlaylistReference] {
+        guard let app else { return [:] }
+        let requests = Dictionary(grouping: windows.compactMap { item -> (album: UUID, window: UUID, ref: PlaylistReference)? in
+            guard item.playback != nil, item.privateMedia == app.inVault, let album = item.playlistID, let ref = Self.reference(item.file.entry) else { return nil }
+            return (album, item.id, ref)
+        }, by: { $0.album })
+        guard !requests.isEmpty else { return [:] }
+        var result: [UUID: PlaylistReference] = [:]
+        for album in albums where !album.smart {
+            guard let requested = requests[album.id] else { continue }
+            let exact = Set(requested.map { $0.ref }), paths = Set(exact.compactMap(\.path))
+            var found = Set<PlaylistReference>(), legacy: [String: PlaylistReference] = [:]
+            for entry in album.entries {
+                if exact.contains(entry) { found.insert(entry); if found.count == exact.count { break } }
+                if entry.identity == nil, let path = entry.path, paths.contains(path) { legacy[path] = entry }
+            }
+            for item in requested {
+                result[item.window] = found.contains(item.ref) ? item.ref : item.ref.path.flatMap { legacy[$0] }
+            }
+        }
+        return result
+    }
+
+    private func connect(_ item: MediaItem, albumMember: Bool? = nil) {
         watchShape(item)
         guard let playback = item.playback else { return }
         playback.setGlobalMute(MediaSession.shared.globalMute)
-        playback.canPersistLoop = item.playlistID.map { id in app?.playlists.contains(where: { $0.id == id && !$0.smart }) ?? false } ?? true
+        if let id = item.playlistID {
+            if let albumMember { playback.canPersistLoop = albumMember }
+            else if let app, app.inVault == item.privateMedia, let album = app.playlists.first(where: { $0.id == id && !$0.smart }) {
+                playback.canPersistLoop = albumSource(item.file.entry, in: album) != nil
+            } else { playback.canPersistLoop = false }
+        } else { playback.canPersistLoop = !item.file.entry.albumBound }
+        if !playback.canPersistLoop { playback.configurePersistentLoop(nil) }
         playback.persistLoop = { [weak self, weak item] value in
             guard let self, let app = self.app, let item, !item.stopped else { return }
             if let id = item.playlistID {
@@ -1174,6 +1227,7 @@ enum SleepTimer: Hashable {
                     style.alwaysLoop = value; $0.setStyle(style)
                 }
             } else {
+                guard !item.file.entry.albumBound else { return }
                 app.updateAnnotation(item.file.entry, patch: .alwaysLoop(value))
             }
             // Queue records are value snapshots. Keep every affected queue

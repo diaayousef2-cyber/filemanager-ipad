@@ -21,6 +21,8 @@ struct ShieldPageStats: Equatable {
 struct ShieldBlockedPopup: Identifiable, Equatable {
     let id = UUID()
     let url: URL?
+    /// The opener when this request occurred, not whichever page its tab later shows.
+    let source: URL?
     let reason: ShieldBlockReason
     let date = Date()
 }
@@ -615,7 +617,7 @@ extension BrowserModel {
                 countShield(tab)
                 if let opener = state.opener {
                     var parent = shieldTabs[opener] ?? ShieldTabState()
-                    parent.blocked.insert(ShieldBlockedPopup(url: destination, reason: .sitePolicy), at: 0)
+                    parent.blocked.insert(ShieldBlockedPopup(url: destination, source: state.popupSource, reason: .sitePolicy), at: 0)
                     parent.blocked = Array(parent.blocked.prefix(12)); parent.stats.popups += 1
                     shieldTabs[opener] = parent
                     showShieldNotice(opener, .popups(count: 1, site: state.popupSource?.host ?? "this page", last: destination))
@@ -725,7 +727,7 @@ extension BrowserModel {
         state.guardUntil = now + ShieldPolicy.openerGuard
         switch verdict {
         case .block(let reason):
-            state.blocked.insert(ShieldBlockedPopup(url: target, reason: reason), at: 0)
+            state.blocked.insert(ShieldBlockedPopup(url: target, source: sourceURL, reason: reason), at: 0)
             if state.blocked.count > 12 { state.blocked.removeLast(state.blocked.count - 12) }
             state.lastBlocked = now
             state.stats.popups += 1
@@ -764,16 +766,17 @@ extension BrowserModel {
         return (state.popupSource, initial)
     }
 
-    func setPopupRule(_ rule: PopupRule, temporary: Bool) {
+    @discardableResult func setPopupRule(_ rule: PopupRule, temporary: Bool) -> Bool {
         if temporary {
             var next = incognitoPopupRules
-            guard next.set(rule) else { error = "The pop-up rule list is full."; return }
+            guard next.set(rule) else { error = "The pop-up rule list is full."; return false }
             if next != incognitoPopupRules { incognitoPopupRules = next }
         } else {
             var settings = preferences.shield
-            guard settings.popupRules.set(rule) else { error = "The pop-up rule list is full."; return }
+            guard settings.popupRules.set(rule) else { error = "The pop-up rule list is full."; return false }
             if settings != preferences.shield { changePreference(\.shield, to: settings) }
         }
+        return true
     }
     func removePopupRule(_ id: UUID, temporary: Bool) {
         if temporary { incognitoPopupRules.remove(id) }
@@ -783,12 +786,20 @@ extension BrowserModel {
         }
     }
 
-    /// Opens the most recent blocked pop-up as an ordinary tab (it loses its link to this page).
+    /// A person can open a blocked request once, inspect the landing page, then
+    /// use the manager to allow/block its ORIGINAL address. It is an ordinary
+    /// tab: the website does not regain a scripting or window.close handle.
     func openBlockedPopup(_ popup: ShieldBlockedPopup? = nil) {
-        let state = shieldTabs[selectedTab]
-        guard let url = (popup ?? state?.blocked.first)?.url, Self.allowed(url) else { return }
-        shieldNotices[selectedTab] = nil
+        let opener = selectedTab
+        guard let blocked = popup ?? shieldTabs[opener]?.blocked.first,
+              let url = blocked.url, Self.allowed(url) else { return }
         openInNewTab(url, background: false)
+        guard selectedTab != opener else { return } // tab limit: keep the notice
+        var child = shieldTabs[selectedTab] ?? ShieldTabState()
+        child.popupInitial = url
+        child.popupSource = blocked.source
+        shieldTabs[selectedTab] = child
+        shieldNotices[opener] = nil
     }
 
     var currentShieldTab: ShieldTabState? { shieldTabs[selectedTab] }

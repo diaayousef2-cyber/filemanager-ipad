@@ -22,6 +22,46 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertLessThan(clock.seconds ?? 100, 1.2, "small biases cannot accumulate")
     }
 
+    func testPreparedABClockRejectsCapturedSimulatorJumpsAndAFalseFirstPicture() {
+        let a = 0.5, b = 3.5, tolerance = 0.5 / 12
+        var clock = VLCRepeatClock()
+        clock.reset(seconds: a, at: 0)
+        func read(_ raw: Double, _ wall: Double) -> Double? {
+            clock.accept(raw, at: wall, rate: 1, end: b, start: a, frameTolerance: tolerance)
+        }
+        // Actual failed simulator input: 0.835 -> 2.333 in 253ms.
+        XCTAssertNil(read(1.833, 0.01))
+        XCTAssertNil(read(0.153, 0.232))
+        XCTAssertEqual(read(0.72, 0.22), 0.72)
+        XCTAssertNil(read(2.333, 0.46))
+        XCTAssertEqual(read(0.98, 0.48), 0.98)
+        XCTAssertNil(read(b, 1.616))
+        XCTAssertEqual(read(3.48, 2.98), 3.48)
+        XCTAssertNil(read(0.5, 3.01), "a prepared decoder has no internal rewind")
+        clock.reset(seconds: a, at: 3.01)
+        XCTAssertNil(read(3.48, 3.02), "the outgoing decoder cannot stand in for the new pass")
+        XCTAssertEqual(read(a + 0.04, 3.05), a + 0.04)
+    }
+
+    func testPreparedClockRecoversAfterDelayedSampleButNotOneJumpOrFrozenReading() {
+        var clock = VLCRepeatClock()
+        clock.reset(seconds: 0.5, at: 0)
+        func read(_ seconds: Double, _ at: Double) -> Double? {
+            clock.accept(seconds, at: at, rate: 1, end: 3.5, start: 0.5, frameTolerance: 0.5 / 12)
+        }
+        XCTAssertEqual(read(0.5, 0.01), 0.5)
+        XCTAssertEqual(read(0.7, 0.50), 0.7)
+        XCTAssertNil(read(1.05, 0.55), "one correction cannot move the thumb")
+        XCTAssertNil(read(1.05, 0.57), "a duplicated timestamp is not progress")
+        XCTAssertNil(read(2.3, 0.58), "not possible since the first physical picture")
+        XCTAssertNil(read(1.10, 0.60), "the outlier invalidated the previous candidate")
+        XCTAssertEqual(read(1.15, 0.65), 1.15, "two timely consecutive decoder samples restore the clock")
+        XCTAssertEqual(read(1.2, 0.70), 1.2)
+        XCTAssertNil(read(3.5, 1.70), "reacquisition cannot move the physical pass deadline")
+        clock.reset(seconds: 0.5, at: 5)
+        XCTAssertNil(read(1.25, 5.01), "a new pass does not inherit the preceding correction")
+    }
+
     func testNativeRepeatAcceptsLateFirstReportWithoutFalseEarlyWrap() {
         var clock = VLCRepeatClock()
         clock.reset(seconds: 1.82, at: 10)

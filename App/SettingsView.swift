@@ -30,7 +30,7 @@ struct SettingsView: View {
                 Toggle("Group by kind", isOn: $model.groupByKind)
                 NavigationLink { KindOrderEditor() } label: { LabeledContent("Kind order", value: model.kindOrder.kinds.prefix(3).map(\.groupTitle).joined(separator: ", ") + "…") }
                 Toggle("Large video tiles", isOn: $model.largeVideoTiles)
-                Text("Thumbnails are square. To choose a video's frame, its crop or a live loop, touch and hold the video and choose Thumbnail.").font(.caption).foregroundStyle(.secondary)
+                Text("Touch and hold a photo, video or folder and choose Thumbnail to set its cover. Videos can use a still frame or a live loop.").font(.caption).foregroundStyle(.secondary)
             }
             ThumbnailCacheSection()
             MediaSettingsSection()
@@ -60,14 +60,15 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section("Performance") {
+            Section {
                 Toggle("Show Hardware Monitor", isOn: $model.hardwareMonitor)
-                Text("Shows the app’s CPU usage (100% per core), physical memory footprint and iPad thermal state. It updates every two seconds, only while enabled.").font(.caption).foregroundStyle(.secondary)
-                NavigationLink { DiagnosticsView() } label: { Label("Device Capabilities", systemImage: "stethoscope") }
-                    .accessibilityIdentifier("settings.diagnostics")
+            } header: { Text("Performance") } footer: {
+                Text("Shows this app’s CPU (100% per core), memory footprint and iPad thermal state across screens. Samples every two seconds while visible. Nothing is logged.")
             }
             Section("About") {
-                LabeledContent("File Manager", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0")
+                LabeledContent("File Manager", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
+                NavigationLink { DiagnosticsView() } label: { Label("Device Capabilities", systemImage: "stethoscope") }
+                    .accessibilityIdentifier("settings.diagnostics")
                 Text("Built for iPad. No analytics, account, or server. Websites and downloads connect directly to the addresses you open.").font(.caption).foregroundStyle(.secondary)
             }
         }.navigationTitle("Settings")
@@ -148,24 +149,31 @@ struct SettingsView: View {
 private struct ThumbnailCacheSection: View {
     @State private var size: Int64?
     @State private var clearing = false
+    @State private var measuring = false
     @State private var confirm = false
     var body: some View {
         Section {
             LabeledContent("Thumbnail cache") {
-                if let size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).monospacedDigit() } else { ProgressView().controlSize(.small) }
+                if let size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).monospacedDigit() }
+                else if measuring { ProgressView().controlSize(.small) }
+                else {
+                    Button("Calculate Size") {
+                        measuring = true
+                        Task { size = await ThumbnailLoader.shared.diskSize(); measuring = false }
+                    }.disabled(clearing).accessibilityIdentifier("settings.measureThumbnailCache")
+                }
             }
             Button("Clear Thumbnail Cache", systemImage: "photo.stack", role: .destructive) { confirm = true }
-                .disabled(clearing || size == 0)
+                .disabled(clearing || measuring)
                 .confirmationDialog("Clear the thumbnail cache?", isPresented: $confirm, titleVisibility: .visible) {
                     Button("Clear Thumbnail Cache", role: .destructive) {
                         clearing = true
-                        Task { await ThumbnailLoader.shared.clearDisk(); size = await ThumbnailLoader.shared.diskSize(); clearing = false }
+                        Task { await ThumbnailLoader.shared.clearDisk(); size = nil; clearing = false }
                     }
                 } message: { Text("Thumbnails are made again as they appear. Your chosen frames, crops and live thumbnails are kept.") }
         } header: { Text("Thumbnails") } footer: {
             Text("Small square pictures of your photos, videos and documents, kept on disk so folders open with their pictures at once. Private thumbnails are encrypted. Cache hits do not write files. When the cache grows beyond its limit, less recently used images are removed.")
         }
-        .task { size = await ThumbnailLoader.shared.diskSize() }
     }
 }
 

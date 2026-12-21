@@ -101,7 +101,8 @@ public struct AlbumShortcutStyle: Codable, Equatable, Sendable {
     public init(source: PlaylistReference, alias: String? = nil, thumbnail: ThumbnailChoice? = nil, artwork: AlbumCover? = nil) {
         self.source = source; self.alias = alias; self.thumbnailData = thumbnail?.encoded(); self.artwork = artwork; self.cacheID = UUID()
     }
-    public var isEmpty: Bool { alias == nil && thumbnailData == nil && automaticThumbnail != true && artwork == nil && alwaysLoop == nil }
+    public var hasAppearance: Bool { alias != nil || thumbnailData != nil || automaticThumbnail == true || artwork != nil }
+    public var isEmpty: Bool { !hasAppearance && alwaysLoop == nil }
     public var valid: Bool {
         (alias.map { (try? PathPolicy.filename($0)) != nil } ?? true)
             && (thumbnailData == nil || thumbnail != nil) && (artwork?.valid ?? true)
@@ -190,14 +191,30 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
         shortcutStyles?.removeAll { references.contains($0.source) }
         if shortcutStyles?.isEmpty == true { shortcutStyles = nil }
     }
+    /// Presentation and playback have separate controls. Resetting a poster or name must not
+    /// silently erase an album's independent A–B loop.
+    public mutating func resetAppearance(for reference: PlaylistReference) {
+        guard let current = style(for: reference), current.hasAppearance else { return }
+        var reset = AlbumShortcutStyle(source: reference)
+        reset.cacheID = current.cacheID; reset.alwaysLoop = current.alwaysLoop
+        setStyle(reset)
+    }
     public mutating func relink(_ old: PlaylistReference, to replacement: PlaylistReference) {
         guard !smart, old != replacement, let index = entries.firstIndex(of: old) else { return }
-        if entries.contains(replacement) { remove([old]); return }
         let prior = style(for: old)
-        entries[index] = replacement
-        shortcutStyles?.removeAll { $0.source == old }
-        if var prior { prior.source = replacement; setStyle(prior) }
+        if entries.contains(replacement) { remove([old]) }
+        else {
+            entries[index] = replacement
+            shortcutStyles?.removeAll { $0.source == old }
+        }
+        if style(for: replacement) == nil, var prior { prior.source = replacement; setStyle(prior) }
         if cover?.source == old { cover?.source = replacement }
+        if music == old { music = replacement }
+        if var styles = shortcutStyles {
+            var changed = false
+            for i in styles.indices where styles[i].artwork?.source == old { styles[i].artwork?.source = replacement; changed = true }
+            if changed { shortcutStyles = styles }
+        }
     }
     public static func descendants(of root: UUID, in albums: [Self]) -> Set<UUID> {
         let children = Dictionary(grouping: albums, by: \.parentID)
@@ -344,5 +361,33 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
                 }
             }
         }
+    }
+}
+
+
+/// Transient lookup for bulk restoration. An identity-less reference can match the same path;
+/// a reference bound to a different incarnation of that path must never lend it personal data.
+public struct AlbumStyleIndex: Sendable {
+    public let id: UUID
+    private let exact: [PlaylistReference: AlbumShortcutStyle]
+    private let unbound: [String: AlbumShortcutStyle]
+    private let shadowed: Set<PlaylistReference>
+    public init(_ album: FileAlbum) {
+        id = album.id
+        let styles = album.shortcutStyles ?? []
+        exact = Dictionary(styles.map { ($0.source, $0) }, uniquingKeysWith: { first, _ in first })
+        unbound = Dictionary(styles.compactMap { style -> (String, AlbumShortcutStyle)? in
+            guard style.source.identity == nil, let path = style.source.path else { return nil }
+            return (path, style)
+        }, uniquingKeysWith: { first, _ in first })
+        // In modern libraries every public member is identity-bound; don't index hundreds
+        // of thousands of unstyled files merely to support legacy path-only references.
+        let paths = Set(unbound.keys)
+        shadowed = paths.isEmpty ? [] : Set(album.entries.filter { $0.identity != nil && $0.path.map(paths.contains) == true })
+    }
+    public func style(for ref: PlaylistReference) -> AlbumShortcutStyle? {
+        if let style = exact[ref] { return style }
+        guard !shadowed.contains(ref) else { return nil }
+        return ref.path.flatMap { unbound[$0] }
     }
 }

@@ -19,10 +19,388 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
     return data.prefix(size)
 }
 
+/// Holds the first write so a burst of submissions is deterministic, not a
+/// benchmark of whether the disk happened to be slower than the caller.
+private actor DownloadWriteProbe {
+    struct Event: Equatable { let target: RecordWriter.Target; let name: String? }
+    let entered: XCTestExpectation
+    private var gate: CheckedContinuation<Void, Never>?
+    private var released = false, first = true
+    private(set) var events: [Event] = []
+    private var failuresLeft = 0
+
+    init(_ entered: XCTestExpectation) { self.entered = entered }
+    func release() { released = true; gate?.resume(); gate = nil }
+    func failNext(_ count: Int) { failuresLeft = count }
+    func persist(_ target: RecordWriter.Target, _ data: Data?) async throws {
+        if first {
+            first = false; entered.fulfill()
+            if !released { await withCheckedContinuation { gate = $0 } }
+        }
+        if failuresLeft > 0 { failuresLeft -= 1; throw DownloadIOFault.injected }
+        let name = try data.map { try JSONDecoder().decode(DownloadRecord.self, from: $0).name }
+        events.append(Event(target: target, name: name))
+    }
+}
+
+private enum DownloadIOFault: Error { case injected }
+private final class DownloadBlockProbe: BlockStore, @unchecked Sendable {
+    enum Fault { case none, lastWrite, synchronize }
+    let fault: Fault
+    private let lock = NSLock()
+    private var syncs = 0
+    var synchronizations: Int { lock.withLock { syncs } }
+    init(_ fault: Fault) { self.fault = fault }
+    func write(block: Int, _ data: Data) throws {
+        if fault == .lastWrite, data.count < Int(BlockMap.size) { throw DownloadIOFault.injected }
+    }
+    func read(block: Int, length: Int) throws -> Data? { nil }
+    func synchronize() throws {
+        lock.withLock { syncs += 1 }; if fault == .synchronize { throw DownloadIOFault.injected }
+    }
+    func reset() throws {}
+    func close() {}
+}
+
+private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
+    private let lock = NSLock(), fails: Bool
+    private var bytes: Int64 = 0
+    init(fails: Bool) { self.fails = fails }
+    var length: Int64 { lock.withLock { bytes } }
+    func append(_ data: Data) throws { lock.withLock { bytes += Int64(data.count) } }
+    func commit() throws -> Int64 { if fails { throw DownloadIOFault.injected }; return length }
+    func truncate(to length: Int64) throws { lock.withLock { bytes = length } }
+    func reader() throws -> MediaByteSource { throw DownloadIOFault.injected }
+    func close() {}
+}
+
 @MainActor final class DownloadTests: XCTestCase {
     private let server = "http://127.0.0.1:8765"
 
     override func tearDown() { DownloadSettings().save(); super.tearDown() }
+
+    func testCheckpointWriterCoalescesByRealmRetriesFailuresAndHonorsDiscard() async throws {
+        let first = expectation(description: "first write entered sink")
+        let probe = DownloadWriteProbe(first)
+        let writer = RecordWriter(root: URL(fileURLWithPath: "/unused")) { target, data in try await probe.persist(target, data) }
+        let id = UUID(), url = URL(string: "https://example.test/file")!
+        var item = DownloadRecord(id: id, source: url, kind: .file, name: "initial")
+        writer.save(item, privately: false)
+        await fulfillment(of: [first], timeout: 5)
+        for index in 1...5000 {
+            item.name = "public-\(index)"; writer.save(item, privately: false)
+            item.name = "private-\(index)"; writer.save(item, privately: true)
+        }
+        await probe.release()
+        let failures = await writer.flush()
+        XCTAssertTrue(failures.isEmpty)
+        let publicKey = RecordWriter.Target.record(id, privately: false), privateKey = RecordWriter.Target.record(id, privately: true)
+        let firstBatch = await probe.events
+        XCTAssertEqual(firstBatch, [.init(target: publicKey, name: "initial"), .init(target: publicKey, name: "public-5000"), .init(target: privateKey, name: "private-5000")])
+        item.name = "public-5000"; writer.save(item, privately: false)
+        await writer.flush()
+        let unchanged = await probe.events
+        XCTAssertEqual(unchanged, firstBatch, "An unchanged public snapshot must not write again")
+        let removed = await writer.discard(id, privately: false)
+        XCTAssertTrue(removed)
+        await probe.failNext(1)
+        writer.save(item, privately: false)
+        let retried = await writer.flush()
+        XCTAssertTrue(retried.isEmpty)
+        let afterRestart = await probe.events
+        XCTAssertEqual(Array(afterRestart.suffix(2)), [.init(target: publicKey, name: nil), .init(target: publicKey, name: "public-5000")])
+        await probe.failNext(2)
+        item.name = "not-durable"; writer.save(item, privately: true)
+        let uncommitted = await writer.flush(endingPrivateSession: true)
+        XCTAssertEqual(uncommitted, [privateKey])
+        // A failed private record must not be retained and retried in another vault session.
+        let nextSession = await writer.flush()
+        let final = await probe.events
+        XCTAssertTrue(nextSession.isEmpty); XCTAssertEqual(final, afterRestart)
+    }
+
+    /// The real direct protocol with a length-less response. Reject a lost final
+    /// seven bytes or a failed synchronization; only committed progress may resume.
+    func testUnknownLengthEOFAndSyncFailuresCannotCompleteATruncatedDownload() async throws {
+        for fault in [DownloadBlockProbe.Fault.lastWrite, .synchronize, .none] {
+            let size = Int(BlockMap.size) + 7, store = DownloadBlockProbe(fault)
+            let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(size)&seed=31&nolength=1")!
+            let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext(page: nil, userAgent: nil)))
+            defer { http.close() }
+            let transfer = FileTransfer(checkpoint: FileCheckpoint(url: url, name: "sample.bin"), http: http, connections: 1,
+                                        mediaIntent: false, nameHint: nil, checkpointInterval: .seconds(3600), makeStore: { _ in store }, persist: { _ in }, progress: { _, _, _ in })
+            do {
+                let result = try await transfer.run()
+                guard fault == .none, case .completed(let state) = result else { return XCTFail("A failed store was reported as completed") }
+                XCTAssertEqual(state.done, Int64(size)); XCTAssertEqual(transfer.checkpoint.done, Int64(size))
+                XCTAssertEqual(store.synchronizations, 1, "A tiny successful transfer needs just one flush at completion")
+            } catch DownloadIOFault.injected {
+                switch fault {
+                case .lastWrite:
+                    XCTAssertNil(transfer.checkpoint.total); XCTAssertEqual(transfer.checkpoint.done, BlockMap.size)
+                case .synchronize: XCTAssertEqual(transfer.checkpoint.done, 0)
+                case .none: XCTFail("The healthy sink must complete")
+                }
+            }
+        }
+    }
+
+    /// If a second track cannot commit, no checkpoint may claim progress on
+    /// *either* track; zip/download completion must not seal a damaged stream.
+    func testStreamCheckpointIsAtomicAcrossTracksOnStorageFailure() async throws {
+        let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=43&seed=19")!
+        let piece = StreamPlanPiece(url: url, range: nil, key: nil, sequence: 1, isInit: false, region: 0, duration: 1)
+        let track = StreamTrackPlan(role: .subtitle, pieces: [piece])
+        let plan = StreamPlan(format: .hls, source: url, tracks: [track, track], keys: [], live: false, duration: 1, quality: nil)
+        let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext(page: nil, userAgent: nil)))
+        defer { http.close() }
+        let first = DownloadSpoolProbe(fails: false), second = DownloadSpoolProbe(fails: true)
+        let engine = StreamTransfer(plan: plan, progress: StreamProgress(tracks: 2), http: http, spools: [first, second], connections: 2,
+                                    recording: nil, checkpointInterval: .seconds(3600), refresh: { _, _ in nil }, persist: { _, _ in XCTFail("Partial storage commit was published") },
+                                    report: { _, _, _, _ in })
+        do { _ = try await engine.run(); XCTFail("A storage failure must fail the transfer") }
+        catch DownloadIOFault.injected { }
+        XCTAssertGreaterThan(first.length, 0); XCTAssertGreaterThan(second.length, 0)
+        XCTAssertEqual(engine.snapshot.1.tracks.map(\.appended), [0, 0])
+        XCTAssertEqual(engine.snapshot.1.tracks.map(\.length), [0, 0])
+    }
+
+    func testCancellingAStreamWakesSharedRenewalImmediately() async throws {
+        let url = URL(string: "\(server)/missing/\(UUID()).ts")!
+        let piece = StreamPlanPiece(url: url, range: nil, key: nil, sequence: 1, isInit: false, region: 0, duration: 1)
+        let plan = StreamPlan(format: .hls, source: url, tracks: [.init(role: .subtitle, pieces: [piece])], keys: [], live: false, duration: 1, quality: nil)
+        let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext(page: nil, userAgent: nil)))
+        defer { http.close() }
+        let renewing = expectation(description: "renewal waiting"), ended = expectation(description: "cancelled transfer finished")
+        let engine = StreamTransfer(plan: plan, progress: StreamProgress(tracks: 1), http: http, spools: [DownloadSpoolProbe(fails: false)], connections: 1,
+                                    recording: nil, refresh: { _, _ in
+                                        renewing.fulfill(); try await Task.sleep(for: .seconds(30)); return nil
+                                    }, persist: { _, _ in }, report: { _, _, _, _ in })
+        let work = Task {
+            defer { ended.fulfill() }
+            do { _ = try await engine.run(); XCTFail("Cancellation must stop the stream") }
+            catch { XCTAssertTrue(Task.isCancelled) }
+        }
+        await fulfillment(of: [renewing], timeout: 7)
+        work.cancel()
+        await fulfillment(of: [ended], timeout: 3)
+    }
+
+    func testUnparseableCheckpointDoesNotErasePartialDataOnLaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID(), folder = root.appendingPathComponent("System Resources/Transfers/\(id.uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bytes = Data("uncommitted but recoverable bytes".utf8), data = folder.appendingPathComponent("data")
+        try bytes.write(to: data); try Data("{".utf8).write(to: folder.appendingPathComponent("record.json"))
+        let sentinel = UUID(), url = URL(string: "https://example.test/paused")!
+        var checkpoint = DownloadRecord(id: sentinel, source: url, kind: .file, name: "paused")
+        checkpoint.paused = true
+        let sibling = folder.deletingLastPathComponent().appendingPathComponent(sentinel.uuidString)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        try JSONEncoder().encode(checkpoint).write(to: sibling.appendingPathComponent("record.json"))
+        let center = DownloadCenter.testing(root)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while center.item(sentinel) == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(center.item(sentinel)?.state, .paused)
+        await center.writer.flush()
+        XCTAssertEqual(try Data(contentsOf: data), bytes)
+        XCTAssertFalse(center.hasResumableRecord(id))
+        XCTAssertTrue(center.item(id)?.state.isFailure == true)
+        center.remove(id) // Explicit deletion still reclaims the space.
+        let removed = ContinuousClock.now + .seconds(5)
+        while FileManager.default.fileExists(atPath: folder.path), ContinuousClock.now < removed { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testReturningBeforeBackgroundCancellationFinishesRestartsDownload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let center = DownloadCenter.testing(root)
+        center.change { $0.activeDownloads = 1 }
+        let requestedCookies = expectation(description: "in flight before suspension")
+        let (permission, resume) = AsyncStream<Void>.makeStream()
+        var first = true
+        center.cookies = { _ in
+            if first { first = false; requestedCookies.fulfill(); for await _ in permission { break } }
+            return []
+        }
+        let bytes = 91, url = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(bytes)&seed=71&name=return.bin")!
+        let id = try XCTUnwrap(center.enqueue(DownloadRequest(url: url)))
+        await fulfillment(of: [requestedCookies], timeout: 5)
+        center.suspend()
+        // Do not yield: the cancelled task cannot have unwound on the main actor yet.
+        center.becameActive()
+        resume.yield(); resume.finish()
+        try await center.settle(timeout: 20)
+        XCTAssertEqual(center.item(id)?.state, .completed)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/return.bin")), expectedFile(bytes, seed: 71))
+    }
+
+    func testGeneratedMemoryBackedDocumentsRetainNamesBytesAndLibraryBoundary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        let center = model.downloads, data = Data("generated document content".utf8)
+        try await center.saveGenerated(data, name: "Article.txt", privately: false)
+        try await center.saveGenerated(data, name: "Article.txt", privately: false)
+        let publicItems = center.items.filter { !$0.isPrivate && $0.state == .completed }
+        XCTAssertEqual(publicItems.count, 2); XCTAssertEqual(Set(publicItems.map(\.name)).count, 2)
+        for item in publicItems {
+            guard case .publicPath(let path)? = item.location else { return XCTFail("Missing public path") }
+            XCTAssertEqual(try Data(contentsOf: model.publicStore.fileURL(path)), data)
+        }
+        try await model.openTestVault()
+        try await center.saveGenerated(data, name: "Private.txt", privately: true)
+        let saved = try XCTUnwrap(center.items.first { $0.isPrivate && $0.state == .completed })
+        guard case .vaultItem(let id)? = saved.location else { return XCTFail("Private document was not saved inside the vault") }
+        let reader = try await model.vault.reader(for: id)
+        XCTAssertEqual(try reader.all(limit: 1000), data); await model.vault.release(reader)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Public/Downloads/Private.txt").path))
+        model.lock(); await model.pendingLock?.value
+    }
+
+    /// When a server never supplies a length or honors Range, a restored partial
+    /// spool is reusable only by starting the whole body at offset zero.
+    func testUnknownLengthDownloadRestartsCleanlyAgainstAnExistingSpool() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let size = Int(BlockMap.size) + 73, id = UUID(), seed = 53
+        let source = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(size)&seed=\(seed)&nolength=1&name=unknown.bin")!
+        let folder = root.appendingPathComponent("System Resources/Transfers/\(id.uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let oldPrefix = Data(repeating: 0x61, count: Int(BlockMap.size))
+        try oldPrefix.write(to: folder.appendingPathComponent("data"))
+        var saved = DownloadRecord(id: id, source: source, kind: .file, name: "unknown.bin")
+        saved.file = FileCheckpoint(url: source, name: saved.name); saved.file?.sequential = BlockMap.size
+        saved.file?.publicPayloadID = try XCTUnwrap(PublicFileIdentity.read(folder.appendingPathComponent("data")))
+        try JSONEncoder().encode(saved).write(to: folder.appendingPathComponent("record.json"))
+        let center = DownloadCenter.testing(root)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while center.item(id) == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try await center.settle(timeout: 20)
+        XCTAssertEqual(center.item(id)?.state, .completed)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/unknown.bin")), expectedFile(size, seed: seed))
+    }
+
+    func testMissingReplacedAndTruncatedSparsePartialsNeverResumeAsZeroFilledFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transfers = root.appendingPathComponent("System Resources/Transfers")
+        let size = Int(BlockMap.size) * 2 + 47, old = expectedFile(size, seed: 37)
+        let replacement = Data(repeating: 0xd9, count: size)
+        var ids: [UUID] = [], urls: [URL] = []
+        for variant in 0..<3 {
+            let id = UUID(), folder = transfers.appendingPathComponent(id.uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("data"); try old.write(to: url)
+            let identity = try XCTUnwrap(PublicFileIdentity.read(url))
+            let remote = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(size)&seed=37&name=copy-\(variant).bin")!
+            var state = FileCheckpoint(url: remote, name: "copy-\(variant).bin")
+            var map = BlockMap(total: Int64(size)); map.insert(variant == 2 ? 2 : 0)
+            state.total = Int64(size); state.ranges = true; state.blocks = map; state.publicPayloadID = identity
+            let digest = SHA256.hash(data: old.prefix(65_536) + Data(String(size).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+            state.etag = "\"" + digest + "\""
+            var record = DownloadRecord(id: id, source: remote, kind: .file, name: state.name); record.file = state
+            try JSONEncoder().encode(record).write(to: folder.appendingPathComponent("record.json"))
+            if variant == 0 { try FileManager.default.removeItem(at: url) }
+            if variant == 1 {
+                let other = folder.appendingPathComponent("foreign"); try replacement.write(to: other)
+                try FileManager.default.removeItem(at: url); try FileManager.default.moveItem(at: other, to: url)
+            }
+            if variant == 2 {
+                let h = try FileHandle(forWritingTo: url); try h.truncate(atOffset: UInt64(BlockMap.size)); try h.close()
+            }
+            ids.append(id); urls.append(url)
+        }
+        let center = DownloadCenter.testing(root)
+        var networkStarts = 0; center.cookies = { _ in networkStarts += 1; return [] }
+        let limit = ContinuousClock.now + .seconds(10)
+        while ids.contains(where: { center.item($0) == nil }), ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(10)) }
+        try await center.settle(timeout: 10)
+        XCTAssertEqual(networkStarts, 0, "A strong remote ETag cannot validate missing local bytes")
+        for id in ids { XCTAssertEqual(center.item(id)?.state, .changed) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: urls[0].path))
+        XCTAssertEqual(try Data(contentsOf: urls[1]), replacement, "A different file must not be rewritten")
+        XCTAssertEqual(try Data(contentsOf: urls[2]), Data(old.prefix(Int(BlockMap.size))))
+    }
+
+    func testPrivateOriginalTrackPublicationResumesWithoutDuplicatingFirstTrack() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let center = model.downloads, vault = model.vault, id = UUID()
+        await center.closePrivate()
+        let parent = try await vault.folder(["Downloads"], under: nil)
+        let folderID = VaultStore.transferOutputID(id, role: "original-folder", index: 0)
+        let unrelated = try await vault.createFolder(name: "Movie", parent: parent, uniquing: true)
+        let group = try await vault.transferFolder(folderID, name: "Movie", under: parent)
+        XCTAssertNotEqual(group.id, unrelated.id)
+        let payloads = [Data("first original".utf8), Data("second original".utf8)]
+        let edited = Data("user already edited the first saved track".utf8)
+        _ = try await vault.importData(edited, name: "My edited video.webm", parent: group.id, uniquing: true, itemID: id)
+        let source = URL(string: "\(server)/missing/\(UUID())")!
+        let piece = StreamPlanPiece(url: source, range: nil, key: nil, sequence: 1, isInit: false, region: 0, duration: 1)
+        let tracks = [StreamTrackPlan(role: .main, pieces: [piece]), StreamTrackPlan(role: .audio, pieces: [piece])]
+        var progress = StreamProgress(tracks: 2)
+        for i in payloads.indices {
+            let spool = try await vault.sealedSpool(for: id, track: i)
+            try spool.append(payloads[i]); let length = try spool.commit(); spool.close()
+            progress.tracks[i].appended = 1; progress.tracks[i].length = length; progress.tracks[i].container = .webM
+        }
+        var record = DownloadRecord(id: id, source: source, title: "Movie", kind: .stream, name: "Movie")
+        record.plan = StreamPlan(format: .hls, source: source, tracks: tracks, keys: [], live: false, duration: 1, quality: nil)
+        record.stream = progress; record.finalForm = .originals
+        try await vault.saveTransferState(id, JSONEncoder().encode(record))
+        await center.openPrivate(); try await center.settle(timeout: 15)
+        XCTAssertEqual(center.item(id)?.state, .completed); XCTAssertEqual(center.item(id)?.location, .vaultItem(group.id))
+        let audioID = VaultStore.transferOutputID(id, role: "original-track", index: 1)
+        let children = try await vault.list(parent: group.id)
+        XCTAssertEqual(Set(children.map(\.id)), [id, audioID]); XCTAssertEqual(children.count, 2)
+        for (output, bytes) in [(id, edited), (audioID, payloads[1])] {
+            let reader = try await vault.reader(for: output); XCTAssertEqual(try reader.all(limit: 1024), bytes); await vault.release(reader)
+        }
+        let unaffected = try await vault.list(parent: unrelated.id); XCTAssertTrue(unaffected.isEmpty)
+        let remaining = await vault.transferStateIndex(); XCTAssertFalse(remaining?.ids.contains(id) == true)
+        model.lock(); await model.pendingLock?.value
+    }
+
+    func testPrivateCaptionFailureRetainsCheckpointAndRetrySkipsPublishedOutputs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let center = model.downloads, vault = model.vault, id = UUID()
+        await center.closePrivate()
+        let folder = try await vault.folder(["Downloads"], under: nil)
+        let original = Data("user edited final media".utf8)
+        _ = try await vault.importData(original, name: "Saved.mp4", parent: folder, uniquing: true, itemID: id)
+        let missing = URL(string: "\(server)/missing/\(UUID())")!, good = URL(string: "\(server)/Streams/a10/master/subs/s000.vtt")!
+        func caption(_ language: String, _ url: URL) throws -> ExtractedSubtitle {
+            let data = try JSONSerialization.data(withJSONObject: ["language": language, "name": language, "url": url.absoluteString])
+            return try JSONDecoder().decode(ExtractedSubtitle.self, from: data)
+        }
+        var record = DownloadRecord(id: id, source: missing, kind: .file, name: "Saved.mp4")
+        record.captions = [try caption("en", good), try caption("ar", missing)]
+        try await vault.saveTransferState(id, JSONEncoder().encode(record))
+        await center.openPrivate(); try await center.settle(timeout: 15)
+        XCTAssertTrue(center.item(id)?.state.isFailure == true)
+        let first = VaultStore.transferOutputID(id, role: "external-caption", index: 0)
+        let second = VaultStore.transferOutputID(id, role: "external-caption", index: 1)
+        let halfway = try await vault.list(parent: folder)
+        XCTAssertEqual(Set(halfway.map(\.id)), [id, first])
+        let index = await vault.transferStateIndex(); XCTAssertTrue(index?.ids.contains(id) == true)
+        // The next session has a refreshed secondary caption URL. The main URL
+        // remains dead; already saved English is now unavailable too.
+        await center.closePrivate()
+        record.captions = [try caption("en", missing), try caption("ar", good)]
+        try await vault.saveTransferState(id, JSONEncoder().encode(record))
+        await center.openPrivate(); try await center.settle(timeout: 15)
+        XCTAssertEqual(center.item(id)?.state, .completed)
+        let result = try await vault.list(parent: folder); XCTAssertEqual(Set(result.map(\.id)), [id, first, second])
+        let reader = try await vault.reader(for: id); XCTAssertEqual(try reader.all(limit: 1024), original); await vault.release(reader)
+        let final = await vault.transferStateIndex(); XCTAssertFalse(final?.ids.contains(id) == true)
+        model.lock(); await model.pendingLock?.value
+    }
 
     /// Many connections through a server that cuts connections and is sometimes busy; the file
     /// lands in Downloads/Videos when sorting by kind is on, and nothing is left in Transfers.
@@ -123,6 +501,7 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         let size = 30 * 1_048_576
         let key = UUID().uuidString
         let center = DownloadCenter.testing(root)
+        center.change { $0.connections = 1 }
         let id = try XCTUnwrap(center.enqueue(DownloadRequest(url: URL(string: "\(server)/dl/file?key=\(key)&size=\(size)&seed=22&slow=8000000&name=big.bin")!)))
         let deadline = Date().addingTimeInterval(30)
         while (center.item(id)?.received ?? 0) < 6 * 1_048_576, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }

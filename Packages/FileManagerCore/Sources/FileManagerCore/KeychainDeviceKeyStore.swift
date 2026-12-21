@@ -12,12 +12,15 @@ public final class KeychainDeviceKeyStore: DeviceKeyStore, @unchecked Sendable {
     private let service: String
     public init(service: String = KeychainDeviceKeyStore.service) { self.service = service }
 
-    /// Writes, reads and deletes a probe item; for Diagnostics.
-    public func keychainWorks() -> Bool {
-        let probe = "probe." + UUID().uuidString
-        guard (try? write(Data([1]), account: probe)) != nil else { return false }
-        defer { delete(account: probe) }
-        return read(account: probe) == Data([1])
+    /// Passive capability check: look up a dedicated non-secret account without
+    /// returning data, prompting for authentication, or creating a Keychain item.
+    public func canQueryKeychain() -> Bool {
+        let context = LAContext(); context.interactionNotAllowed = true
+        var query = base(account: "diagnostics-read-only")
+        query[kSecUseAuthenticationContext as String] = context
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     // MARK: Attempts

@@ -237,6 +237,10 @@ if (mode === 'autoplay') {
 
     def browser_shield(self, path, head):
         name = path.removeprefix("/browser-shield/")
+        if name in {"first-hop", "second-hop"}:
+            # Two real redirects so WKWebView.url cannot substitute for the initial popup address.
+            return self.send_fixture(b"", "text/plain", head, extra={"Location": "/browser-shield/" +
+                                     ("second-hop" if name == "first-hop" else "landing")}, status=302)
         pages = {
             "child": "<!doctype html><title>Shield child</title><h1>Child</h1>",
             "ad": "<!doctype html><title>Ad page</title><h1>Ad</h1>",

@@ -434,6 +434,31 @@ final class SecurityTests: XCTestCase {
         await vault.lock()
     }
 
+    func testUnreadablePrivateBrowserMetadataCannotBeReplacedByDefaults() async throws {
+        let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let original = Data("{\"bookmarks\":[\"keep\"]}".utf8)
+        try await vault.saveBrowserState(original, part: .library)
+        await vault.lock()
+        let file = vault.root.appendingPathComponent("browser-library.dat")
+        let intact = try Data(contentsOf: file)
+        var broken = intact; broken[broken.count - 1] ^= 1
+        try broken.write(to: file, options: .atomic)
+        try await vault.unlock(passcode: "2468")
+        let failed = try await vault.browserState()
+        XCTAssertNil(failed[.library])
+        do {
+            try await vault.saveBrowserState(Data("{}".utf8), part: .library)
+            XCTFail("An empty UI snapshot replaced unreadable encrypted data")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: file), broken)
+        try intact.write(to: file, options: .atomic)
+        let restored = try await vault.browserState()
+        XCTAssertEqual(restored[.library], original)
+        try await vault.saveBrowserState(Data("{\"updated\":true}".utf8), part: .library)
+        await vault.lock()
+    }
+
     func testStaleDocumentEditsNeverOverwriteNewerContent() async throws {
         let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
         try await vault.setup(passcode: "2468")

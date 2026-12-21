@@ -275,10 +275,10 @@ public actor PublicStore {
         return found
     }
     /// Names containing the query below `folder`, including folders.
-    public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000) async throws -> [PublicEntry] {
+    public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000, kinds: Set<FileKind>? = nil) async throws -> [PublicEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty, limit > 0 else { return [] }
-        return try walk(root: folder, files: true, folders: true, limit: limit, annotationQuery: needle) { $0.localizedStandardContains(needle) }
+        guard !needle.isEmpty, limit > 0, kinds?.isEmpty != true else { return [] }
+        return try walk(root: folder, files: true, folders: true, limit: limit, kinds: kinds, annotationQuery: needle) { $0.localizedStandardContains(needle) }
     }
     /// Folders whose names contain the query, for the destination picker.
     public nonisolated func searchFolders(_ query: String, limit: Int = 300) async throws -> [PublicFolder] {
@@ -289,10 +289,12 @@ public actor PublicStore {
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
     private nonisolated func walk(root folder: String, files: Bool, folders: Bool, limit: Int = .max,
-                                  annotationQuery: String? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
+                                  kinds: Set<FileKind>? = nil, annotationQuery: String? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
         let base = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
         guard let enumerator = FileManager.default.enumerator(atPath: base.path) else { throw FMError.invalidData }
         var result: [PublicEntry] = [], visited = 0
+        let wantFolders = folders && kinds?.contains(.folder) != false
+        let wantStreams = files && kinds?.contains(.video) != false
         for case let relative as String in enumerator {
             visited += 1
             if visited & 255 == 0 { try Task.checkCancellation() }
@@ -304,10 +306,17 @@ public actor PublicStore {
             let path = Self.join(folder, relative)
             guard (try? PathPolicy.validate(path)) != nil else { enumerator.skipDescendants(); continue }
             let url = base.appendingPathComponent(relative)
+            let directory = type == .typeDirectory
+            let maybeBundle = directory && name.range(of: #"-offline(?: \(\d+\))?$"#, options: .regularExpression) != nil
+            if directory {
+                // Continue enumeration into ordinary directories without
+                // reading their xattrs/child counts when only files qualify.
+                if !wantFolders && !maybeBundle { continue }
+            } else if type != .typeRegular || !files || kinds?.contains(FileKind(extension: (name as NSString).pathExtension)) == false { continue }
             let annotation = annotationQuery == nil ? nil : ItemAttributes.annotation(at: url.path)
             let matches = nameFilter(name) || (annotationQuery.map { annotation?.note?.localizedStandardContains($0) == true } ?? false)
             if type == .typeDirectory {
-                if folders, matches {
+                if wantFolders, matches {
                     result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: attributes[.modificationDate] as? Date ?? .distantPast,
                                               anchor: !path.contains("/") && Self.isAnchor(name), created: attributes[.creationDate] as? Date,
                                               childCount: Self.visibleChildren(url, identity: PublicFileIdentity(attributes: attributes), modified: attributes[.modificationDate] as? Date),
@@ -316,10 +325,11 @@ public actor PublicStore {
                 }
                 // App-saved adaptive streams behave as one playable item rather
                 // than filling search results with thousands of segments.
-                if name.range(of: #"-offline(?: \(\d+\))?$"#, options: .regularExpression) != nil,
+                if maybeBundle,
                    let manifest = ["Play.m3u8", "Play.mpd"].first(where: { Self.isRegularFile(url.appendingPathComponent($0)) }) {
                     enumerator.skipDescendants()
                     let file = url.appendingPathComponent(manifest)
+                    guard wantStreams else { continue }
                     let manifestAnnotation = annotationQuery == nil ? nil : ItemAttributes.annotation(at: file.path)
                     let manifestMatches = annotationQuery.map { manifestAnnotation?.note?.localizedStandardContains($0) == true } ?? false
                     guard files, matches || nameFilter(manifest) || manifestMatches,
@@ -714,8 +724,10 @@ public actor PublicStore {
     /// Moves items into Recently Deleted. Each one keeps its name, metadata and origin.
     /// Returns the Recently Deleted identifiers, for Undo.
     @discardableResult
-    public func moveToTrash(_ paths: [String], expected: [String: PublicFileRevision] = [:]) throws -> [UUID] {
+    public func moveToTrash(_ paths: [String], expected: [String: PublicFileRevision] = [:],
+                            keeping: [String: (path: String, revision: PublicFileRevision)] = [:]) throws -> [UUID] {
         let fm = FileManager.default
+        let requested = keeping.isEmpty ? Set<String>() : Set(paths.map(Self.fileSystemKey))
         try prepareTrash()
         var ids: [UUID] = []
         for path in Self.topLevel(paths) {
@@ -723,7 +735,19 @@ public actor PublicStore {
             try mutable(path)
             let source = try PathPolicy.child(path, of: root)
             guard fm.fileExists(atPath: source.path) else { throw FMError.invalidPath }
-            if let revision = expected[path], !revision.matches(source) { throw FMError.conflict }
+            let retained = try keeping[path].map { keeper -> (URL, PublicFileRevision) in
+                var parent = keeper.path
+                while !parent.isEmpty {
+                    guard !requested.contains(Self.fileSystemKey(parent)) else { throw FMError.conflict }
+                    parent = Self.parent(of: parent)
+                }
+                return (try PathPolicy.child(keeper.path, of: root), keeper.revision)
+            }
+            func verifyCopies() throws {
+                if let revision = expected[path], !revision.matches(source) { throw FMError.conflict }
+                if let (url, revision) = retained, !revision.matches(url) { throw FMError.conflict }
+            }
+            try verifyCopies()
             let id = UUID()
             let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
             try fm.createDirectory(at: container, withIntermediateDirectories: false)
@@ -733,7 +757,9 @@ public actor PublicStore {
                 try FileSystemSupport.publish(bytes, to: container.appendingPathComponent(".record"), replacing: false)
                 try FileSystemSupport.synchronizeDirectory(container)
                 try FileSystemSupport.synchronizeDirectory(trashRoot)
-                if let revision = expected[path], !revision.matches(source) { throw FMError.conflict }
+                // Files and a connected computer can edit Public outside this actor.
+                // Recheck both path revisions immediately before moving the selected file.
+                try verifyCopies()
                 try fm.moveItem(at: source, to: payload)
                 try FileSystemSupport.synchronizeDirectory(container)
                 try FileSystemSupport.synchronizeDirectory(source.deletingLastPathComponent())

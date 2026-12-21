@@ -427,6 +427,7 @@ import FileManagerCore
         var previous = p.seconds, highest = p.seconds, turns = 0
         var lastCut: CFTimeInterval?
         var rawPrevious = decoder.time.value?.doubleValue ?? -1, rawTurns = 0
+        var measuredOutput = false
         let deadline = CACurrentMediaTime() + 14
         while turns < 3, CACurrentMediaTime() < deadline {
             let current = p.seconds
@@ -439,6 +440,20 @@ import FileManagerCore
                 if let lastCut { XCTAssertGreaterThan(now - lastCut, 1.75, "native fallback must not skip half a clip") }
                 lastCut = now
                 XCTAssertGreaterThan(highest, 1.5)
+                if !measuredOutput {
+                    measuredOutput = true
+                    // Give the new output one natural display frame; a seek
+                    // notification may precede the first vout presentation.
+                    try await Task.sleep(for: .milliseconds(84))
+                    let first = root.appendingPathComponent("native-first.png")
+                    decoder.saveVideoSnapshot(at: first.path, withWidth: 48, andHeight: 32)
+                    let green = try await checkPicture(first, first: true)
+                    try await Task.sleep(for: .milliseconds(350))
+                    let next = root.appendingPathComponent("native-motion.png")
+                    decoder.saveVideoSnapshot(at: next.path, withWidth: 48, andHeight: 32)
+                    let moved = try await checkPicture(next, first: nil)
+                    XCTAssertGreaterThan(moved, green + 8, "the native picture moves after the actual seek")
+                }
                 highest = current
             }
             previous = current
@@ -494,8 +509,11 @@ import FileManagerCore
         XCTAssertFalse(p.playing)
         XCTAssertEqual(p.seconds, 1.5, accuracy: 0.05)
         try await waitUntil("VLC confirms the last paused scrub frame") {
-            abs((held?.time.value?.doubleValue ?? -1000) / 1000 - 1.5) < 0.25
+            // A fresh A–B input physically begins at A. Independently add
+            // that fixture offset to VLCKit's decoder clock, not the UI clock.
+            abs((held?.time.value?.doubleValue ?? -1000) / 1000 + start - 1.5) < 0.25
         }
+        XCTAssertEqual(p.seconds, 1.5, accuracy: 0.05)
         p.clearLoop()
         XCTAssertEqual(p.vlcPlayers.count, 1)
         p.repeatMode = .one

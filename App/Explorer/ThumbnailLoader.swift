@@ -68,6 +68,26 @@ final class FrameSet: NSObject, @unchecked Sendable {
     var cost: Int { frames.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 }
 
+/// A poster satisfies a still request, but is only a placeholder for a live
+/// request. Conversely, a still picker need not retain an entire flipbook.
+struct ThumbnailSeed {
+    let image: UIImage?
+    let frames: FrameSet?
+    let complete: Bool
+    static let empty = Self(image: nil, frames: nil, complete: false)
+
+    static func resolve(live: Bool, still: @autoclosure () -> UIImage?, loop: @autoclosure () -> FrameSet?,
+                        placeholder: @autoclosure () -> UIImage?) -> Self {
+        if live {
+            if let set = loop() { return .init(image: nil, frames: set, complete: true) }
+            return .init(image: still() ?? placeholder(), frames: nil, complete: false)
+        }
+        if let image = still() { return .init(image: image, frames: nil, complete: true) }
+        if let first = loop()?.frames.first { return .init(image: UIImage(cgImage: first), frames: nil, complete: true) }
+        return .init(image: placeholder(), frames: nil, complete: false)
+    }
+}
+
 /// Square thumbnails: in memory (sized by cost), on disk as small HEIC files at the cell's pixel
 /// size (sealed for the private library, see `ThumbnailStore`), and made from the file only when
 /// neither has them.
@@ -187,6 +207,12 @@ final class FrameSet: NSObject, @unchecked Sendable {
     func placeholder(_ entry: ExplorerEntry, session: UUID) -> UIImage? { placeholders.object(forKey: Self.placeholderKey(entry, session: session) as NSString) }
     func cachedFrames(_ entry: ExplorerEntry, bucket: Int, session: UUID) -> FrameSet? {
         flipbooks.object(forKey: Self.memoryKey(entry, session: session, slot: Self.slot(live: true, bucket: ThumbnailPlan.liveBucket(pixels: Double(bucket)))) as NSString)
+    }
+    func seed(_ entry: ExplorerEntry, bucket: Int, session: UUID, allowLive: Bool) -> ThumbnailSeed {
+        guard Self.supports(entry) else { return .empty }
+        let hasLive = Self.live(entry)
+        return ThumbnailSeed.resolve(live: allowLive && hasLive, still: cached(entry, bucket: bucket, session: session),
+            loop: hasLive ? cachedFrames(entry, bucket: bucket, session: session) : nil, placeholder: placeholder(entry, session: session))
     }
 
     /// The square still of `entry` at `bucket` pixels. Cells on screen are urgent; prefetches not.
@@ -308,12 +334,15 @@ final class FrameSet: NSObject, @unchecked Sendable {
         guard let space = await space(private: entry.vaultID != nil, model: model), !Task.isCancelled else { return nil }
         let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
         var picture = try? await BackgroundWork.run {
-            if let hit = store.read(disk, in: space)?.first.flatMap(ThumbnailCodec.decode) { return hit }
+            if let parts = store.read(disk, in: space), parts.count == 1,
+               let hit = ThumbnailCodec.decode(parts[0], side: bucket) { return hit }
             // A larger cached square already contains all the detail needed for
             // this cell. Reuse it without rendering the source or writing another slot.
             for larger in ThumbnailPlan.buckets where larger > bucket {
+                try Task.checkCancellation()
                 var candidate = disk; candidate.slot = "s" + String(larger)
-                if let hit = store.read(candidate, in: space)?.first.flatMap(ThumbnailCodec.decode) {
+                if let parts = store.read(candidate, in: space), parts.count == 1,
+                   let hit = ThumbnailCodec.decode(parts[0], side: larger) {
                     return SquareRenderer.render(hit, crop: nil, side: bucket)
                 }
             }
@@ -337,7 +366,17 @@ final class FrameSet: NSObject, @unchecked Sendable {
         let session = model.presentationID
         guard let space = await space(private: entry.vaultID != nil, model: model), !Task.isCancelled else { return nil }
         let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
-        var frames = (try? await BackgroundWork.run { store.read(disk, in: space)?.compactMap(ThumbnailCodec.decode) }) ?? []
+        var frames: [CGImage] = (try? await BackgroundWork.run {
+            guard let parts = store.read(disk, in: space), parts.count == choice.frames else { return [] as [CGImage] }
+            var result: [CGImage] = []
+            result.reserveCapacity(parts.count)
+            for part in parts {
+                try Task.checkCancellation()
+                guard let frame = ThumbnailCodec.decode(part, side: bucket) else { return [] }
+                result.append(frame)
+            }
+            return result
+        }) ?? []
         if frames.count != choice.frames, !Task.isCancelled {
             frames = await Self.withFile(entry, model: model, ticket: ticket, urgent: urgent) { file in
                 await Self.renderFrames(file, choice: choice, bucket: bucket, session: session)
@@ -447,13 +486,20 @@ struct VideoSource {
         guard requested.allSatisfy({ $0.isNumeric && $0.value >= 0 }) else { return [] }
         let ticks = requested.map(\.value)
         let unique = Set(ticks).sorted().map { CMTime(value: $0, timescale: 600) }
-        var decoded: [Int64: CGImage] = [:]
-        for await result in generator.images(for: unique) {
-            if Task.isCancelled { generator.cancelAllCGImageGeneration(); return [] }
-            let tick = result.requestedTime.convertScale(600, method: .default).value
-            if let frame = (try? result.image).flatMap({ SquareRenderer.render($0, crop: crop, side: side) }) { decoded[tick] = frame }
-        }
+        // Scrolling away or covering a slow file must cancel the native decode
+        // while awaiting its first frame, not only after that frame arrives.
+        let decoded = await withTaskCancellationHandler {
+            var output: [Int64: CGImage] = [:]
+            guard !Task.isCancelled else { return output }
+            for await result in generator.images(for: unique) {
+                guard !Task.isCancelled else { break }
+                let tick = result.requestedTime.convertScale(600, method: .default).value
+                if let frame = (try? result.image).flatMap({ SquareRenderer.render($0, crop: crop, side: side) }) { output[tick] = frame }
+            }
+            return output
+        } onCancel: { generator.cancelAllCGImageGeneration() }
         withExtendedLifetime(loader) {}
+        guard !Task.isCancelled else { return [] }
         let frames = ticks.map { decoded[$0] }
         guard let first = frames.first(where: { $0 != nil }) ?? nil else { return [] }
         var previous = first
@@ -507,13 +553,13 @@ enum ThumbnailCodec {
         }
         return nil
     }
-    static func decode(_ data: Data) -> CGImage? {
+    static func decode(_ data: Data, side: Int? = nil) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) == 1,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...1024).contains(width), (1...1024).contains(height) else { return nil }
+              (1...1024).contains(width), width == height, side == nil || side == width else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 }

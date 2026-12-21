@@ -53,6 +53,8 @@ final class StreamTransfer: @unchecked Sendable {
     private let lock = NSLock()
     private var plan: StreamPlan
     private var progress: StreamProgress
+    private var durable: (StreamPlan, StreamProgress)
+    private var dirty = false, stopping = false
     private let spools: [TransferSpool]
     private var concurrency: Int
     private let recording: RecordingControl?
@@ -60,6 +62,7 @@ final class StreamTransfer: @unchecked Sendable {
     private let persist: @Sendable (StreamPlan, StreamProgress) -> Void
     private let report: @Sendable (_ done: Int, _ total: Int, _ bytes: Int64, _ connections: Int) -> Void
     private let coordinator = Coordinator()
+    private let checkpointInterval: Duration
     private var lastCheckpoint = ContinuousClock.now
     private var received: Int64 = 0
     /// When a piece last arrived whole: the link and the host still work.
@@ -68,27 +71,48 @@ final class StreamTransfer: @unchecked Sendable {
     private static let bufferLimit = 192 * 1_048_576
 
     init(plan: StreamPlan, progress: StreamProgress, http: TransferHTTP, spools: [TransferSpool], connections: Int, recording: RecordingControl?,
-         refresh: @escaping Refresh, persist: @escaping @Sendable (StreamPlan, StreamProgress) -> Void,
+         checkpointInterval: Duration = .seconds(5), refresh: @escaping Refresh, persist: @escaping @Sendable (StreamPlan, StreamProgress) -> Void,
          report: @escaping @Sendable (Int, Int, Int64, Int) -> Void) {
-        self.plan = plan; self.progress = progress; self.http = http; self.spools = spools
+        self.plan = plan; self.progress = progress; durable = (plan, progress); self.http = http; self.spools = spools
+        self.checkpointInterval = checkpointInterval
         concurrency = max(1, min(16, connections)); self.recording = recording; self.refresh = refresh; self.persist = persist; self.report = report
         received = progress.tracks.reduce(0) { $0 + $1.length }
     }
 
-    var snapshot: (StreamPlan, StreamProgress) { lock.withLock { (plan, progress) } }
+    /// Callers persist this even on an I/O error. It must never pair a newer
+    /// segment count with older, incomplete spool bytes.
+    var snapshot: (StreamPlan, StreamProgress) { lock.withLock { durable } }
 
     func run() async throws -> (StreamPlan, StreamProgress) {
+        try Task.checkCancellation()
         guard spools.count == plan.tracks.count, progress.tracks.count == plan.tracks.count else { throw FMError.invalidData }
-        for (index, spool) in spools.enumerated() { try spool.truncate(to: progress.tracks[index].length) }
-        defer { checkpoint(force: true) }
-        while true {
-            try await downloadAvailable()
-            guard plan.live, let recording, !recording.finished else { break }
-            let more = try await followLive(recording)
-            if !more { break }
+        for (index, spool) in spools.enumerated() {
+            let length = progress.tracks[index].length
+            if spool.length != length { try spool.truncate(to: length) }
         }
-        checkpoint(force: true)
-        return lock.withLock { (plan, progress) }
+        do {
+            try await withTaskCancellationHandler {
+                while true {
+                    try Task.checkCancellation()
+                    try await downloadAvailable()
+                    guard plan.live, let recording, !recording.finished else { break }
+                    let more = try await followLive(recording)
+                    if !more { break }
+                }
+                try Task.checkCancellation()
+            } onCancel: {
+                // Shared fetches/renewals are unstructured tasks. Cancelling their
+                // callers does not wake their connectivity waits or backoff timers.
+                let requests = lock.withLock { stopping = true; return keyTasks.values.map { $0.task } }
+                for request in requests { request.cancel() }
+                coordinator.stop()
+            }
+        } catch {
+            try checkpoint(force: true)
+            throw error
+        }
+        try checkpoint(force: true)
+        return snapshot
     }
 
     // MARK: Scheduling
@@ -127,7 +151,7 @@ final class StreamTransfer: @unchecked Sendable {
                     buffered -= ready.count
                     try append(ready, track: track)
                 }
-                checkpoint(force: false)
+                try checkpoint(force: false)
                 schedule()
             }
         }
@@ -153,24 +177,29 @@ final class StreamTransfer: @unchecked Sendable {
             }
             progress.tracks[track].lastRegion = piece.region
             progress.tracks[track].appended += 1
+            progress.tracks[track].length = spool.length
+            dirty = true
             progress.tracks[track].seconds += piece.duration
         }
     }
 
-    /// Commits the spools and saves the progress at most every 5 seconds.
-    private func checkpoint(force: Bool) {
-        let snapshot: (StreamPlan, StreamProgress)? = lock.withLock {
+    /// Only commit tracks with newly appended segments. Publish the map only
+    /// after *all* of their syncs succeed, and register it while still ordered.
+    private func checkpoint(force: Bool) throws {
+        try lock.withLock {
             let done = progress.tracks.reduce(0) { $0 + $1.appended }, total = plan.tracks.reduce(0) { $0 + $1.pieces.count }
             report(done, total, received, concurrency)
-            guard force || ContinuousClock.now - lastCheckpoint >= .seconds(5) else { return nil }
-            for (index, spool) in spools.enumerated() {
-                guard let length = try? spool.commit() else { return nil }
-                progress.tracks[index].length = length
+            guard dirty, force || ContinuousClock.now - lastCheckpoint >= checkpointInterval else { return }
+            for (index, spool) in spools.enumerated() where progress.tracks[index].appended != durable.1.tracks[index].appended {
+                // append() can fail partway through a segment: extra spool bytes
+                // must never get credited to the last complete segment.
+                guard try spool.commit() == progress.tracks[index].length else { throw FMError.invalidData }
             }
+            durable = (plan, progress)
+            persist(plan, progress)
+            dirty = false
             lastCheckpoint = .now
-            return (plan, progress)
         }
-        if let snapshot { persist(snapshot.0, snapshot.1) }
     }
 
     // MARK: One piece
@@ -256,7 +285,7 @@ final class StreamTransfer: @unchecked Sendable {
         return lock.withLock {
             let total = plan.tracks.reduce(0) { $0 + $1.pieces.count }, missing = progress.missing ?? 0
             guard missing < max(2, total / 50) else { return false }
-            progress.missing = missing + 1
+            progress.missing = missing + 1; dirty = true
             return true
         }
     }
@@ -332,13 +361,16 @@ final class StreamTransfer: @unchecked Sendable {
 
     // MARK: Keys and renewal
 
-    private var keyTasks: [Int: Task<Data, Error>] = [:]
+    private var keyTasks: [Int: (id: UUID, task: Task<Data, Error>)] = [:]
 
     private func key(_ index: Int, _ key: HLSKey) async throws -> Data {
         if let inline = key.inline { return inline }
-        let task: Task<Data, Error> = lock.withLock {
-            if let known = progress.keys[index] { return Task { known } }
-            if let running = keyTasks[index] { return running }
+        enum Lookup { case known(Data), pending(UUID, Task<Data, Error>) }
+        let lookup: Lookup = try lock.withLock {
+            guard !stopping else { throw CancellationError() }
+            if let known = progress.keys[index] { return .known(known) }
+            if let running = keyTasks[index] { return .pending(running.id, running.task) }
+            let id = UUID()
             let made = Task { [http] () throws -> Data in
                 guard let url = key.url else { throw FMError.invalidData }
                 var clock = RetryClock(limit: 8)
@@ -357,12 +389,31 @@ final class StreamTransfer: @unchecked Sendable {
                     }
                 }
             }
-            keyTasks[index] = made
-            return made
+            keyTasks[index] = (id, made)
+            return .pending(id, made)
         }
-        let value = try await task.value
-        lock.withLock { progress.keys[index] = value; keyTasks[index] = nil }
-        return value
+        switch lookup {
+        case .known(let value): return value
+        case .pending(let id, let task):
+            do {
+                let value = try await Self.join(task)
+                lock.withLock {
+                    guard keyTasks[index]?.id == id else { return }
+                    progress.keys[index] = value; keyTasks[index] = nil; dirty = true
+                }
+                return value
+            } catch {
+                lock.withLock { if keyTasks[index]?.id == id { keyTasks[index] = nil } }
+                throw error
+            }
+        }
+    }
+
+    /// Piece workers are cancelled together. Propagating their cancellation to
+    /// a shared request also handles a sibling failing while this request is
+    /// waiting offline, even when the enclosing transfer itself wasn't cancelled.
+    private static func join<T: Sendable>(_ task: Task<T, Error>) async throws -> T {
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
     private static func hex(_ text: String) -> Data? {
@@ -384,7 +435,7 @@ final class StreamTransfer: @unchecked Sendable {
         guard let result = try await refresh(track, current) else { return false }
         let fresh = result.pieces
         return lock.withLock {
-            if result.keys.count >= plan.keys.count { plan.keys = result.keys }
+            if result.keys != plan.keys, result.keys.count >= plan.keys.count { plan.keys = result.keys; dirty = true }
             var pieces = plan.tracks[track].pieces
             if plan.format == .hls {
                 // Match by media sequence number and kind; a live window may have moved on.
@@ -396,13 +447,15 @@ final class StreamTransfer: @unchecked Sendable {
                         pieces[index].url = renewed.url; pieces[index].range = renewed.range; changed = true
                     }
                 }
-                plan.tracks[track].pieces = pieces
+                if changed { plan.tracks[track].pieces = pieces; dirty = true }
                 return changed
             }
             guard fresh.count == pieces.count else { return false }
-            let changed = zip(fresh, pieces).contains { $0.url != $1.url }
-            for index in pieces.indices { pieces[index].url = fresh[index].url; pieces[index].range = fresh[index].range }
-            plan.tracks[track].pieces = pieces
+            let changed = zip(fresh, pieces).contains { $0.url != $1.url || $0.range != $1.range }
+            if changed {
+                for index in pieces.indices { pieces[index].url = fresh[index].url; pieces[index].range = fresh[index].range }
+                plan.tracks[track].pieces = pieces; dirty = true
+            }
             return changed
         }
     }
@@ -411,23 +464,41 @@ final class StreamTransfer: @unchecked Sendable {
     private final class Coordinator: @unchecked Sendable {
         private let lock = NSLock()
         private var versions: [Int: Int] = [:]
-        private var running: [Int: Task<Bool, Error>] = [:]
+        private var running: [Int: (id: UUID, task: Task<Bool, Error>)] = [:]
         private var last: [Int: ContinuousClock.Instant] = [:]
+        private var stopped = false
+        func stop() {
+            let tasks = lock.withLock { stopped = true; return running.values.map { $0.task } }
+            for task in tasks { task.cancel() }
+        }
         func version(_ track: Int) -> Int { lock.withLock { versions[track] ?? 0 } }
         func renew(track: Int, seen: Int, work: @escaping @Sendable () async throws -> Bool) async throws -> Bool {
-            let task: Task<Bool, Error> = lock.withLock {
-                if (versions[track] ?? 0) != seen { return Task { true } }
-                if let running = running[track] { return running }
-                if let previous = last[track], ContinuousClock.now - previous < .seconds(15) { return Task { false } }
-                let made = Task { try await work() }
-                running[track] = made
-                return made
+            enum Lookup { case ready(Bool), pending(UUID, Task<Bool, Error>) }
+            let lookup: Lookup = try lock.withLock {
+                guard !stopped else { throw CancellationError() }
+                if (versions[track] ?? 0) != seen { return .ready(true) }
+                if let running = running[track] { return .pending(running.id, running.task) }
+                if let previous = last[track], ContinuousClock.now - previous < .seconds(15) { return .ready(false) }
+                let id = UUID(), task = Task { try await work() }
+                running[track] = (id, task)
+                return .pending(id, task)
             }
-            let result = try await task.value
-            lock.withLock {
-                if running[track] != nil { running[track] = nil; last[track] = .now; if result { versions[track, default: 0] += 1 } }
+            switch lookup {
+            case .ready(let result): return result
+            case .pending(let id, let task):
+                do {
+                    let result = try await StreamTransfer.join(task)
+                    lock.withLock {
+                        guard running[track]?.id == id else { return }
+                        running[track] = nil; last[track] = .now
+                        if result { versions[track, default: 0] += 1 }
+                    }
+                    return result
+                } catch {
+                    lock.withLock { if running[track]?.id == id { running[track] = nil } }
+                    throw error
+                }
             }
-            return result
         }
     }
 
@@ -454,7 +525,7 @@ final class StreamTransfer: @unchecked Sendable {
             }
             guard let result else { continue }
             lock.withLock {
-                if result.keys.count >= plan.keys.count { plan.keys = result.keys }
+                if result.keys != plan.keys, result.keys.count >= plan.keys.count { plan.keys = result.keys; dirty = true }
                 let known = plan.tracks[track].pieces
                 let last = known.last(where: { !$0.isInit })?.sequence
                 let newer = result.pieces.filter { piece in last.map { piece.sequence > $0 } ?? true }
@@ -464,12 +535,12 @@ final class StreamTransfer: @unchecked Sendable {
                 for var piece in newer {
                     piece.region += shift
                     plan.tracks[track].pieces.append(piece)
-                    added = true
+                    added = true; dirty = true
                 }
                 if result.live { live = true }
             }
         }
-        lock.withLock { plan.live = live }
+        lock.withLock { if plan.live != live { plan.live = live; dirty = true } }
         if !live { return added }
         return true
     }

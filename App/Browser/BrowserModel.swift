@@ -42,7 +42,7 @@ extension VaultBrowserPart {
 private struct SessionsFile: Codable {
     var sessions: [BrowserSession]
     var selected: UUID
-    var removedStores: Set<UUID>?
+    var removedStores: [UUID]?
 }
 
 private struct LibraryFile: Codable {
@@ -74,7 +74,17 @@ private struct LibraryFile: Codable {
 
     @Published private(set) var sessions: [BrowserSession] = [BrowserSession(name: "Everyday")]
     @Published private(set) var selectedSession = UUID()
-    @Published var bookmarks = BookmarkTree()
+    @Published var bookmarks = BookmarkTree() { didSet { bookmarkCounts = nil } }
+    private var bookmarkCounts: [UUID: Int]?
+    /// Folder badges share one lightweight projection, rebuilt only when bookmarks
+    /// change, not once per row on every WebKit progress or animation update.
+    func bookmarkChildCount(_ folder: UUID) -> Int {
+        if let bookmarkCounts { return bookmarkCounts[folder, default: 0] }
+        var counts: [UUID: Int] = [:]
+        for item in bookmarks.items { if let parent = item.parent { counts[parent, default: 0] += 1 } }
+        bookmarkCounts = counts
+        return counts[folder, default: 0]
+    }
     @Published var history = BrowsingHistory()
     @Published private(set) var preferences = BrowserPreferences()
     /// Saved website settings by registrable domain; Incognito changes stay in `incognitoSites`.
@@ -124,6 +134,9 @@ private struct LibraryFile: Codable {
     private var vaultClosing = false
     private var vaultSiteData = VaultBrowserWebsiteData()
     private var cookieObservers: [UUID: VaultCookieObserver] = [:]
+    // Only a profile that actually changed needs a WebKit cookie round trip.
+    private var dirtyCookies: Set<UUID> = []
+    private var cookieRevision: [UUID: UInt64] = [:]
     private var cookieRestorations: [UUID: Task<Void, Never>] = [:]
     private var storageScripts: [UUID: WKUserScript] = [:]
     @Published var recentlyClosed: [UUID: [ClosedTab]] = [:]
@@ -198,6 +211,8 @@ private struct LibraryFile: Codable {
     private var publicDigests: [BrowserFilePart: Data] = [:]
     private var due: [BrowserFilePart: ContinuousClock.Instant] = [:]
     private var persistence: Task<Void, Never>?
+    private var armedDeadline: ContinuousClock.Instant?
+    private var retryCount: [BrowserFilePart: Int] = [:]
     private var sessionsSaved = false
     private var lastExpiry = Date.distantPast
     private var memoryWarning: AnyCancellable?
@@ -231,21 +246,24 @@ private struct LibraryFile: Codable {
         vault = nil
         privateLibrary = false
         selectedSession = sessions[0].id
-        if let file = Self.read(SessionsFile.self, from: sessionsURL, limit: 16 * 1_048_576), Self.valid(file.sessions) {
+        if let (file, digest) = Self.read(SessionsFile.self, from: sessionsURL, limit: 16 * 1_048_576), Self.valid(file.sessions) {
             let regular = file.sessions.filter { $0.incognito != true }.map(Self.sanitized)
             if !regular.isEmpty {
                 sessions = regular
                 selectedSession = regular.contains(where: { $0.id == file.selected }) ? file.selected : regular[0].id
             }
-            removedStores = (file.removedStores ?? []).subtracting(sessions.map(\.id))
+            removedStores = Set(file.removedStores ?? []).subtracting(sessions.map(\.id))
+            publicDigests[.sessions] = digest
             sessionsSaved = true
         }
-        if let library = Self.read(LibraryFile.self, from: libraryURL, limit: 16 * 1_048_576) {
+        if let (library, digest) = Self.read(LibraryFile.self, from: libraryURL, limit: 16 * 1_048_576) {
+            publicDigests[.library] = digest
             bookmarks = library.bookmarks ?? BookmarkTree()
             if let saved = library.preferences { preferences = saved }
             siteSettings = Self.sanitized(library.sites ?? [:])
         }
-        if let saved = Self.read(BrowsingHistory.self, from: historyURL, limit: 16 * 1_048_576) {
+        if let (saved, digest) = Self.read(BrowsingHistory.self, from: historyURL, limit: 16 * 1_048_576) {
+            publicDigests[.history] = digest
             history = saved
             history.keep(sessions: Set(sessions.map(\.id)))
         }
@@ -302,6 +320,7 @@ private struct LibraryFile: Codable {
         cancelWebTransfers()
         persistence?.cancel()
         persistence = nil
+        armedDeadline = nil
     }
 
     func finishVaultLock() async {
@@ -313,7 +332,7 @@ private struct LibraryFile: Codable {
         }
         await vaultWrites?.value
         let before = vaultSiteData.cookies
-        await refreshVaultCookieSnapshots()
+        await refreshVaultCookieSnapshots(all: true)
         if before != vaultSiteData.cookies { dirtyParts.insert(.websiteData) }
         persistNow()
         await vaultWrites?.value
@@ -339,7 +358,11 @@ private struct LibraryFile: Codable {
     var browsingAvailable: Bool { !tornDown && !vaultClosing }
 
     func tearDown() {
+        guard !tornDown else { return }
         tornDown = true
+        persistence?.cancel()
+        persistence = nil
+        armedDeadline = nil
         // Pictures of private pages do not outlive the open library.
         HistoryPictures.removeAll()
         snapshots.removeAll()
@@ -368,9 +391,10 @@ private struct LibraryFile: Codable {
         }
     }
 
-    private static func read<T: Decodable>(_ type: T.Type, from url: URL, limit: Int) -> T? {
-        guard let data = try? BoundedIO.read(url, limit: limit) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+    private static func read<T: Decodable>(_ type: T.Type, from url: URL, limit: Int) -> (T, Data)? {
+        guard let data = try? BoundedIO.read(url, limit: limit),
+              let decoded = try? JSONDecoder().decode(type, from: data) else { return nil }
+        return (decoded, Checksum.sha256(data))
     }
 
     private static func valid(_ sessions: [BrowserSession]) -> Bool {
@@ -647,7 +671,12 @@ private struct LibraryFile: Codable {
         stores[profile] = store
         if privateLibrary, session.incognito != true {
             let cookies = store.httpCookieStore
-            let observer = VaultCookieObserver { [weak self] in self?.save(.websiteData) }
+            let observer = VaultCookieObserver { [weak self] in
+                guard let self, !self.tornDown, self.stores[profile] != nil else { return }
+                self.cookieRevision[profile, default: 0] &+= 1
+                self.dirtyCookies.insert(profile)
+                self.save(.websiteData)
+            }
             cookieObservers[profile] = observer
             let saved = vaultSiteData.cookies[profile] ?? []
             cookieRestorations[profile] = Task { [weak self] in
@@ -707,6 +736,10 @@ private struct LibraryFile: Codable {
 
     func clearVaultStorage(_ profile: UUID, origins: Set<String>? = nil) {
         guard privateLibrary else { return }
+        if stores[profile] != nil {
+            cookieRevision[profile, default: 0] &+= 1
+            dirtyCookies.insert(profile)
+        }
         if let origins {
             vaultSiteData.storage[profile] = vaultSiteData.storage[profile]?.filter { key, _ in
                 guard let host = URL(string: key)?.host else { return false }
@@ -1252,6 +1285,8 @@ private struct LibraryFile: Codable {
             // Shown selectors from Incognito leave the compiled lists too.
             if shieldStarted { shield.prepare(preferences.shield, user: userCompile()) }
         }
+        dirtyCookies.remove(id)
+        cookieRevision[id] = nil
         if let observer = cookieObservers.removeValue(forKey: id) { stores[id]?.httpCookieStore.remove(observer) }
         cookieRestorations.removeValue(forKey: id)?.cancel()
         stores[id] = nil
@@ -1532,17 +1567,23 @@ private struct LibraryFile: Codable {
     // MARK: Persistence
 
     func save(_ part: BrowserFilePart = .sessions) {
+        guard !tornDown, privateLibrary || part != .websiteData else { return }
         dirtyParts.insert(part)
-        if due[part] == nil { due[part] = .now + part.delay }
+        if due[part] == nil { retryCount[part] = nil; due[part] = .now + part.delay }
         schedulePersistence()
     }
 
     private func schedulePersistence() {
-        guard !vaultClosing, !tornDown, persistence == nil, let next = due.values.min() else { return }
+        guard !vaultClosing, !tornDown, let next = due.values.min() else { return }
+        if let armedDeadline, armedDeadline <= next { return }
+        // A one-second bookmark save must not sit behind a fifteen-second site data timer.
+        persistence?.cancel()
+        armedDeadline = next
         persistence = Task { [weak self] in
             try? await Task.sleep(until: next, clock: .continuous)
             guard let self, !Task.isCancelled else { return }
             self.persistence = nil
+            self.armedDeadline = nil
             let now = ContinuousClock.now
             self.write(Set(self.due.filter { $0.value <= now }.keys))
             self.schedulePersistence()
@@ -1554,6 +1595,7 @@ private struct LibraryFile: Codable {
         guard !tornDown else { return }
         persistence?.cancel()
         persistence = nil
+        armedDeadline = nil
         if shieldTotal != savedShieldTotal { dirtyParts.insert(.library) }
         write(dirtyParts)
         schedulePersistence()
@@ -1567,7 +1609,8 @@ private struct LibraryFile: Codable {
         switch part {
         case .sessions:
             let regular = sessions.filter { $0.incognito != true }
-            return try encoder.encode(SessionsFile(sessions: regular, selected: lastRegularSession, removedStores: removedStores))
+            return try encoder.encode(SessionsFile(sessions: regular, selected: lastRegularSession,
+                                                   removedStores: removedStores.sorted { $0.uuidString < $1.uuidString }))
         case .history:
             var saved = history
             saved.keep(sessions: Set(sessions.filter { $0.incognito != true }.map(\.id)))
@@ -1594,6 +1637,7 @@ private struct LibraryFile: Codable {
                         if part == .websiteData { await refreshVaultCookieSnapshots() }
                         let total = shieldTotal
                         try await vault.saveBrowserState(encoded(part), part: part)
+                        retryCount[part] = nil
                         if part == .library { savedShieldTotal = total }
                     } catch {
                         errorDuringSave(part, error: error)
@@ -1621,6 +1665,7 @@ private struct LibraryFile: Codable {
                     publicDigests[part] = digest
                 }
                 dirtyParts.remove(part)
+                retryCount[part] = nil
                 if part == .sessions { sessionsSaved = true; removeWebDataWhenReleased() }
                 if part == .library { savedShieldTotal = shieldTotal }
             } catch { errorDuringSave(part, error: error) }
@@ -1629,14 +1674,28 @@ private struct LibraryFile: Codable {
 
     private func errorDuringSave(_ part: BrowserFilePart, error: Error) {
         dirtyParts.insert(part)
-        self.error = "The browser could not save its data: " + error.localizedDescription
+        let message = "The browser could not save its data: " + error.localizedDescription
+        if self.error != message { self.error = message }
+        // Keep changes in RAM. A temporary file-protection or filesystem error
+        // gets three bounded attempts, not a silent drop or a permanent write loop.
+        guard !vaultClosing, !tornDown, (error as? FMError) != .tooLarge, due[part] == nil else { return }
+        let attempts = retryCount[part, default: 0], delays = [2, 8, 30]
+        guard attempts < delays.count else { return }
+        retryCount[part] = attempts + 1
+        due[part] = .now + .seconds(delays[attempts])
+        schedulePersistence()
     }
 
-    private func refreshVaultCookieSnapshots() async {
-        for (id, store) in Array(stores) where sessions.contains(where: { $0.id == id && $0.incognito != true }) {
+    private func refreshVaultCookieSnapshots(all: Bool = false) async {
+        // Final lock also reconciles stores whose WebKit observer has not fired yet.
+        let profiles = all ? Set(stores.keys) : dirtyCookies
+        dirtyCookies.subtract(profiles)
+        for id in profiles {
+            guard let store = stores[id], sessions.contains(where: { $0.id == id && $0.incognito != true }) else { continue }
             await cookieRestorations[id]?.value
+            let stamp = cookieRevision[id, default: 0]
             let cookies = await Self.cookies(from: store.httpCookieStore)
-            guard stores[id] === store else { continue }
+            guard stores[id] === store, stamp == cookieRevision[id, default: 0] else { continue }
             vaultSiteData.cookies[id] = VaultBrowserWebsiteData.snapshot(cookies)
         }
     }

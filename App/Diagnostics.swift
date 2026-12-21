@@ -5,7 +5,6 @@ import Photos
 import UserNotifications
 import LocalAuthentication
 import CryptoKit
-import os
 import FileManagerCore
 
 /// What this installation may do. Under LiveContainer many capabilities depend on the
@@ -32,8 +31,6 @@ struct CapabilityCheck: Identifiable, Sendable {
         add("System", "iPadOS", UIDevice.current.systemVersion, .info)
         add("System", "Model", machine, .info)
         add("System", "Physical memory", ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory), .info)
-        let available = os_proc_available_memory()
-        add("System", "Memory this app may still use", available > 0 ? ByteCountFormatter.string(fromByteCount: Int64(available), countStyle: .memory) : "Not reported", available > 0 ? .info : .limited)
         add("System", "Thermal state", ["Nominal", "Fair", "Serious", "Critical"][min(3, ProcessInfo.processInfo.thermalState.rawValue)], .info)
         add("System", "Low Power Mode", ProcessInfo.processInfo.isLowPowerModeEnabled ? "On" : "Off", .info)
         let guest = Bundle.main.bundlePath.localizedCaseInsensitiveContains("LiveContainer") || ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("LC_") }
@@ -41,8 +38,8 @@ struct CapabilityCheck: Identifiable, Sendable {
 
         // Keys and authentication
         let keys = KeychainDeviceKeyStore(service: KeychainDeviceKeyStore.service + ".probe")
-        let works = keys.keychainWorks()
-        add("Security", "Keychain (Face ID key, attempt counter)", works ? "Works" : "Unavailable", works ? .available : .limited)
+        let works = keys.canQueryKeychain()
+        add("Security", "Keychain query", works ? "Responding" : "Unavailable", works ? .available : .limited)
         add("Security", "Secure Enclave", SecureEnclave.isAvailable ? "Present" : "Not present", .info)
         let context = LAContext(); var error: NSError?
         if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
@@ -51,8 +48,8 @@ struct CapabilityCheck: Identifiable, Sendable {
             add("Security", "Biometrics", error?.localizedDescription ?? "Unavailable", .unavailable)
         }
         add("Security", "Face ID usage text in Info.plist", info["NSFaceIDUsageDescription"] == nil ? "Missing" : "Present", info["NSFaceIDUsageDescription"] == nil ? .limited : .available)
-        let protected = probeFileProtection()
-        add("Security", "Complete file protection", protected ? "Applied" : "Not applied", protected ? .available : .limited)
+        let available = UIApplication.shared.isProtectedDataAvailable
+        add("Security", "Protected data", available ? "Available" : "Currently locked", available ? .info : .limited)
 
         // Privacy permissions
         add("Permissions", "Camera", status(AVCaptureDevice.authorizationStatus(for: .video)), state(AVCaptureDevice.authorizationStatus(for: .video)))
@@ -81,13 +78,6 @@ struct CapabilityCheck: Identifiable, Sendable {
     }
     private static func state(_ value: AVAuthorizationStatus) -> CapabilityCheck.State {
         switch value { case .authorized: return .available; case .notDetermined: return .info; default: return .unavailable }
-    }
-    private static func probeFileProtection() -> Bool {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("protection-probe-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard (try? Data([1]).write(to: url, options: .completeFileProtection)) != nil,
-              let value = try? FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey] as? FileProtectionType else { return false }
-        return value == .complete
     }
     /// Plain text for the device checklist. Contains no paths, names or identifiers.
     static func report(_ checks: [CapabilityCheck]) -> String {
@@ -127,7 +117,7 @@ struct DiagnosticsView: View {
         }
         .navigationTitle("Device Capabilities")
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .bottomBar) {
                 Button(copied ? "Copied" : "Copy Report", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = CapabilityProbe.report(checks); copied = true
                 }.disabled(checks.isEmpty)

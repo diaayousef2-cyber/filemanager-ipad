@@ -102,11 +102,13 @@ extension AppModel {
         while !pending.isEmpty {
             let requests = pending; pending = [:]
             let identities = Set(requests.keys.map(\.identity))
-            let found = (try? await BackgroundWork.run { try store.findAlbumOriginals(identities) }) ?? [:]
+            let found = try? await BackgroundWork.run { try store.findAlbumOriginals(identities) }
             if cache.count + requests.count > 256 { cache.removeAll(keepingCapacity: true) }
             for (key, continuations) in requests {
-                let path = found[key.identity]
-                if cache.count < 256 { cache[key] = path.map(Answer.path) ?? .missing }
+                let path = found?[key.identity]
+                // A failed traversal (e.g. protected storage temporarily
+                // unavailable) is not proof that the source was deleted.
+                if found != nil, cache.count < 256 { cache[key] = path.map(Answer.path) ?? .missing }
                 for continuation in continuations { continuation.resume(returning: path) }
             }
         }
@@ -115,6 +117,12 @@ extension AppModel {
 }
 
 extension ExplorerEntry {
+    func matchesFolderArtwork(_ reference: PlaylistReference) -> Bool {
+        if let item = reference.item { return item == vaultID }
+        guard let path = reference.path, publicPath != nil, vaultID == nil else { return false }
+        if let identity = reference.identity { return identity == publicIdentity }
+        return publicPath == path
+    }
     var folderArtworkIdentity: String {
         if let id = vaultID { return "folder-artwork-" + id.uuidString }
         if let identity = publicIdentity {
@@ -187,9 +195,7 @@ struct FolderThumbnailEditor: View {
                 LibraryFilePicker(title: "Choose Folder Picture", mode: .visual, identifierPrefix: "folder",
                     privateLibrary: folder.vaultID != nil, dismissOnSelection: false) { entries in
                         var choice = entries.first
-                        if let artwork = folder.annotation?.folderArtwork, let selected = choice,
-                           (artwork.source.item != nil && artwork.source.item == selected.vaultID) ||
-                            (artwork.source.path != nil && artwork.source.path == selected.publicPath) {
+                        if let artwork = folder.annotation?.folderArtwork, let selected = choice, selected.matchesFolderArtwork(artwork.source) {
                             choice?.thumbnail = artwork.effectiveThumbnail(original: selected.thumbnail)
                         }
                         Design.Motion.run(Design.Motion.move) { source = choice }

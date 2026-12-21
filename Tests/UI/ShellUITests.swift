@@ -9,17 +9,34 @@ import XCTest
         let settings = app.descendants(matching: .any)["place.settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 15)); settings.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let measure = app.buttons["settings.measureThumbnailCache"]
+        for _ in 0..<4 where !measure.isHittable { app.swipeUp() }
+        XCTAssertTrue(measure.isHittable, "opening Settings must not automatically walk the thumbnail cache")
+        measure.tap()
+        XCTAssertFalse(measure.exists)
         let monitor = app.switches["Show Hardware Monitor"]
         for _ in 0..<6 where !monitor.isHittable { app.swipeUp() }
         XCTAssertTrue(monitor.exists && monitor.isHittable)
         if monitor.value as? String != "1" { monitor.tap() }
         let overlay = app.descendants(matching: .any)["app.hardwareMonitor"].firstMatch
         XCTAssertTrue(overlay.waitForExistence(timeout: 8))
+        XCTAssertTrue((overlay.value as? String)?.contains("RAM") == true, "VoiceOver should read the live measurements, not just the panel name")
         app.navigationBars["Settings"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(overlay.waitForExistence(timeout: 5))
         app.buttons["explorer.browser"].tap()
-        XCTAssertTrue(app.textViews["browser.address"].waitForExistence(timeout: 10))
+        let addressLabel = app.descendants(matching: .any)["browser.addressLabel"].firstMatch
+        if addressLabel.waitForExistence(timeout: 2), addressLabel.isHittable { addressLabel.tap() }
+        let editor = app.textViews["browser.address"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
         XCTAssertTrue(overlay.exists, "the monitor remains over the browser")
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.waitForExistence(timeout: 2) {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                overlay.exists && !overlay.frame.intersects(keyboard.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 4), .completed)
+        }
         app.buttons["browser.files"].tap()
         XCTAssertTrue(settings.waitForExistence(timeout: 10)); settings.tap()
         for _ in 0..<6 where !monitor.isHittable { app.swipeUp() }

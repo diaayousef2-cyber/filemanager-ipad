@@ -24,6 +24,8 @@ extension EnvironmentValues {
     private var observers: [NSObjectProtocol] = []
     private var slowTimer: Timer?
     private var wakeTimer: Timer?
+    private var frameTimer: Timer?
+    private var frameDeadline: CFTimeInterval = 0
     private var lastVisibilityCheck: CFTimeInterval = 0
     private var visibilityQueued = false
     private var lastFastScroll: CFTimeInterval = 0
@@ -112,19 +114,25 @@ extension EnvironmentValues {
             let covers: [UIView]
             if let cached = modals[key] { covers = cached }
             else { covers = modalViews(in: window); modals[key] = covers }
-            let rect = surface.convert(surface.bounds, to: window)
-            for cover in covers where !surface.isDescendant(of: cover) {
-                let region = cover.convert(cover.bounds, to: window)
-                let overlap = region.intersection(rect)
-                if !overlap.isNull, overlap.width * overlap.height >= rect.width * rect.height * 0.95 { return false }
-            }
-            return true
+            return !surface.covered(by: covers, in: window)
         } : []
         let keys = Set(next.map(ObjectIdentifier.init))
         for surface in active where !keys.contains(ObjectIdentifier(surface)) { surface.pauseClock() }
         active = next
         if !active.isEmpty {
             wakeTimer?.invalidate(); wakeTimer = nil
+            let fastest = active.map(\.frameInterval).min() ?? 1
+            if fastest >= 0.125 {
+                // Common 1–5 fps posters don't need a 30 Hz display link.
+                // Align one timer to the next actual frame; retain a modest
+                // geometry refresh for containers without scroll callbacks.
+                link?.invalidate(); link = nil
+                var wait = 0.25
+                for surface in active { wait = min(wait, surface.advance(at: now)) }
+                scheduleFrameTimer(at: now + max(1.0 / 60, wait), now: now)
+                return
+            }
+            cancelFrameTimer()
             if link == nil {
                 let displayLink = CADisplayLink(target: FlipbookTarget(), selector: #selector(FlipbookTarget.tick(_:)))
                 displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 30)
@@ -133,6 +141,7 @@ extension EnvironmentValues {
             }
         } else {
             link?.invalidate(); link = nil
+            cancelFrameTimer()
             // SwiftUI lazy containers may leave a small number of mounted views
             // clipped. Detect their re-entry without a per-frame display link.
             if allowed && !mounted.isEmpty {
@@ -144,15 +153,29 @@ extension EnvironmentValues {
             } else { wakeTimer?.invalidate(); wakeTimer = nil }
         }
     }
+    private func cancelFrameTimer() { frameTimer?.invalidate(); frameTimer = nil; frameDeadline = 0 }
+    private func scheduleFrameTimer(at deadline: CFTimeInterval, now: CFTimeInterval) {
+        if frameTimer != nil, frameDeadline <= deadline + 0.002 { return }
+        cancelFrameTimer()
+        let timer = Timer(timeInterval: deadline - now, target: FlipbookTarget(), selector: #selector(FlipbookTarget.slowFrame(_:)), userInfo: nil, repeats: false)
+        frameDeadline = deadline; frameTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    fileprivate func slowFrame(_ timer: Timer) {
+        guard timer === frameTimer else { return }
+        frameTimer = nil; frameDeadline = 0; update()
+    }
     fileprivate func tick(_ link: CADisplayLink) {
         let now = link.targetTimestamp
         if now - lastVisibilityCheck >= 0.10 { update() }
+        guard self.link === link else { return }
         for surface in active { surface.advance(at: now) }
     }
 }
 
 @MainActor private final class FlipbookTarget: NSObject {
     @objc func tick(_ link: CADisplayLink) { FlipbookClock.shared.tick(link) }
+    @objc func slowFrame(_ timer: Timer) { FlipbookClock.shared.slowFrame(timer) }
 }
 
 final class FlipbookSurface: UIView {
@@ -199,10 +222,24 @@ final class FlipbookSurface: UIView {
         return region.intersects(rect)
     }
 
+    /// Nested UIKit sheets can be siblings in the window. A lower sheet
+    /// geometrically overlaps an editor *above* it; it cannot cover it.
+    func covered(by presentations: [UIView], in window: UIWindow) -> Bool {
+        let rect = convert(bounds, to: window)
+        let ownLevel = presentations.lastIndex { isDescendant(of: $0) }
+        for cover in presentations.dropFirst(ownLevel.map { $0 + 1 } ?? 0)
+        where !cover.isHidden && cover.alpha > 0.01 {
+            let overlap = rect.intersection(cover.convert(cover.bounds, to: window))
+            if !overlap.isNull, overlap.width * overlap.height >= rect.width * rect.height * 0.95 { return true }
+        }
+        return false
+    }
+
     func set(_ frames: FrameSet) {
         guard frames !== self.frames else { return }
         self.frames = frames
         resetToFirst()
+        if window != nil { FlipbookClock.shared.visibilityChanged() }
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -214,13 +251,15 @@ final class FlipbookSurface: UIView {
         elapsed = 0; previousTick = nil; index = -1
         show(index: 0)
     }
-    func advance(at time: CFTimeInterval) {
-        guard presentationVisible, window != nil, let frames, frames.interval.isFinite, frames.interval > 0, !frames.frames.isEmpty else { return }
-        if let previousTick { elapsed += max(0, min(time - previousTick, 0.25)) }
+    var frameInterval: CFTimeInterval { frames?.interval ?? 1 }
+    @discardableResult func advance(at time: CFTimeInterval) -> CFTimeInterval {
+        guard presentationVisible, window != nil, let frames, frames.interval.isFinite, frames.interval > 0, !frames.frames.isEmpty else { return 1 }
+        if let previousTick { elapsed += max(0, time - previousTick) }
         previousTick = time
         let period = frames.interval * Double(frames.frames.count)
         if elapsed >= period { elapsed.formTruncatingRemainder(dividingBy: period) }
         show(index: min(frames.frames.count - 1, Int(elapsed / frames.interval)))
+        return frames.interval - elapsed.truncatingRemainder(dividingBy: frames.interval)
     }
     private func show(index next: Int) {
         guard let frames, frames.frames.indices.contains(next), index != next else { return }

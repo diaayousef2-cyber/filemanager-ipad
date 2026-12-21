@@ -57,6 +57,38 @@ final class CrossingTests: XCTestCase {
         await vault.release(remaining); await vault.lock()
     }
 
+    func testCompleteDecryptedDraftSurvivesPrivateSourceReplacementOnResumeOrCancel() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("CrossingSalvage-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let publicRoot = base.appendingPathComponent("Public"), root = base.appendingPathComponent("Private")
+        try FileManager.default.createDirectory(at: publicRoot, withIntermediateDirectories: true)
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore(), transferRoot: base.appendingPathComponent("Transfers"))
+        try await vault.setup(passcode: "2468")
+        for cancel in [false, true] {
+            let name = cancel ? "cancel.txt" : "resume.txt"
+            let item = try await vault.createText(name: name, text: "old revision", parent: nil)
+            let id = try await vault.planIntoPublic([item.id], folder: "", copy: false, destination: "Public")
+            do {
+                _ = try await vault.runCrossing(id, publicRoot: publicRoot, progress: { _ in }) {
+                    if $0 == "publishing" { throw SimulatedCrash() }
+                }
+                XCTFail("Expected interruption after creating the complete draft")
+            } catch is SimulatedCrash {}
+            try await vault.saveText(item.id, text: "new revision")
+            await vault.lock(); try await vault.unlock(passcode: "2468")
+            if cancel { try await vault.cancelCrossing(id, publicRoot: publicRoot) }
+            else {
+                let result = try await vault.runCrossing(id, publicRoot: publicRoot)
+                XCTAssertFalse(result.failures.isEmpty, "The changed private original is explicitly retained")
+            }
+            XCTAssertEqual(try Data(contentsOf: publicRoot.appendingPathComponent(name)), Data("old revision".utf8))
+            let reader = try await vault.reader(for: item.id)
+            XCTAssertEqual(try reader.all(), Data("new revision".utf8))
+            await vault.release(reader)
+        }
+        await vault.lock()
+    }
+
     func testPublicMoveDoesNotRetireChangedSameStampSource() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("CrossingPublic-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

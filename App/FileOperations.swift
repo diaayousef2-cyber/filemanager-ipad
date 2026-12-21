@@ -364,17 +364,33 @@ extension AppModel {
         if confirmDeletion { confirmation = .trash(items); return }
         moveToTrash(items)
     }
-    func moveToTrash(_ items: [ExplorerEntry], verifyRevision: Bool = false) {
+    func moveToTrash(_ items: [ExplorerEntry], verifyRevision: Bool = false, retaining: [String: ExplorerEntry] = [:]) {
         let privateMode = inVault
         startJob("Moving " + Self.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light) { job in
             let change: ReversibleChange
+            func revisionMessage(_ error: Error) -> Error {
+                guard verifyRevision, let reason = error as? FMError, reason == .conflict || reason == .invalidPath else { return error }
+                return FMError.unsupported("This file or the identical copy you kept moved or changed. Scan again before removing it.")
+            }
+            if !retaining.isEmpty {
+                let selected = Set(items.map(\.id))
+                guard verifyRevision, retaining.keys.allSatisfy(selected.contains),
+                      retaining.values.allSatisfy({ !selected.contains($0.id) }) else { throw FMError.conflict }
+            }
             if items.contains(where: { $0.vaultID != nil }) {
                 let expected = verifyRevision ? Dictionary(uniqueKeysWithValues: items.compactMap { entry -> (UUID, UUID)? in
                     guard let id = entry.vaultID, let storage = entry.storage else { return nil }; return (id, storage)
                 }) : [:]
                 if verifyRevision, expected.count != items.count { throw FMError.conflict }
+                var keeping: [UUID: (id: UUID, storage: UUID)] = [:]
+                for (key, entry) in retaining {
+                    guard let target = UUID(uuidString: key), let id = entry.vaultID, let storage = entry.storage else { throw FMError.conflict }
+                    keeping[target] = (id, storage)
+                }
+                let guards = keeping
                 let ids = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) {
-                    try await self.vault.moveToTrash($0, expectedStorage: expected); return $0
+                    do { try await self.vault.moveToTrash($0, expectedStorage: expected, keeping: guards); return $0 }
+                    catch { throw revisionMessage(error) }
                 }
                 change = .vaultTrashed(ids)
             } else {
@@ -384,9 +400,13 @@ extension AppModel {
                     return (path, PublicFileRevision(identity: identity, size: entry.size, modified: entry.modified))
                 }) : [:]
                 if verifyRevision, expected.count != items.count { throw FMError.conflict }
+                let guards = try retaining.mapValues { entry -> (path: String, revision: PublicFileRevision) in
+                    guard let path = entry.publicPath, let identity = entry.publicIdentity else { throw FMError.conflict }
+                    return (path, PublicFileRevision(identity: identity, size: entry.size, modified: entry.modified))
+                }
                 for path in PublicStore.topLevel(items.compactMap(\.publicPath)) {
-                    do { ids += try await self.publicStore.moveToTrash([path], expected: expected) }
-                    catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, error) }
+                    do { ids += try await self.publicStore.moveToTrash([path], expected: expected, keeping: guards) }
+                    catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, revisionMessage(error)) }
                 }
                 change = .publicTrashed(ids)
             }
@@ -632,7 +652,8 @@ extension AppModel {
     /// Stores a video's thumbnail choice with the file (nil: automatic) and drops the images
     /// rendered for the old one.
     func setThumbnail(_ entry: ExplorerEntry, choice: ThumbnailChoice?) {
-        guard (entry.kind == .video || entry.kind == .image), !entry.inTrash, choice?.valid ?? true else { return }
+        guard (entry.kind == .video || entry.kind == .image), !entry.inTrash, choice?.valid ?? true,
+              !ThumbnailEdit.unchanged(entry.thumbnail, choice) else { return }
         startJob("Setting thumbnail", symbol: "photo", weight: .light) { _ in
             if let id = entry.vaultID { try await self.vault.setThumbnail(id, choice: choice) }
             else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice, expectedIdentity: entry.publicIdentity) }

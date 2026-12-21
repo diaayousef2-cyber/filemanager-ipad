@@ -2,6 +2,23 @@ import Foundation
 
 // Bookmarks with folders, history and address suggestions (A09). Pure Foundation, host-fuzzed.
 
+/// Decode each bounded collection entry independently. One damaged record
+/// must not turn an otherwise intact bookmark library or rule book into an empty one.
+private struct BrowserRecord<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) { value = try? Value(from: decoder) }
+}
+
+func browserRecords<Value: Decodable>(_ type: Value.Type, from decoder: Decoder, limit: Int) throws -> [Value] {
+    var list = try decoder.unkeyedContainer()
+    var values: [Value] = []
+    values.reserveCapacity(min(limit, list.count ?? 0))
+    while !list.isAtEnd, list.currentIndex < limit {
+        if let value = try list.decode(BrowserRecord<Value>.self).value { values.append(value) }
+    }
+    return values
+}
+
 public struct BrowserBookmark: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var title: String
@@ -47,8 +64,7 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
 
     /// Decoding repairs: bad addresses, duplicates, missing parents and cycles are dropped or re-rooted.
     public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        self.init(repairing: (try? container.decode([BrowserBookmark].self)) ?? [])
+        self.init(repairing: try browserRecords(BrowserBookmark.self, from: decoder, limit: Self.maximumItems * 2))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -62,8 +78,7 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
         var kept: [BrowserBookmark] = []
         var folders = 0
         for var item in raw.prefix(Self.maximumItems * 2) {
-            if item.id == Self.retiredFavoritesID { continue }
-            guard seen.insert(item.id).inserted else { continue }
+            guard !seen.contains(item.id) else { continue }
             item.title = Self.clean(item.title)
             if let address = item.address {
                 guard let url = URL(string: address), HTTPPolicy.allowed(url) else { continue }
@@ -71,6 +86,7 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
                 guard folders < Self.maximumFolders else { continue }
                 folders += 1
             }
+            seen.insert(item.id)
             kept.append(item)
         }
         let folderIDs = Set(kept.filter(\.isFolder).map(\.id))
@@ -121,23 +137,42 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
     /// How deep an item sits (top level: 1).
     public func depth(of id: UUID) -> Int { path(to: id).count }
 
-    /// The height of the subtree under `id` (a bookmark or empty folder: 1).
-    func height(of id: UUID) -> Int {
-        let kids = children(of: id)
-        return 1 + (kids.filter(\.isFolder).map { height(of: $0.id) }.max() ?? 0)
+    /// Index children once per tree traversal. The former folder picker scanned the
+    /// whole library once per folder, which is especially noticeable when dragging.
+    private typealias Children = [UUID?: [BrowserBookmark]]
+    private var childrenIndex: Children { Dictionary(grouping: items, by: \.parent) }
+
+    private func height(of id: UUID, using children: Children) -> Int {
+        // A leaf bookmark counts too: after a move every descendant must survive
+        // the same depth validation we apply when reopening the saved library.
+        guard let kids = children[id] else { return 1 }
+        var longest = 0
+        for kid in kids { longest = max(longest, kid.isFolder ? height(of: kid.id, using: children) : 1) }
+        return longest + 1
     }
 
-    /// Every folder in display order with its depth (top level 0), for pickers.
-    public var folders: [(folder: BrowserBookmark, depth: Int)] {
-        var result: [(BrowserBookmark, Int)] = []
+    /// Every folder in display order with its depth (top level 0).
+    public var folders: [(folder: BrowserBookmark, depth: Int)] { folderRows(moving: nil, destinationsOnly: false) }
+
+    /// Only actual legal destinations for this item (or for a new bookmark).
+    public func destinations(for moving: UUID?) -> [(folder: BrowserBookmark, depth: Int)] {
+        folderRows(moving: moving, destinationsOnly: true)
+    }
+
+    private func folderRows(moving: UUID?, destinationsOnly: Bool) -> [(folder: BrowserBookmark, depth: Int)] {
+        let children = childrenIndex
+        let required = moving.map { height(of: $0, using: children) } ?? 1
+        var result: [(folder: BrowserBookmark, depth: Int)] = []
         func walk(_ parent: UUID?, _ depth: Int) {
-            for folder in children(of: parent) where folder.isFolder {
+            if destinationsOnly && depth + 1 + required > Self.maximumDepth { return }
+            guard let siblings = children[parent] else { return }
+            for folder in siblings where folder.isFolder && folder.id != moving {
                 result.append((folder, depth))
                 walk(folder.id, depth + 1)
             }
         }
         walk(nil, 0)
-        return result.map { (folder: $0.0, depth: $0.1) }
+        return result
     }
 
     private func checkParent(_ parent: UUID?) throws {
@@ -171,14 +206,14 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
     /// Renames, or changes a bookmark's address. Folders keep a nil address.
     public mutating func update(_ id: UUID, title: String? = nil, address: String? = nil) throws {
         guard let index = items.firstIndex(where: { $0.id == id }) else { throw BookmarkError.missing }
-        if let title {
-            let name = Self.clean(title)
-            if !name.isEmpty { items[index].title = name }
-        }
         if let address {
             guard !items[index].isFolder else { throw BookmarkError.notFolder }
             guard let url = URL(string: address), HTTPPolicy.allowed(url) else { throw BookmarkError.invalidAddress }
             items[index].address = url.absoluteString
+        }
+        if let title {
+            let name = Self.clean(title)
+            if !name.isEmpty { items[index].title = name }
         }
     }
 
@@ -187,10 +222,10 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
         guard let from = items.firstIndex(where: { $0.id == id }) else { throw BookmarkError.missing }
         try checkParent(parent)
         let moving = items[from]
-        if moving.isFolder {
+        if moving.isFolder, moving.parent != parent {
             if path(to: parent).contains(where: { $0.id == id }) { throw BookmarkError.cycle }
             let parentDepth = parent.map { depth(of: $0) } ?? 0
-            guard parentDepth + height(of: id) <= Self.maximumDepth else { throw BookmarkError.tooDeep }
+            guard parentDepth + height(of: id, using: childrenIndex) <= Self.maximumDepth else { throw BookmarkError.tooDeep }
         }
         var item = items.remove(at: from)
         item.parent = parent
@@ -213,15 +248,66 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
         try move(id, to: parent, at: target)
     }
 
+    /// One user drop is one operation. Use the gap from the original visible rows;
+    /// indices cannot drift as earlier items leave those rows. Selected children
+    /// travel with selected ancestors, preserving their folder relationships.
+    public mutating func place(_ ids: [UUID], in parent: UUID?, atListed index: Int?) throws {
+        guard !ids.isEmpty else { return }
+        if ids.count == 1 {
+            if let index { try place(ids[0], in: parent, atListed: index) }
+            else { try move(ids[0], to: parent) }
+            return
+        }
+        try checkParent(parent)
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let selected = Set(ids), children = childrenIndex
+        let destinationPath = path(to: parent)
+        guard destinationPath.allSatisfy({ !selected.contains($0.id) }) else { throw BookmarkError.cycle }
+        var seen: Set<UUID> = [], ordered: [BrowserBookmark] = []
+        for id in ids where seen.insert(id).inserted {
+            guard var entry = byID[id] else { throw BookmarkError.missing }
+            var ancestor = entry.parent
+            while let id = ancestor, !selected.contains(id) { ancestor = byID[id]?.parent }
+            if ancestor != nil { continue }
+            if entry.isFolder, entry.parent != parent,
+               destinationPath.count + height(of: id, using: children) > Self.maximumDepth {
+                throw BookmarkError.tooDeep
+            }
+            entry.parent = parent
+            ordered.append(entry)
+        }
+        let moved = Set(ordered.map(\.id))
+        let siblings = children[parent] ?? []
+        let gap = min(max(0, index ?? siblings.count), siblings.count)
+        let anchor = siblings[gap...].first { !moved.contains($0.id) }?.id
+        // Picking up items already in exactly this gap is not a data mutation.
+        var expected = siblings.prefix(gap).filter { !moved.contains($0.id) }.map(\.id)
+        expected.append(contentsOf: ordered.map(\.id))
+        expected.append(contentsOf: siblings[gap...].filter { !moved.contains($0.id) }.map(\.id))
+        if expected.elementsEqual(siblings.map(\.id)) { return }
+        items.removeAll { moved.contains($0.id) }
+        let position = anchor.flatMap { id in items.firstIndex { $0.id == id } }
+            ?? items.lastIndex { $0.parent == parent }.map { $0 + 1 } ?? items.endIndex
+        items.insert(contentsOf: ordered, at: position)
+    }
+
     /// Removes an item and, for a folder, everything in it. Returns how many items left.
     @discardableResult
     public mutating func remove(_ id: UUID) throws -> Int {
-        guard item(id) != nil else { throw BookmarkError.missing }
-        var doomed: Set<UUID> = [id], grew = true
-        while grew {
-            grew = false
-            for item in items where !doomed.contains(item.id) && item.parent.map(doomed.contains) == true {
-                doomed.insert(item.id); grew = true
+        try remove([id])
+    }
+
+    /// Edit-mode removal is a single tree mutation even when a folder and
+    /// its descendants are selected together. One traversal, not one per row.
+    @discardableResult
+    public mutating func remove(_ ids: Set<UUID>) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        guard ids.isSubset(of: Set(items.map(\.id))) else { throw BookmarkError.missing }
+        let children = childrenIndex
+        var stack = Array(ids), doomed = ids
+        while let next = stack.popLast() {
+            for child in children[next] ?? [] where doomed.insert(child.id).inserted {
+                if child.isFolder { stack.append(child.id) }
             }
         }
         items.removeAll { doomed.contains($0.id) }

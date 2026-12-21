@@ -169,6 +169,42 @@ for (const [radix, shouldDetect] of [[36, true], [93, false]]) {
   expect(states.at(-1).playing === false, 'a video taken out of the page no longer plays');
   window.close();
 }
+// Replacing virtualized component cards must release their registration slots.
+// With two players, closing/pausing the most recent one returns controls to
+// the still-playing player rather than seeking the wrong video.
+{
+  const dom = new JSDOM('<!doctype html><body><video id="first"></video><video id="last"></video></body>', {
+    url: 'https://page.example/watch', runScripts: 'outside-only',
+  });
+  const {window} = dom, {document} = window, states = [];
+  window.webkit = {messageHandlers: {media: {postMessage: m => { if (typeof m.playing === 'boolean') states.push(m.playing); }}}};
+  window.eval(source);
+  const prepare = media => {
+    Object.defineProperties(media, {paused: {get() { return !this.on; }}, ended: {value: false},
+      duration: {value: 100}, currentTime: {value: 20, writable: true}, playbackRate: {value: 1, writable: true}});
+    return media;
+  };
+  const fire = (media, type) => { media.on = type === 'playing'; media.dispatchEvent(new window.Event(type)); };
+  const first = prepare(document.getElementById('first')), last = prepare(document.getElementById('last'));
+  fire(first, 'playing'); fire(last, 'playing'); fire(last, 'pause');
+  window.__fmMediaTools.control('skip', 5);
+  if (first.currentTime !== 25 || last.currentTime !== 20) { failures++; console.error('Control targeted a paused player instead of the playing one'); }
+  fire(first, 'pause');
+  for (let i = 0; i < 80; i++) {
+    const host = document.createElement('div'); document.body.append(host);
+    const root = host.attachShadow({mode: 'closed'});
+    root.innerHTML = '<video></video>';
+    if (i < 79) { host.remove(); continue; }
+    const video = prepare(root.querySelector('video'));
+    fire(video, 'playing');
+    window.__fmMediaTools.speed(1.75);
+    if (states.at(-1) !== true || video.playbackRate !== 1.75) { failures++; console.error('Recycled shadow roots disabled controls on a visible video'); }
+    host.remove();
+  }
+  await new Promise(resolve => setTimeout(resolve, 20));
+  if (states.at(-1) !== false) { failures++; console.error('Detached shadow video left the browser playing'); }
+  window.close();
+}
 // Extensionless short ranged video, relative media and retained metadata.
 {
   const dom = new JSDOM('<!doctype html><video src="/watch/stream"></video><script>var c={file:"/media/clip.mp4?sig=1"}</script>', {url:'https://page.example/watch', runScripts:'outside-only'});

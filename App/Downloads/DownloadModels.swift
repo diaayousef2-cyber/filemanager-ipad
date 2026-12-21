@@ -128,6 +128,15 @@ struct DownloadRecord: Codable, Sendable {
     var headers: [String: String]?
     /// Captions at addresses of their own, saved beside the finished file.
     var captions: [ExtractedSubtitle]?
+    /// Chosen once before publishing private outputs. A retry uses the same route
+    /// and subtitle clock even when the main item already exists.
+    enum FinalForm: String, Codable, Sendable { case muxed, originals }
+    var finalForm: FinalForm?
+    var finalShifts: [Int: Double]?
+    /// Durable receipt written *after* required sidecars/tracks and before any
+    /// temporary payload is removed. A partially failed cleanup can retry alone.
+    var terminalItem: UUID?
+    var terminalBytes: Int64?
 }
 
 /// A row of the downloads list.

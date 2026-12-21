@@ -100,6 +100,17 @@ extension AppModel {
         }
         prepareShare(items, stripMetadata: true)
     }
+    /// Export the existing ciphertext through the system share sheet without materializing a
+    /// video, catalog, passcode or key. This sheet never owns the URL and cannot delete it.
+    func shareEncryptedCopy(_ entry: ExplorerEntry) async throws {
+        guard inVault, let id = entry.vaultID, !entry.folder, !entry.inTrash else { throw FMError.invalidPath }
+        let token = epoch
+        let url = try await vault.encryptedFileURL(for: id)
+        try Task.checkCancellation()
+        guard token == epoch, inVault else { throw CancellationError() }
+        sheet = .shareEncrypted(url)
+    }
+
     /// Removes the protected temporary copies made for a share sheet.
     static func discardTemporaryCopies(_ sheet: ExplorerSheet) {
         guard case .share(let urls) = sheet else { return }

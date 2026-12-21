@@ -91,11 +91,78 @@ public enum PictureGroups {
 
     /// A name for a new group: "Group 3" after the highest number used.
     public static func suggestedName(_ groups: [PictureGroup]) -> String {
-        let used = groups.compactMap { group -> Int? in
-            guard group.name.hasPrefix("Group ") else { return nil }
-            return Int(group.name.dropFirst(6))
+        let used = Set(groups.compactMap { group -> Int? in
+            guard group.name.hasPrefix("Group "), let n = Int(group.name.dropFirst(6)), n > 0 else { return nil }
+            return n
+        })
+        let highest = used.max() ?? 0
+        if highest < Int.max { return "Group " + String(highest + 1) }
+        // An existing user-chosen "Group <Int.max>" cannot overflow the next suggestion.
+        var first = 1
+        while used.contains(first) { first += 1 }
+        return "Group " + String(first)
+    }
+
+    /// Accept complete Unicode characters up to the on-disk byte budget, not a fixed number
+    /// of characters (120 emoji, for example, used to fail only after Save).
+    public static func boundedName(_ name: String) -> String {
+        var used = 0
+        return String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix { character in
+            let length = String(character).utf8.count
+            guard length <= nameLimit - used else { return false }
+            used += length; return true
+        })
+    }
+
+    /// One metadata read per unique file, independent of how many saved windows reference the
+    /// same queue. Both missing and present items are resolved once for this open, not cached
+    /// across filesystem changes.
+    public static func references(in group: PictureGroup, includingQueues: Bool) -> [PlaylistReference] {
+        var seen = Set<PlaylistReference>(), result: [PlaylistReference] = []
+        for member in group.members {
+            if seen.insert(member.source).inserted { result.append(member.source) }
+            if includingQueues {
+                for reference in member.queue where seen.insert(reference).inserted { result.append(reference) }
+            }
         }
-        return "Group \((used.max() ?? 0) + 1)"
+        return result
+    }
+
+    /// When the queue exceeds the persisted budget, keep the playing file and its neighbors,
+    /// not an unrelated prefix (restoring item 4,000 could otherwise strand the Next button).
+    public static func queueRange(count: Int, position: Int?) -> Range<Int> {
+        let length = min(max(0, count), queueLimit)
+        guard count > length, let position, (0..<count).contains(position) else { return 0..<length }
+        let start = max(0, min(count - length, position - length / 2))
+        return start..<(start + length)
+    }
+
+    /// A group update is a new snapshot of the windows, not a new collection. Match the
+    /// same windows first, then duplicate occurrences of the same file in the same album
+    /// (restored windows have fresh IDs). Keep poster slots and a still/live cover when
+    /// their original member survives; never attach a cover to different media.
+    public static func updating(_ group: PictureGroup, members: [PictureGroupMember], docks: StageDockSizes, synced: [UUID]) -> PictureGroup {
+        struct Origin: Hashable { let source: PlaylistReference; let album: UUID?; let kind: String }
+        func origin(_ member: PictureGroupMember) -> Origin { Origin(source: member.source, album: member.playlistID, kind: member.kind) }
+        let old = Dictionary(uniqueKeysWithValues: group.members.map { ($0.id, origin($0)) })
+        let direct = Set(members.compactMap { old[$0.id] == origin($0) ? $0.id : nil })
+        var spare: [Origin: [UUID]] = [:]
+        for member in group.members.reversed() where !direct.contains(member.id) { spare[origin(member), default: []].append(member.id) }
+        var kept = Set<UUID>(), remap: [UUID: UUID] = [:]
+        var next = group
+        next.members = members.map { captured in
+            var member = captured
+            if direct.contains(captured.id) { kept.insert(captured.id) }
+            else if let previous = spare[origin(captured)]?.popLast() { member.id = previous; kept.insert(previous) }
+            else if old[captured.id] != nil { member.id = UUID() } // a window switched files
+            remap[captured.id] = member.id
+            return member
+        }
+        next.docks = docks
+        next.synced = synced.compactMap { remap[$0] }
+        if next.synced.count < 2 { next.synced = [] }
+        if let previousCover = group.cover.member, !kept.contains(previousCover) { next.cover = .mosaic }
+        return next
     }
 
     /// Checks decoded or about-to-be-saved groups: sizes, finite numbers, known kinds, one kind of

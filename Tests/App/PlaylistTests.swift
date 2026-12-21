@@ -42,6 +42,72 @@ import FileManagerCore
         originalItem.stop()
     }
 
+    func testDetachedAlbumCannotWriteLoopToOriginalOrAnotherWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        let path = "Projects/Album.mp4", url = try model.publicStore.fileURL(path)
+        try await WorkspaceDebugFixture.copyPreparedVideo(url)
+        let original = ABLoop(start: 1, end: 2), edited = ABLoop(start: 3, end: 4)
+        try await model.publicStore.setAnnotation(path, value: ItemAnnotation(alwaysLoop: original))
+        let records = try await model.publicStore.list("Projects")
+        let entry = AppModel.entry(try XCTUnwrap(records.first { $0.path == path }))
+        model.createAlbum("Independent", parent: nil, adding: [entry]); await model.playlistSave?.value
+        let album = try XCTUnwrap(model.playlists.first), ref = try XCTUnwrap(album.entries.first)
+        let resolved = try await model.playlistEntries(album), presented = try XCTUnwrap(resolved.first)
+        var paused = PreviewWorkspace.fresh; paused.wasPlaying = false
+        let opened = try await model.open(presented)
+        XCTAssertTrue(model.stage.open(opened, queue: resolved, playlist: album.id, state: paused))
+        let window = try XCTUnwrap(model.stage.mainItem), player = try XCTUnwrap(window.playback)
+        XCTAssertTrue(player.canPersistLoop)
+        model.removeAlbumItems([ref], from: album.id)
+        XCTAssertFalse(player.canPersistLoop)
+        player.setLoop(edited); player.togglePersistentLoop()
+        XCTAssertNil(player.persistentLoop)
+        XCTAssertEqual(player.loop, edited, "Session-only A–B is still available without a writable album entry")
+        model.addToAlbum([entry], id: album.id)
+        XCTAssertTrue(player.canPersistLoop)
+        model.removeAlbum(album.id)
+        XCTAssertEqual(window.playlistID, album.id); XCTAssertFalse(player.canPersistLoop)
+        // A stale callback from an open menu cannot fall through to the library route either.
+        player.persistLoop?(edited)
+        let orphan = PictureGroupMember(source: ref, name: entry.name, kind: "video", playlistID: album.id)
+        let group = PictureGroup(name: "Saved", members: [orphan])
+        let groupFile = try await model.open(entry)
+        model.stage.openGroup(group, files: [orphan.id: (groupFile, [entry])], replacing: false, shelf: true)
+        let restored = try XCTUnwrap(model.stage.items.values.first { $0.id != window.id })
+        XCTAssertEqual(restored.playlistID, album.id)
+        XCTAssertTrue(restored.file.entry.albumBound); XCTAssertFalse(try XCTUnwrap(restored.playback).canPersistLoop)
+        restored.playback?.persistLoop?(edited)
+        await model.playlistSave?.value
+        try await settle(model)
+        XCTAssertEqual(PublicStore.annotation(at: url)?.alwaysLoop, original)
+    }
+
+    func testPrivateWorkspaceKeepsMissingAlbumProvenance() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        try await model.openTestVault()
+        let url = root.appendingPathComponent("Workspace.mp4")
+        try await WorkspaceDebugFixture.copyPreparedVideo(url)
+        let record = try await model.vault.importFile(url, name: "Workspace.mp4", parent: nil)
+        let missing = UUID(), window = UUID()
+        var paused = PreviewWorkspace.fresh; paused.wasPlaying = false
+        let saved = MediaItemSnapshot(id: window, source: record.id, playback: paused, viewport: MediaViewport(), fill: false, imagePaused: true,
+                                      queue: [], playlistID: missing)
+        let state = MediaStageSnapshot(items: [saved], windows: [StageWindow(id: window, mode: .main, frame: StageState.defaultFrame)])
+        await model.stage.restore(state) { true }
+        let item = try XCTUnwrap(model.stage.item(window)), player = try XCTUnwrap(item.playback)
+        XCTAssertEqual(item.playlistID, missing); XCTAssertTrue(item.file.entry.albumBound)
+        XCTAssertFalse(player.canPersistLoop)
+        player.persistLoop?(ABLoop(start: 1, end: 2))
+        try await settle(model)
+        let savedNotes = try await model.vault.itemAnnotations(for: [record.id])
+        XCTAssertNil(savedNotes[record.id]?.alwaysLoop)
+        model.lock(); await model.pendingLock?.value
+    }
+
     func testAlbumFolderNavigationThumbnailInheritanceAndDragOrder() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
@@ -296,6 +362,79 @@ import FileManagerCore
         let a = try XCTUnwrap(frames[0].dataProvider?.data), b = try XCTUnwrap(frames[1].dataProvider?.data), c = try XCTUnwrap(frames[2].dataProvider?.data)
         XCTAssertEqual(a as Data, c as Data, "duplicate requested times use the exact same frame")
         XCTAssertNotEqual(a as Data, b as Data, "the first requested time is late, not the earliest generated frame")
+    }
+
+    func testGroupRemovalRapidEditsAndRecoveryUseCommittedMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        await model.loadPictureGroups()
+        let members = ["one.mp4", "two.mp4", "three.mp4"].map { name in
+            PictureGroupMember(source: PlaylistReference(path: "Projects/" + name), name: name, kind: "video")
+        }
+        let original = PictureGroup(name: "Original", created: Date(timeIntervalSince1970: 1_700_000_000),
+                                    members: members, cover: .live(member: members[1].id), synced: members.prefix(2).map(\.id))
+        model.savePictureGroups([original]); await model.pictureGroupSave?.value
+        for i in 0..<100 { model.changePictureGroup(original.id) { $0.name = "Group " + String(i) } }
+        XCTAssertEqual(model.pendingPictureGroupWrite?.groups.first?.name, "Group 99")
+        model.removePictureGroupMembers([members[1].id, members[2].id], from: original.id)
+        await model.pictureGroupSave?.value
+        XCTAssertNil(model.pendingPictureGroupWrite); XCTAssertNil(model.pictureGroupSave)
+        let saved = try await model.publicPictureGroups.load()
+        XCTAssertEqual(saved.first?.members, [members[0]])
+        XCTAssertEqual(saved.first?.name, "Group 99")
+        XCTAssertEqual(saved.first?.cover, .mosaic); XCTAssertEqual(saved.first?.synced, [])
+        var invalid = saved; invalid[0].name = ""
+        model.savePictureGroups(invalid)
+        invalid[0].name = " "; model.savePictureGroups(invalid)
+        await model.pictureGroupSave?.value
+        XCTAssertEqual(model.pictureGroups, saved, "A failed optimistic edit must recover the actual committed list")
+        XCTAssertNotNil(model.notice)
+        model.removePictureGroupMembers([members[0].id], from: original.id); await model.pictureGroupSave?.value
+        let final = try await model.publicPictureGroups.load()
+        XCTAssertTrue(final.isEmpty)
+    }
+
+    func testPrivateGroupLatestEditFlushesBeforeLockWithoutDependingOnAlbums() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        try await model.openTestVault()
+        model.privateAlbumSession = nil
+        await model.loadPictureGroups(force: true)
+        let member = PictureGroupMember(source: PlaylistReference(item: UUID()), name: "a.mp4", kind: "video")
+        let group = PictureGroup(name: "Private", members: [member])
+        model.savePictureGroups([group])
+        for i in 0..<50 { model.changePictureGroup(group.id) { $0.name = "Private " + String(i) } }
+        model.lock(); await model.pendingLock?.value
+        try await model.openTestVault(); await model.loadPictureGroups(force: true)
+        XCTAssertEqual(model.pictureGroups.first?.name, "Private 49")
+        model.lock(); await model.pendingLock?.value
+    }
+
+    func testPrivatePlayerSharesOnlyTheSealedFileAndDismissalPreservesOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        try await model.openTestVault()
+        let payload = Data("original video bytes".utf8)
+        let item = try await model.vault.importData(payload, name: "My private video.mp4", parent: nil)
+        let entry = AppModel.entry(item)
+        try await model.shareEncryptedCopy(entry)
+        guard case let .shareEncrypted(file)? = model.sheet else { return XCTFail("Expected the encrypted-file share sheet") }
+        let expected = try await model.vault.encryptedFileURL(for: item.id)
+        XCTAssertEqual(file, expected)
+        XCTAssertFalse(file.lastPathComponent.contains(item.name))
+        let bytes = try Data(contentsOf: file)
+        XCTAssertNotEqual(bytes, payload)
+        model.sheet = nil
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        let reader = try await model.vault.reader(for: item.id)
+        XCTAssertEqual(try reader.all(limit: 1_024), payload); await model.vault.release(reader)
+        model.lock(); await model.pendingLock?.value
+        do { try await model.shareEncryptedCopy(entry); XCTFail("The locked vault must not share a remembered entry") }
+        catch {}
+        XCTAssertNil(model.sheet)
     }
 
     private func settle(_ model: AppModel) async throws {

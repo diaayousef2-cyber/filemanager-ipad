@@ -574,15 +574,16 @@ private struct BrowserAddressDrag: ViewModifier {
             }
         } else {
             content.contextMenu {
-                // SwiftUI can build context-menu content before it is opened.
-                // Reading the string here causes a privacy prompt just by launching.
-                if UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
-                    Button("Paste and Go", systemImage: "doc.on.clipboard") {
-                        let board = UIPasteboard.general
-                        guard let text = (board.url?.absoluteString ?? board.string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                              !text.isEmpty, text.utf8.count <= 2048 else { return }
-                        model.navigate(text, in: tab)
+                // Even the menu's availability must not consult another app’s
+                // clipboard while this view is built. Read only after an explicit tap.
+                Button("Paste and Go", systemImage: "doc.on.clipboard") {
+                    let board = UIPasteboard.general
+                    guard let text = (board.url?.absoluteString ?? board.string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !text.isEmpty, text.utf8.count <= 2048 else {
+                        model.showBanner(tab, BrowserBanner(title: "No address or search text to paste.", symbol: "clipboard"))
+                        return
                     }
+                    model.navigate(text, in: tab)
                 }
                 if let url = model.pageURL(tab) {
                     Button("Copy Address", systemImage: "link") { UIPasteboard.general.url = url }

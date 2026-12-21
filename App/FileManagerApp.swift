@@ -263,8 +263,8 @@ final class AppModel: ObservableObject {
     var pictureGroupGeneration = UUID()
     /// Saves run one after another, so an older list never overwrites a newer one.
     var pictureGroupSave: Task<Void, Never>?
-    /// Files of group members found this session (their names and kinds for covers).
-    var pictureGroupEntries: [PlaylistReference: ExplorerEntry] = [:]
+    /// Superseded group edits are replaced in memory before the next write.
+    var pendingPictureGroupWrite: PictureGroupWrite?
     @Published var muteAllMedia = false {
         didSet { UserDefaults.standard.set(muteAllMedia, forKey: "muteAllMedia"); MediaSession.shared.globalMute = muteAllMedia; browser.setGlobalMute(muteAllMedia); privateBrowser?.setGlobalMute(muteAllMedia) }
     }

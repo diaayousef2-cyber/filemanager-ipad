@@ -290,9 +290,10 @@ enum BrowserMediaScript {
         return count+1;
       }
       const observer = new MutationObserver(records => {
-        if (players.size) checkPlaying();
+        if (players.size || current && !current.isConnected) checkPlaying();
         let count=0;
         for (const mutation of records) {
+          if (!mutation.target.isConnected) continue;
           if (count>=128) { scheduleScan(); return; }
           if (mutation.type==='attributes') { inspectElement(mutation.target); count++; }
           else for (const node of mutation.addedNodes) {
@@ -303,15 +304,36 @@ enum BrowserMediaScript {
       });
       const observation = {subtree:true,childList:true,attributes:true,attributeFilter:['src','href','data-src','data-video-src','data-audio-src','data-hls','data-hls-src','data-hls-url','data-stream','data-stream-url','data-video-url','data-dash','data-mp4','data-m3u8','data-file','data-url','data-setup','content']};
       observer.observe(document,observation);
+      function* connectedRoots() {
+        for (const ref of shadowRoots) {
+          const root = ref.deref();
+          if (!root) shadowRoots.delete(ref);
+          else if (root.host.isConnected) yield root;
+        }
+      }
+      let rescanWhenVisible = false;
       function scheduleScan() {
+        if (document.hidden) { rescanWhenVisible = true; return; }
         if (scanning) return;
         scanning=true;
-        setTimeout(()=>{ scanning=false; scan(); for(const root of shadowRoots) scan(root,250); }, 300);
+        setTimeout(()=>{
+          scanning=false;
+          if (document.hidden) { rescanWhenVisible = true; return; }
+          scan(); for (const root of connectedRoots()) scan(root,250);
+        }, 300);
       }
+      document.addEventListener('visibilitychange',()=>{
+        if (!document.hidden && rescanWhenVisible) { rescanWhenVisible = false; scheduleScan(); }
+      });
       const attach=Element.prototype.attachShadow;
       if (attach) Element.prototype.attachShadow=function(...args) {
         const root=Reflect.apply(attach,this,args);
-        if (shadowRoots.size<32) { shadowRoots.add(root); observer.observe(root,observation); watchPlayers(root); }
+        // Infinite scrollers recycle entire component trees. Do not retain a
+        // removed DOM/player, or spend all 32 slots on the first screen forever.
+        if (shadowRoots.size >= 32) {
+          for (const ref of shadowRoots) if (!ref.deref()?.host.isConnected) shadowRoots.delete(ref);
+        }
+        if (shadowRoots.size < 32) { shadowRoots.add(new WeakRef(root)); observer.observe(root,observation); watchPlayers(root); }
         return root;
       };
       // Which videos play: the browser offers their speed and controls only then.
@@ -319,8 +341,13 @@ enum BrowserMediaScript {
       let playing = false, current, loop = false;
       function checkPlaying(gone=false) {
         for (const video of players) if (gone || video.paused || video.ended || !video.isConnected) players.delete(video);
-        if (playing === players.size>0) return;
-        playing = !playing;
+        if (gone || current && !current.isConnected) current = undefined;
+        const active = players.size > 0;
+        // If the last video paused or disappeared, controls still belong to
+        // the most recently active *playing* video, not its paused sibling.
+        if (active && !players.has(current)) for (const video of players) current = video;
+        if (playing === active) return;
+        playing = active;
         try { send.postMessage({items:[], playbackOnly:sentPlaybackOnly, frame, playing}); } catch (_) {}
       }
       function control(action, value) {
@@ -342,7 +369,7 @@ enum BrowserMediaScript {
           if (!(e.target instanceof HTMLVideoElement)) return;
           current = e.target;
           if (loop) current.loop = true;
-          players.add(current); checkPlaying();
+          players.delete(current); players.add(current); checkPlaying();
         },true);
         for (const event of ['pause','ended','emptied']) root.addEventListener(event,()=>checkPlaying(),true);
       }
@@ -355,7 +382,7 @@ enum BrowserMediaScript {
       function setSpeed(value) {
         if (!(value >= .25 && value <= 4)) return;
         speed = value;
-        for (const root of [document, ...shadowRoots]) for (const media of root.querySelectorAll('video,audio')) media.playbackRate = value;
+        for (const root of [document, ...connectedRoots()]) for (const media of root.querySelectorAll('video,audio')) media.playbackRate = value;
         for (let i=0;i<Math.min(48,window.frames.length);i++) window.frames[i].postMessage({__fmSpeed:value},'*');
       }
       window.addEventListener('message',e=>{
@@ -367,7 +394,7 @@ enum BrowserMediaScript {
       if (window.parent!==window) window.parent.postMessage('__fmSpeed?','*');
       const scanNow = (descendants=false) => {
         scan();
-        for (const root of shadowRoots) scan(root);
+        for (const root of connectedRoots()) scan(root);
         for (const entry of (performance.getEntriesByType?.('resource') ?? []).slice(-400)) inspectTiming(entry);
         if (descendants) for (let i=0;i<Math.min(48,window.frames.length);i++) window.frames[i].postMessage('__fmScanMedia','*');
         flush();

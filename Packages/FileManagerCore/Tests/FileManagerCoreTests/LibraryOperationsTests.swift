@@ -198,6 +198,77 @@ final class LibraryOperationsTests: XCTestCase {
         XCTAssertTrue(visible)
     }
 
+    func testDuplicateTrashRechecksRetainedCopiesInBothLibraries() async throws {
+        let store = PublicStore(root: scratch.appendingPathComponent("Library"), trash: scratch.appendingPathComponent("Trash"))
+        try await store.prepare()
+        let bytes = Data("same file bytes".utf8)
+        let target = try await store.save(bytes, named: "copy.txt", in: "")
+        let keeper = try await store.save(bytes, named: "original.txt", in: "Documents")
+        let entries = try await store.allFiles()
+        func revision(_ path: String) throws -> PublicFileRevision {
+            let entry = try XCTUnwrap(entries.first { $0.path == path })
+            return PublicFileRevision(identity: try XCTUnwrap(entry.identity), size: entry.size, modified: entry.modified)
+        }
+        let targetRev = try revision(target), keptRev = try revision(keeper)
+        let guarding = [target: (path: keeper, revision: keptRev)]
+        let keeperURL = try store.fileURL(keeper), targetURL = try store.fileURL(target)
+        try Data("replacement, not the original".utf8).write(to: keeperURL)
+        do {
+            _ = try await store.moveToTrash([target], expected: [target: targetRev], keeping: guarding)
+            XCTFail("A changed keeper is not a surviving duplicate")
+        } catch { XCTAssertTrue(isConflict(error)) }
+        try FileManager.default.removeItem(at: keeperURL)
+        do {
+            _ = try await store.moveToTrash([target], expected: [target: targetRev], keeping: guarding)
+            XCTFail("Moved the last remaining public copy")
+        } catch { XCTAssertTrue(isConflict(error)) }
+        XCTAssertEqual(try Data(contentsOf: targetURL), bytes)
+        let publicTrash = try await store.trashedItems()
+        XCTAssertTrue(publicTrash.isEmpty)
+        let valid = try await store.save(bytes, named: "another.txt", in: "")
+        let validEntry = try await store.list().first { $0.path == valid }
+        let kept = try XCTUnwrap(validEntry)
+        let current = PublicFileRevision(identity: try XCTUnwrap(kept.identity), size: kept.size, modified: kept.modified)
+        let moved = try await store.moveToTrash([target], expected: [target: targetRev], keeping: [target: (valid, current)])
+        XCTAssertEqual(moved.count, 1)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL(valid)), bytes)
+
+        let vault = try await self.vault()
+        let folder = try await vault.createFolder(name: "Keepers", parent: nil)
+        let original = try await vault.importData(bytes, name: "Original", parent: folder.id)
+        let copy = try await vault.importData(bytes, name: "Copy", parent: nil)
+        let checked = [copy.id: (id: original.id, storage: original.storageID)]
+        do {
+            try await vault.moveToTrash([folder.id, copy.id], expectedStorage: [copy.id: copy.storageID], keeping: checked)
+            XCTFail("Keeper's parent is in the same delete batch")
+        } catch { XCTAssertTrue(isConflict(error)) }
+        try await vault.moveToTrash([folder.id])
+        do {
+            try await vault.moveToTrash([copy.id], expectedStorage: [copy.id: copy.storageID], keeping: checked)
+            XCTFail("A keeper in Recently Deleted isn't a live copy")
+        } catch { XCTAssertTrue(isConflict(error)) }
+        let visible = await vault.isVisible(copy.id)
+        XCTAssertTrue(visible)
+        _ = try await vault.restoreFromTrash([folder.id])
+        do {
+            try await vault.moveToTrash([copy.id], keeping: [copy.id: (original.id, UUID())])
+            XCTFail("Changed content must not count as an identical keeper")
+        } catch { XCTAssertTrue(isConflict(error)) }
+        let blobName = original.storageID.uuidString.lowercased() + ".dat"
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: scratch, includingPropertiesForKeys: nil))
+        let blob = try XCTUnwrap(files.compactMap { $0 as? URL }.first { $0.lastPathComponent == blobName })
+        let saved = scratch.appendingPathComponent("retained-fixture")
+        try FileManager.default.moveItem(at: blob, to: saved)
+        do {
+            try await vault.moveToTrash([copy.id], expectedStorage: [copy.id: copy.storageID], keeping: checked)
+            XCTFail("Inventory alone is not a copy if Files removed the underlying private blob")
+        } catch { XCTAssertTrue(isConflict(error)) }
+        try FileManager.default.moveItem(at: saved, to: blob)
+        try await vault.moveToTrash([copy.id], expectedStorage: [copy.id: copy.storageID], keeping: checked)
+        let remaining = try await vault.allFiles().map(\.id)
+        XCTAssertEqual(remaining, [original.id])
+    }
+
     func testPublicTrashRoundTripKeepsMetadata() async throws {
         let store = try await publicStore()
         _ = try await store.createFolder("Trip", in: "Pictures")

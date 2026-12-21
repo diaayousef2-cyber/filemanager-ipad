@@ -160,6 +160,44 @@ import FileManagerCore
 
     // MARK: Persistence (B-56)
 
+    func testUrgentBookmarkSavePreemptsHistoryAndColdNoOpDoesNotWrite() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { browser.tearDown(); try? FileManager.default.removeItem(at: root) }
+        browser.save(.history) // ten seconds, scheduled first
+        let id = try XCTUnwrap(browser.addBookmark(title: "Keep", address: "https://example.com/", in: nil))
+        try await wait { FileManager.default.fileExists(atPath: browser.libraryURL.path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: browser.historyURL.path), "a slow timer cannot postpone an unrelated urgent part")
+
+        browser.save(.sessions)
+        browser.persistNow()
+        let marker = Date(timeIntervalSince1970: 1_300_000_000)
+        try FileManager.default.setAttributes([.modificationDate: marker], ofItemAtPath: browser.sessionsURL.path)
+        let restored = BrowserModel(snapshotURL: browser.sessionsURL, shield: browser.shield)
+        defer { restored.tearDown() }
+        XCTAssertEqual(restored.bookmarks.item(id)?.title, "Keep")
+        restored.save(.sessions)
+        restored.persistNow()
+        XCTAssertEqual(try modified(restored.sessionsURL), marker, "loading and re-saving an identical snapshot did not replace the file")
+    }
+
+    func testFailedBookmarkWriteRetriesWithoutAnotherInteraction() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { browser.tearDown(); try? FileManager.default.removeItem(at: root) }
+        let library = browser.libraryURL
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        try Data([1]).write(to: library.appendingPathComponent("barrier"))
+        let id = try XCTUnwrap(browser.addBookmark(title: "Survives", address: "https://example.com/", in: nil))
+        browser.persistNow()
+        XCTAssertTrue(browser.hasUnsavedChanges)
+        XCTAssertNotNil(browser.error)
+        try FileManager.default.removeItem(at: library)
+        // No second edit, suspend or persistNow: expiry of the bounded retry must recover it.
+        try await wait { !browser.hasUnsavedChanges && FileManager.default.fileExists(atPath: library.path) }
+        let reopened = BrowserModel(snapshotURL: browser.sessionsURL, shield: browser.shield)
+        defer { reopened.tearDown() }
+        XCTAssertEqual(reopened.bookmarks.item(id)?.title, "Survives")
+    }
+
     func testThreeFilesWrittenOnlyWhenTheirPartChanges() async throws {
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -15,7 +15,7 @@ public enum BoundedIO {
     }
     /// Foundation allows short reads before EOF. Complete a requested range without
     /// confusing an ordinary short read with a truncated authenticated record.
-    static func readUpTo(_ handle: FileHandle, count: Int) throws -> Data {
+    public static func readUpTo(_ handle: FileHandle, count: Int) throws -> Data {
         guard count >= 0 else { throw FMError.invalidData }
         guard count > 0 else { return Data() }
         var result = try handle.read(upToCount: count) ?? Data()

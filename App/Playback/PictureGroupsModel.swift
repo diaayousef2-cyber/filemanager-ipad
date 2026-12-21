@@ -4,6 +4,14 @@ import FileManagerCore
 /// Whether the open library's picture groups have been read.
 enum PictureGroupsState: Equatable { case unread, loading, loaded, failed }
 
+struct PictureGroupWrite {
+    let groups: [PictureGroup]
+    let privateMode: Bool
+    let session: UUID?
+    let generation: UUID
+    let epoch: UUID
+}
+
 /// Picture groups: the pictures on screen saved under a name and opened again together later.
 /// Public groups live in one JSON file beside the playlists; private ones are sealed inside the
 /// library. Public members follow moves and renames made in the app; a member whose file is gone
@@ -12,7 +20,6 @@ extension AppModel {
     /// A library opened or closed: its groups are read again when next needed.
     func forgetPictureGroups() {
         pictureGroupGeneration = UUID(); pictureGroups = []; pictureGroupsState = .unread; pictureGroupsShown = false
-        pictureGroupEntries = [:]
     }
 
     func loadPictureGroups(force: Bool = false) async {
@@ -22,8 +29,12 @@ extension AppModel {
         await pictureGroupSave?.value
         guard token == pictureGroupGeneration, privateMode == inVault else { return }
         do {
+            // Groups remain usable even if an unrelated album document could not load.
+            var session = privateAlbumSession
+            if privateMode, session == nil { session = try await vault.metadataSession() }
             let groups = privateMode ? try await vault.pictureGroups() : try await publicPictureGroups.load()
             guard token == pictureGroupGeneration, privateMode == inVault else { return }
+            if privateMode { privateAlbumSession = session }
             pictureGroups = groups; pictureGroupsState = .loaded
         } catch {
             guard token == pictureGroupGeneration, privateMode == inVault else { return }
@@ -38,19 +49,31 @@ extension AppModel {
             if pictureGroupsState == .failed { notice = "The saved picture groups could not be verified, so nothing was changed. Back up the library before trying again." }
             return
         }
-        let privateMode = inVault, token = pictureGroupGeneration, previous = pictureGroupSave, epoch = self.epoch
-        let session = privateAlbumSession
+        let privateMode = inVault, session = privateAlbumSession
         guard next != pictureGroups, !privateMode || session != nil else { return }
-        let before = pictureGroups
+        pictureGroupGeneration = UUID()
         pictureGroups = next
-        pictureGroupSave = Task {
-            await previous?.value
+        pendingPictureGroupWrite = PictureGroupWrite(groups: next, privateMode: privateMode, session: session, generation: pictureGroupGeneration, epoch: epoch)
+        guard pictureGroupSave == nil else { return }
+        pictureGroupSave = Task { await self.drainPictureGroupWrites() }
+    }
+
+    private func drainPictureGroupWrites() async {
+        defer { pictureGroupSave = nil }
+        while let write = pendingPictureGroupWrite {
+            pendingPictureGroupWrite = nil
             do {
-                if privateMode { try await self.vault.savePictureGroups(next, session: session) } else { try await self.publicPictureGroups.save(next) }
-            } catch is CancellationError {} catch {
-                guard token == self.pictureGroupGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
-                if self.pictureGroups == next { self.pictureGroups = before }
-                self.notice = FileJob.message(error)
+                if write.privateMode { try await vault.savePictureGroups(write.groups, session: write.session) }
+                else { try await publicPictureGroups.save(write.groups) }
+            } catch {
+                guard write.generation == pictureGroupGeneration, write.epoch == epoch, write.privateMode == inVault else { continue }
+                // The preceding optimistic revision need not have reached disk either. Recover
+                // the actual committed list (including external edits), never a guessed rollback.
+                let saved = write.privateMode ? try? await vault.pictureGroups() : try? await publicPictureGroups.load()
+                guard write.generation == pictureGroupGeneration, write.epoch == epoch, write.privateMode == inVault else { continue }
+                if let saved { pictureGroups = saved }
+                else { pictureGroupsState = .failed }
+                notice = FileJob.message(error)
             }
         }
     }
@@ -64,69 +87,79 @@ extension AppModel {
         savePictureGroups(next)
     }
 
-    /// Saves the pictures on screen as a new group (or into an existing one).
-    func saveCurrentPictures(name: String, into existing: UUID? = nil) {
-        let (members, synced) = stage.groupMembers()
-        guard !members.isEmpty else { showToast("Open some pictures first", symbol: "pip"); return }
-        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
-        let docks = stage.state.docks
-        attempt {
-            await self.loadPictureGroups()
-            guard self.pictureGroupsState == .loaded else { return }
-            if let existing, let index = self.pictureGroups.firstIndex(where: { $0.id == existing }) {
-                var next = self.pictureGroups
-                next[index].members = members; next[index].synced = synced; next[index].docks = docks; next[index].cover = .mosaic
-                self.savePictureGroups(next)
-                self.warmPictureGroup(next[index])
-                self.showToast("Updated “\(next[index].name)” · " + Self.count(members.count, "picture"), symbol: "pip.swap")
-            } else {
-                let group = PictureGroup(name: trimmed.isEmpty ? PictureGroups.suggestedName(self.pictureGroups) : trimmed, members: members, docks: docks, synced: synced)
-                self.savePictureGroups([group] + self.pictureGroups)
-                self.warmPictureGroup(group)
-                self.showToast("Saved “\(group.name)” · " + Self.count(members.count, "picture"), symbol: "pip.swap")
-            }
+    /// Apply the current list selection to the latest group exactly once. Replaying a stale
+    /// pre-delete snapshot for each row used to resurrect all but the final selected picture.
+    func removePictureGroupMembers(_ ids: Set<UUID>, from id: UUID) {
+        guard !ids.isEmpty else { return }
+        changePictureGroup(id) { group in
+            let kept = Set(group.members.map(\.id)).subtracting(ids)
+            if let pruned = PictureGroups.pruned(group, keeping: kept) { group = pruned }
+            else { group.members.removeAll() }
         }
     }
 
-    /// Warm saved member icons once on explicit save. A cache hit uses no
-    /// decoding or writes; private icons are sealed by ThumbnailLoader.
+    /// Saves the pictures on screen as a new group (or into an existing one).
+    func saveCurrentPictures(name: String, into existing: UUID? = nil) {
+        let token = epoch, library = inVault
+        let snapshot = stage.groupMembers()
+        let members = snapshot.members.filter { ($0.source.item != nil) == library }
+        let ids = Set(members.map(\.id))
+        let selected = snapshot.synced.filter(ids.contains)
+        let synced = selected.count >= 2 ? selected : []
+        guard !members.isEmpty else { showToast("Open pictures from this library first", symbol: "pip"); return }
+        let trimmed = PictureGroups.boundedName(name), docks = stage.state.docks
+        attempt {
+            await self.loadPictureGroups()
+            guard token == self.epoch, self.pictureGroupsState == .loaded else { return }
+            let group: PictureGroup
+            if let existing {
+                guard let index = self.pictureGroups.firstIndex(where: { $0.id == existing }) else { return }
+                var next = self.pictureGroups
+                group = PictureGroups.updating(next[index], members: members, docks: docks, synced: synced)
+                next[index] = group
+                self.savePictureGroups(next)
+            } else {
+                group = PictureGroup(name: trimmed.isEmpty ? PictureGroups.suggestedName(self.pictureGroups) : trimmed, members: members, docks: docks, synced: synced)
+                self.savePictureGroups([group] + self.pictureGroups)
+            }
+            await self.pictureGroupSave?.value
+            guard token == self.epoch, self.pictureGroupsState == .loaded, self.pictureGroups.first(where: { $0.id == group.id }) == group else { return }
+            self.warmPictureGroup(group)
+            self.showToast((existing == nil ? "Saved" : "Updated") + " “" + group.name + "” · " + Self.count(members.count, "picture"), symbol: "pip.swap")
+        }
+    }
+
+    /// Warm saved member icons once on explicit save. Resolve unique files as one batch; don't
+    /// retain a whole-library metadata cache or scan every saved playback queue for each icon.
     private func warmPictureGroup(_ group: PictureGroup) {
         let token = epoch
         Task(priority: .utility) { [weak self] in
-            guard let self else { return }
-            await self.pictureGroupSave?.value
+            guard let self, token == self.epoch else { return }
+            guard let sources = try? await self.resolveGroupReferences(PictureGroups.references(in: group, includingQueues: false)) else { return }
             for member in group.members {
                 guard !Task.isCancelled, token == self.epoch,
-                      self.pictureGroups.contains(where: { $0.id == group.id && $0.members == group.members }) else { return }
-                guard let entry = await self.pictureGroupEntry(member.source) else { continue }
-                guard token == self.epoch else { return }
-                let icon = entry.savedGroupIcon(group: group.id, member: member)
+                      let current = self.pictureGroups.first(where: { $0.id == group.id }) else { return }
+                guard member.kind != "audio", let source = sources[member.source],
+                      current.members.contains(where: { $0.id == member.id && $0.source == member.source && $0.playback.seconds == member.playback.seconds }) else { continue }
+                let icon = source.savedGroupIcon(group: group.id, member: member)
                 _ = await ThumbnailLoader.shared.image(for: icon, bucket: ThumbnailPlan.bucket(pixels: 128), model: self, urgent: false)
             }
         }
     }
 
-    /// The file a member refers to, if it is still in the open library (and not deleted).
+    // The album and picture-group resolvers perform exactly the same path, identity and vault
+    // visibility checks. Album presentation belongs to the consumer, not a saved group source.
+    private func resolveGroupReferences(_ refs: [PlaylistReference]) async throws -> [PlaylistReference: ExplorerEntry] {
+        let entries = try await resolveAlbumReferences(refs)
+        return entries.compactMapValues { entry in
+            guard !entry.folder else { return nil }
+            var copy = entry; copy.albumBound = false; return copy
+        }
+    }
+
     func pictureGroupEntry(_ reference: PlaylistReference) async -> ExplorerEntry? {
-        let token = epoch
-        if let id = reference.item {
-            guard inVault, await vault.isVisible(id), let item = try? await vault.item(id), !item.folder,
-                  token == epoch, inVault else { return nil }
-            let entry = Self.entry(item)
-            pictureGroupEntries[reference] = entry; return entry
-        }
-        guard !inVault, let path = reference.path, let url = try? publicStore.fileURL(path) else { return nil }
-        let values = await BackgroundWork.optional { () -> (regular: Bool, size: Int, modified: Date?, identity: PublicFileIdentity?, thumbnail: ThumbnailChoice?, annotation: ItemAnnotation?) in
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
-            return (values.isRegularFile == true && values.isSymbolicLink != true, values.fileSize ?? 0, values.contentModificationDate,
-                    PublicFileIdentity.read(url), PublicStore.thumbnail(at: url), PublicStore.annotation(at: url))
-        }
-        guard let values, values.regular, token == epoch, !inVault,
-              reference.identity == nil || reference.identity == values.identity else { return nil }
-        let entry = ExplorerEntry(id: path, name: url.lastPathComponent, kind: FileKind(extension: url.pathExtension), size: Int64(values.size),
-                                  modified: values.modified ?? .distantPast, publicPath: path, publicIdentity: values.identity, thumbnail: values.thumbnail, annotation: values.annotation, location: PublicStore.parent(of: path))
-        pictureGroupEntries[reference] = entry
-        return entry
+        let entries = try? await resolveGroupReferences([reference])
+        return entries?[reference]
     }
 
     /// Opens a group's pictures: replacing the pictures on screen or beside them, on screen or all on
@@ -138,25 +171,18 @@ extension AppModel {
         attempt {
             var files: [UUID: (file: OpenFile, queue: [ExplorerEntry])] = [:], missing = Set<UUID>()
             func releaseAll() async { for value in files.values { if let reader = value.file.reader { await self.vault.release(reader) } } }
+            let sources = try await self.resolveGroupReferences(PictureGroups.references(in: group, includingQueues: true))
             for member in group.members {
-                guard token == self.epoch else { await releaseAll(); throw FMError.locked }
-                guard let entry = await self.pictureGroupEntry(member.source), MediaStage.supported(entry), let file = try? await self.open(entry) else { missing.insert(member.id); continue }
-                var queue: [ExplorerEntry] = []
-                if member.queue.count > 1 {
-                    for reference in member.queue {
-                        if reference == member.source { queue.append(entry) }
-                        else if let next = self.pictureGroupEntries[reference] { queue.append(next) }
-                        else if let next = await self.pictureGroupEntry(reference) { queue.append(next) }
-                    }
-                }
-                files[member.id] = (file, queue)
+                guard token == self.epoch, !Task.isCancelled else { await releaseAll(); throw CancellationError() }
+                guard let entry = sources[member.source], MediaStage.supported(entry), let file = try? await self.open(entry) else { missing.insert(member.id); continue }
+                files[member.id] = (file, member.queue.compactMap { sources[$0] }.filter(MediaStage.supported))
             }
             guard token == self.epoch else { await releaseAll(); throw FMError.locked }
             // A temporary decode/permission/identity failure is not a request
             // to delete a saved group or its member. Keep the group intact.
             guard !files.isEmpty else { throw FMError.unsupported("None of the saved pictures are available right now. The group was kept.") }
             self.stage.openGroup(group, files: files, replacing: replacing, shelf: shelf)
-            if !missing.isEmpty { self.showToast(Self.count(missing.count, "picture") + " unavailable. Their saved shortcuts were kept.", symbol: "exclamationmark.triangle") }
+            if !missing.isEmpty { self.showToast(Self.count(missing.count, "picture") + " unavailable. Their group entries were kept.", symbol: "exclamationmark.triangle") }
         }
     }
 

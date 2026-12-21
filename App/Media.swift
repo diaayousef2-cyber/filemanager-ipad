@@ -100,18 +100,14 @@ struct MediaTileImage: View {
     @State private var representedSource: String
     private var source: String { ThumbnailLoader.sourceIdentity(entry, session: style.session) }
     private var wantsLive: Bool { style.allowLiveThumbnails && ThumbnailLoader.live(entry) }
+    private var presentationVisible: Bool { parentVisible && style.presentationVisible }
     init(entry: ExplorerEntry, style: TileStyle, model: AppModel, symbolSize: CGFloat = 38) {
         self.entry = entry; self.style = style; self.model = model; self.symbolSize = symbolSize
-        let loader = ThumbnailLoader.shared
-        var image: UIImage?, frames: FrameSet?
-        if !style.obscured, ThumbnailLoader.supports(entry) {
-            if ThumbnailLoader.live(entry) { frames = loader.cachedFrames(entry, bucket: style.bucket, session: style.session) }
-            image = frames == nil ? loader.cached(entry, bucket: style.bucket, session: style.session) : nil
-        }
+        let seed: ThumbnailSeed = style.obscured ? .empty : ThumbnailLoader.shared.seed(entry, bucket: style.bucket, session: style.session, allowLive: style.allowLiveThumbnails)
         _representedSource = State(initialValue: ThumbnailLoader.sourceIdentity(entry, session: style.session))
-        _shown = State(initialValue: image != nil || frames != nil ? Self.shownKey(entry, style) : nil)
-        _frames = State(initialValue: frames)
-        _image = State(initialValue: image ?? (style.obscured || frames != nil ? nil : loader.placeholder(entry, session: style.session)))
+        _shown = State(initialValue: seed.complete ? Self.shownKey(entry, style) : nil)
+        _frames = State(initialValue: seed.frames)
+        _image = State(initialValue: seed.image)
     }
     var body: some View {
         // The rectangle takes exactly the space offered; pictures fill it as an overlay, so a
@@ -119,11 +115,11 @@ struct MediaTileImage: View {
         Rectangle().fill(Design.color(entry.kind).opacity(0.08).gradient)
             .overlay { picture }
             .clipped()
-            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured, live: style.allowLiveThumbnails)) { await load() }
+            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured, live: style.allowLiveThumbnails, visible: presentationVisible)) { await load() }
     }
     @ViewBuilder private var picture: some View {
         if !style.obscured, source == representedSource, let frames {
-            if wantsLive { FlipbookView(frames: frames).environment(\.thumbnailPlaybackVisible, parentVisible && style.presentationVisible) }
+            if wantsLive { FlipbookView(frames: frames).environment(\.thumbnailPlaybackVisible, presentationVisible) }
             else if let first = frames.frames.first { Image(decorative: first, scale: 1).resizable().scaledToFill() }
         } else if !style.obscured, source == representedSource, let image {
             Image(uiImage: image).resizable().scaledToFill()
@@ -139,12 +135,15 @@ struct MediaTileImage: View {
             .padding(6)
         }
     }
-    private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool; let live: Bool }
+    private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool; let live: Bool; let visible: Bool }
     private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle) -> String {
         ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString + "|\(style.allowLiveThumbnails)"
     }
     private func load() async {
         guard !style.obscured, ThumbnailLoader.supports(entry) else { image = nil; frames = nil; shown = nil; return }
+        // A full-screen movie/browser should not only pause the clock, it
+        // should release this tile's interest in expensive frame extraction.
+        guard presentationVisible, !Task.isCancelled else { return }
         let wanted = Self.shownKey(entry, style), requestedSource = source
         let loader = ThumbnailLoader.shared
         if representedSource != requestedSource {
@@ -153,10 +152,11 @@ struct MediaTileImage: View {
             image = loader.placeholder(entry, session: style.session)
         }
         guard shown != wanted else { return }
-        if !wantsLive, ThumbnailLoader.live(entry),
-           let cached = loader.cachedFrames(entry, bucket: style.bucket, session: style.session) {
-            frames = cached; image = nil; shown = wanted; return
+        let seed = loader.seed(entry, bucket: style.bucket, session: style.session, allowLive: style.allowLiveThumbnails)
+        if seed.complete {
+            frames = seed.frames; image = seed.image; shown = wanted; return
         }
+        if let preview = seed.image { image = preview; frames = nil }
         if wantsLive, let set = await loader.frames(for: entry, bucket: style.bucket, model: model) {
             guard !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
             frames = set; image = nil; shown = wanted

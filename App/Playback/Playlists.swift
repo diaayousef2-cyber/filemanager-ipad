@@ -896,9 +896,9 @@ struct AlbumDetailView: View {
     }
     private func handleDestination(at point: CGPoint) -> HandleDestination? {
         guard scrollFrame.contains(point) else { return nil }
-        for row in visibleRows {
-            if let frame = rowFrames[row.ref], frame.contains(point) { return .before(row.ref) }
-        }
+        // Layout supplied frames only for realized cells. Never scan an entire 50,000-file
+        // album on each finger movement just to find the cell directly underneath.
+        if let target = rowFrames.first(where: { $0.value.contains(point) }) { return .before(target.key) }
         if let last = visibleRows.last, let frame = rowFrames[last.ref], point.y >= frame.maxY, point.y < frame.maxY + 36 { return .end }
         return nil
     }
@@ -971,10 +971,13 @@ struct AlbumDetailView: View {
                     }
                     if let style = row.style, style.thumbnail != nil || style.automaticThumbnail == true || style.artwork != nil {
                         Button("Use Original Thumbnail", systemImage: "arrow.counterclockwise") {
-                            model.changeAlbum(id) { album in var value = style; value.thumbnailData = nil; value.automaticThumbnail = nil; value.artwork = nil; album.setStyle(value) }
+                            model.changeAlbum(id) { album in
+                                guard var value = album.style(for: row.ref) else { return }
+                                value.thumbnailData = nil; value.automaticThumbnail = nil; value.artwork = nil; album.setStyle(value)
+                            }
                         }
                     }
-                    if row.style != nil { Button("Reset Item Appearance", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.setStyle(AlbumShortcutStyle(source: row.ref)) } } }
+                    if row.style?.hasAppearance == true { Button("Reset Item Appearance", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.resetAppearance(for: row.ref) } } }
                     if row.original == nil { Button("Relink Original", systemImage: "link") { sheet = .relink(row.ref) } }
                     if album.display.order == .manual {
                         Button("Move to Beginning", systemImage: "arrow.up.to.line") { model.reorderAlbumItems([row.ref], in: id, before: album.entries.first, basis: nil) }
@@ -1304,7 +1307,14 @@ struct ImageThumbnailEditor: View {
             }.padding()
             }.background(Design.canvas).navigationTitle("Picture Crop").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { save(.still(at: 0, crop: placement.crop(aspect: aspect))); dismiss() }.disabled(image == nil) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let previous = entry.thumbnail?.crop
+                        let crop = ThumbnailEdit.crop(placement, previous: previous, aspect: aspect)
+                        save(crop == previous ? entry.thumbnail : crop.map { .still(at: 0, crop: $0) })
+                        dismiss()
+                    }.disabled(image == nil)
+                }
             }
         }.presentationDetents([.large]).presentationSizing(.page).task {
             let session = model.presentationID

@@ -5,6 +5,8 @@ import FileManagerCore
 enum ExplorerSheet: Identifiable {
     case info([ExplorerEntry])
     case share([URL])
+    /// An existing sealed vault blob, not a temporary share copy. Never remove it on dismissal.
+    case shareEncrypted(URL)
     /// Move to…, Copy to… or Extract to…: a folder picker.
     case destination(DestinationRequest)
     case batchRename([ExplorerEntry])
@@ -14,6 +16,7 @@ enum ExplorerSheet: Identifiable {
         switch self {
         case .info(let items): return "info:" + items.map(\.id).joined(separator: "|")
         case .share(let urls): return "share:" + urls.map(\.path).joined(separator: "|")
+        case .shareEncrypted(let url): return "share-encrypted:" + url.lastPathComponent
         case .destination(let request): return "destination:" + request.id.uuidString
         case .batchRename(let items): return "rename:" + items.map(\.id).joined(separator: "|")
         case .clipStudio(let items): return "clips:" + items.map(\.id).joined(separator: "|")

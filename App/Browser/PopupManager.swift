@@ -26,6 +26,7 @@ struct PopupManager: View {
     }
 
     var body: some View {
+        let visibleRules = rules
         Form {
             if let opened = model.popupOrigin(model.selectedTab), !globalOnly {
                 Section("Opened Pop-up") {
@@ -64,13 +65,13 @@ struct PopupManager: View {
                 }
             }
             ForEach(PopupRule.Decision.allCases, id: \.self) { action in
-                ruleSection(action)
+                ruleSection(action, rules: visibleRules)
             }
         }
         .navigationTitle("Pop-up Manager")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filter, prompt: "Find rules")
-        .animation(Design.Motion.resolved(Design.Motion.quick), value: rules)
+        .animation(Design.Motion.resolved(Design.Motion.quick), value: visibleRules)
         .onAppear {
             guard !initialized else { return }; initialized = true
             if globalOnly { scope = .global }
@@ -82,7 +83,7 @@ struct PopupManager: View {
         }
     }
 
-    private func ruleSection(_ action: PopupRule.Decision) -> some View {
+    private func ruleSection(_ action: PopupRule.Decision, rules: [PopupRule]) -> some View {
         Section(action == .block ? "Blocked" : "Allowed") {
             let matching = rules.filter { $0.decision == action }
             if matching.isEmpty { Text("No rules").foregroundStyle(.secondary) }
@@ -99,11 +100,25 @@ struct PopupManager: View {
                 .swipeActions {
                     Button("Delete", systemImage: "trash", role: .destructive) { model.removePopupRule(rule.id, temporary: temporary) }
                 }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    flipButton(rule)
+                }
                 .contextMenu {
+                    flipButton(rule)
                     Button("Delete Rule", systemImage: "trash", role: .destructive) { model.removePopupRule(rule.id, temporary: temporary) }
                 }
             }
         }
+    }
+
+    private func flipButton(_ rule: PopupRule) -> some View {
+        let allow = rule.decision == .block
+        return Button(allow ? "Allow Instead" : "Block Instead", systemImage: allow ? "checkmark.shield" : "hand.raised") {
+            var updated = rule
+            updated.decision = allow ? .allow : .block
+            if !model.setPopupRule(updated, temporary: temporary) { error = model.error }
+        }
+        .tint(allow ? Color.green : Color.orange)
     }
 
     private func apply(origin: URL?, initial: URL) {
@@ -130,6 +145,7 @@ struct PopupManager: View {
         guard let rule = PopupRule(decision: decision, openerScope: opener, destination: destination, matchPath: exactPath) else {
             error = "This address cannot be used as a rule."; return
         }
-        model.setPopupRule(rule, temporary: temporary); error = nil; target = ""
+        guard model.setPopupRule(rule, temporary: temporary) else { error = model.error; return }
+        error = nil; target = ""
     }
 }

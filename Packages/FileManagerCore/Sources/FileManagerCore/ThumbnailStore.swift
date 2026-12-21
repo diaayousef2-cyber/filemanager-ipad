@@ -57,10 +57,15 @@ public final class ThumbnailStore: @unchecked Sendable {
     // make it an overestimate; a trim or size request reconciles it.
     private var estimatedBytes: Int64?
     // Recency is deliberately RAM-only. Reading a thumbnail never updates its disk metadata.
+    // Keep it separate from slow filesystem publication/eviction so display
+    // reads need not wait for an initial inventory or a cache trim.
+    private let recencyLock = NSLock()
     private var access: [URL: Date] = [:]
     private func touched(_ url: URL) {
-        if access.count >= 32_768 { access.removeAll(keepingCapacity: true) }
-        access[url] = Date()
+        recencyLock.withLock {
+            if access.count >= 32_768, access[url] == nil { access.removeAll(keepingCapacity: true) }
+            access[url] = Date()
+        }
     }
     public let limit: Int64
 
@@ -128,15 +133,14 @@ public final class ThumbnailStore: @unchecked Sendable {
     /// The stored frames of `key`, or nil when missing, of another variant, or damaged.
     public func read(_ key: ThumbnailSlot, in space: ThumbnailSpace) -> [Data]? {
         let url = file(space, key)
-        guard let result = readSlot(key, in: space) else { return nil }
-        lock.withLock { touched(url) }
+        guard let result = readSlot(key, in: space, at: url) else { return nil }
+        touched(url)
         return result
     }
-    private func readSlot(_ key: ThumbnailSlot, in space: ThumbnailSpace) -> [Data]? {
-        let url = file(space, key)
-        guard let stamp = try? FileSystemSupport.Stamp(url),
-              stamp.length <= UInt64(Self.maximumBytes + 64),
-              let stored = try? BoundedIO.read(url, limit: Self.maximumBytes + 64) else { return nil }
+    private func readSlot(_ key: ThumbnailSlot, in space: ThumbnailSpace, at url: URL) -> [Data]? {
+        // BoundedIO already requires a regular, non-symlink file within the
+        // size limit and detects short/growing reads. No duplicate stat here.
+        guard let stored = try? BoundedIO.read(url, limit: Self.maximumBytes + 64) else { return nil }
         let plain: Data
         switch space {
         case .shared: plain = stored
@@ -154,14 +158,14 @@ public final class ThumbnailStore: @unchecked Sendable {
             // Serialize publication and eviction. Cancelled jobs must not recreate
             // a cleared cache or write a retired private thumbnail.
             guard !Task.isCancelled else { return }
-            if readSlot(key, in: space) == parts { touched(url); return }
+            if readSlot(key, in: space, at: url) == parts { touched(url); return }
             var data = Self.pack(parts, variant: key.variant)
             if case .sealed(let sealer) = space {
                 guard let sealed = try? sealer.seal(data, label: url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent) else { return }
                 data = sealed
             }
             guard !Task.isCancelled else { return }
-            if estimatedBytes == nil { estimatedBytes = entries().reduce(0) { $0 + $1.size } }
+            if estimatedBytes == nil { estimatedBytes = diskBytes() }
             let replaced = (try? FileSystemSupport.Stamp(url)).map { Int64(clamping: $0.length) } ?? 0
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -196,54 +200,76 @@ public final class ThumbnailStore: @unchecked Sendable {
         lock.withLock {
             try? FileManager.default.removeItem(at: root)
             estimatedBytes = FileManager.default.fileExists(atPath: root.path) ? nil : 0
-            access.removeAll()
+            recencyLock.withLock { access.removeAll() }
         }
     }
 
     // MARK: Size
 
     struct Entry { let url: URL; let size: Int64; let date: Date }
-    private func entries() -> [Entry] {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
-        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [] }
-        var result: [Entry] = []
+    private func visitFiles(byDate: Bool = false, _ receive: (Entry) -> Void) {
+        let keys: [URLResourceKey] = byDate ? [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey] : [.isRegularFileKey, .fileSizeKey]
+        let wanted = Set(keys)
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return }
         for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
-            result.append(Entry(url: url, size: Int64(values.fileSize ?? 0), date: values.contentModificationDate ?? .distantPast))
+            guard let values = try? url.resourceValues(forKeys: wanted), values.isRegularFile == true else { continue }
+            receive(Entry(url: url, size: Int64(values.fileSize ?? 0), date: values.contentModificationDate ?? .distantPast))
         }
-        return result
+    }
+    private func diskBytes() -> Int64 {
+        var total: Int64 = 0
+        visitFiles { total += $0.size }
+        return total
     }
     /// Bytes on disk.
     public func size() -> Int64 {
         lock.withLock {
-            let total = entries().reduce(Int64(0)) { $0 + $1.size }
+            let total = diskBytes()
             estimatedBytes = total; return total
         }
     }
     /// Above the limit, removes the least recently used files. Recency is never written.
     public func trim() { lock.withLock { trimLocked() } }
     private func trimLocked() {
-        let all = entries()
-        var total = all.reduce(Int64(0)) { $0 + $1.size }
-        let sizes = Dictionary(all.map { ($0.url, $0.size) }, uniquingKeysWith: { first, _ in first })
-        for url in Self.trimmed(all.map { ($0.url, $0.size, access[$0.url] ?? $0.date) }, limit: limit) {
+        var total: Int64 = 0
+        var files: [(URL, Int64, Date)] = []
+        let recent = recencyLock.withLock { access }
+        visitFiles(byDate: true) { entry in
+            total += entry.size
+            files.append((entry.url, entry.size, recent[entry.url] ?? entry.date))
+        }
+        var folders: Set<URL> = []
+        estimatedBytes = Self.evict(&files, total: total, limit: limit) { url in
             do {
                 try FileManager.default.removeItem(at: url)
-                total -= sizes[url] ?? 0
-                access.removeValue(forKey: url)
-                let folder = url.deletingLastPathComponent()
-                if (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true { try? FileManager.default.removeItem(at: folder) }
-            } catch { /* conservative: failed removal still counts */ }
+                _ = recencyLock.withLock { access.removeValue(forKey: url) }
+                folders.insert(url.deletingLastPathComponent())
+                return true
+            } catch { return false }
         }
-        estimatedBytes = max(0, total)
+        for folder in folders where (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+    /// One in-place sort, without a second all-files dictionary or a parallel
+    /// removal list. Only successful unlinks count toward the target.
+    private static func evict<Key>(_ files: inout [(Key, Int64, Date)], total: Int64, limit: Int64,
+                                   remove: (Key) -> Bool) -> Int64 {
+        guard total > limit else { return total }
+        files.sort { $0.2 < $1.2 }
+        var remaining = total
+        let target = limit / 4 * 3
+        for (key, bytes, _) in files {
+            guard remaining > target else { break }
+            if remove(key) { remaining -= bytes }
+        }
+        return remaining
     }
     /// What `trim` removes: nothing within the limit, else the oldest down to three quarters.
     static func trimmed<Key>(_ files: [(Key, Int64, Date)], limit: Int64) -> [Key] {
-        var total = files.reduce(Int64(0)) { $0 + $1.1 }
-        guard total > limit else { return [] }
-        let target = limit / 4 * 3
+        var sorted = files
         var removed: [Key] = []
-        for file in files.sorted(by: { $0.2 < $1.2 }) where total > target { removed.append(file.0); total -= file.1 }
+        _ = evict(&sorted, total: files.reduce(Int64(0)) { $0 + $1.1 }, limit: limit) { removed.append($0); return true }
         return removed
     }
 }

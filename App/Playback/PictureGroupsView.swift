@@ -72,11 +72,11 @@ private struct MemberPicture: View {
     var side: CGFloat = 64
     @State private var resolved: ExplorerEntry?
     private struct Key: Equatable {
-        let member: PictureGroupMember
+        let source: PlaylistReference
         let session: UUID
         let revision: UUID
     }
-    private var key: Key { Key(member: member, session: model.presentationID, revision: model.albumFilesystemRevision) }
+    private var key: Key { Key(source: member.source, session: model.presentationID, revision: model.albumFilesystemRevision) }
     @State private var loaded: Key?
     var body: some View {
         ZStack {
@@ -200,21 +200,23 @@ struct PictureGroupsPanel: View {
     private var filtered: [PictureGroup] { query.isEmpty ? model.pictureGroups : model.pictureGroups.filter { $0.name.localizedStandardContains(query) } }
 
     private func row(_ group: PictureGroup) -> some View {
-        Button { opening = group } label: {
-            HStack(spacing: 14) {
-                PictureGroupCoverView(group: group).frame(width: 96, height: 60)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(group.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
-                    Text(PictureGroupSummary.line(group)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer(minLength: 0)
-                Button { path.append(group.id) } label: { Image(systemName: "info.circle").font(.title3) }
-                    .buttonStyle(.borderless).accessibilityLabel("Edit " + group.name)
+        HStack(spacing: 12) {
+            Button { opening = group } label: {
+                HStack(spacing: 14) {
+                    PictureGroupCoverView(group: group).frame(width: 96, height: 60)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                        Text(PictureGroupSummary.line(group)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
             }
-            .padding(.vertical, 4).contentShape(Rectangle())
+            .buttonStyle(.plain).accessibilityIdentifier("pictureGroups.group." + group.name)
+            Button { path.append(group.id) } label: {
+                Image(systemName: "info.circle").font(.title3).frame(width: 44, height: 44)
+            }.buttonStyle(.borderless).accessibilityLabel("Edit " + group.name)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("pictureGroups.group." + group.name)
+        .padding(.vertical, 4)
         .contextMenu {
             Button("Open…", systemImage: "play.rectangle") { opening = group }
             if onScreen > 0 { Button("Add to the Pictures on Screen", systemImage: "plus.rectangle.on.rectangle") { model.openPictureGroup(group.id, replacing: false) } }
@@ -231,7 +233,7 @@ struct PictureGroupsPanel: View {
     }
 
     private func rename(_ id: UUID) {
-        let value = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        let value = PictureGroups.boundedName(name)
         guard !value.isEmpty else { return }
         model.changePictureGroup(id) { $0.name = value }
     }
@@ -340,12 +342,11 @@ struct PictureGroupDetailView: View {
                                 if member.id == selectedMember { Image(systemName: "checkmark.circle.fill").foregroundStyle(Design.accent) }
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
-                        .sensoryFeedback(.selection, trigger: selectedMember)
-                        .swipeActions { Button("Remove", systemImage: "minus.circle", role: .destructive) { remove(member.id, from: group) } }
-                        .contextMenu { Button("Remove from Group", systemImage: "minus.circle", role: .destructive) { remove(member.id, from: group) } }
+                        .swipeActions { Button("Remove", systemImage: "minus.circle", role: .destructive) { remove([member.id]) } }
+                        .contextMenu { Button("Remove from Group", systemImage: "minus.circle", role: .destructive) { remove([member.id]) } }
                     }
                     .onMove { from, to in model.changePictureGroup(id) { $0.members.move(fromOffsets: from, toOffset: to) } }
-                    .onDelete { offsets in let ids = offsets.map { group.members[$0].id }; for member in ids { remove(member, from: group) } }
+                    .onDelete { offsets in remove(Set(offsets.compactMap { group.members.indices.contains($0) ? group.members[$0].id : nil })) }
                 } header: { Text(AppModel.count(group.members.count, "picture")) } footer: {
                     Text("Back to front: pictures later in the list open in front, and docked pictures take their side in this order. Removing the last picture deletes the group.")
                 }
@@ -362,6 +363,7 @@ struct PictureGroupDetailView: View {
                 ContentUnavailableView("Group Deleted", systemImage: "rectangle.on.rectangle.slash")
             }
         }
+        .sensoryFeedback(.selection, trigger: selectedMember)
         .navigationTitle(group?.name ?? "Group").navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .onAppear { name = group?.name ?? ""; selectedMember = group?.cover.member }
@@ -370,17 +372,17 @@ struct PictureGroupDetailView: View {
     }
 
     private func commitName() {
-        let value = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        let value = PictureGroups.boundedName(name)
         guard !value.isEmpty, value != group?.name else { return }
         model.changePictureGroup(id) { $0.name = value }
     }
-    private func remove(_ member: UUID, from group: PictureGroup) {
-        guard let kept = PictureGroups.pruned(group, keeping: Set(group.members.map(\.id)).subtracting([member])) else {
-            model.savePictureGroups(model.pictureGroups.filter { $0.id != id }); dismiss(); return
-        }
-        model.changePictureGroup(id) { $0 = kept }
+    private func remove(_ members: Set<UUID>) {
+        guard !members.isEmpty else { return }
+        if let selectedMember, members.contains(selectedMember) { self.selectedMember = nil }
+        model.removePictureGroupMembers(members, from: id)
+        if group == nil { dismiss() }
     }
- }
+}
 
 /// A saved group's cover edits are independent from the media's own thumbnail.
 private struct GroupCoverEditor: View {
@@ -410,6 +412,10 @@ private struct GroupCoverEditor: View {
     private func save(_ choice: ThumbnailChoice?) {
         model.changePictureGroup(groupID) { group in
             guard group.members.contains(where: { $0.id == member.id }) else { return }
+            if case let .custom(current, bytes) = group.cover, current == member.id {
+                if choice == nil && bytes == nil { return }
+                if let previous = bytes.flatMap(ThumbnailChoice.init(encoded:)), let choice, previous.samePresentation(as: choice) { return }
+            }
             group.cover = .custom(member: member.id, thumbnailData: choice?.encoded())
         }
     }

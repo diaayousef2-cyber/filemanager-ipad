@@ -76,6 +76,36 @@ final class ShieldTests: XCTestCase {
         XCTAssertEqual(book.decision(opener: opener, destination: another, sites: suffix), .allow)
     }
 
+    func testMoreSpecificPopupHostsWinRegardlessOfInsertionOrderAndSurviveDeletion() throws {
+        let suffix = PublicSuffixList(text: "com")
+        let opener = URL(string: "https://www.example.com/watch")!
+        let target = URL(string: "https://video.media.example.com/play?token=2")!
+        let wide = try XCTUnwrap(PopupRule(decision: .block, openerScope: nil,
+                                           destination: URL(string: "https://example.com/")!, matchPath: false))
+        let narrow = try XCTUnwrap(PopupRule(decision: .allow, openerScope: nil,
+                                             destination: URL(string: "https://media.example.com/")!, matchPath: false))
+        for sequence in [[narrow, wide], [wide, narrow]] {
+            var book = PopupRuleBook()
+            for rule in sequence { XCTAssertTrue(book.set(rule)) }
+            XCTAssertEqual(book.decision(opener: opener, destination: target, sites: suffix), .allow)
+            var restored = try JSONDecoder().decode(PopupRuleBook.self, from: JSONEncoder().encode(book))
+            XCTAssertEqual(restored.decision(opener: opener, destination: target, sites: suffix), .allow)
+            restored.remove(narrow.id)
+            XCTAssertEqual(restored.decision(opener: opener, destination: target, sites: suffix), .block)
+            XCTAssertNil(restored.decision(opener: opener, destination: URL(string: "https://notexample.com/")!, sites: suffix))
+        }
+    }
+
+    func testDamagedPopupRuleDoesNotDropItsNeighbors() throws {
+        let destination = URL(string: "https://media.example.com/watch")!
+        let rule = try XCTUnwrap(PopupRule(decision: .allow, openerScope: nil, destination: destination, matchPath: true))
+        let valid = try JSONSerialization.jsonObject(with: JSONEncoder().encode(rule))
+        let data = try JSONSerialization.data(withJSONObject: [NSNull(), ["decision": 17], valid])
+        let book = try JSONDecoder().decode(PopupRuleBook.self, from: data)
+        XCTAssertEqual(book.rules, [rule])
+        XCTAssertEqual(book.decision(opener: nil, destination: destination, sites: PublicSuffixList(text: "com")), .allow)
+    }
+
     func testPopupPolicyAndRateLimit() {
         let sites = PublicSuffixList(text: "com")
         var limiter = ShieldRateLimiter(capacity: 3, window: 10)

@@ -129,6 +129,7 @@ STEPS = {"extractor": extractor, "syntax": syntax, "host": host, "recovery": rec
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--require-all", action="store_true", help="fail if any requested test step is unavailable")
     parser.add_argument("--only", help="comma-separated steps: " + ",".join(STEPS))
     args = parser.parse_args()
     chosen = args.only.split(",") if args.only else list(STEPS)
@@ -142,6 +143,8 @@ def main() -> int:
     ran = [status for _, status, _ in results if not status.startswith("skipped")]
     if not ran:
         return 2
+    if args.require_all and len(ran) != len(results):
+        return 1
     return 0 if all(status.startswith("passed") for status in ran) else 1
 
 

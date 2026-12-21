@@ -608,36 +608,50 @@ public struct PopupRule: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var targetLabel: String { destinationHost + (destinationPath ?? " (all paths)") }
-    public var scopeLabel: String { openerScope ?? "Global" }
-
-    fileprivate func matches(opener: URL?, destination: URL, sites: PublicSuffixList) -> Bool {
-        guard valid, let rawHost = destination.host, HTTPPolicy.allowed(destination) else { return false }
-        let host = PublicSuffixList.normalize(rawHost)
-        if let destinationPath {
-            guard host == destinationHost, ShieldScope.pagePath(destination) == destinationPath else { return false }
-        } else if !ShieldDomain.host(host, isWithin: destinationHost) { return false }
-        if let openerScope {
-            guard let scope = ShieldScope(key: openerScope), let opener, let host = opener.host,
-                  scope.covers(host: PublicSuffixList.normalize(host), path: ShieldScope.pagePath(opener) ?? "/", sites: sites) else { return false }
+    public var scopeLabel: String {
+        guard let scope = openerScope.flatMap(ShieldScope.init(key:)) else { return "Global" }
+        switch scope {
+        case .site(let name): return "Website: " + name
+        case .host(let name): return "Domain: " + name
+        case .page(let host, let path): return "Page: " + host + path
         }
-        return true
     }
 
-    fileprivate var rank: Int {
-        let scope = openerScope.flatMap(ShieldScope.init(key:)).map { $0.rank + 1 } ?? 0
-        return scope * 2 + (destinationPath == nil ? 0 : 1)
+    fileprivate typealias MatchRank = (Int, Int, Int, Int, Int)
+
+    /// The opener's most specific scope wins first, then the destination's
+    /// exact path or nearest domain. Never depend on the order rules were added.
+    fileprivate func match(destinationHost host: String, path: String?, openerHost: String?, openerPath: String?,
+                           sites: PublicSuffixList) -> MatchRank? {
+        if let destinationPath, host != destinationHost || destinationPath != path { return nil }
+        var openerRank = 0, precise = 0, length = 0
+        if let openerScope {
+            guard let scope = ShieldScope(key: openerScope), let openerHost,
+                  (scope.rank != 2 || openerPath != nil),
+                  scope.covers(host: openerHost, path: openerPath ?? "/", sites: sites) else { return nil }
+            openerRank = scope.rank + 1
+            precise = scope.isPrefix ? 0 : 1
+            length = openerScope.utf8.count
+        }
+        return (openerRank, precise, length, destinationPath == nil ? 0 : 1, destinationHost.utf8.count)
     }
 }
 
 public struct PopupRuleBook: Codable, Equatable, Sendable {
     public static let maximumRules = 2_000
     public private(set) var rules: [PopupRule] = []
+    /// In memory only. Most windows do not match any user rule; avoid validating
+    /// and parsing up to 2,000 unrelated rules for each new window.
+    private var rulesByHost: [String: [Int]] = [:]
     public init() {}
     public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let decoded = try container.decode([PopupRule].self)
+        let decoded = try browserRecords(PopupRule.self, from: decoder, limit: Self.maximumRules * 2)
         var ids = Set<UUID>()
-        rules = Array(decoded.prefix(Self.maximumRules).filter { $0.valid && ids.insert($0.id).inserted })
+        for rule in decoded where rule.valid && ids.insert(rule.id).inserted {
+            rules.append(rule)
+            if rules.count == Self.maximumRules { break }
+        }
+        rebuildIndex()
     }
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
@@ -650,14 +664,36 @@ public struct PopupRuleBook: Codable, Equatable, Sendable {
             if rules[index].decision == rule.decision { return true }
             var updated = rule; updated.id = rules[index].id; rules[index] = updated; return true
         }
-        guard rules.count < Self.maximumRules else { return false }
+        guard rules.count < Self.maximumRules, !rules.contains(where: { $0.id == rule.id }) else { return false }
+        rulesByHost[rule.destinationHost, default: []].append(rules.count)
         rules.append(rule); return true
     }
-    public mutating func remove(_ id: UUID) { rules.removeAll { $0.id == id } }
+    public mutating func remove(_ id: UUID) {
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules.remove(at: index)
+        rebuildIndex()
+    }
+    private mutating func rebuildIndex() {
+        rulesByHost = Dictionary(grouping: rules.indices, by: { rules[$0].destinationHost })
+    }
     public func decision(opener: URL?, destination: URL, sites: PublicSuffixList) -> PopupRule.Decision? {
-        var best: PopupRule?
-        for rule in rules where rule.matches(opener: opener, destination: destination, sites: sites) {
-            if best == nil || rule.rank >= best!.rank { best = rule }
+        guard !rules.isEmpty, HTTPPolicy.allowed(destination), let rawHost = destination.host else { return nil }
+        let host = PublicSuffixList.normalize(rawHost)
+        guard ShieldScope.isValidHost(host) else { return nil }
+        let candidates = ShieldDomain.suffixes(of: host).compactMap { rulesByHost[$0] }
+        guard !candidates.isEmpty else { return nil }
+        let openerHost = opener?.host.map(PublicSuffixList.normalize)
+        let openerPath = opener.flatMap(ShieldScope.pagePath)
+        let path = ShieldScope.pagePath(destination)
+        var best: (rank: PopupRule.MatchRank, decision: PopupRule.Decision)?
+        for group in candidates {
+            for index in group {
+                let rule = rules[index]
+                guard let rank = rule.match(destinationHost: host, path: path, openerHost: openerHost,
+                                            openerPath: openerPath, sites: sites) else { continue }
+                if let best, rank <= best.rank { continue }
+                best = (rank, rule.decision)
+            }
         }
         return best?.decision
     }

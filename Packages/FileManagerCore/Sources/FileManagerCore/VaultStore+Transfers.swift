@@ -24,6 +24,7 @@ extension VaultStore {
         if create, !FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             FileSystemSupport.excludeFromBackup(folder)
+            try FileSystemSupport.synchronizeDirectory(s.directory)
         }
         let flags = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard flags.isDirectory == true, flags.isSymbolicLink != true else { throw FMError.invalidPath }
@@ -70,31 +71,98 @@ extension VaultStore {
     /// Saves a download's state (sealed; memory and the encrypted folder only).
     public func saveTransferState(_ id: UUID, _ data: Data) throws {
         let s = try current()
-        guard data.count <= 32 * 1_048_576 else { throw FMError.tooLarge }
-        let sealed = try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id))
-        try sealed.write(to: try incoming(s).appendingPathComponent(Self.incomingFile(id, "state")), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try writeMetadata(data, filename: Self.incomingFile(id, "state"),
+                          domain: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id),
+                          limit: 32 * 1_048_576, in: s, directory: try incoming(s),
+                          protection: .completeFileProtectionUntilFirstUserAuthentication)
     }
 
-    /// States of the open library's unfinished downloads. A transient read error must not erase resumable data.
-    public func transferStates() -> [UUID: Data] {
-        guard let s = session, let folder = try? incoming(s, create: false), let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [:] }
-        var result: [UUID: Data] = [:]
-        for name in names where name.hasSuffix(".state") {
-            guard let id = UUID(uuidString: String(name.dropLast(6))), result.count < 2000 else { continue }
-            let url = folder.appendingPathComponent(name)
-            if let sealed = try? BoundedIO.read(url, limit: 32 * 1_048_576 + 28),
-               let data = try? KeyDerivation.open(sealed, key: s.master, aad: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id)) {
-                result[id] = data
-            }
+    /// Enumerate identifiers only. A transfer plan can contain up to 32 MiB of
+    /// JSON; decrypting every plan into one dictionary can exceed iPad RAM.
+    /// The session token prevents an in-flight loader from crossing a lock.
+    public func transferStateIndex() -> (ids: [UUID], session: UUID)? {
+        guard let s = session else { return nil }
+        guard let folder = try? incoming(s, create: false),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return ([], s.albumSession) }
+        // A committed main file is not proof that requested subtitles or
+        // additional tracks were published. Only the coordinator's explicit
+        // completion can discard the state/spools; a restart will resume
+        // finalization using the stable output IDs, even if media exists.
+        let ids = names.compactMap { name -> UUID? in
+            guard name.hasSuffix(".state"), let id = UUID(uuidString: String(name.dropLast(6))),
+                  name == Self.incomingFile(id, "state") else { return nil }
+            return id
         }
-        return result
+        return (ids, s.albumSession)
     }
 
-    /// Removes a download's encrypted data and state.
-    public func discardTransfer(_ id: UUID) {
-        guard let s = session, let folder = try? incoming(s, create: false), let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
-        let prefix = id.uuidString.lowercased() + "."
-        for name in names where name.hasPrefix(prefix) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+    /// Authenticate just one state, and leave unreadable ciphertext untouched
+    /// so temporary I/O errors cannot silently retire resumable downloads.
+    public func transferState(_ id: UUID, session token: UUID) -> Data? {
+        guard let s = session, s.albumSession == token, let folder = try? incoming(s, create: false) else { return nil }
+        return try? readMetadata(Self.incomingFile(id, "state"),
+                                 domain: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id),
+                                 limit: 32 * 1_048_576, in: s, directory: folder)
+    }
+
+    func committedTransfer(_ id: UUID, in s: Session) throws -> LibraryItem? {
+        guard let item = s.inventory[id], !item.folder else { return nil }
+        let reader = try CryptoReader(url: Self.blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
+        defer { reader.revoke() }
+        guard reader.size == UInt64(item.size) else { throw FMError.invalidData }
+        return item
+    }
+
+    /// A stable output from an interrupted download. Existing user-edited
+    /// files remain their own items and must not be recreated or overwritten.
+    public func completedTransferItem(_ id: UUID) throws -> LibraryItem? {
+        try committedTransfer(id, in: current())
+    }
+
+    /// Deterministic, independent identities for outputs belonging to one
+    /// download (main media retains the original transfer UUID). A retry
+    /// cannot create a duplicate subtitle, track or container folder.
+    public nonisolated static func transferOutputID(_ transfer: UUID, role: String, index: Int) -> UUID {
+        let bytes = Checksum.sha256(KeyDerivation.uuidBytes(transfer) + Data(("FileManager/transfer-output/v1/" + role + "/" + String(index)).utf8))
+        var b = Array(bytes.prefix(16))
+        b[6] = (b[6] & 0x0F) | 0x50
+        b[8] = (b[8] & 0x3F) | 0x80
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
+
+    /// A fallback stream folder belongs to this transfer, not any unrelated
+    /// folder with the same display name.
+    public func transferFolder(_ id: UUID, name: String, under parent: UUID?) throws -> LibraryItem {
+        let s = try current()
+        if let old = s.inventory[id] {
+            guard old.folder, s.inventory.isVisible(id) else { throw FMError.conflict }
+            return old
+        }
+        try PathPolicy.filename(name)
+        guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
+        let unique = try FileNaming.unique(name, folder: true) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
+        let made = LibraryItem(id: id, parent: parent, name: unique, folder: true)
+        try commit(InventoryChange(upserts: [made]))
+        return made
+    }
+
+    /// The caller has explicitly cancelled or verified every requested
+    /// output. Remove the resumable state last, so a failed cleanup never
+    /// hides leftover encrypted data or leaves it multiplying silently.
+    public func discardTransfer(_ id: UUID) throws {
+        let s = try current(), fm = FileManager.default
+        let base = s.directory.appendingPathComponent(Self.incomingName, isDirectory: true)
+        guard fm.fileExists(atPath: base.path) else { return }
+        let folder = try incoming(s, create: false)
+        let names = try fm.contentsOfDirectory(atPath: folder.path)
+        let prefix = id.uuidString.lowercased() + ".", state = Self.incomingFile(id, "state")
+        for name in names where name.hasPrefix(prefix) && name != state {
+            try fm.removeItem(at: folder.appendingPathComponent(name))
+        }
+        try FileSystemSupport.synchronizeDirectory(folder)
+        if names.contains(state) { try fm.removeItem(at: folder.appendingPathComponent(state)) }
+        try FileSystemSupport.synchronizeDirectory(folder)
+        s.metadataRevisions[state] = nil
     }
 
     /// The folder `names` under `parent`, made where missing (for "Downloads/Videos").
@@ -113,6 +181,7 @@ extension VaultStore {
     /// the file moves into place and one record is written. Nothing is copied.
     public func adoptBlob(_ id: UUID, name: String, parent: UUID?) async throws -> LibraryItem {
         let s = try current()
+        if let existing = try committedTransfer(id, in: s) { return existing }
         let source = try incoming(s).appendingPathComponent(Self.incomingFile(id, "dat"))
         let master = s.master
         let stamp = try FileSystemSupport.Stamp(source)
@@ -130,6 +199,7 @@ extension VaultStore {
             return Int64(reader.size)
         }
         guard session === s else { throw FMError.locked }
+        if let existing = try committedTransfer(id, in: s) { return existing }
         guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
         guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The download folder was deleted. Choose another folder and try again.") }
         try PathPolicy.filename(name)
@@ -149,11 +219,16 @@ extension VaultStore {
     }
 
     /// Encrypts `length` bytes read in order from `source` into a new library file.
-    public func importStream(length: Int64, name: String, parent: UUID?, source: MediaByteSource) async throws -> LibraryItem {
+    public func importStream(length: Int64, name: String, parent: UUID?, source: MediaByteSource, itemID: UUID? = nil) async throws -> LibraryItem {
         let s = try current()
+        if let id = itemID, let existing = try committedTransfer(id, in: s) {
+            guard existing.size == length else { throw FMError.conflict }
+            return existing
+        }
         guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The download folder was deleted. Choose another folder and try again.") }
         try PathPolicy.filename(name)
-        var item = LibraryItem(parent: parent, name: name, size: length)
+        var item = LibraryItem(id: itemID ?? UUID(), parent: parent, name: name, size: length)
+        guard s.inventory[item.id] == nil else { throw FMError.conflict }
         let target = Self.blob(item.storageID, in: s.directory), master = s.master, id = item.storageID
         guard length >= 0, length <= 1 << 40 else { throw FMError.tooLarge }
         let stage = try StagingArea.freshURL()
@@ -167,6 +242,11 @@ extension VaultStore {
             }
         }
         guard session === s, s.inventory.isLiveFolder(parent) else { throw FMError.locked }
+        if let id = itemID, let existing = try committedTransfer(id, in: s) {
+            guard existing.size == length else { throw FMError.conflict }
+            return existing
+        }
+        guard s.inventory[item.id] == nil else { throw FMError.conflict }
         item.name = try FileNaming.unique(name, folder: false) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
         try beginBlobChanges(s)
         try FileManager.default.moveItem(at: stage, to: target)
@@ -181,15 +261,11 @@ extension VaultStore {
     /// Download preferences of this library (its default folder), sealed.
     public func downloadSettings() -> Data? {
         guard let s = session else { return nil }
-        let url = s.directory.appendingPathComponent("downloads.dat")
-        guard let sealed = try? BoundedIO.read(url, limit: 1_048_576) else { return nil }
-        return try? KeyDerivation.open(sealed, key: s.master, aad: Data("FileManager/downloads/v1".utf8))
+        return try? readMetadata("downloads.dat", domain: Data("FileManager/downloads/v1".utf8), limit: 1_048_000, in: s)
     }
     public func saveDownloadSettings(_ data: Data) throws {
         let s = try current()
-        guard data.count <= 1_048_000 else { throw FMError.tooLarge }
-        try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/downloads/v1".utf8))
-            .write(to: s.directory.appendingPathComponent("downloads.dat"), options: [.atomic, .completeFileProtection])
+        try writeMetadata(data, filename: "downloads.dat", domain: Data("FileManager/downloads/v1".utf8), limit: 1_048_000, in: s)
     }
 }
 

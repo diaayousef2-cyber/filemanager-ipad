@@ -568,20 +568,25 @@ extension BrowserModel {
 
     @discardableResult
     func newBookmarkFolder(_ title: String, in parent: UUID?) -> UUID? { editBookmarks { try $0.addFolder(title: title, in: parent) } }
-    func updateBookmark(_ id: UUID, title: String?, address: String?) { editBookmarks { try $0.update(id, title: title, address: address) } }
-    func moveBookmark(_ id: UUID, to parent: UUID?) { editBookmarks { try $0.move(id, to: parent) } }
+    /// Title, URL and destination from one editor save form one mutation.
+    /// A stale or invalid destination cannot commit a rename by itself.
+    func editBookmark(_ id: UUID, title: String, address: String?, folder: UUID?) {
+        editBookmarks { tree in
+            try tree.update(id, title: title, address: address)
+            if tree.item(id)?.parent != folder { try tree.move(id, to: folder) }
+        }
+    }
 
     /// A bookmark or folder dropped in the bookmarks: into `parent`, between its rows at `index` (nil: at the
     /// end). Only this browser's own drags count; a folder dropped into itself is simply put back.
     @discardableResult
-    func dropBookmark(_ drag: BookmarkDrag, in parent: UUID?, atListed index: Int?) -> Bool {
-        guard drag.owner == tabDragToken, bookmarks.item(drag.id) != nil, drag.id != parent,
-              !bookmarks.path(to: parent).contains(where: { $0.id == drag.id }) else { return false }
-        return editBookmarks { tree in
-            if let index { try tree.place(drag.id, in: parent, atListed: index) } else { try tree.move(drag.id, to: parent) }
-        } != nil
+    func dropBookmarks(_ drags: [BookmarkDrag], in parent: UUID?, atListed index: Int?) -> Bool {
+        guard browsingAvailable, !drags.isEmpty, drags.allSatisfy({ $0.owner == tabDragToken }),
+              !bookmarks.path(to: parent).contains(where: { item in drags.contains { $0.id == item.id } }) else { return false }
+        return editBookmarks { try $0.place(drags.map(\.id), in: parent, atListed: index) } != nil
     }
-    func deleteBookmark(_ id: UUID) { editBookmarks { try $0.remove(id) } }
+    func deleteBookmark(_ id: UUID) { deleteBookmarks([id]) }
+    func deleteBookmarks(_ ids: Set<UUID>) { editBookmarks { try $0.remove(ids) } }
 
     // MARK: History and browsing data
 

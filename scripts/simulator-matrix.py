@@ -40,8 +40,10 @@ def weight(test):
     """Long decoder, transfer, or UI tests deserve their own balanced slots."""
     if "FileManagerUITests/" in test:
         return 3 + (3 if "Download" in test or "Workflow" in test else 0)
-    if "/PlaybackTests/" in test:
-        return 5
+    if "/MediaStageTests/" in test or "/PlaybackTests/" in test:
+        return 8 if "VLC" in test or "Repeat" in test else 5
+    if "/DetectionTests/" in test:
+        return 4
     if "/DownloadTests/" in test or "/MediaExportTests/" in test:
         return 4
     if "/BrowserPlatformTests/" in test or "/BrowserShieldTests/" in test:

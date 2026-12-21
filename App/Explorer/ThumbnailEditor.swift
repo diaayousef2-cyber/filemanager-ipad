@@ -2,9 +2,36 @@ import SwiftUI
 import AVFoundation
 import FileManagerCore
 
+/// An editor can modify the source file or choose artwork for an independent
+/// owner. Even an unchanged/default frame must bind a newly selected cover.
+enum ThumbnailEdit {
+    static func unchanged(_ first: ThumbnailChoice?, _ second: ThumbnailChoice?) -> Bool {
+        switch (first, second) {
+        case (nil, nil): return true
+        case let (.some(a), .some(b)): return a.samePresentation(as: b)
+        default: return false
+        }
+    }
+
+    static func crop(_ placement: CropPlacement, previous: ThumbnailCrop?, aspect: Double) -> ThumbnailCrop? {
+        let position = placement.clamped(aspect: aspect)
+        // A round-trip through the editor's geometry can differ by a few ULPs;
+        // opening and saving without moving must preserve the original bytes.
+        if position == CropPlacement(crop: previous, aspect: aspect) { return previous }
+        return position == CropPlacement() ? nil : position.crop(aspect: aspect)
+    }
+
+    static func commit(_ proposed: ThumbnailChoice?, previous: ThumbnailChoice?,
+                       owner: ((ThumbnailChoice?) -> Void)?, write: (ThumbnailChoice?) -> Void) {
+        let same = unchanged(proposed, previous)
+        if let owner { owner(same ? previous : proposed) }
+        else if !same { write(proposed) }
+    }
+}
+
 /// A video's thumbnail: automatic (a still a moment in, middle square), a still frame, or a live
 /// loop of a few frames from a segment. A square box shows what the tile will show: pinch to zoom
-/// and drag (one or two fingers) to move the picture under it; double-tap to fit it again. Save
+/// and drag with two fingers; a two-finger double tap resets the crop. A single finger scrolls. Save
 /// stores the choice with the file and drops the images rendered for the old one.
 struct ThumbnailEditor: View {
     @EnvironmentObject private var model: AppModel
@@ -19,13 +46,12 @@ struct ThumbnailEditor: View {
     @State private var countText = "5"
     @State private var placement = CropPlacement()
     @State private var editingRange = false
-    @State private var strip: [CGImage] = []
+    @State private var strip: FrameSet?
     @State private var stripMaking = false
     @State private var stripRequest = UUID()
     @State private var configured = false
     private var canSave: Bool {
-        if mode == .automatic { return true }
-        guard playback.ready else { return false }
+        guard configured, playback.ready else { return false }
         return mode != .live || (end - start >= LiveFramePlan.minimumLength - 1e-9 && end <= playback.duration + 1e-9 && !countProblem)
     }
     @FocusState private var countFocused: Bool
@@ -189,9 +215,7 @@ struct ThumbnailEditor: View {
         HStack(spacing: Design.Space.m) {
             ZStack {
                 Rectangle().fill(Color(uiColor: .tertiarySystemFill))
-                if strip.count >= 2 {
-                    FlipbookView(frames: FrameSet(frames: strip, interval: LiveFramePlan.interval(start: start, end: end, count: strip.count)))
-                } else if let first = strip.first { Image(decorative: first, scale: 1).resizable().scaledToFill() }
+                if let strip { FlipbookView(frames: strip) }
                 if stripMaking { ProgressView().controlSize(.small) }
             }
             .frame(width: 88, height: 88)
@@ -202,7 +226,7 @@ struct ThumbnailEditor: View {
                     ForEach(Array(times.enumerated()), id: \.offset) { index, _ in
                         ZStack {
                             Rectangle().fill(Color(uiColor: .tertiarySystemFill))
-                            if index < strip.count { Image(decorative: strip[index], scale: 1).resizable().scaledToFill() }
+                            if let strip, strip.frames.indices.contains(index) { Image(decorative: strip.frames[index], scale: 1).resizable().scaledToFill() }
                         }
                         .frame(width: 42, height: 42).clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -225,7 +249,7 @@ struct ThumbnailEditor: View {
         defer { if stripRequest == request { stripMaking = false } }
         let made = await playback.frames(at: times, crop: placement.crop(aspect: playback.aspect), side: 168)
         guard !Task.isCancelled, stripRequest == request else { return }
-        strip = made
+        strip = made.count < 2 ? nil : FrameSet(frames: made, interval: LiveFramePlan.interval(start: start, end: end, count: made.count))
     }
 
     // MARK: Opening and saving
@@ -264,17 +288,14 @@ struct ThumbnailEditor: View {
     private func save() {
         guard canSave else { return }
         countFocused = false
-        let crop: ThumbnailCrop? = placement.clamped(aspect: playback.aspect) == CropPlacement() ? nil : placement.crop(aspect: playback.aspect)
+        let crop = ThumbnailEdit.crop(placement, previous: entry.thumbnail?.crop, aspect: playback.aspect)
         let choice: ThumbnailChoice?
         switch mode {
         case .automatic: choice = nil
         case .still: choice = .still(at: max(0, still), crop: crop)
         case .live: choice = ThumbnailChoice(mode: .live, start: start, end: end, frames: count, crop: crop)
         }
-        // No new revision or disk write if the displayed choice is unchanged.
-        if choice == nil && entry.thumbnail == nil || choice.flatMap({ selected in entry.thumbnail.map { selected.samePresentation(as: $0) } }) == true { dismiss(); return }
-        if let onSave { onSave(choice); dismiss(); return }
-        model.setThumbnail(entry, choice: choice)
+        ThumbnailEdit.commit(choice, previous: entry.thumbnail, owner: onSave) { model.setThumbnail(entry, choice: $0) }
         dismiss()
     }
 }
@@ -392,14 +413,17 @@ struct CropStage: UIViewRepresentable {
 final class CropStageView: UIView, UIGestureRecognizerDelegate {
     private let playerLayer = AVPlayerLayer()
     private let photoLayer = CALayer()
+    private var displayedPhoto: UIImage?
     private weak var scrollHost: UIScrollView?
     private var previousTouchLimit = 0
+    private var pausedScrollPan = false
     private let shade = CAShapeLayer()
     private let frameLine = CAShapeLayer()
     private let grid = CAShapeLayer()
     private var aspect = 16.0 / 9
     private var placement = CropPlacement()
-    private var gesturing = 0
+    private var editingGestures = Set<ObjectIdentifier>()
+    private var drawnBounds: CGRect?
     var changed: ((CropPlacement) -> Void)?
 
     override init(frame: CGRect) {
@@ -435,13 +459,15 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { restoreScrollHost() } else { configureScrollHost() }
+        if window == nil { editingGestures.removeAll(); grid.opacity = 0; restoreScrollHost() }
+        else { configureScrollHost() }
     }
     override func didMoveToSuperview() {
         super.didMoveToSuperview()
         if superview == nil { restoreScrollHost() } else if window != nil { configureScrollHost() }
     }
     private func configureScrollHost() {
+        guard isUserInteractionEnabled, window != nil else { restoreScrollHost(); return }
         var ancestor = superview
         while let view = ancestor {
             if let scroll = view as? UIScrollView {
@@ -458,22 +484,30 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
         restoreScrollHost()
     }
     private func restoreScrollHost() {
+        resumeScrollPan()
         if let scroll = scrollHost, scroll.panGestureRecognizer.maximumNumberOfTouches == 1 {
             scroll.panGestureRecognizer.maximumNumberOfTouches = previousTouchLimit
         }
         scrollHost = nil
     }
+    private func resumeScrollPan() {
+        if pausedScrollPan { scrollHost?.panGestureRecognizer.isEnabled = true; pausedScrollPan = false }
+    }
 
     func configure(player: AVPlayer?, image: UIImage?, aspect: Double, placement: CropPlacement, interactive: Bool) {
         if playerLayer.player !== player { playerLayer.player = player }
-        if let image { photoLayer.contents = image.cgImage } else { photoLayer.contents = nil }
+        if displayedPhoto !== image { displayedPhoto = image; photoLayer.contents = image?.cgImage }
         playerLayer.isHidden = image != nil
         photoLayer.isHidden = image == nil
-        isUserInteractionEnabled = interactive
+        if isUserInteractionEnabled != interactive {
+            isUserInteractionEnabled = interactive
+            if !interactive { editingGestures.removeAll(); showGrid(false) }
+            configureScrollHost()
+        }
         let aspectChanged = self.aspect != aspect
         self.aspect = aspect
         // A gesture in progress owns the placement; SwiftUI's echo of it is ignored.
-        guard gesturing == 0 else { return }
+        guard editingGestures.isEmpty else { return }
         let clamped = placement.clamped(aspect: aspect)
         guard aspectChanged || clamped != self.placement else { return }
         self.placement = clamped
@@ -493,6 +527,10 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
         let mediaFrame = CGRect(x: box.midX + placement.offsetX * box.width - width / 2, y: box.midY + placement.offsetY * box.width - height / 2, width: width, height: height)
         playerLayer.frame = mediaFrame
         photoLayer.frame = mediaFrame
+        // Only the media frame moves during a gesture. The mask, border and
+        // grid have identical geometry until the stage actually resizes.
+        guard bounds != drawnBounds else { CATransaction.commit(); return }
+        drawnBounds = bounds
         let corner = Design.Radius.small
         let outline = UIBezierPath(roundedRect: box, cornerRadius: corner)
         let shadePath = UIBezierPath(rect: bounds); shadePath.append(outline)
@@ -507,17 +545,26 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
         CATransaction.commit()
     }
     private func apply(_ next: CropPlacement) {
-        placement = next.clamped(aspect: aspect)
+        let next = next.clamped(aspect: aspect)
+        guard next != placement else { return }
+        placement = next
         setNeedsLayout(); layoutIfNeeded()
         changed?(placement)
     }
-    private func began() {
-        if gesturing == 0 { showGrid(true) }
-        gesturing += 1
+    private func began(_ gesture: UIGestureRecognizer) {
+        guard editingGestures.insert(ObjectIdentifier(gesture)).inserted, editingGestures.count == 1 else { return }
+        for layer in [photoLayer, playerLayer] { layer.removeAnimation(forKey: "reset.position"); layer.removeAnimation(forKey: "reset.bounds") }
+        // A scroll can already be dragging/decelerating when the second
+        // fingertip lands. Suspend only its pan, never the whole container.
+        if let scroll = scrollHost, scroll.panGestureRecognizer.isEnabled {
+            if scroll.isDecelerating { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+            scroll.panGestureRecognizer.isEnabled = false; pausedScrollPan = true
+        }
+        showGrid(true)
     }
-    private func ended() {
-        gesturing = max(0, gesturing - 1)
-        if gesturing == 0 { showGrid(false) }
+    private func ended(_ gesture: UIGestureRecognizer) {
+        guard editingGestures.remove(ObjectIdentifier(gesture)) != nil, editingGestures.isEmpty else { return }
+        resumeScrollPan(); showGrid(false)
     }
     private func showGrid(_ visible: Bool) {
         let fade = CABasicAnimation(keyPath: "opacity"); fade.duration = 0.18
@@ -525,10 +572,11 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
     }
     @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
         switch recognizer.state {
-        case .began: began(); pinchScale = 1
+        case .began: began(recognizer); pinchScale = 1
         case .changed:
             // The point under the fingers stays under them.
             let side = box.width
+            guard recognizer.numberOfTouches == 2, side > 0, pinchScale > 0 else { pinchScale = recognizer.scale; return }
             let point = recognizer.location(in: self)
             let px = (point.x - box.midX) / side, py = (point.y - box.midY) / side
             let current = placement
@@ -536,28 +584,47 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
             let ratio = zoom / current.zoom
             pinchScale = recognizer.scale
             apply(CropPlacement(zoom: zoom, offsetX: (current.offsetX - px) * ratio + px, offsetY: (current.offsetY - py) * ratio + py))
-        default: ended()
+        default: ended(recognizer)
         }
     }
     private var pinchScale: CGFloat = 1
     private var panBase = CGPoint.zero
     @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
         switch recognizer.state {
-        case .began: began(); panBase = .zero
+        case .began: began(recognizer); panBase = .zero
         case .changed:
             let translation = recognizer.translation(in: self)
             let side = box.width
+            guard recognizer.numberOfTouches == 2, side > 0 else { panBase = translation; return }
             apply(CropPlacement(zoom: placement.zoom, offsetX: placement.offsetX + (translation.x - panBase.x) / side, offsetY: placement.offsetY + (translation.y - panBase.y) / side))
             panBase = translation
-        default: ended()
+        default: ended(recognizer)
         }
     }
     @objc private func fit() {
-        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0) { self.apply(CropPlacement()) }
+        let media = photoLayer.isHidden ? playerLayer : photoLayer
+        let oldPosition = media.position, oldBounds = media.bounds
+        apply(CropPlacement())
+        guard !UIAccessibility.isReduceMotionEnabled, media.bounds != oldBounds || media.position != oldPosition else { return }
+        // The usual layout deliberately disables implicit actions during
+        // direct touch. Animate only the intentional reset.
+        for (key, from, to) in [("position", NSValue(cgPoint: oldPosition), NSValue(cgPoint: media.position)),
+                               ("bounds", NSValue(cgRect: oldBounds), NSValue(cgRect: media.bounds))] {
+            let spring = CASpringAnimation(keyPath: key)
+            spring.mass = 1; spring.stiffness = 290; spring.damping = 31
+            spring.fromValue = from; spring.toValue = to; spring.duration = spring.settlingDuration
+            media.add(spring, forKey: "reset." + key)
+        }
+    }
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        if recognizer is UIPanGestureRecognizer || recognizer is UIPinchGestureRecognizer { return recognizer.numberOfTouches == 2 }
+        return super.gestureRecognizerShouldBegin(recognizer)
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        // Pinch and two-finger translation compose; the scroll view may not join.
-        gestureRecognizer.view === self && other.view === self
+        // If scrolling started with one finger, allow a two-finger recognizer
+        // to begin; began(_:) cancels that scroll before applying any crop.
+        if other === scrollHost?.panGestureRecognizer { return gestureRecognizer.numberOfTouches == 2 }
+        return gestureRecognizer.view === self && other.view === self
     }
 }
 

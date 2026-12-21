@@ -381,6 +381,19 @@ struct PlayerScreen: View {
                 }
                 Button("Open Albums…", systemImage: "rectangle.stack") { model.showAlbums(fromPlayer: true) }
                 Button("Share Original…", systemImage: "square.and.arrow.up") { model.share([item.file.entry]) }
+                if item.privateMedia && !item.file.entry.inTrash {
+                    Button {
+                        let entry = item.file.entry
+                        model.attempt { try await model.shareEncryptedCopy(entry) }
+                    } label: {
+                        Label {
+                            Text("Share Encrypted Copy…")
+                            Text("Needs the matching vault; not playable on its own.")
+                        } icon: { Image(systemName: "lock.doc") }
+                    }
+                    .accessibilityIdentifier("player.shareEncrypted")
+                    .accessibilityHint("Shares only the encrypted file, without its vault or keys.")
+                }
                 if item.kind == .image {
                     Button("Share Without Location", systemImage: "location.slash") { model.share([item.file.entry], stripMetadata: true) }
                 }

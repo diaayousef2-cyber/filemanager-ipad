@@ -36,6 +36,18 @@ enum StageChecks {
                 groups.append(PictureGroups.sanitized(PictureGroup(name: "G\(groups.count)", members: members, cover: cover, synced: random.chance(50) ? members.prefix(2).map(\.id) : [])))
             }
             check((try? PictureGroups.validate(groups, privateMode: false)) != nil, "generated groups are valid (run \(run))")
+            // Recapturing the same windows (even in another order or with duplicate paths)
+            // must preserve their individual cover/thumbnail slots and sync membership.
+            for group in groups {
+                let captured = random.chance(50) ? Array(group.members.reversed()) : group.members
+                let updated = PictureGroups.updating(group, members: captured, docks: group.docks, synced: group.synced)
+                check(updated.members == captured && updated.cover == group.cover, "stable group recapture (run \(run))")
+                let expectedSync = group.synced.count >= 2 ? group.synced : []
+                check(updated.synced == expectedSync, "stable group syncs (run \(run))")
+                let unique = PictureGroups.references(in: group, includingQueues: true)
+                let expectedFiles = Set(group.members.flatMap { [$0.source] + $0.queue })
+                check(unique.count == expectedFiles.count && Set(unique) == expectedFiles, "deduplicated queue resolution (run \(run))")
+            }
             // Opening on a random stage.
             var state = StageState()
             for n in 0..<random.int(0...5) {

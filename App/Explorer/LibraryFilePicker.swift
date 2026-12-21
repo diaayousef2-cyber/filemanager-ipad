@@ -18,6 +18,14 @@ struct LibraryFilePicker: View {
         func allows(_ entry: ExplorerEntry) -> Bool {
             entry.folder ? folders : files && (kinds?.contains(entry.kind) ?? true)
         }
+        /// Browsing always retains folders for navigation. Whole-library
+        /// search returns only selectable kinds, before the result limit.
+        var searchKinds: Set<FileKind>? {
+            if files && folders && kinds == nil { return nil }
+            var result = files ? (kinds ?? Set(FileKind.allCases)) : []
+            if folders { result.insert(.folder) } else { result.remove(.folder) }
+            return result
+        }
     }
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -41,6 +49,7 @@ struct LibraryFilePicker: View {
     @State private var sort = SortKey.name
     @State private var ascending = true
     @State private var loading = false
+    @State private var truncated = false
     @State private var error: String?
     @State private var loadedKey: LoadKey?
     @State private var dataRevision = UUID()
@@ -52,6 +61,8 @@ struct LibraryFilePicker: View {
         let folder: String?
         let globalQuery: String
         let session: UUID
+        let isPrivate: Bool
+        let searchKinds: Set<FileKind>?
     }
     private struct ArrangeKey: Equatable, Sendable {
         let revision: UUID
@@ -62,7 +73,8 @@ struct LibraryFilePicker: View {
     private var isPrivate: Bool { privateLibrary ?? model.inVault }
     private var cleanQuery: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var loadKey: LoadKey {
-        LoadKey(folder: folders.last?.id, globalQuery: everywhere ? cleanQuery : "", session: model.presentationID)
+        LoadKey(folder: folders.last?.id, globalQuery: everywhere ? cleanQuery : "", session: model.presentationID,
+                isPrivate: isPrivate, searchKinds: mode.searchKinds)
     }
     private var arrangeKey: ArrangeKey {
         ArrangeKey(revision: dataRevision, query: everywhere ? "" : cleanQuery, sort: sort, ascending: ascending)
@@ -75,7 +87,11 @@ struct LibraryFilePicker: View {
             VStack(spacing: 0) {
                 breadcrumbBar
                 Divider()
-                listing
+                listing.allowsHitTesting(!waiting || error != nil)
+                if truncated, !waiting {
+                    Text("Showing the first \(Self.searchLimit) matches. Refine your search to see more.")
+                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.vertical, 5)
+                }
                 if mode.allowsMultiple, !selected.isEmpty {
                     HStack {
                         Label("\(selected.count) selected", systemImage: "checkmark.circle.fill")
@@ -106,10 +122,12 @@ struct LibraryFilePicker: View {
                         Toggle("Ascending", isOn: $ascending)
                         if mode.allowsMultiple {
                             Button("Select All Shown", systemImage: "checkmark.circle") {
-                                for entry in items where selectable(entry) && selectedIDs.insert(entry.id).inserted {
-                                    selected.append(entry)
-                                }
-                            }
+                                guard !waiting, session == model.presentationID else { return }
+                                var ids = selectedIDs
+                                let additions = items.filter { selectable($0) && ids.insert($0.id).inserted }
+                                guard !additions.isEmpty else { return }
+                                selectedIDs = ids; selected.append(contentsOf: additions)
+                            }.disabled(waiting || items.isEmpty)
                         }
                     }.accessibilityIdentifier(identifierPrefix + ".files.layout")
                 }
@@ -119,7 +137,7 @@ struct LibraryFilePicker: View {
                             guard session == model.presentationID else { return }
                             chooseCurrentFolder(folders.last); dismiss()
                         }
-                        .disabled(folders.last.map { !selectable($0) } ?? false)
+                        .disabled(waiting || error != nil || (folders.last.map { !selectable($0) } ?? false))
                     }
                 } else if mode.allowsMultiple {
                     ToolbarItem(placement: .confirmationAction) {
@@ -199,7 +217,7 @@ struct LibraryFilePicker: View {
                     let chain: [ExplorerEntry]
                     if let id = entry.vaultID {
                         chain = try await model.vault.ancestors(of: id).map(AppModel.entry) + [entry]
-                    } else if let path = entry.publicPath { chain = AppModel.publicChain(path) }
+                    } else if let path = entry.publicPath { chain = Array(AppModel.publicChain(path).dropLast()) + [entry] }
                     else { return }
                     guard current == model.presentationID, navigation == navigationGeneration else { return }
                     folders = chain; search = ""; everywhere = false
@@ -208,7 +226,8 @@ struct LibraryFilePicker: View {
         } else { folders.append(entry); search = "" }
     }
     private func pickerState(_ entry: ExplorerEntry, grid: Bool) -> ExplorerCellState {
-        ExplorerCellState(entry: entry, style: TileStyle(tileSize: grid ? 160 : 56, obscured: model.obscured,
+        ExplorerCellState(entry: entry, style: TileStyle(tileSize: grid ? 160 : 56, showsLocations: everywhere && !cleanQuery.isEmpty,
+            rootName: isPrivate ? "Private" : "Public", obscured: model.obscured,
             session: model.presentationID, selecting: !entry.folder && mode.allowsMultiple, pictureSide: grid ? 0 : 44,
             allowLiveThumbnails: false), selected: selectedIDs.contains(entry.id), highlighted: false, cut: false)
     }
@@ -227,9 +246,6 @@ struct LibraryFilePicker: View {
                 }.buttonStyle(.bordered).controlSize(.small)
                     .disabled(!selectable(entry))
                     .accessibilityLabel("Select folder " + entry.name)
-            }
-            if everywhere, !cleanQuery.isEmpty, let location = entry.location {
-                Text(location.isEmpty ? "Library" : location).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
             }
         }.motion(Design.Motion.quick, value: marked)
     }
@@ -260,31 +276,43 @@ struct LibraryFilePicker: View {
     private func load(_ token: LoadKey) async {
         loadGeneration = UUID()
         let generation = loadGeneration
-        loading = true; error = nil; items = []; raw = []; loadedKey = nil
+        loading = true; error = nil; items = []; raw = []; loadedKey = nil; truncated = false
         defer { if token == loadKey && generation == loadGeneration { loading = false } }
         do {
             let global = token.globalQuery
             if !global.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
-            var values: [ExplorerEntry]
-            if isPrivate {
-                guard model.inVault else { throw FMError.locked }
-                let files = global.isEmpty ? try await model.vault.list(parent: folders.last?.vaultID) : try await model.vault.search(global)
-                values = files.map(AppModel.entry)
-                if !global.isEmpty {
-                    let locations = try await model.vault.locations(for: files.map(\.id))
-                    for i in values.indices { if let id = values[i].vaultID { values[i].location = locations[id] } }
-                }
-            } else {
-                let path = folders.last?.publicPath ?? ""
-                let files = global.isEmpty ? try await model.publicStore.list(path) : try await model.publicStore.search(global, in: "")
-                values = files.map(AppModel.entry)
-                if !global.isEmpty {
-                    for i in values.indices { if let path = values[i].publicPath { values[i].location = PublicStore.parent(of: path) } }
-                }
-            }
+            if token.isPrivate && !model.inVault { throw FMError.locked }
+            let (values, more) = try await Self.read(token, folder: folders.last, vault: model.vault, store: model.publicStore)
             guard !Task.isCancelled, token == loadKey, generation == loadGeneration else { return }
-            raw = values; loadedKey = token; dataRevision = UUID()
+            raw = values; truncated = more; loadedKey = token; dataRevision = UUID()
         } catch { if !Task.isCancelled, token == loadKey, generation == loadGeneration { self.error = FileJob.message(error) } }
+    }
+    private nonisolated static let searchLimit = 2_000
+    /// Map large folders away from SwiftUI's main actor; poll cancellation
+    /// while projecting entries and resolve locations only for actual results.
+    private nonisolated static func read(_ key: LoadKey, folder: ExplorerEntry?, vault: VaultStore, store: PublicStore) async throws -> ([ExplorerEntry], Bool) {
+        let global = !key.globalQuery.isEmpty, cap = Self.searchLimit
+        if key.isPrivate {
+            let files = global ? try await vault.search(key.globalQuery, limit: cap + 1, kinds: key.searchKinds) : try await vault.list(parent: folder?.vaultID)
+            let kept = files.prefix(global ? cap : files.count)
+            let locations = global ? try await vault.locations(for: kept.map(\.id)) : [:]
+            var entries: [ExplorerEntry] = []; entries.reserveCapacity(kept.count)
+            for (i, file) in kept.enumerated() {
+                if i & 255 == 0 { try Task.checkCancellation() }
+                var entry = AppModel.entry(file); entry.location = locations[file.id]; entries.append(entry)
+            }
+            return (entries, global && files.count > cap)
+        }
+        let files = global ? try await store.search(key.globalQuery, limit: cap + 1, kinds: key.searchKinds) : try await store.list(folder?.publicPath ?? "")
+        let kept = files.prefix(global ? cap : files.count)
+        var entries: [ExplorerEntry] = []; entries.reserveCapacity(kept.count)
+        for (i, file) in kept.enumerated() {
+            if i & 255 == 0 { try Task.checkCancellation() }
+            var entry = AppModel.entry(file)
+            if global { entry.location = PublicStore.parent(of: file.path) }
+            entries.append(entry)
+        }
+        return (entries, global && files.count > cap)
     }
     private func arrange(_ token: ArrangeKey) async {
         guard loadedKey == loadKey else { return }

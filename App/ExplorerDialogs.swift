@@ -24,6 +24,7 @@ struct ExplorerDialogs: ViewModifier {
                 switch sheet {
                 case .info(let items): ItemInfoView(items: items)
                 case .share(let urls): ShareView(items: urls) { model.sheet = nil }
+                case .shareEncrypted(let url): ShareView(items: [url]) { model.sheet = nil }
                 case .destination(let request): DestinationPicker(request: request, model: model)
                 case .batchRename(let items): BatchRenameSheet(items: items)
                 case .clipStudio(let items): ClipEditorView(model: model, clips: items).environmentObject(model)

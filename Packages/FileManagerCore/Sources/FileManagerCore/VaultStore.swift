@@ -107,6 +107,7 @@ public actor VaultStore {
     struct MetadataRevision {
         let stamp: FileSystemSupport.Stamp?
         let digest: Data?
+        var readFailed = false
     }
     private(set) var session: Session?
     /// Writers and spools of unfinished private downloads; they lose their keys at lock.
@@ -494,14 +495,15 @@ public actor VaultStore {
     public func childCounts() throws -> [UUID: Int] { try inventory.visibleCounts }
     public func isVisible(_ id: UUID) -> Bool { session?.inventory.isVisible(id) ?? false }
     /// Names matching the query anywhere in the visible library.
-    public func search(_ query: String, limit: Int = 2_000) throws -> [LibraryItem] {
+    public func search(_ query: String, limit: Int = 2_000, kinds: Set<FileKind>? = nil) throws -> [LibraryItem] {
         let inventory = try inventory
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty, limit > 0 else { return [] }
+        guard !needle.isEmpty, limit > 0, kinds?.isEmpty != true else { return [] }
         var result: [LibraryItem] = [], examined = 0
         for item in inventory.items.values {
             examined += 1; if examined & 1023 == 0 { try Task.checkCancellation() }
-            guard !inventory.isHidden(item.id), item.name.localizedStandardContains(needle) || item.annotation?.note?.localizedStandardContains(needle) == true else { continue }
+            guard kinds?.contains(item.kind) != false, !inventory.isHidden(item.id),
+                  item.name.localizedStandardContains(needle) || item.annotation?.note?.localizedStandardContains(needle) == true else { continue }
             result.append(item); if result.count >= limit { break }
         }
         return result
@@ -573,14 +575,33 @@ public actor VaultStore {
         for item in try inventory.items.values where item.trashed != nil { count += 1 }
         return count
     }
-    public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:]) throws {
-        let inventory = try inventory
+    public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:],
+                            keeping: [UUID: (id: UUID, storage: UUID)] = [:]) throws {
+        let state = try current(), inventory = state.inventory
+        // Check retained copies in the same actor transaction as the trash mutation.
+        let requested = keeping.isEmpty ? Set<UUID>() : Set(ids)
+        var checkedStorage: Set<UUID> = []
         let now = Date()
         var upserts: [LibraryItem] = []
         // A selected item inside another selected folder stays with that folder.
         for id in topLevel(ids, in: inventory) {
             guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
             if let expected = expectedStorage[id], item.storageID != expected { throw FMError.conflict }
+            if let keeper = keeping[id] {
+                guard let retained = inventory[keeper.id], !retained.folder, retained.storageID == keeper.storage,
+                      inventory.isVisible(keeper.id), !requested.contains(keeper.id),
+                      inventory.ancestors(of: keeper.id).allSatisfy({ !requested.contains($0.id) }) else { throw FMError.conflict }
+                if checkedStorage.insert(keeper.storage).inserted {
+                    // Documents can be edited outside the app: a surviving inventory entry
+                    // is insufficient if its actual blob has vanished or been truncated.
+                    // Reader initialization verifies the header and exact encrypted length;
+                    // it does not re-read a multi-gigabyte duplicate.
+                    guard retained.size >= 0, let reader = try? CryptoReader(url: blob(keeper.storage, in: state.directory),
+                          master: state.master, expectedID: keeper.storage) else { throw FMError.conflict }
+                    defer { reader.revoke() }
+                    guard reader.size == UInt64(retained.size) else { throw FMError.conflict }
+                }
+            }
             item.trashed = now; upserts.append(item)
         }
         try commit(InventoryChange(upserts: upserts))
@@ -911,32 +932,49 @@ public actor VaultStore {
     /// Authenticate and remember their revisions on read; identical writes
     /// then skip encryption and disk entirely. An externally changed document
     /// is never overwritten by an old in-memory copy.
-    private func readMetadata(_ filename: String, domain: Data, limit: Int, in s: Session) throws -> Data? {
-        let url = s.directory.appendingPathComponent(filename)
-        guard let stamp = try FileSystemSupport.Stamp.existing(url) else {
-            s.metadataRevisions[filename] = MetadataRevision(stamp: nil, digest: nil)
-            return nil
+    func readMetadata(_ filename: String, domain: Data, limit: Int, in s: Session, directory: URL? = nil) throws -> Data? {
+        let url = (directory ?? s.directory).appendingPathComponent(filename)
+        do {
+            guard let stamp = try FileSystemSupport.Stamp.existing(url) else {
+                s.metadataRevisions[filename] = MetadataRevision(stamp: nil, digest: nil)
+                return nil
+            }
+            let data = try KeyDerivation.open(BoundedIO.read(url, limit: limit + 28), key: s.master, aad: domain)
+            guard data.count <= limit, try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
+            s.metadataRevisions[filename] = MetadataRevision(stamp: stamp, digest: Checksum.sha256(data))
+            return data
+        } catch {
+            // An unreadable existing file is not equivalent to verified
+            // absence. Do not let a UI default replace its only saved data.
+            var previous = s.metadataRevisions[filename] ?? MetadataRevision(stamp: nil, digest: nil)
+            previous.readFailed = true
+            s.metadataRevisions[filename] = previous
+            throw error
         }
-        let data = try KeyDerivation.open(BoundedIO.read(url, limit: limit + 28), key: s.master, aad: domain)
-        guard data.count <= limit, try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
-        s.metadataRevisions[filename] = MetadataRevision(stamp: stamp, digest: Checksum.sha256(data))
-        return data
     }
 
-    private func writeMetadata(_ data: Data, filename: String, domain: Data, limit: Int, in s: Session) throws {
+    func writeMetadata(_ data: Data, filename: String, domain: Data, limit: Int, in s: Session,
+                       directory: URL? = nil, protection: Data.WritingOptions = .completeFileProtection) throws {
         guard data.count <= limit else { throw FMError.tooLarge }
-        let url = s.directory.appendingPathComponent(filename)
+        let parent = directory ?? s.directory
+        let url = parent.appendingPathComponent(filename)
         let stamp = try FileSystemSupport.Stamp.existing(url)
+        if s.metadataRevisions[filename] == nil, stamp != nil {
+            _ = try readMetadata(filename, domain: domain, limit: limit, in: s, directory: directory)
+        }
         let digest = Checksum.sha256(data)
         if let previous = s.metadataRevisions[filename] {
+            guard !previous.readFailed else {
+                throw FMError.unsupported("Existing metadata could not be read. The original was kept; reopen the library before trying again.")
+            }
             guard stamp == previous.stamp else { throw FMError.conflict }
             if previous.digest == digest { return }
         }
         let sealed = try KeyDerivation.seal(data, key: s.master, aad: domain)
-        try FileSystemSupport.publish(sealed, to: url, replacing: stamp != nil) {
+        try FileSystemSupport.publish(sealed, to: url, replacing: stamp != nil, protection: protection) {
             guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
         }
-        try FileSystemSupport.synchronizeDirectory(s.directory)
+        try FileSystemSupport.synchronizeDirectory(parent)
         s.metadataRevisions[filename] = MetadataRevision(stamp: try FileSystemSupport.Stamp(url), digest: digest)
     }
 
@@ -1155,6 +1193,20 @@ public actor VaultStore {
 
     // MARK: Reading
 
+    /// An explicitly requested encrypted-file export. This is the original
+    /// authenticated container, not a plaintext stream or a vault key/catalog.
+    /// The caller may present it as a file URL; never delete the returned URL.
+    public func encryptedFileURL(for id: UUID) throws -> URL {
+        let s = try current()
+        guard let item = s.inventory[id], !item.folder, s.inventory.isVisible(id) else { throw FMError.invalidPath }
+        let url = blob(item.storageID, in: s.directory)
+        let stamp = try FileSystemSupport.Stamp(url)
+        let reader = try CryptoReader(url: url, master: s.master, expectedID: item.storageID)
+        defer { reader.revoke() }
+        guard reader.size == UInt64(item.size), try FileSystemSupport.Stamp(url) == stamp else { throw FMError.invalidData }
+        return url
+    }
+
     public func reader(for id: UUID) throws -> CryptoReader {
         let s = try current()
         guard let item = s.inventory[id], !item.folder else { throw FMError.invalidPath }
@@ -1301,12 +1353,17 @@ public actor VaultStore {
         return try importData(Data(text.utf8), name: name, parent: parent, uniquing: uniquing)
     }
     @discardableResult
-    public func importData(_ data: Data, name: String, parent: UUID?, uniquing: Bool = false) throws -> LibraryItem {
+    public func importData(_ data: Data, name: String, parent: UUID?, uniquing: Bool = false, itemID: UUID? = nil) throws -> LibraryItem {
         let s = try current()
+        if let id = itemID, let committed = try committedTransfer(id, in: s) { return committed }
         let name = uniquing ? try uniqueName(name, folder: false, parent: parent) : name
         try check(name: name, parent: parent)
-        var item = LibraryItem(parent: parent, name: name, size: Int64(data.count))
-        item.contentID = UUID()
+        var item = LibraryItem(id: itemID ?? UUID(), parent: parent, name: name, size: Int64(data.count))
+        guard s.inventory[item.id] == nil else { throw FMError.conflict }
+        // Ordinary imports keep separate content revisions; transfer outputs
+        // bind their first blob to a stable ID so interrupted finalization
+        // remains idempotent.
+        if itemID == nil { item.contentID = UUID() }
         let target = blob(item.storageID, in: s.directory)
         try beginBlobChanges(s)
         try CryptoReader.write(data: data, to: target, master: s.master, id: item.storageID)
