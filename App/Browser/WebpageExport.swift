@@ -68,6 +68,7 @@ extension BrowserModel {
         let session = vaultSession, privately = privateLibrary
         let id = UUID()
         let task = Task { @MainActor [weak self] in
+            @MainActor
             func current() -> Bool {
                 guard !Task.isCancelled, let self else { return false }
                 return self.holds(owner) && (article == nil || self.readerArticles[tab]?.id == article)

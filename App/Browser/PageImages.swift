@@ -229,8 +229,9 @@ private struct PageImageCell: View {
             .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
             .contentShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
             .motion(Design.Motion.fade, value: picture != nil)
-            .task(id: image.preview) {
+            .task(id: image.preview) { @MainActor in
                 guard let source, let page else { return }
+                @MainActor
                 func current() -> Bool { !Task.isCancelled && model.browsingAvailable && model.pageURL(source) == page &&
                     model.documentGeneration[source, default: 0] == generation }
                 guard current() else { return }
