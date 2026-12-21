@@ -183,6 +183,7 @@ extension AppModel {
         pictureGroupsShown = false
         attempt {
             var files: [UUID: (file: OpenFile, queue: [ExplorerEntry])] = [:], missing = Set<UUID>(), deferred: Set<UUID> = []
+            @MainActor
             func current() -> Bool { !Task.isCancelled && origin == self.fileInteractionSession && request == self.pictureGroupOpenGeneration }
             func releaseAll() async { for value in files.values { if let reader = value.file.reader { await self.vault.release(reader) } } }
             // At most the 64 displayed sources; the saved queues may contain

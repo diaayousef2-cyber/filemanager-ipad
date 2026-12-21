@@ -153,6 +153,7 @@ extension AppModel {
             startJob("Importing " + Self.count(sources.count, "item"), symbol: "square.and.arrow.down", cleanup: discard) { job in
                 var changes: [ReversibleChange] = [], imported: [String] = [], replacements: [String: PublicFileIdentity] = [:]
                 let receipts = ImportReceipts()
+                @MainActor
                 func record() -> UUID? {
                     let ordinary = receipts.snapshot()
                     let pub = Dictionary(ordinary.files.map { ($0.path, $0.identity) }, uniquingKeysWith: { _, last in last })
@@ -675,7 +676,7 @@ extension AppModel {
     }
     /// Runs a private-library change on chunks of 64 items; a chunk that fails is retried item by
     /// item so one bad item never stops the rest. Returns the results of the parts that worked.
-    private func eachChunk<Value>(_ ids: [UUID], job: FileJob, names: [UUID: String], committed: ([Value]) -> Void = { _ in }, _ body: ([UUID]) async throws -> [Value]) async throws -> [Value] {
+    private func eachChunk<Value>(_ ids: [UUID], job: FileJob, names: [UUID: String], committed: @MainActor ([Value]) -> Void = { _ in }, _ body: ([UUID]) async throws -> [Value]) async throws -> [Value] {
         var results: [Value] = []
         var start = 0
         while start < ids.count {
@@ -787,6 +788,7 @@ extension AppModel {
                 let byID = Dictionary(items.compactMap { entry in entry.vaultID.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
                 guard let session else { throw FMError.locked }
                 let normal = ids.filter { replaced[byID[$0]?.name ?? ""] == nil }
+                @MainActor
                 func note(_ batch: [FileManagerCore.LibraryItem]) {
                     if copy { changes.append(.vaultAdded(batch.map(\.id))) }
                     else {
