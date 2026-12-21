@@ -87,6 +87,28 @@ import FileManagerCore
         XCTAssertEqual(model.entries.dropFirst().map(\.name), ["main.txt"])
         await model.vault.lock()
     }
+    func testSettingsReplacementRestoresWithoutReinstallAndKeepsPublic() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        try await model.publicStore.createText("public stays", path: "Projects/public.txt")
+        try await model.vault.createText(name: "old.txt", text: "old", parent: nil)
+        let backup = VaultStore(root: root.appendingPathComponent("OutsideBackup"), keys: MemoryDeviceKeyStore())
+        try await backup.setup(passcode: "8642")
+        let saved = try await backup.createText(name: "restored.txt", text: "restored bytes", parent: nil)
+        await backup.lock()
+        let progress = Progress(totalUnitCount: -1)
+        try await model.replaceVault(from: backup.root, passcode: "8642", progress: progress)
+        XCTAssertFalse(model.inVault)
+        try await model.unlock("8642")
+        let files = try await model.vault.allFiles()
+        XCTAssertEqual(files.map(\.name), ["restored.txt"])
+        let reader = try await model.vault.reader(for: saved.id)
+        XCTAssertEqual(try reader.all(), Data("restored bytes".utf8))
+        await model.vault.release(reader)
+        XCTAssertEqual(try String(contentsOf: model.publicStore.root.appendingPathComponent("Projects/public.txt"), encoding: .utf8), "public stays")
+        await model.vault.lock()
+    }
+
     func testWrongPasscodesLockOutAndPersist() async throws {
         let keys = MemoryDeviceKeyStore()
         let model = AppModel.testing(root, keys: keys)

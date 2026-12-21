@@ -938,6 +938,9 @@ public actor VaultStore {
         try commit(InventoryChange(upserts: [item]))
     }
 
+    public func thumbnailSealer() throws -> ThumbnailSealer { ThumbnailSealer(master: try current().master) }
+    public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
+
     // MARK: Reading
 
     public func reader(for id: UUID) throws -> CryptoReader {
@@ -1518,38 +1521,84 @@ public actor VaultStore {
         // A wrong passcode fails before creating or copying any data.
         let catalog = try VaultCatalog.read(source)
         guard let master = catalog.open(digits) else { throw FMError.wrongPasscode }
+        // A replacement must validate both inventories before spending hours copying
+        // a large main library only to discover that the second library is missing.
+        var checkedMain: VaultLedger.Loaded?
+        var checkedSpare: VaultLedger.Loaded?
+        var combinedTotal: Int64 = 0
+        func preflight(_ directory: URL, _ key: SymmetricKey) throws -> VaultLedger.Loaded {
+            let loaded = try VaultLedger.load(from: directory, master: key, readOnly: true)
+            guard !loaded.rebuilt, !loaded.damaged, !loaded.repaired,
+                  try FileSystemSupport.Stamp.existing(directory.appendingPathComponent(VaultLedger.repairMarker)) == nil else {
+                throw FMError.unsupported("The backup needs recovery. Your current library was kept.")
+            }
+            _ = try Inventory(loaded.items, strictNames: false)
+            // A cheap extent check finds missing/truncated blobs before copying.
+            // Authentication remains in the single streaming copy.
+            for (index, item) in loaded.items.enumerated() where !item.folder {
+                if index & 4095 == 0 { try Task.checkCancellation() }
+                let bytes = UInt64(item.size)
+                let expected = 64 + bytes + 28 * ((bytes + UInt64(CryptoReader.chunkSize) - 1) / UInt64(CryptoReader.chunkSize))
+                guard try FileSystemSupport.Stamp(Self.blob(item.storageID, in: directory)).length == expected else { throw FMError.invalidData }
+            }
+            let referenced = Set(loaded.items.lazy.filter { !$0.folder }.map(\.storageID))
+            for name in try fm.contentsOfDirectory(atPath: directory.path) {
+                if name.hasSuffix(".deleted") || (name.hasSuffix(".dat") && UUID(uuidString: String(name.dropLast(4))).map({ !referenced.contains($0) }) == true) {
+                    throw FMError.unsupported("The backup contains unlisted files. Recover them before replacing the library.")
+                }
+            }
+            return loaded
+        }
+        if strict {
+            checkedMain = try preflight(source, master)
+            if catalog.spare != nil {
+                guard let reference = try catalog.openSpare(using: master),
+                      let spareCatalog = try? VaultCatalog.read(reference.directory(in: source)), spareCatalog.vaultID == reference.vault else {
+                    throw FMError.unsupported("The second library is missing or damaged. Your current library was kept.")
+                }
+                checkedSpare = try preflight(reference.directory(in: source), reference.master)
+            }
+            let ledgers = [checkedMain, checkedSpare].compactMap { $0 }
+            var required: UInt64 = 16 * 1_048_576
+            for loaded in ledgers {
+                required += loaded.ledger.snapshotBytes + loaded.ledger.journalBytes
+                for item in loaded.items where !item.folder {
+                    let bytes = UInt64(item.size)
+                    combinedTotal += item.size
+                    required += 64 + bytes + 28 * ((bytes + UInt64(CryptoReader.chunkSize) - 1) / UInt64(CryptoReader.chunkSize))
+                }
+            }
+            #if canImport(Darwin)
+            if let available = try? root.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+               available >= 0, UInt64(available) < required {
+                throw FMError.unsupported("Not enough free space to verify a replacement while keeping the current library safe.")
+            }
+            #endif
+        }
         let staged = try stageForNewLibrary()
         defer { try? fm.removeItem(at: staged) }
         var report = RestoreReport(files: 0, bytes: 0, missing: [], incomplete: false)
         var hints: [UUID: LibraryItem] = [:]
-        var lastUpdate: TimeInterval = 0
+        var lastUpdate: TimeInterval = 0, completedLibraries: Int64 = 0
         /// Copies one library into the staged restore.
-        func copyLibrary(from directory: URL, to target: URL, master: SymmetricKey, counted: Bool) throws {
-            let loaded = try VaultLedger.load(from: directory, master: master, readOnly: true)
+        func copyLibrary(from directory: URL, to target: URL, master: SymmetricKey, counted: Bool, prechecked: VaultLedger.Loaded?) throws {
+            let loaded = try prechecked ?? VaultLedger.load(from: directory, master: master, readOnly: true)
             var items = loaded.items
-            do { _ = try Inventory(items, strictNames: false) }
-            catch is FMError { items = [] }
+            if prechecked == nil {
+                do { _ = try Inventory(items, strictNames: false) }
+                catch is FMError { items = [] }
+            } else { try loaded.ledger.checkFiles() }
             let damagedList = loaded.rebuilt || loaded.damaged || loaded.repaired || items.count != loaded.items.count
-            if strict {
-                guard !damagedList else { throw FMError.unsupported("The backup inventory is incomplete. Your current library was kept.") }
-                // Even a cut exactly between complete journal records can leave
-                // valid data unlisted. A replacement must never silently omit it.
-                let referenced = Set(items.lazy.filter { !$0.folder }.map(\.storageID))
-                for name in try fm.contentsOfDirectory(atPath: directory.path) {
-                    if name.hasSuffix(".deleted") || (name.hasSuffix(".dat") && UUID(uuidString: String(name.dropLast(4))).map({ !referenced.contains($0) }) == true) {
-                        throw FMError.unsupported("The backup contains unlisted files. Recover them before replacing the library.")
-                    }
-                }
-            }
+            if strict { guard !damagedList else { throw FMError.unsupported("The backup inventory is incomplete. Your current library was kept.") } }
             if counted { report.incomplete = report.incomplete || damagedList; hints = loaded.hints }
             let total = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) }
             var done: Int64 = 0, lost = Set<UUID>()
             func update(_ amount: Int64) {
-                guard counted else { return }
+                guard counted || strict else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 if amount == total || now - lastUpdate >= 0.25 {
                     lastUpdate = now
-                    progress(amount, total)
+                    progress(strict ? completedLibraries + amount : amount, strict ? combinedTotal : total)
                 }
             }
             for item in items where !item.folder {
@@ -1568,7 +1617,7 @@ public actor VaultStore {
                 }
                 done += item.size; update(done)
             }
-            items.removeAll { lost.contains($0.id) }
+            if !lost.isEmpty { items.removeAll { lost.contains($0.id) } }
             if damagedList {
                 // The list was damaged: bring along every authentic file without a record,
                 // so the library can rescue it after opening.
@@ -1579,13 +1628,18 @@ public actor VaultStore {
                 }
             }
             if counted { report.bytes = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) } }
-            if strict { try loaded.ledger.checkFiles() }
+            if strict { try loaded.ledger.checkFiles(); completedLibraries += total }
             try VaultLedger.create(in: target, master: master, items: items)
             if strict {
                 // An existing but invalid sidecar must not silently disappear in a reset.
                 for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat"] + VaultBrowserPart.allCases.map(\.filename) {
-                    let url = directory.appendingPathComponent(name)
-                    guard try FileSystemSupport.Stamp.existing(url) != nil else { continue }
+                    let original = directory.appendingPathComponent(name)
+                    guard let stamp = try FileSystemSupport.Stamp.existing(original) else { continue }
+                    let url = target.appendingPathComponent(name)
+                    // Validate the exact copy that will be installed, not a source
+                    // that could change between verification and copying.
+                    try fm.copyItem(at: original, to: url)
+                    guard try FileSystemSupport.Stamp(original) == stamp else { throw FMError.conflict }
                     switch name {
                     case "playlists.dat": _ = try Self.decodePlaylists(at: url, key: master)
                     case "groups.dat": _ = try Self.decodePictureGroups(at: url, key: master)
@@ -1599,8 +1653,11 @@ public actor VaultStore {
                         guard let part = VaultBrowserPart.allCases.first(where: { $0.filename == name }) else { throw FMError.invalidData }
                         _ = try Self.readBrowserPart(part, at: url, key: master)
                     }
-                    try fm.copyItem(at: url, to: target.appendingPathComponent(name))
+                    let handle = try FileHandle(forWritingTo: url)
+                    defer { try? handle.close() }
+                    try handle.synchronize()
                 }
+                try FileSystemSupport.synchronizeDirectory(target)
                 return
             }
             let playlists = directory.appendingPathComponent("playlists.dat")
@@ -1632,7 +1689,7 @@ public actor VaultStore {
                     .write(to: target.appendingPathComponent("order.dat"), options: [.withoutOverwriting, .completeFileProtection])
             }
         }
-        try copyLibrary(from: source, to: staged, master: master, counted: true)
+        try copyLibrary(from: source, to: staged, master: master, counted: true, prechecked: checkedMain)
         var restoredCatalog = catalog
         restoredCatalog.spareFolder = nil
         // The second library comes along when it is readable; otherwise a new empty one.
@@ -1642,7 +1699,7 @@ public actor VaultStore {
             try fm.createDirectory(at: target, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
             let copied: Bool
             do {
-                try copyLibrary(from: reference.directory(in: source), to: target, master: reference.master, counted: false)
+                try copyLibrary(from: reference.directory(in: source), to: target, master: reference.master, counted: false, prechecked: checkedSpare)
                 copied = true
             } catch FMError.unsupported(let message) { throw FMError.unsupported(message) }
             catch { if strict || !Self.isDamagedSource(error) { throw error }; copied = false }

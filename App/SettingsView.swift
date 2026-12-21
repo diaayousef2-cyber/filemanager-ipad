@@ -136,16 +136,30 @@ struct SettingsView: View {
     }
 }
 
-/// Rendered images are disposable; the chosen frames and crops remain in the library.
+/// The rendered thumbnails on disk: their size, and a way to make them all again. Choices made
+/// in the thumbnail editor live with the files and are kept.
 private struct ThumbnailCacheSection: View {
+    @State private var size: Int64?
+    @State private var clearing = false
+    @State private var confirm = false
     var body: some View {
         Section {
-            LabeledContent("Cache storage", value: "Memory only")
-            LabeledContent("Memory budget", value: "\(DeviceBudget.thumbnailBytes * 13 / 8 / 1_048_576) MB")
-            Button("Clear Thumbnail Cache", systemImage: "photo.stack") { ThumbnailLoader.shared.purge() }
+            LabeledContent("Thumbnail cache") {
+                if let size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).monospacedDigit() } else { ProgressView().controlSize(.small) }
+            }
+            LabeledContent("Memory budget", value: "\(DeviceBudget.thumbnailBytes / 1_048_576) MB")
+            Button("Clear Thumbnail Cache", systemImage: "photo.stack", role: .destructive) { confirm = true }
+                .disabled(clearing || size == 0)
+                .confirmationDialog("Clear the thumbnail cache?", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("Clear Thumbnail Cache", role: .destructive) {
+                        clearing = true
+                        Task { await ThumbnailLoader.shared.clearDisk(); size = await ThumbnailLoader.shared.diskSize(); clearing = false }
+                    }
+                } message: { Text("Thumbnails are made again as they appear. Your chosen frames, crops and live thumbnails are kept.") }
         } header: { Text("Thumbnails") } footer: {
-            Text("Rendered thumbnails stay in memory and are discarded on lock or memory pressure. Chosen frames and crops are kept with your files.")
+            Text("Small square pictures of your photos, videos and documents, kept on disk so folders open with their pictures at once. Private thumbnails are encrypted. Cache hits do not write files. When the cache grows beyond its limit, less recently used images are removed.")
         }
+        .task { size = await ThumbnailLoader.shared.diskSize() }
     }
 }
 
