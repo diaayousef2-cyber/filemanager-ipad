@@ -84,11 +84,16 @@ struct VaultCatalog: Codable, Equatable {
         if replacing, !FileManager.default.fileExists(atPath: primary.path) {
             // The fallback could be the only surviving wrap of the master key.
             try FileSystemSupport.publish(data, to: primary, replacing: false)
+            try FileSystemSupport.synchronizeDirectory(directory)
             try FileSystemSupport.publish(data, to: copy, replacing: true)
         } else {
             try FileSystemSupport.publish(data, to: copy, replacing: replacing)
+            try FileSystemSupport.synchronizeDirectory(directory)
             try FileSystemSupport.publish(data, to: primary, replacing: replacing)
         }
+        // A successful passcode or recovery-key change must survive power
+        // loss, not merely appear as a rename in the running process.
+        try FileSystemSupport.synchronizeDirectory(directory)
     }
 
     // MARK: Keys

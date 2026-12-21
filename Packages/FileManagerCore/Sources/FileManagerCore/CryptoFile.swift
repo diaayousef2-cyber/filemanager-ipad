@@ -151,7 +151,9 @@ public final class CryptoReader: @unchecked Sendable {
             try output.write(contentsOf: record)
             if index & 15 == 15 { progress(Int64((index + 1) * UInt64(chunkSize))) }
         }
-        try output.synchronize(); try output.close()
+        if domain == "inventory" { try FileSystemSupport.synchronizeCommit(output) }
+        else { try output.synchronize() }
+        try output.close()
         try Task.checkCancellation()
         guard try FileSystemSupport.Stamp(source) == sourceStamp else { throw FMError.conflict }
         complete = true
@@ -183,7 +185,12 @@ public final class CryptoReader: @unchecked Sendable {
             try output.write(contentsOf: combined); cursor += UInt64(amount); index += 1
         }
         try validate()
-        try output.synchronize(); try output.close(); try Task.checkCancellation()
+        // Blob batches already get a durable journal commit after the
+        // destination directory is synchronized. Full-sync only standalone
+        // inventory snapshots here, not every media file in a large batch.
+        if domain == "inventory" { try FileSystemSupport.synchronizeCommit(output) }
+        else { try output.synchronize() }
+        try output.close(); try Task.checkCancellation()
         if replacing { try FileSystemSupport.replace(destination, with: pending) }
         else { try FileManager.default.moveItem(at: pending, to: destination) }
     }

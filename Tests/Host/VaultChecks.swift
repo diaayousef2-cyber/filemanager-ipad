@@ -156,6 +156,10 @@ struct VaultChecks {
             expect(delay >= previous, "delay is monotone at \(count)"); previous = delay
         }
         expect(UnlockAttempts.delay(afterFailures: 5) == 0 && UnlockAttempts.delay(afterFailures: 6) == 60 && UnlockAttempts.delay(afterFailures: 9) == 3600, "schedule")
+        var extreme = UnlockAttempts(failures: Int.max)
+        extreme.recordFailure(now: 100)
+        expect(extreme.failures == 1_000 && extreme.remaining(now: 100) == 3_600, "corrupt extreme value remains bounded")
+        expect(UnlockAttempts.delay(afterFailures: Int.min) == 0, "corrupt negative value cannot overflow")
         var random = Random(state: seed)
         for _ in 0..<20_000 {
             var attempts = UnlockAttempts()

@@ -93,7 +93,7 @@ PURE_FILES = ["ItemAnnotation.swift", "TimeText.swift", "BrowserMediaKind.swift"
 
 
 # The download engine's parsers, demuxers and muxer.
-MEDIA_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "InventoryCodec.swift", "Thumbnails.swift", "HTTPPolicy.swift", "FileSniffer.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift",
+MEDIA_FILES = ["ItemAnnotation.swift", "MediaPlaylist.swift", "ExplorerArrangement.swift", "TimeText.swift", "BrowserMediaKind.swift", "InventoryCodec.swift", "Thumbnails.swift", "HTTPPolicy.swift", "FileSniffer.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift",
                "Subtitles.swift", "SubtitleMerge.swift", "DownloadPolicy.swift", "TransferBlocks.swift", "MediaBytes.swift", "CodecConfig.swift",
                "TSDemuxer.swift", "FragmentedMP4.swift", "MP4Muxer.swift", "HLSManifest.swift", "DASHManifest.swift", "StreamResource.swift",
                "StreamCatalog.swift", "ExtractedMedia.swift"]

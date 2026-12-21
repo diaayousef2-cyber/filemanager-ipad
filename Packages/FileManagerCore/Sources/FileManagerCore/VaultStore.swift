@@ -1547,6 +1547,14 @@ public actor VaultStore {
         for library in libraries { try library.ledger.checkFiles(); try FileSystemSupport.synchronizeDirectory(library.target) }
         try FileSystemSupport.synchronizeDirectory(index)
         try FileSystemSupport.synchronizeDirectory(staging)
+        // Every file is already synchronized. One full commit at the end
+        // flushes the backup volume without imposing that cost on every blob.
+        let primaryCatalog = index.appendingPathComponent(VaultCatalog.fileName)
+        let finalCatalog = fm.fileExists(atPath: primaryCatalog.path) ? primaryCatalog : index.appendingPathComponent(VaultCatalog.copyName)
+        let finalHandle = try FileHandle(forUpdating: finalCatalog)
+        defer { try? finalHandle.close() }
+        try FileSystemSupport.synchronizeCommit(finalHandle)
+        try finalHandle.close()
         let destination = parent.appendingPathComponent(name, isDirectory: true)
         guard !fm.fileExists(atPath: destination.path) else { throw FMError.conflict }
         try fm.moveItem(at: staging, to: destination)

@@ -177,6 +177,30 @@ final class OperationSupportTests: XCTestCase {
         XCTAssertThrowsError(try Checksum.digests([.sha256], length: 10) { offset, _ in offset == 0 ? Data([1, 2]) : Data() })
     }
 
+    func testBoundedReadsAndChecksumsRejectChangingFiles() throws {
+        let tiny = scratch.appendingPathComponent("tiny")
+        try Data([1,2,3]).write(to: tiny)
+        XCTAssertEqual(try BoundedIO.read(tiny, limit: Int.max - 1), Data([1,2,3]))
+        XCTAssertThrowsError(try BoundedIO.read(tiny, limit: 2))
+        let link = scratch.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: tiny)
+        XCTAssertThrowsError(try BoundedIO.read(link, limit: 10))
+        let changing = try file("changing.bin", bytes: 2 * 1_048_576)
+        var changed = false
+        XCTAssertThrowsError(try Checksum.digests(of: changing, kinds: [.sha256]) { _ in
+            guard !changed else { return }
+            if let handle = try? FileHandle(forWritingTo: changing) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data([9]))
+                try? handle.close()
+                changed = true
+            }
+        }) { error in
+            guard case FMError.conflict = error else { return XCTFail("Expected a changed-file conflict, got \(error)") }
+        }
+        XCTAssertTrue(changed)
+    }
+
     // MARK: Batch rename
 
     func testRenamePlannerRules() {

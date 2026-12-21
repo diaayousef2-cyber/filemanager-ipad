@@ -44,15 +44,15 @@ public enum Checksum {
     }
     /// Digests of a file on disk, read in chunks without loading it.
     public static func digests(of url: URL, kinds: Set<ChecksumKind>, progress: (UInt64) -> Void = { _ in }) throws -> [ChecksumKind: String] {
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw FMError.invalidPath }
+        let stamp = try FileSystemSupport.Stamp(url)
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        let length = UInt64(values.fileSize ?? 0)
-        return try digests(kinds, length: length, progress: progress) { offset, count in
+        let result = try digests(kinds, length: stamp.length, progress: progress) { offset, count in
             try handle.seek(toOffset: offset)
             return try handle.read(upToCount: count) ?? Data()
         }
+        guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
+        return result
     }
     static func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
         let digits = Array("0123456789abcdef".utf8)

@@ -47,7 +47,7 @@ public struct UnlockAttempts: Codable, Equatable, Sendable {
     public static let freeAttempts = 5
     /// Attempts 1–5 are free; then 1 min, 5 min, 15 min, and 1 hour for each later one.
     public static func delay(afterFailures count: Int) -> TimeInterval {
-        switch count - freeAttempts {
+        switch max(0, min(count, 1_000)) - freeAttempts {
         case ...0: return 0
         case 1: return 60
         case 2: return 300
@@ -60,7 +60,7 @@ public struct UnlockAttempts: Codable, Equatable, Sendable {
         return min(max(0, lockedUntil - now), Self.delay(afterFailures: failures))
     }
     public mutating func recordFailure(now: Double) {
-        failures = min(failures + 1, 1_000)
+        failures = min(max(0, min(failures, 1_000)) + 1, 1_000)
         if now.isFinite { lastFailure = now }
         lockedUntil = now.isFinite ? now + Self.delay(afterFailures: failures) : 0
     }

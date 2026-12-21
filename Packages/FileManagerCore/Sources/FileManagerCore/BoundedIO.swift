@@ -3,9 +3,15 @@ import Foundation
 public enum BoundedIO {
     public static func read(_ url: URL, limit: Int) throws -> Data {
         guard limit >= 0, limit < Int.max else { throw FMError.tooLarge }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, size >= 0 else { throw FMError.invalidPath }
+        guard size <= limit else { throw FMError.tooLarge }
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
-        let data = try readUpTo(handle, count: limit + 1)
-        guard data.count <= limit else { throw FMError.tooLarge }; return data
+        let data = try readUpTo(handle, count: size + 1)
+        // Do not allocate a large caller limit to read a tiny file, and
+        // reject a file truncated or grown while its snapshot is being read.
+        guard data.count == size else { throw FMError.conflict }
+        return data
     }
     /// Foundation allows short reads before EOF. Complete a requested range without
     /// confusing an ordinary short read with a truncated authenticated record.
