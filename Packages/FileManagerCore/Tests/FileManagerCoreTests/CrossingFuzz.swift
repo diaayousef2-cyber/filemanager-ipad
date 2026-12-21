@@ -95,6 +95,7 @@ enum CrossingFuzz {
             let path = publicRoot.appendingPathComponent(name)
             try original.write(to: path)
             let date = try FileSystemSupport.Stamp(path).modified
+            let plannedIdentity = PublicFileIdentity.read(path)
             let id = try await vault.planIntoVault([name], publicRoot: publicRoot, parent: nil, copy: false, destination: "Private")
             let counter = CrashSwitch(after: 2)
             do {
@@ -107,14 +108,30 @@ enum CrossingFuzz {
             let handle = try FileHandle(forWritingTo: path)
             try handle.seek(toOffset: 0); try handle.write(contentsOf: Data([0x99])); try handle.close()
             try fm.setAttributes([.modificationDate: date], ofItemAtPath: path.path)
+            let observedIdentity = PublicFileIdentity.read(path)
+            let changedIdentity = plannedIdentity != nil && plannedIdentity != observedIdentity
             let result = try await vault.runCrossing(id, publicRoot: publicRoot)
-            guard let item = result.vaultItems.first else { throw FMError.invalidData }
+            #if !canImport(Darwin)
+            // Some non-Apple Foundation/filesystem combinations report ctime
+            // as creationDate. This changes the identity on an in-place edit.
+            // Refusal is the correct safe result in that case, not a lost file.
+            // On iPad/APFS the original identity stays stable and the stricter
+            // resume/byte-comparison assertions below must still pass.
+            if !afterCommit, changedIdentity {
+                guard result.vaultItems.isEmpty, result.failures.count == 1, try Data(contentsOf: path) == changed else {
+                    throw FMError.unsupported("Changed host identity must refuse the crossing and retain the new original.")
+                }
+                print("PUBLIC_SOURCE_INTEGRITY host identity changed: refusal preserved original")
+                continue
+            }
+            #endif
+            guard let item = result.vaultItems.first else { throw FMError.unsupported("Source integrity: no committed item (afterCommit=\(afterCommit), changedIdentity=\(changedIdentity), failures=\(result.failures.count)).") }
             let reader = try await vault.reader(for: item)
             let actual = try reader.all(); await vault.release(reader)
             if afterCommit {
-                guard actual == original, !result.failures.isEmpty, try Data(contentsOf: path) == changed else { throw FMError.invalidData }
+                guard actual == original, !result.failures.isEmpty, try Data(contentsOf: path) == changed else { throw FMError.unsupported("Committed source integrity: original copy or modified public source was not preserved.") }
             } else {
-                guard actual == changed, !fm.fileExists(atPath: path.path) else { throw FMError.invalidData }
+                guard actual == changed, !fm.fileExists(atPath: path.path) else { throw FMError.unsupported("Paused source integrity: resumed bytes or public source retirement differed.") }
             }
         }
         await vault.lock()
