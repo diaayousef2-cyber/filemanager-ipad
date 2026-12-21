@@ -251,11 +251,11 @@ extension AppModel {
 
     /// Every regular file, with metadata needed for a deliberately requested smart album.
     /// Manual albums never call this full-library scan.
-    func albumLibrary(onlyMedia: Bool = false) async throws -> [(entry: ExplorerEntry, candidate: SmartCandidate)] {
+    func albumLibrary() async throws -> [(entry: ExplorerEntry, candidate: SmartCandidate)] {
         let token = epoch, privateMode = inVault
         let result: [(ExplorerEntry, SmartCandidate)]
         if privateMode {
-            let files = try await vault.allFiles().filter { !onlyMedia || $0.kind.media }
+            let files = try await vault.allFiles()
             let folders = try await vault.folders()
             result = try await BackgroundWork.run {
                 let parents = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0.parent) })
@@ -266,7 +266,7 @@ extension AppModel {
                 }
             }
         } else {
-            let files = try await publicStore.allFiles().filter { !onlyMedia || $0.kind.media }
+            let files = try await publicStore.allFiles()
             result = try await BackgroundWork.run {
                 files.map { item in
                     var chain: [String] = []
@@ -277,9 +277,6 @@ extension AppModel {
         }
         guard token == epoch, privateMode == inVault else { throw FMError.locked }
         return result
-    }
-    func mediaLibrary() async throws -> [(entry: ExplorerEntry, candidate: SmartCandidate)] {
-        try await albumLibrary(onlyMedia: true)
     }
     /// Direct resolution proportional to this album, not to a 200 GB library.
     func resolveAlbumReferences(_ references: [PlaylistReference]) async throws -> [PlaylistReference: ExplorerEntry] {

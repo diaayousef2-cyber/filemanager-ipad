@@ -70,6 +70,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published private(set) var loop: ABLoop?
     @Published private(set) var persistentLoop: ABLoop?
     var persistLoop: ((ABLoop?) -> Void)?
+    var canPersistLoop = true
     /// Set when playback continued from a remembered position (the banner offers Start Over).
     @Published var resumedFrom: Double?
     /// A saved adaptive stream served over loopback.
@@ -347,6 +348,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let length = value.isFinite && value > 0 && value < Double(Int64.max) / Double(LoopTimeline.timescale) ? value : 0
         // An item that loops from the start opens as its loop: no switch right away. The length is
         // published with the player (with both, the item counts as ready).
+        boundStoredLoop(to: length)
         let wanted = wantedLoop(length: length)
         let built = await playable(wanted, from: asset, lead: 0, quick: true)
         try Task.checkCancellation(); guard !stopped, generation == nativeGeneration else { return }
@@ -1219,12 +1221,30 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func clearLoop() { loop = nil; savePersistentLoop(nil); syncLoop() }
     func configurePersistentLoop(_ value: ABLoop?) { persistentLoop = value.flatMap { $0.persistable ? $0 : nil } }
     func togglePersistentLoop() {
-        guard !stopped, let loop, loop.persistable else { return }
+        guard canPersistLoop, !stopped, let loop, loop.persistable else { return }
         savePersistentLoop(persistentLoop == loop ? nil : loop)
     }
     private func savePersistentLoop(_ value: ABLoop?) {
-        guard persistentLoop != value else { return }
+        guard canPersistLoop, persistentLoop != value else { return }
         persistentLoop = value; persistLoop?(value)
+    }
+    /// A replacement file may be shorter than the previously saved loop.
+    /// Never seek to EOF and make it appear frozen. Keep this normalization
+    /// in memory, not a periodic metadata write as decoder length fluctuates.
+    private func boundStoredLoop(to length: Double) {
+        guard length.isFinite, length > 0, let saved = persistentLoop else { return }
+        let start = saved.start
+        let end = min(length, saved.end ?? length)
+        if end - start < ABLoop.minimumLength {
+            if loop == saved { loop = nil }
+            persistentLoop = nil
+            if restoreSeconds >= length { restoreSeconds = 0; clock.seconds = 0 }
+        } else if end != saved.end {
+            let bounded = ABLoop(start: start, end: end)
+            if loop == saved { loop = bounded }
+            persistentLoop = bounded
+            if restoreSeconds >= end { restoreSeconds = start; clock.seconds = start }
+        }
     }
     /// Fine-tunes the loop: A and/or B moved to these times (the loop stays inside the media and
     /// long enough).
@@ -2051,7 +2071,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard !stopped, let vlc, ObjectIdentifier(vlc) == id else { return }
         guard repeatPeriod[id] == nil else { loadVLCTracks(); return }
         let length = Double(milliseconds) / 1000
-        if length.isFinite, length > 0, length != duration { duration = length; syncLoop() }
+        if length.isFinite, length > 0, length != duration { boundStoredLoop(to: length); duration = length; syncLoop() }
         restoreVLCIfReady()
         loadVLCTracks()
     }
@@ -2151,7 +2171,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard !stopped, let vlc, ObjectIdentifier(vlc) == id,
               measuredAt >= max(frontSince, lastReport?.at ?? 0) else { return }
         if duration <= 0, repeatPeriod[id] == nil, let length = vlc.media?.length.value?.doubleValue, length > 0 {
-            duration = length / 1000; syncLoop()
+            boundStoredLoop(to: length / 1000); duration = length / 1000; syncLoop()
         }
         restoreVLCIfReady()
         let size = vlc.videoSize
@@ -2229,8 +2249,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private func restoreVLCIfReady() {
         guard !vlcRestored, let vlc, vlc.isSeekable, duration > 0 else { return }
         vlcRestored = true
-        if restoreSeconds > 0 {
-            // Opened there already (its start time): no second seek.
+        if restoreSeconds > 0 || frontHasStartOption {
+            // Opened there already (its start time): no second seek, unless
+            // a shortened file invalidated the saved start.
             let at = vlc.time.value.map { $0.doubleValue / 1000 }
             if at.map({ abs($0 - restoreSeconds) > max(0.08, 2 / fps) }) ?? true {
                 let target = min(restoreSeconds, duration)

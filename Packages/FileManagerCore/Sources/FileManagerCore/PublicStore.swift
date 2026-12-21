@@ -642,6 +642,7 @@ public actor PublicStore {
         if existing == choice?.encoded(), legacy == nil { return }
         try ItemAttributes.set(ItemAttributes.thumbnail, choice?.encoded(), at: url.path)
         if legacy != nil { try ItemAttributes.set(ItemAttributes.poster, nil, at: url.path) }
+        try FileSystemSupport.synchronizeItemMetadata(url)
     }
 
     public nonisolated static func annotation(at url: URL) -> ItemAnnotation? {
@@ -667,6 +668,21 @@ public actor PublicStore {
         let data = try next?.encoded(privateMode: false, kind: kind)
         guard expectedIdentity == nil || expectedIdentity == PublicFileIdentity.read(url) else { throw FMError.conflict }
         try ItemAttributes.set(ItemAttributes.annotation, data, at: url.path)
+        try FileSystemSupport.synchronizeItemMetadata(url)
+    }
+
+    /// A path repaired through identity lookup after a move. Compare the
+    /// exact old cover so an in-flight repair cannot overwrite a new user edit.
+    @discardableResult
+    public func repairFolderArtwork(_ path: String, expectedIdentity: PublicFileIdentity,
+                                    prior: AlbumCover, replacement: AlbumCover) throws -> Bool {
+        let url = try PathPolicy.child(path, of: root)
+        guard PublicFileIdentity.read(url) == expectedIdentity, Self.isDirectory(url),
+              var annotation = ItemAttributes.annotation(at: url.path), annotation.folderArtwork == prior,
+              prior != replacement else { return false }
+        annotation.folderArtwork = replacement
+        try setAnnotation(path, value: annotation, expectedIdentity: expectedIdentity)
+        return true
     }
 
     // MARK: Recently Deleted

@@ -141,6 +141,23 @@ enum FileSystemSupport {
         #endif
     }
 
+    /// Flush an explicitly changed extended attribute. One call per actual
+    /// metadata edit; a cache lookup and a no-op edit never call this.
+    static func synchronizeItemMetadata(_ url: URL) throws {
+        #if canImport(Darwin) || canImport(Glibc)
+        let fd = url.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_NOFOLLOW) }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = close(fd) }
+        while fsync(fd) != 0 {
+            if errno == EINTR { continue }
+            #if canImport(Darwin)
+            if errno == EINVAL || errno == ENOTSUP { return }
+            #endif
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        #endif
+    }
+
     /// One durable commit per journal transaction, not per encrypted chunk.
     static func synchronizeCommit(_ handle: FileHandle) throws {
         #if canImport(Darwin)

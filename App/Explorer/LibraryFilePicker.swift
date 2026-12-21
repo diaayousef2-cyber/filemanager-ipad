@@ -26,6 +26,8 @@ struct LibraryFilePicker: View {
     var identifierPrefix = "library"
     var privateLibrary: Bool? = nil
     var dismissOnSelection = true
+    var canSelect: ((ExplorerEntry) -> Bool)? = nil
+    var chooseCurrentFolder: ((ExplorerEntry?) -> Void)? = nil
     let chosen: ([ExplorerEntry]) -> Void
 
     @State private var folders: [ExplorerEntry] = []
@@ -44,6 +46,8 @@ struct LibraryFilePicker: View {
     @State private var dataRevision = UUID()
     @State private var arrangedKey: ArrangeKey?
     @State private var session: UUID?
+    @State private var loadGeneration = UUID()
+    @State private var navigationGeneration = UUID()
     private struct LoadKey: Equatable, Sendable {
         let folder: String?
         let globalQuery: String
@@ -102,14 +106,22 @@ struct LibraryFilePicker: View {
                         Toggle("Ascending", isOn: $ascending)
                         if mode.allowsMultiple {
                             Button("Select All Shown", systemImage: "checkmark.circle") {
-                                for entry in items where mode.allows(entry) && selectedIDs.insert(entry.id).inserted {
+                                for entry in items where selectable(entry) && selectedIDs.insert(entry.id).inserted {
                                     selected.append(entry)
                                 }
                             }
                         }
                     }.accessibilityIdentifier(identifierPrefix + ".files.layout")
                 }
-                if mode.allowsMultiple {
+                if let chooseCurrentFolder {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Choose Here") {
+                            guard session == model.presentationID else { return }
+                            chooseCurrentFolder(folders.last); dismiss()
+                        }
+                        .disabled(folders.last.map { !selectable($0) } ?? false)
+                    }
+                } else if mode.allowsMultiple {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Add \(selected.count)") { finish(selected) }.disabled(selected.isEmpty)
                             .accessibilityIdentifier(identifierPrefix + ".files.confirm")
@@ -170,11 +182,14 @@ struct LibraryFilePicker: View {
         }
     }
     private func jump(to index: Int) {
+        navigationGeneration = UUID()
         folders = index < 0 ? [] : Array(folders.prefix(index + 1))
         search = ""
     }
     private func enter(_ entry: ExplorerEntry) {
         guard entry.folder, session == model.presentationID else { return }
+        navigationGeneration = UUID()
+        let navigation = navigationGeneration
         if everywhere && !cleanQuery.isEmpty {
             // A search result may be several levels deep. Rebuild its actual
             // ancestor chain instead of showing a misleading breadcrumb.
@@ -186,9 +201,9 @@ struct LibraryFilePicker: View {
                         chain = try await model.vault.ancestors(of: id).map(AppModel.entry) + [entry]
                     } else if let path = entry.publicPath { chain = AppModel.publicChain(path) }
                     else { return }
-                    guard current == model.presentationID else { return }
+                    guard current == model.presentationID, navigation == navigationGeneration else { return }
                     folders = chain; search = ""; everywhere = false
-                } catch { self.error = FileJob.message(error) }
+                } catch { if navigation == navigationGeneration { self.error = FileJob.message(error) } }
             }
         } else { folders.append(entry); search = "" }
     }
@@ -210,6 +225,7 @@ struct LibraryFilePicker: View {
                     Label(marked ? "Selected" : "Select Folder", systemImage: marked ? "checkmark.circle.fill" : "plus.circle")
                         .font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered).controlSize(.small)
+                    .disabled(!selectable(entry))
                     .accessibilityLabel("Select folder " + entry.name)
             }
             if everywhere, !cleanQuery.isEmpty, let location = entry.location {
@@ -224,12 +240,13 @@ struct LibraryFilePicker: View {
             }.buttonStyle(.plain).accessibilityIdentifier(identifierPrefix + ".file." + entry.name)
             if entry.folder && mode.folders {
                 Button { choose(entry) } label: { Image(systemName: selectedIDs.contains(entry.id) ? "checkmark.circle.fill" : "plus.circle") }
-                    .buttonStyle(.borderless).accessibilityLabel("Select folder " + entry.name)
+                    .buttonStyle(.borderless).disabled(!selectable(entry)).accessibilityLabel("Select folder " + entry.name)
             }
         }
     }
+    private func selectable(_ entry: ExplorerEntry) -> Bool { mode.allows(entry) && (canSelect?(entry) ?? true) }
     private func choose(_ entry: ExplorerEntry) {
-        guard session == model.presentationID, !entry.inTrash, mode.allows(entry),
+        guard session == model.presentationID, !entry.inTrash, selectable(entry),
               (entry.vaultID != nil) == isPrivate else { return }
         if mode.allowsMultiple {
             if selectedIDs.insert(entry.id).inserted { selected.append(entry) }
@@ -241,8 +258,10 @@ struct LibraryFilePicker: View {
         chosen(values); if dismissOnSelection { dismiss() }
     }
     private func load(_ token: LoadKey) async {
+        loadGeneration = UUID()
+        let generation = loadGeneration
         loading = true; error = nil; items = []; raw = []; loadedKey = nil
-        defer { if token == loadKey { loading = false } }
+        defer { if token == loadKey && generation == loadGeneration { loading = false } }
         do {
             let global = token.globalQuery
             if !global.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
@@ -263,9 +282,9 @@ struct LibraryFilePicker: View {
                     for i in values.indices { if let path = values[i].publicPath { values[i].location = PublicStore.parent(of: path) } }
                 }
             }
-            guard !Task.isCancelled, token == loadKey else { return }
+            guard !Task.isCancelled, token == loadKey, generation == loadGeneration else { return }
             raw = values; loadedKey = token; dataRevision = UUID()
-        } catch { if !Task.isCancelled, token == loadKey { self.error = FileJob.message(error) } }
+        } catch { if !Task.isCancelled, token == loadKey, generation == loadGeneration { self.error = FileJob.message(error) } }
     }
     private func arrange(_ token: ArrangeKey) async {
         guard loadedKey == loadKey else { return }

@@ -108,6 +108,7 @@ private struct HUDAnchor: UIViewRepresentable {
         diagnostics.clipsToBounds = true
         diagnostics.isUserInteractionEnabled = false
         diagnostics.accessibilityLabel = "Hardware usage monitor"
+        diagnostics.accessibilityIdentifier = "app.hardwareMonitor"
         view.addSubview(lockButton); view.addSubview(diagnostics)
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([

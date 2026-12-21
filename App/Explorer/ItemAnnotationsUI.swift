@@ -39,6 +39,21 @@ extension AppModel {
         return result
     }
 
+    /// A moved original is resolved by its stable identity. Persist the
+    /// corrected reference once, avoiding a full-library scan on next launch.
+    func repairPublicFolderArtwork(_ folder: ExplorerEntry, previous: AlbumCover, source: ExplorerEntry) async {
+        guard let path = folder.publicPath, let identity = folder.publicIdentity,
+              let newPath = source.publicPath, previous.source.path != newPath,
+              let sourceIdentity = previous.source.identity, sourceIdentity == source.publicIdentity else { return }
+        let token = epoch
+        var replacement = previous
+        replacement.source = PlaylistReference(path: newPath, identity: sourceIdentity)
+        guard (try? await publicStore.repairFolderArtwork(path, expectedIdentity: identity, prior: previous, replacement: replacement)) == true,
+              token == epoch else { return }
+        // Refresh only after a real repair; the next read is direct.
+        refreshSoon()
+    }
+
     private nonisolated static func publicArtwork(_ path: String, reference: PlaylistReference, store: PublicStore) async -> ExplorerEntry? {
         await BackgroundWork.optional {
             let url = try store.fileURL(path)
@@ -154,6 +169,7 @@ struct FolderArtworkTile: View {
             source.thumbnail = request.artwork.effectiveThumbnail(original: source.thumbnail)
             source.thumbnailIdentity = request.folder
             visual = source; loaded = request
+            if entry.vaultID == nil { await model.repairPublicFolderArtwork(entry, previous: request.artwork, source: source) }
         }
     }
 }

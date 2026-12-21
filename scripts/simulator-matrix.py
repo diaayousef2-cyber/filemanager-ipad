@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Enumerate every XCTest method, then balance smaller independent simulator jobs.
+
+The full default run has no test exclusions. Explicit workflow_dispatch scope
+is retained, and mistakes in a scope fail instead of silently passing zero tests.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SUITES = {
+    "FileManagerTests": (list((ROOT / "Tests/App").glob("*.swift")) +
+                         [ROOT / "Extractor/Tests/DetectionTests.swift"], 4),
+    "FileManagerUITests": (list((ROOT / "Tests/UI").glob("*.swift")), 3),
+}
+CLASS = re.compile(r"\bclass\s+(\w+)\s*:\s*XCTestCase\b")
+METHOD = re.compile(r"^\s*(?:@\w+\s+)?(?:public\s+|internal\s+|final\s+)?func\s+(test\w+)\s*\(")
+
+
+def collect():
+    result = {}
+    for suite, (paths, _) in SUITES.items():
+        tests = []
+        for path in sorted(paths):
+            current = None
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if match := CLASS.search(line):
+                    current = match[1]
+                if current and (match := METHOD.match(line)):
+                    tests.append(f"{suite}/{current}/{match[1]}")
+        if not tests or len(set(tests)) != len(tests):
+            raise SystemExit(f"Missing or duplicated tests in {suite}")
+        result[suite] = tests
+    return result
+
+
+def weight(test):
+    """Long decoder, transfer, or UI tests deserve their own balanced slots."""
+    if "FileManagerUITests/" in test:
+        return 3 + (3 if "Download" in test or "Workflow" in test else 0)
+    if "/PlaybackTests/" in test:
+        return 5
+    if "/DownloadTests/" in test or "/MediaExportTests/" in test:
+        return 4
+    if "/BrowserPlatformTests/" in test or "/BrowserShieldTests/" in test:
+        return 3
+    return 1
+
+
+def matrix(scope):
+    all_tests = collect()
+    requested = [part.strip() for part in scope.split(",") if part.strip()]
+    available = [test for tests in all_tests.values() for test in tests]
+    for selection in requested:
+        if not any(t == selection or t.startswith(selection + "/") for t in available):
+            raise SystemExit(f"Unknown test selection: {selection}")
+    rows = []
+    for suite, tests in all_tests.items():
+        selected = [t for t in tests if not requested or
+                    any(t == s or t.startswith(s + "/") for s in requested)]
+        if not selected:
+            continue
+        count = min(SUITES[suite][1], len(selected))
+        shards = [[] for _ in range(count)]
+        loads = [0] * count
+        for test in sorted(selected, key=lambda t: (-weight(t), t)):
+            slot = min(range(count), key=lambda i: loads[i])
+            shards[slot].append(test)
+            loads[slot] += weight(test)
+        assert sorted(t for shard in shards for t in shard) == sorted(selected)
+        for i, shard in enumerate(shards, 1):
+            rows.append({"suite": suite, "shard": i, "only": ",".join(sorted(shard)), "expected": len(shard)})
+    if not rows:
+        raise SystemExit("No simulator tests selected")
+    return {"include": rows}
+
+
+if __name__ == "__main__":
+    scope = sys.argv[1] if len(sys.argv) > 1 else ""
+    if not scope.strip():
+        file = ROOT / "scripts/test-scope.txt"
+        if file.exists():
+            scope = ",".join(line.strip() for line in file.read_text().splitlines()
+                             if line.strip() and not line.lstrip().startswith("#"))
+    print(json.dumps(matrix(scope), separators=(",", ":")))

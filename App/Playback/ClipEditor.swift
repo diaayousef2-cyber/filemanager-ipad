@@ -447,8 +447,16 @@ struct ClipEditorView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) { EditButton() }
             }
-            .sheet(isPresented: $choosing) { ClipPicker(kind: .video) { entry in Task { await project.add(entry) } } }
-            .sheet(isPresented: $choosingMusic) { ClipPicker(kind: .audio) { entry in Task { await project.setSoundtrack(entry) } } }
+            .sheet(isPresented: $choosing) {
+                LibraryFilePicker(title: "Add Clips", mode: .init(allowsMultiple: true, folders: false, kinds: [.video]), identifierPrefix: "clips") { entries in
+                    Task { for entry in entries { await project.add(entry) } }
+                }
+            }
+            .sheet(isPresented: $choosingMusic) {
+                LibraryFilePicker(title: "Choose Soundtrack", mode: .init(allowsMultiple: false, folders: false, kinds: [.audio]), identifierPrefix: "soundtrack") { entries in
+                    if let entry = entries.first { Task { await project.setSoundtrack(entry) } }
+                }
+            }
             .alert("Clip Studio", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) { Button("OK") { result = nil } } message: { Text(result ?? "") }
         }
         .task { for entry in initial { await project.add(entry) } }
@@ -524,24 +532,5 @@ private struct ClipRow: View {
             .onChange(of: clip.speed) { _, _ in changed() }
             .onChange(of: clip.muted) { _, _ in changed() }
         }.padding(.vertical, 4)
-    }
-}
-
-/// Videos (or audio) of the open library to add to a Clip Studio project.
-private struct ClipPicker: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let kind: FileKind
-    let chosen: (ExplorerEntry) -> Void
-    @State private var items: [ExplorerEntry] = []
-    @State private var query = ""
-    var body: some View {
-        NavigationStack {
-            List(items.filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { item in
-                Button { chosen(item); dismiss() } label: { Label(item.name, systemImage: item.kind.symbol) }
-            }
-            .searchable(text: $query).navigationTitle(kind == .video ? "Add Clip" : "Choose Soundtrack").toolbar { Button("Cancel") { dismiss() } }
-            .task { items = ((try? await model.mediaLibrary()) ?? []).map(\.entry).filter { $0.kind == kind } }
-        }
     }
 }

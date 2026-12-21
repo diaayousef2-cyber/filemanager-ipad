@@ -235,7 +235,7 @@ struct PlayerScreen: View {
         if let playback {
             speedMenu(playback)
             Button { playback.toggleLoop(); live.showControls() } label: {
-                Text(playback.loop == nil ? "A–B" : (playback.persistentLoop != nil ? "A–B ∞" : (playback.loop?.complete == true ? "A–B ✓" : "A…")))
+                Text(playback.loop == nil ? "A–B" : (playback.persistentLoop == playback.loop ? "A–B ∞" : (playback.loop?.complete == true ? "A–B ✓" : "A…")))
                     .font(.subheadline.weight(.bold)).monospacedDigit().padding(.horizontal, 10).frame(minWidth: 52, minHeight: 44)
                     .background(playback.loop != nil ? Color.yellow.opacity(0.3) : Color.clear, in: Capsule())
             }
@@ -711,6 +711,7 @@ private struct LoopMenu: View {
             Button(playback.persistentLoop == loop ? "Always Loop ✓" : "Always Loop",
                    systemImage: playback.persistentLoop == loop ? "checkmark.circle.fill" : "repeat",
                    action: playback.togglePersistentLoop)
+                .disabled(!playback.canPersistLoop)
             Section("B · " + PlayerTime.precise(end)) {
                 Button("B Earlier by " + unit, systemImage: "backward") { playback.placeLoop(end: end - step) }
                 Button("B Later by " + unit, systemImage: "forward") { playback.placeLoop(end: end + step) }

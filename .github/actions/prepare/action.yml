@@ -20,10 +20,13 @@ runs:
         for tool in xcodegen cmake ninja; do command -v "$tool" >/dev/null || brew install "$tool"; done
     - uses: actions/cache@v4
       with:
-        path: |
-          build/Dependencies
-          build/DerivedData/SourcePackages
-        key: packages-${{ runner.arch }}-${{ hashFiles('project.yml', 'scripts/prepare-archives.py', 'Extractor/scripts/prepare-python.py', 'Extractor/versions.json', 'Tests/ArchiveFuzz.c') }}
+        path: build/Dependencies
+        key: native-deps-xcode27-${{ runner.arch }}-${{ hashFiles('scripts/prepare-archives.py', 'Extractor/scripts/prepare-python.py', 'Extractor/versions.json', 'Tests/ArchiveFuzz.c') }}
+    - uses: actions/cache@v4
+      with:
+        path: build/DerivedData/SourcePackages
+        key: swift-packages-xcode27-${{ runner.arch }}-${{ hashFiles('project.yml', '**/Package.resolved') }}
+        restore-keys: swift-packages-xcode27-${{ runner.arch }}-
     - name: Archive library and project
       shell: bash
       run: |

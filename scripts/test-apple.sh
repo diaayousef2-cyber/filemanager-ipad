@@ -30,7 +30,7 @@ set +e
 xcodebuild -project FileManager.xcodeproj -scheme FileManager -configuration Debug \
   -destination "platform=iOS Simulator,id=$device_id" -derivedDataPath build/TestDerivedData -clonedSourcePackagesDirPath build/DerivedData/SourcePackages \
   -resultBundlePath build/SimulatorTests.xcresult -parallel-testing-enabled NO \
-  CODE_SIGNING_ALLOWED=NO ${filter[@]+"${filter[@]}"} test > build/xcodebuild.log 2>&1
-status=$?
+  CODE_SIGNING_ALLOWED=NO ${filter[@]+"${filter[@]}"} test 2>&1 | tee build/xcodebuild.log | awk '/Test Case .* (started|passed|failed)|error:|Testing failed|\*\* / {print; fflush()}'
+status=${PIPESTATUS[0]}
 grep -E 'error:|Test Case .*(passed|failed)|Testing failed|\*\* ' build/xcodebuild.log | sort -u | head -200
 exit $status

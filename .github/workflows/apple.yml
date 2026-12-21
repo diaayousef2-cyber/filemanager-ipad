@@ -9,7 +9,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-${{ github.sha }}
+  # Retain any running full verification; replace obsolete queued revisions
+  # when a newer commit is pushed to the same branch.
+  group: apple-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   host-checks:
@@ -61,29 +63,60 @@ jobs:
           name: FileManager-unsigned
           path: build/FileManager-unsigned.ipa
           if-no-files-found: error
+  simulator-plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          TEST_SCOPE: ${{ inputs.only }}
+        run: echo "matrix=$(python3 scripts/simulator-matrix.py "$TEST_SCOPE")" >> "$GITHUB_OUTPUT"
   simulator:
+    needs: simulator-plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {suite: FileManagerTests, os: xcode-27}
-          - {suite: FileManagerUITests, os: xcode-27}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 110
+      matrix: ${{ fromJSON(needs.simulator-plan.outputs.matrix) }}
+    name: simulator (${{ matrix.suite }} shard ${{ matrix.shard }})
+    runs-on: xcode-27
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prepare
       - name: iPad simulator tests
-        run: bash scripts/test-apple.sh "${{ matrix.suite }}" "${{ inputs.only }}"
-      - name: Failures and screenshots
-        if: always()
+        env:
+          TEST_SCOPE: ${{ matrix.only }}
+        run: bash scripts/test-apple.sh "${{ matrix.suite }}" "$TEST_SCOPE"
+      - name: Verify all selected tests ran
+        env:
+          EXPECTED: ${{ matrix.expected }}
         run: |
-          xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json || true
-          xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/screenshots || true
+          xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json
+          python3 - <<'PY'
+          import json, os
+          result = json.load(open("build/summary.json"))
+          count = result.get("totalTestCount")
+          if count is None:
+              count = sum(result.get(key, 0) for key in ("passedTests", "failedTests", "skippedTests"))
+          expected = int(os.environ["EXPECTED"])
+          if count < expected:
+              raise SystemExit(f"Only {count} of {expected} selected tests were recorded")
+          print(f"{count} tests recorded for {expected} selected methods")
+          PY
+      - name: Record test summary
+        if: always()
+        run: xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json || true
+      - name: Screenshots on failure
+        if: failure()
+        run: |
+          flags=()
+          if xcrun xcresulttool export attachments --help 2>&1 | grep -q -- --only-failures; then flags=(--only-failures); fi
+          xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/screenshots "${flags[@]}" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: results-${{ matrix.suite }}
+          name: results-${{ matrix.suite }}-shard-${{ matrix.shard }}
           path: |
             build/summary.json
             build/web-fixture.log

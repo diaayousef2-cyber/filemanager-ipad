@@ -5,6 +5,43 @@ import FileManagerCore
 
 @MainActor final class PlaylistTests: XCTestCase {
 
+    func testAlwaysLoopSnapshotsIntoAlbumAndStartsAtA() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        let path = try await model.publicStore.save(Data([1]), named: "Loop.mp4", in: "Projects")
+        let original = ABLoop(start: 1.25, end: 2.5)
+        try await model.publicStore.setAnnotation(path, value: ItemAnnotation(alwaysLoop: original))
+        let listed = try await model.publicStore.list("Projects")
+        let entry = AppModel.entry(try XCTUnwrap(listed.first { $0.path == path }))
+        model.createAlbum("Independent", parent: nil, adding: [entry])
+        await model.playlistSave?.value
+        let album = try XCTUnwrap(model.playlists.first)
+        let reference = try XCTUnwrap(album.entries.first)
+        XCTAssertEqual(album.style(for: reference)?.alwaysLoop, original)
+        let changed = ABLoop(start: 3, end: 5)
+        try await model.publicStore.updateAnnotation(path, patch: .alwaysLoop(changed))
+        let queued = try await model.playlistEntries(album)
+        let shortcut = try XCTUnwrap(queued.first)
+        XCTAssertEqual(shortcut.annotation?.alwaysLoop, changed)
+        XCTAssertEqual(shortcut.albumAlwaysLoop, original)
+        let movie = try await model.open(shortcut)
+        let item = MediaItem(file: movie, state: .fresh, vault: model.vault, queue: queued, playlistID: album.id)
+        XCTAssertEqual(item.playback?.persistentLoop, original)
+        XCTAssertEqual(item.playback?.loop, original)
+        XCTAssertEqual(item.playback?.seconds, original.start)
+        item.playback?.clearLoop()
+        XCTAssertNil(item.playback?.persistentLoop)
+        item.stop()
+        XCTAssertEqual(PublicStore.annotation(at: try model.publicStore.fileURL(path))?.alwaysLoop, changed)
+        let freshItems = try await model.publicStore.list("Projects")
+        let fresh = AppModel.entry(try XCTUnwrap(freshItems.first { $0.path == path }))
+        let originalItem = MediaItem(file: try await model.open(fresh), state: .fresh, vault: model.vault, queue: [fresh], playlistID: nil)
+        XCTAssertEqual(originalItem.playback?.persistentLoop, changed)
+        XCTAssertEqual(originalItem.playback?.seconds, changed.start)
+        originalItem.stop()
+    }
+
     func testAlbumFolderNavigationThumbnailInheritanceAndDragOrder() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()

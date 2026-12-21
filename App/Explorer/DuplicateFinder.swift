@@ -11,6 +11,31 @@ private struct DuplicateMatch: Identifiable, Sendable {
     let exact: Bool
 }
 
+/// Keeps the perceptual index and all comparison loops off the main actor.
+private actor DuplicateVisualMatcher {
+    private var photos = VisualFingerprintIndex(), videos = VisualFingerprintIndex()
+    private var signatures: [[VisualFingerprint]] = []
+    private var owners: [ExplorerEntry] = []
+    private var count = 0
+    private(set) var limited = false
+    func ingest(_ entry: ExplorerEntry, frames: [VisualFingerprint]) throws -> [DuplicateMatch] {
+        try Task.checkCancellation()
+        let possible = entry.kind == .image ? photos.candidates(for: frames) : videos.candidates(for: frames)
+        var found: [DuplicateMatch] = []
+        for (index, other) in possible.enumerated() {
+            if index & 31 == 0 { try Task.checkCancellation() }
+            guard let score = VisualSimilarity.score(frames, signatures[other]) else { continue }
+            guard count < 5_000 else { limited = true; break }
+            found.append(DuplicateMatch(entries: [owners[other], entry], percent: min(99, Int((score * 100).rounded())), exact: false))
+            count += 1
+        }
+        let slot = signatures.count; signatures.append(frames); owners.append(entry)
+        if entry.kind == .image { photos.insert(slot, frames: frames) } else { videos.insert(slot, frames: frames) }
+        limited = limited || photos.truncated || videos.truncated
+        return found
+    }
+}
+
 /// No scan data is written to disk. The first pass touches metadata only;
 /// equal-size files get small sampled hashes, and only matching samples
 /// receive a full streaming SHA-256 comparison.
@@ -48,10 +73,13 @@ private struct DuplicateMatch: Identifiable, Sendable {
                 try self.check(model, session: session, token: token)
                 // A saved adaptive stream represents an entire package, not
                 // merely its manifest. Never mistake equal manifests for equal media.
-                let eligible = files.filter { !$0.inTrash && !$0.folder && !SavedStream.isPlaylist($0.name) && $0.size >= 0 &&
-                    ($0.vaultID != nil ? $0.storage != nil : $0.publicIdentity != nil) }
+                let (eligible, sizes) = try await BackgroundWork.run {
+                    let eligible = files.filter { !$0.inTrash && !$0.folder && !SavedStream.isPlaylist($0.name) && $0.size >= 0 &&
+                        ($0.vaultID != nil ? $0.storage != nil : $0.publicIdentity != nil) }
+                    return (eligible, Dictionary(grouping: eligible, by: \.size).values.filter { $0.count > 1 })
+                }
+                try self.check(model, session: session, token: token)
                 self.skipped = files.count - eligible.count
-                let sizes = Dictionary(grouping: eligible, by: \.size).values.filter { $0.count > 1 }
                 var exactIDs: Set<String> = []
                 var exactMatches: [DuplicateMatch] = []
                 self.setProgress("Comparing file samples", 0, sizes.reduce(0) { $0 + $1.count }, force: true)
@@ -77,7 +105,14 @@ private struct DuplicateMatch: Identifiable, Sendable {
                             try self.check(model, session: session, token: token)
                             self.setProgress("Verifying identical data · " + entry.name, read, self.total, force: true)
                             do {
-                                let value = try await self.digest(entry, model: model, sample: false)
+                                let value = try await self.digest(entry, model: model, sample: false) { [weak self] offset, length in
+                                    Task { @MainActor in
+                                        guard let self, self.request == token, self.running else { return }
+                                        let done = ByteCountFormatter.string(fromByteCount: offset, countStyle: .file)
+                                        let total = ByteCountFormatter.string(fromByteCount: length, countStyle: .file)
+                                        self.phase = "Verifying " + entry.name + " · " + done + " / " + total
+                                    }
+                                }
                                 try self.check(model, session: session, token: token)
                                 digests[value, default: []].append(entry)
                             } catch is CancellationError { throw CancellationError() }
@@ -96,11 +131,10 @@ private struct DuplicateMatch: Identifiable, Sendable {
                 if similar {
                     // Score one representative of an exact group, reducing
                     // media decoding substantially when copies are common.
-                    let media = eligible.filter { ($0.kind == .image || $0.kind == .video) && !exactIDs.contains($0.id) }
+                    let excluded = exactIDs
+                    let media = try await BackgroundWork.run { eligible.filter { ($0.kind == .image || $0.kind == .video) && !excluded.contains($0.id) } }
                     self.setProgress("Comparing visual content", 0, media.count, force: true)
-                    var photos = VisualFingerprintIndex(), videos = VisualFingerprintIndex()
-                    var signatures: [[VisualFingerprint]] = []
-                    var owners: [ExplorerEntry] = []
+                    let matcher = DuplicateVisualMatcher()
                     for (index, entry) in media.enumerated() {
                         try self.check(model, session: session, token: token)
                         do {
@@ -108,26 +142,24 @@ private struct DuplicateMatch: Identifiable, Sendable {
                             try self.check(model, session: session, token: token)
                             if frames.isEmpty { self.skipped += 1 }
                             else {
-                                let possible = entry.kind == .image ? photos.candidates(for: frames) : videos.candidates(for: frames)
-                                for other in possible {
-                                    if let score = VisualSimilarity.score(frames, signatures[other]) {
-                                        if near.count < 5_000 {
-                                            near.append(DuplicateMatch(entries: [owners[other], entry],
-                                                percent: min(99, Int((score * 100).rounded())), exact: false))
-                                        } else { self.limited = true; break }
-                                    }
-                                }
-                                let slot = signatures.count; signatures.append(frames); owners.append(entry)
-                                if entry.kind == .image { photos.insert(slot, frames: frames) } else { videos.insert(slot, frames: frames) }
+                                let found = try await matcher.ingest(entry, frames: frames)
+                                try self.check(model, session: session, token: token)
+                                near.append(contentsOf: found)
                             }
                         } catch is CancellationError { throw CancellationError() }
                         catch { self.skipped += 1 }
                         self.setProgress("Comparing visual content", index + 1, media.count)
                     }
-                    self.limited = self.limited || photos.truncated || videos.truncated
+                    let comparisonLimited = await matcher.limited
+                    self.limited = self.limited || comparisonLimited
                 }
                 try self.check(model, session: session, token: token)
-                self.matches = exactMatches.sorted { $0.entries[0].size > $1.entries[0].size } + near.sorted { $0.percent > $1.percent }
+                let exact = exactMatches, similar = near
+                let ordered = try await BackgroundWork.run {
+                    exact.sorted { $0.entries[0].size > $1.entries[0].size } + similar.sorted { $0.percent > $1.percent }
+                }
+                try self.check(model, session: session, token: token)
+                self.matches = ordered
                 self.completed = true; self.phase = "Scan finished"
             } catch is CancellationError {} catch {
                 if token == self.request, session == model.presentationID { self.problem = FileJob.message(error) }
@@ -148,7 +180,7 @@ private struct DuplicateMatch: Identifiable, Sendable {
         guard force || count == total || now.timeIntervalSince(lastUpdate) >= 0.2 else { return }
         lastUpdate = now; phase = title; done = count; self.total = total
     }
-    private func digest(_ entry: ExplorerEntry, model: AppModel, sample: Bool) async throws -> Data {
+    private func digest(_ entry: ExplorerEntry, model: AppModel, sample: Bool, progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws -> Data {
         let file = try await openVerified(entry, model: model)
         defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
         return try await BackgroundWork.run {
@@ -172,9 +204,14 @@ private struct DuplicateMatch: Identifiable, Sendable {
                 }
             } else {
                 var offset: UInt64 = 0
+                var lastReport = ProcessInfo.processInfo.systemUptime
                 while offset < size {
                     let length = Int(min(UInt64(1_048_576), size - offset))
                     hash.update(data: try read(offset, length)); offset += UInt64(length)
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if !sample, now - lastReport >= 0.5 {
+                        lastReport = now; progress(Int64(offset), Int64(size))
+                    }
                 }
             }
             try Self.validate(file)

@@ -3,6 +3,30 @@ import XCTest
 /// Root controls follow the files and folders, and the top-left button switches between the
 /// explorer and the browser.
 @MainActor final class ShellUITests: XCTestCase {
+    func testHardwareMonitorRemainsVisibleWhenSwitchingScreens() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launch()
+        let settings = app.descendants(matching: .any)["place.settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15)); settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let monitor = app.switches["Show Hardware Monitor"]
+        for _ in 0..<6 where !monitor.isHittable { app.swipeUp() }
+        XCTAssertTrue(monitor.exists && monitor.isHittable)
+        if monitor.value as? String != "1" { monitor.tap() }
+        let overlay = app.descendants(matching: .any)["app.hardwareMonitor"].firstMatch
+        XCTAssertTrue(overlay.waitForExistence(timeout: 8))
+        app.navigationBars["Settings"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(overlay.waitForExistence(timeout: 5))
+        app.buttons["explorer.browser"].tap()
+        XCTAssertTrue(app.textViews["browser.address"].waitForExistence(timeout: 10))
+        XCTAssertTrue(overlay.exists, "the monitor remains over the browser")
+        app.buttons["browser.files"].tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 10)); settings.tap()
+        for _ in 0..<6 where !monitor.isHittable { app.swipeUp() }
+        XCTAssertTrue(monitor.isHittable); monitor.tap()
+        XCTAssertFalse(overlay.waitForExistence(timeout: 2))
+    }
+
     func testPlacesAndBrowserButtonReplaceTheSidebar() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launch()

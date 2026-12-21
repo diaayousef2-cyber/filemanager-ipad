@@ -22,10 +22,11 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     private(set) var vaultParents: [String: String] = [:]
     let model: AppModel
     let privateLibrary: Bool
+    private let session: UUID
     /// Inside the private library, public folders (its Public folder) carry this prefix, so their
     /// identifiers never meet private ones.
     static let publicPrefix = "public:"
-    init(model: AppModel) { self.model = model; privateLibrary = model.inVault }
+    init(model: AppModel) { self.model = model; privateLibrary = model.inVault; session = model.presentationID }
     /// The picker identifier of a public path in this tree.
     func publicID(_ path: String) -> String { privateLibrary ? Self.publicPrefix + path : path }
     /// The public path behind an identifier, or nil for a private folder.
@@ -37,46 +38,66 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     var publicRoot: PickerFolder { PickerFolder(id: Self.publicPrefix, name: "Public", target: .publicFolder("")) }
 
     func load(_ id: String) async {
-        guard children[id] == nil, !loading.contains(id) else { return }
+        guard session == model.presentationID, children[id] == nil, !loading.contains(id) else { return }
         loading.insert(id); defer { loading.remove(id) }
         if let path = publicPath(id) {
             let folders = (try? await model.publicStore.folders(in: path)) ?? []
+            guard session == model.presentationID else { return }
             children[id] = folders.map { PickerFolder(id: publicID($0.path), name: $0.name, target: .publicFolder($0.path)) }
         } else {
             if vaultChildren == nil { await loadVault() }
-            children[id] = vaultChildren?[id] ?? []
+            guard session == model.presentationID, let vaultChildren else { return }
+            children[id] = vaultChildren[id] ?? []
         }
     }
     private func loadVault() async {
-        guard let folders = try? await model.vault.folders() else { vaultChildren = [:]; return }
-        var grouped: [String: [PickerFolder]] = [:], parents: [String: String] = [:]
-        for folder in folders {
-            let parent = folder.parent?.uuidString ?? ""
-            parents[folder.id.uuidString] = parent
-            grouped[parent, default: []].append(PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id)))
+        guard session == model.presentationID, let folders = try? await model.vault.folders(), session == model.presentationID else { vaultChildren = [:]; return }
+        let prepared = try? await BackgroundWork.run {
+            var grouped: [String: [PickerFolder]] = [:], parents: [String: String] = [:]
+            for (index, folder) in folders.enumerated() {
+                if index & 255 == 0 { try Task.checkCancellation() }
+                let parent = folder.parent?.uuidString ?? ""
+                parents[folder.id.uuidString] = parent
+                grouped[parent, default: []].append(PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id)))
+            }
+            for key in grouped.keys {
+                try Task.checkCancellation()
+                grouped[key]?.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            }
+            return (grouped, parents)
         }
-        for key in grouped.keys { grouped[key]?.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
-        vaultChildren = grouped; vaultParents = parents
+        guard let prepared, session == model.presentationID else { return }
+        vaultChildren = prepared.0; vaultParents = prepared.1
     }
     /// Folders whose names contain `text`.
     func search(_ text: String) async -> [PickerFolder] {
+        guard session == model.presentationID else { return [] }
         let folders = (try? await model.publicStore.searchFolders(text)) ?? []
+        guard session == model.presentationID else { return [] }
         let publicResults = folders.map { folder in
             PickerFolder(id: publicID(folder.path), name: folder.name, target: .publicFolder(folder.path),
                          location: (privateLibrary ? "Public/" : "") + PublicStore.parent(of: folder.path))
         }
         if privateLibrary {
             if vaultChildren == nil { await loadVault() }
-            let all = (vaultChildren ?? [:]).values.joined()
-            let names = Dictionary(all.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-            let vaultResults = all.filter { $0.name.localizedStandardContains(text) }.prefix(300).map { folder in
-                var found = folder
-                var chain: [String] = [], cursor = vaultParents[folder.id] ?? "", depth = 0
-                while !cursor.isEmpty, depth < 128 { chain.append(names[cursor] ?? ""); cursor = vaultParents[cursor] ?? ""; depth += 1 }
-                found.location = chain.reversed().joined(separator: "/")
-                return found
-            }
-            return Array(vaultResults) + publicResults.prefix(300 - min(300, vaultResults.count))
+            let children = vaultChildren ?? [:], parents = vaultParents
+            let vaultResults = (try? await BackgroundWork.run {
+                let all = children.values.joined()
+                let names = Dictionary(all.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+                var matches: [PickerFolder] = []
+                for (index, folder) in all.enumerated() {
+                    if index & 255 == 0 { try Task.checkCancellation() }
+                    guard folder.name.localizedStandardContains(text) else { continue }
+                    var found = folder
+                    var chain: [String] = [], cursor = parents[folder.id] ?? "", depth = 0
+                    while !cursor.isEmpty, depth < 128 { chain.append(names[cursor] ?? ""); cursor = parents[cursor] ?? ""; depth += 1 }
+                    found.location = chain.reversed().joined(separator: "/"); matches.append(found)
+                    if matches.count >= 300 { break }
+                }
+                return matches
+            }) ?? []
+            guard session == model.presentationID else { return [] }
+            return vaultResults + publicResults.prefix(300 - min(300, vaultResults.count))
         }
         return publicResults
     }
@@ -113,6 +134,8 @@ struct DestinationPicker: View {
     @State private var results: [PickerFolder] = []
     @State private var naming = false
     @State private var newName = ""
+    @State private var browse: BrowseRealm?
+    private struct BrowseRealm: Identifiable { let privateMode: Bool; var id: Bool { privateMode } }
     init(request: DestinationRequest, model: AppModel) {
         self.request = request
         _mode = State(initialValue: request.mode)
@@ -129,6 +152,14 @@ struct DestinationPicker: View {
                         }
                     }
                     Section("Folders") {
+                        if model.inVault {
+                            Menu("Browse Grid or List…", systemImage: "square.grid.2x2") {
+                                Button("Private Library", systemImage: "lock.shield") { browse = BrowseRealm(privateMode: true) }
+                                Button("Public Library", systemImage: "folder") { browse = BrowseRealm(privateMode: false) }
+                            }
+                        } else {
+                            Button("Browse Grid or List…", systemImage: "square.grid.2x2") { browse = BrowseRealm(privateMode: false) }
+                        }
                         ForEach(visibleRows, id: \.folder.id) { item in row(item.folder, depth: item.depth, expandable: true, blocked: item.blocked) }
                     }
                 } else {
@@ -173,6 +204,25 @@ struct DestinationPicker: View {
             } message: { Text("The folder is made inside “" + (selected?.name ?? model.rootName) + "”.") }
         }
         .task { await tree.load("") }
+        .sheet(item: $browse) { realm in
+            LibraryFilePicker(title: "Choose Destination", mode: .foldersOnly, identifierPrefix: "destinationBrowse",
+                privateLibrary: realm.privateMode, canSelect: { entry in
+                    let folder = pickerFolder(entry, privateMode: realm.privateMode)
+                    return !tree.isInside(folder.id, blockedIDs)
+                }, chooseCurrentFolder: { entry in
+                    selected = pickerFolder(entry, privateMode: realm.privateMode)
+                }) { entries in
+                    if let entry = entries.first { selected = pickerFolder(entry, privateMode: realm.privateMode) }
+                }
+        }
+        .onChange(of: model.presentationID) { _, _ in selected = nil; results = []; browse = nil; dismiss() }
+    }
+
+    private func pickerFolder(_ entry: ExplorerEntry?, privateMode: Bool) -> PickerFolder {
+        if let entry, let id = entry.vaultID { return PickerFolder(id: id.uuidString, name: entry.name, target: .vaultFolder(id)) }
+        if let entry, let path = entry.publicPath { return PickerFolder(id: tree.publicID(path), name: entry.name, target: .publicFolder(path)) }
+        return privateMode ? PickerFolder(id: "", name: model.rootName, target: .vaultFolder(nil)) :
+            PickerFolder(id: tree.publicID(""), name: "Public", target: .publicFolder(""))
     }
 
     private var title: String {
@@ -300,7 +350,7 @@ struct DestinationPicker: View {
                 switch parent.target {
                 case .publicFolder(let folder):
                     let path = try await model.publicStore.createFolder(name.isEmpty ? "New Folder" : name, in: folder, uniquing: name.isEmpty)
-                    made = PickerFolder(id: path, name: (path as NSString).lastPathComponent, target: .publicFolder(path))
+                    made = PickerFolder(id: tree.publicID(path), name: (path as NSString).lastPathComponent, target: .publicFolder(path))
                     model.recordUndo("New Folder", privateLibrary: false, [.publicAdded([path])])
                 case .vaultFolder(let id):
                     let folder = try await model.vault.createFolder(name: name.isEmpty ? "New Folder" : name, parent: id, uniquing: name.isEmpty)
