@@ -84,7 +84,7 @@ struct TileImage: View {
         Rectangle().fill(Design.color(entry.kind).opacity(0.08).gradient)
             .overlay { picture }
             .clipped()
-            .task(id: TaskKey(variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured)) { await load() }
+            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured)) { await load() }
     }
     @ViewBuilder private var picture: some View {
         if let frames {
@@ -103,9 +103,9 @@ struct TileImage: View {
             .padding(6)
         }
     }
-    private struct TaskKey: Equatable { let variant: String; let bucket: Int; let session: UUID; let obscured: Bool }
+    private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool }
     private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle) -> String {
-        ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString
+        ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString
     }
     private func load() async {
         guard !style.obscured else { image = nil; frames = nil; shown = nil; return }
@@ -343,7 +343,10 @@ struct FilePreview: View {
         let content = text
         model.run("Saving “" + file.entry.name + "”", symbol: "square.and.arrow.down", weight: .light, onError: { error = $0.localizedDescription }) {
             if let id = file.entry.vaultID { try await model.vault.saveText(id, text: content) }
-            else if let path = file.entry.publicPath { try await model.publicStore.writeText(content, path: path) }
+            else if let path = file.entry.publicPath {
+                let (old, new) = try await model.publicStore.writeText(content, path: path)
+                if let old, let new, old != new { try await model.rebindPublicAlbumOriginal(path: path, from: old, to: new) }
+            }
             original = content
             if model.opened?.id == file.id { model.previewWorkspace.note = text == content ? nil : text }
         }

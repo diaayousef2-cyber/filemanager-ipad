@@ -115,6 +115,7 @@ extension VaultStore {
         let s = try current()
         let source = try incoming(s).appendingPathComponent(Self.incomingFile(id, "dat"))
         let master = s.master
+        let stamp = try FileSystemSupport.Stamp(source)
         let size = try await BackgroundWork.run { () -> Int64 in
             let reader = try CryptoReader(url: source, master: master, expectedID: id)
             defer { reader.revoke() }
@@ -125,9 +126,11 @@ extension VaultStore {
                 guard !piece.isEmpty else { throw FMError.invalidData }
                 offset += UInt64(piece.count)
             }
+            guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
             return Int64(reader.size)
         }
         guard session === s else { throw FMError.locked }
+        guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
         guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The download folder was deleted. Choose another folder and try again.") }
         try PathPolicy.filename(name)
         var item = LibraryItem(id: id, parent: parent, name: name, size: size)
@@ -138,7 +141,10 @@ extension VaultStore {
         try beginBlobChanges(s)
         try FileManager.default.moveItem(at: source, to: target)
         do { try commit(InventoryChange(upserts: [item])) }
-        catch { if !s.ledger.uncertainAppend { try? FileManager.default.moveItem(at: target, to: source) }; throw error }
+        catch {
+            if !s.ledger.uncertainAppend { do { try FileManager.default.moveItem(at: target, to: source) } catch { s.needsRecovery = true } }
+            throw error
+        }
         return item
     }
 
@@ -165,7 +171,10 @@ extension VaultStore {
         try beginBlobChanges(s)
         try FileManager.default.moveItem(at: stage, to: target)
         do { try commit(InventoryChange(upserts: [item])) }
-        catch { if !s.ledger.uncertainAppend { try? FileManager.default.removeItem(at: target) }; throw error }
+        catch {
+            if !s.ledger.uncertainAppend { do { try FileManager.default.removeItem(at: target) } catch { s.needsRecovery = true } }
+            throw error
+        }
         return item
     }
 

@@ -110,6 +110,8 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var modified: Date
     var anchor = false
     var publicPath: String?
+    var publicIdentity: PublicFileIdentity?
+    var albumBound = false
     var vaultID: UUID?
     /// A video's chosen thumbnail (still or live, with its crop); nil is automatic.
     var thumbnail: ThumbnailChoice?
@@ -243,6 +245,7 @@ final class AppModel: ObservableObject {
     @Published var playlistLoadFailed = false
     @Published var loadingPlaylists = true
     @Published var playlistLibrary = false
+    @Published var albumNavigationPath: [UUID] = []
     @Published var playlistCandidate: AlbumDestinationRequest?
     /// Saved picture groups of the open library, read the first time they are needed.
     @Published var pictureGroups: [PictureGroup] = []
@@ -401,7 +404,7 @@ final class AppModel: ObservableObject {
         let saved = defaults.double(forKey: "tileSize")
         tileSize = saved.isFinite && (100...320).contains(saved) ? saved : 180
         hideNames = defaults.bool(forKey: "hideNames")
-        for retired in ["liveThumbnails", "previewFrames", "previewSeconds"] { defaults.removeObject(forKey: retired) }
+        for retired in ["liveThumbnails", "previewFrames", "previewSeconds"] where defaults.object(forKey: retired) != nil { defaults.removeObject(forKey: retired) }
         largeVideoTiles = defaults.object(forKey: "largeVideoTiles") as? Bool ?? true
         groupByKind = defaults.object(forKey: "groupByKind") as? Bool ?? true
         kindOrder = KindOrder(serialized: defaults.string(forKey: "kindOrder"))
@@ -743,7 +746,7 @@ final class AppModel: ObservableObject {
                       thumbnail: item.thumbnail, storage: item.folder ? nil : item.storageID, created: item.created, parentID: item.parent, added: item.added)
     }
     nonisolated static func entry(_ item: PublicEntry) -> ExplorerEntry {
-        ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path,
+        ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path, publicIdentity: item.identity,
                       thumbnail: item.thumbnail, childCount: item.childCount, created: item.created, added: item.added)
     }
 

@@ -10,6 +10,7 @@ public struct PublicEntry: Identifiable, Sendable {
     public var modified: Date
     public var anchor: Bool
     public var created: Date?
+    public var identity: PublicFileIdentity?
     /// Visible children, for folders.
     public var childCount: Int?
     /// The video's chosen thumbnail; nil is automatic.
@@ -17,9 +18,9 @@ public struct PublicEntry: Identifiable, Sendable {
     /// When the item arrived in its folder (APFS "date added"): import, save or move.
     public var added: Date?
     public init(path: String, name: String, folder: Bool, size: Int64, modified: Date, anchor: Bool, created: Date? = nil,
-                childCount: Int? = nil, thumbnail: ThumbnailChoice? = nil) {
+                childCount: Int? = nil, thumbnail: ThumbnailChoice? = nil, identity: PublicFileIdentity? = nil) {
         self.path = path; self.name = name; self.folder = folder; self.size = size; self.modified = modified; self.anchor = anchor
-        self.created = created; self.childCount = childCount; self.thumbnail = thumbnail
+        self.created = created; self.childCount = childCount; self.thumbnail = thumbnail; self.identity = identity
     }
     public var kind: FileKind { folder ? .folder : FileKind(extension: (name as NSString).pathExtension) }
 }
@@ -170,7 +171,7 @@ public actor PublicStore {
             let thumbnail = ItemAttributes.thumbnail(at: url.path, video: !folder && FileKind(extension: url.pathExtension) == .video)
             var entry = PublicEntry(path: Self.join(path, name), name: name, folder: folder, size: folder ? 0 : Int64(v.fileSize ?? 0),
                                     modified: v.contentModificationDate ?? .distantPast, anchor: path.isEmpty && Self.isAnchor(name), created: v.creationDate,
-                                    childCount: folder ? Self.visibleChildren(url) : nil, thumbnail: thumbnail)
+                                    childCount: folder ? Self.visibleChildren(url) : nil, thumbnail: thumbnail, identity: PublicFileIdentity.read(url))
             entry.added = v.addedToDirectoryDate
             result.append(entry)
         }
@@ -220,6 +221,27 @@ public actor PublicStore {
         try ensureLibrary()
         return try walk(root: "", files: true, folders: false)
     }
+    /// Deliberate repair only: scan names and filesystem identities, never file
+    /// bytes. Stop as soon as every requested original has been found.
+    public nonisolated func findAlbumOriginals(_ identities: Set<PublicFileIdentity>) throws -> [PublicFileIdentity: String] {
+        guard !identities.isEmpty else { return [:] }
+        guard let enumerator = FileManager.default.enumerator(atPath: root.path) else { throw FMError.invalidData }
+        var found: [PublicFileIdentity: String] = [:], visited = 0
+        for case let path as String in enumerator {
+            visited += 1
+            if visited & 255 == 0 { try Task.checkCancellation() }
+            guard visited <= 500_000 else { throw FMError.tooLarge }
+            let attributes = enumerator.fileAttributes ?? [:]
+            if (path as NSString).lastPathComponent.hasPrefix(".") || attributes[.type] as? FileAttributeType == .typeSymbolicLink {
+                enumerator.skipDescendants(); continue
+            }
+            guard let identity = PublicFileIdentity(attributes: attributes), identities.contains(identity),
+                  (try? PathPolicy.validate(path)) != nil else { continue }
+            found[identity] = path
+            if found.count == identities.count { break }
+        }
+        return found
+    }
     /// Names containing the query below `folder`, including folders.
     public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000) async throws -> [PublicEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -254,7 +276,7 @@ public actor PublicStore {
                 if folders, nameFilter(name) {
                     result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: attributes[.modificationDate] as? Date ?? .distantPast,
                                               anchor: !path.contains("/") && Self.isAnchor(name), created: attributes[.creationDate] as? Date,
-                                              childCount: Self.visibleChildren(url)))
+                                              childCount: Self.visibleChildren(url), identity: PublicFileIdentity(attributes: attributes)))
                     if result.count >= limit { break }
                 }
                 // App-saved adaptive streams behave as one playable item rather
@@ -267,7 +289,7 @@ public actor PublicStore {
                           let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
                     result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
                                               modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
-                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true)))
+                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true), identity: PublicFileIdentity.read(file)))
                     if result.count >= limit { break }
                 }
                 continue
@@ -275,7 +297,7 @@ public actor PublicStore {
             guard files, type == .typeRegular, nameFilter(name) else { continue }
             result.append(PublicEntry(path: path, name: name, folder: false, size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
                                       modified: attributes[.modificationDate] as? Date ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
-                                      thumbnail: ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video)))
+                                      thumbnail: ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video), identity: PublicFileIdentity(attributes: attributes)))
             if result.count >= limit { break }
         }
         return result
@@ -358,10 +380,15 @@ public actor PublicStore {
         try FileManager.default.moveItem(at: item, to: directory.appendingPathComponent(unique))
         return Self.join(folder, unique)
     }
-    public func writeText(_ text: String, path: String) throws {
+    @discardableResult
+    public func writeText(_ text: String, path: String) throws -> (PublicFileIdentity?, PublicFileIdentity?) {
         try mutable(path)
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
-        try Data(text.utf8).write(to: PathPolicy.child(path, of: root), options: .atomic)
+        let url = try PathPolicy.child(path, of: root), data = Data(text.utf8)
+        let before = PublicFileIdentity.read(url)
+        if (try? BoundedIO.read(url, limit: 8 * 1_048_576)) == data { return (before, before) }
+        try data.write(to: url, options: .atomic)
+        return (before, PublicFileIdentity.read(url))
     }
     public func createText(_ text: String, path: String) throws {
         try mutable(path)

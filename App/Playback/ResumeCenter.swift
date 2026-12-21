@@ -107,9 +107,12 @@ import FileManagerCore
 
     /// Public renames, moves and deletions carry positions along.
     func relocate(from source: String, to destination: String?) {
+        relocate(using: PublicPathMap([(source, destination)]))
+    }
+    func relocate(using map: PublicPathMap) {
         var book = loadedPublic()
         let before = book
-        if let destination { book.relocate(from: source, to: destination) } else { book.remove(prefix: source) }
+        book.relocate(using: map.resolve)
         guard book != before else { return }
         publicBook = book; publicDirty = true; flush()
     }

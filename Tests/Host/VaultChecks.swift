@@ -65,6 +65,7 @@ struct VaultChecks {
         await largeSnapshotChecks(base.appendingPathComponent("streamed-snapshot"))
         await thumbnailStoreChecks(base.appendingPathComponent("thumbnails"), seed: seed &+ 7, steps: max(400, cases / 50))
         await storeFuzz(base.appendingPathComponent("fuzz"), seed: seed &+ 4, steps: max(400, cases / 100))
+        do { try await CrossingFuzz.sourceIntegrity(base: base.appendingPathComponent("source-integrity")) } catch { expect(false, "public source integrity: " + String(describing: error)) }
         for problem in await CrossingFuzz.run(base: base.appendingPathComponent("crossings"), seed: seed &+ 6, rounds: max(24, cases / 800)) { expect(false, problem) }
         scaleChecks()
         print(String(format: "VAULT_CHECKS time %.1f s", Date().timeIntervalSince(started)))
@@ -90,6 +91,13 @@ struct VaultChecks {
             expect(album.entries == expected, "album ordering and deduplication at \(i)")
             expect((try? FileAlbum.validate([album], privateMode: false)) != nil, "valid album after transition \(i)")
         }
+        let a = PlaylistReference(path: "A.txt"), b = PlaylistReference(path: "B.txt")
+        var swapped = FileAlbum(name: "Swap", entries: [a, b])
+        swapped.setStyle(AlbumShortcutStyle(source: a, alias: "first"))
+        swapped.setStyle(AlbumShortcutStyle(source: b, alias: "second"))
+        let moved = FileAlbum.relocated([swapped], using: PublicPathMap([("A.txt", "B.txt"), ("B.txt", "A.txt")]))?.first
+        expect(moved?.entries == [b, a], "simultaneous swaps retain both shortcuts")
+        expect(moved?.style(for: b)?.alias == "first" && moved?.style(for: a)?.alias == "second", "swap retains independent styles")
         print("ALBUM_FUZZ \(steps) transitions")
     }
 

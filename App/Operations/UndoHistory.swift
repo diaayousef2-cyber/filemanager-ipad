@@ -160,7 +160,7 @@ extension AppModel {
         case .publicRenamed(let pairs):
             let changes = pairs.map { (path: $0.to, name: ($0.from as NSString).lastPathComponent) }
             let renamed = try await publicStore.rename(changes)
-            for (pair, path) in Swift.zip(pairs, renamed) { try await relocatePublicReferences(from: pair.to, to: path) }
+            try await relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.to, Optional($0.1)) })
             return .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.to, to: $0.1) })
         case .vaultRenamed(let names):
             var map: [UUID: String] = [:]

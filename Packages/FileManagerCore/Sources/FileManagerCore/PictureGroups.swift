@@ -144,10 +144,13 @@ public enum PictureGroups {
     /// with no destination (deleted) they go, and members left without their file leave the group.
     /// Returns nil when nothing referred to `source` (nothing to save).
     public static func relocated(_ groups: [PictureGroup], from source: String, to destination: String?) -> [PictureGroup]? {
-        guard !source.isEmpty, source != destination else { return nil }
+        relocated(groups, using: PublicPathMap([(source, destination)]))
+    }
+    public static func relocated(_ groups: [PictureGroup], using map: PublicPathMap) -> [PictureGroup]? {
+        guard !map.isEmpty else { return nil }
         func moved(_ reference: PlaylistReference) -> PlaylistReference?? {
-            guard let path = reference.path, path == source || path.hasPrefix(source + "/") else { return .none }
-            return .some(destination.map { PlaylistReference(path: $0 + String(path.dropFirst(source.count))) })
+            let next = map.resolve(reference)
+            return next == reference ? nil : .some(next)
         }
         var changed = false
         var result: [PictureGroup] = []

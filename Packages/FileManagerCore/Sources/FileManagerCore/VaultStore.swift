@@ -91,6 +91,7 @@ public actor VaultStore {
         let inventory: Inventory
         let albumSession = UUID()
         var albumCache: [FileAlbum]?
+        var albumStamp: FileSystemSupport.Stamp?
         var spare: SpareLibrary?
         var marked = false
         var needsRecovery = false
@@ -235,6 +236,7 @@ public actor VaultStore {
             if open.marked, !open.needsRecovery, (try? FileSystemSupport.Stamp(marker)) != nil {
                 // All prior directory changes must reach storage before clearing recovery.
                 do {
+                    try open.ledger.checkFiles()
                     try FileSystemSupport.synchronizeDirectory(open.directory)
                     try fm.removeItem(at: marker)
                 } catch { /* Keep the marker for the next open. */ }
@@ -790,10 +792,12 @@ public actor VaultStore {
 
     public func playlists() throws -> [FileAlbum] {
         let s = try current()
-        if let cached = s.albumCache { return cached }
         let url = s.directory.appendingPathComponent("playlists.dat")
-        let lists = fm.fileExists(atPath: url.path) ? try Self.decodePlaylists(at: url, key: s.master) : []
-        s.albumCache = lists
+        let actual = try FileSystemSupport.Stamp.existing(url)
+        if let cached = s.albumCache, actual == s.albumStamp { return cached }
+        let lists = actual != nil ? try Self.decodePlaylists(at: url, key: s.master) : []
+        guard try FileSystemSupport.Stamp.existing(url) == actual else { throw FMError.conflict }
+        s.albumStamp = actual; s.albumCache = lists
         return lists
     }
     public func albumSnapshot() throws -> (albums: [FileAlbum], token: UUID) {
@@ -808,15 +812,18 @@ public actor VaultStore {
     public func savePlaylists(_ lists: [FileAlbum], session token: UUID? = nil) throws {
         let s = try current()
         if let token, token != s.albumSession { throw FMError.locked }
-        if try playlists() == lists { return }
+        if s.albumCache == nil { _ = try playlists() }
+        let url = s.directory.appendingPathComponent("playlists.dat")
+        guard try FileSystemSupport.Stamp.existing(url) == s.albumStamp else { throw FMError.conflict }
+        if s.albumCache == lists { return }
         try FileAlbum.validate(lists, privateMode: true)
         let data = try JSONEncoder().encode(lists)
         guard data.count < 32 * 1_048_576 - 28 else { throw FMError.tooLarge }
-        let url = s.directory.appendingPathComponent("playlists.dat")
+        guard try FileSystemSupport.Stamp.existing(url) == s.albumStamp else { throw FMError.conflict }
         try FileSystemSupport.publish(KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/playlists/v1".utf8)),
-                                      to: url, replacing: fm.fileExists(atPath: url.path))
+                                      to: url, replacing: s.albumStamp != nil)
         try FileSystemSupport.synchronizeDirectory(s.directory)
-        s.albumCache = lists
+        s.albumStamp = try FileSystemSupport.Stamp(url); s.albumCache = lists
     }
     private static func decodePlaylists(at url: URL, key: SymmetricKey) throws -> [FileAlbum] {
         let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -958,6 +965,19 @@ public actor VaultStore {
 
     public func thumbnailSealer() throws -> ThumbnailSealer { ThumbnailSealer(master: try current().master) }
     public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
+    /// One session-consistent snapshot includes custom album slots. If album
+    /// metadata is unreadable, refuse eviction rather than dropping those caches.
+    public func thumbnailMaintenanceSnapshot() throws -> (sealer: ThumbnailSealer, items: Set<String>) {
+        let s = try current()
+        var items = Set(s.inventory.items.keys.map(\.uuidString))
+        for album in try playlists() {
+            if album.cover?.thumbnail != nil { items.insert(album.coverCacheIdentity) }
+            for style in album.shortcutStyles ?? [] where style.artwork != nil || style.thumbnail != nil {
+                items.insert(album.shortcutCacheIdentity(style))
+            }
+        }
+        return (ThumbnailSealer(master: s.master), items)
+    }
 
     // MARK: Reading
 
@@ -1114,7 +1134,12 @@ public actor VaultStore {
         try beginBlobChanges(s)
         try CryptoReader.write(data: data, to: target, master: s.master, id: item.storageID)
         do { try commit(InventoryChange(upserts: [item])) }
-        catch { if !s.ledger.uncertainAppend { try? fm.removeItem(at: target) }; throw error }
+        catch {
+            if !s.ledger.uncertainAppend {
+                do { try fm.removeItem(at: target) } catch { s.needsRecovery = true }
+            }
+            throw error
+        }
         return item
     }
 
@@ -1155,7 +1180,12 @@ public actor VaultStore {
         item.contentID = contentID; item.size = Int64(data.count); item.modified = Date()
         // Existing preview leases may finish reading their immutable old inode.
         do { try commit(InventoryChange(upserts: [item]), discarding: [old], in: s.directory) }
-        catch { if !s.ledger.uncertainAppend { try? fm.removeItem(at: target) }; throw error }
+        catch {
+            if !s.ledger.uncertainAppend {
+                do { try fm.removeItem(at: target) } catch { s.needsRecovery = true }
+            }
+            throw error
+        }
     }
     /// Moves or copies items, keeping both when a name is taken. Copying into the same
     /// folder produces "Name copy". Selected items inside another selected folder travel with it.
@@ -1365,8 +1395,12 @@ public actor VaultStore {
                     if name == VaultLedger.journalName { throw FMError.conflict }
                     continue
                 }
-                try fm.copyItem(at: source, to: library.target.appendingPathComponent(name))
+                let target = library.target.appendingPathComponent(name)
+                try fm.copyItem(at: source, to: target)
                 guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
+                let handle = try FileHandle(forWritingTo: target)
+                defer { try? handle.close() }
+                try handle.synchronize()
             }
             guard try VaultCatalog.read(library.target).vaultID == library.id else { throw FMError.conflict }
             // The snapshot and every file are authenticated chunk by chunk while copying.
@@ -1391,10 +1425,13 @@ public actor VaultStore {
             }
         }
         try Task.checkCancellation()
-        for library in libraries { try library.ledger.checkFiles() }
+        for library in libraries { try library.ledger.checkFiles(); try FileSystemSupport.synchronizeDirectory(library.target) }
+        try FileSystemSupport.synchronizeDirectory(index)
+        try FileSystemSupport.synchronizeDirectory(staging)
         let destination = parent.appendingPathComponent(name, isDirectory: true)
         guard !fm.fileExists(atPath: destination.path) else { throw FMError.conflict }
         try fm.moveItem(at: staging, to: destination)
+        try FileSystemSupport.synchronizeDirectory(parent)
         return BackupReport(folder: destination, damaged: damaged)
     }
     /// Copies the library folder exactly as it is, still encrypted and without needing the
@@ -1504,22 +1541,41 @@ public actor VaultStore {
 
     /// The UI first closes players and downloads and waits for the lock barrier.
     /// Consume the ticket once. A failed exchange leaves the original in place.
-    public func installReplacement(_ replacement: Replacement) throws {
+    @discardableResult
+    public func installReplacement(_ replacement: Replacement) throws -> URL? {
         guard session == nil, pendingReplacement === replacement, activeCrossings.isEmpty,
               try VaultCatalog.read(root).vaultID == replacement.original,
               try VaultCatalog.read(replacement.staged).vaultID == replacement.restored else { throw FMError.conflict }
         try Task.checkCancellation()
+        // Move the candidate out of the launch-cleaned temporary directory first.
+        // After the swap this sibling holds the retired *original*, not scratch data.
+        let parent = root.deletingLastPathComponent()
+        let retired = parent.appendingPathComponent(".FileManager-restore-" + UUID().uuidString, isDirectory: true)
+        try fm.moveItem(at: replacement.staged, to: retired)
         pendingReplacement = nil
-        try FileSystemSupport.exchangeDirectories(root, replacement.staged)
+        do {
+            try FileSystemSupport.synchronizeDirectory(parent)
+            try FileSystemSupport.exchangeDirectories(root, retired)
+        } catch {
+            // Exchange either succeeded atomically or did not run; on failure the
+            // live root is unchanged. Only the unpublished candidate is disposable.
+            try? fm.removeItem(at: retired)
+            throw error
+        }
+        // No throwing return after the exchange: the new root is already installed.
+        // If flushing fails, keep the old encrypted library at a durable sibling.
+        let durable = (try? FileSystemSupport.synchronizeDirectory(parent)) != nil
         let ids = Set([replacement.original, replacement.previousSpare, replacement.restored, replacement.restoredSpare].compactMap { $0 })
         for id in ids {
             keys.deleteBiometricKey(for: id)
             try? keys.saveAttempts(UnlockAttempts(), for: id)
-            if let transferRoot { try? fm.removeItem(at: transferRoot.appendingPathComponent(id.uuidString.lowercased())) }
+            if durable, let transferRoot { try? fm.removeItem(at: transferRoot.appendingPathComponent(id.uuidString.lowercased())) }
         }
-        uptimeLock = nil
-        repair = nil
-        try? fm.removeItem(at: replacement.staged)
+        uptimeLock = nil; repair = nil
+        if durable {
+            do { try fm.removeItem(at: retired); return nil } catch { return retired }
+        }
+        return retired
     }
 
     /// Restores a backed-up Index folder into a fresh installation with its passcode, then
@@ -1623,7 +1679,14 @@ public actor VaultStore {
                 try Task.checkCancellation()
                 let name = item.storageID.uuidString.lowercased() + ".dat"
                 do {
-                    try CryptoReader.verifiedCopy(from: directory.appendingPathComponent(name), to: target.appendingPathComponent(name), master: master, id: item.storageID, expectedSize: UInt64(item.size)) { bytes in
+                    let canonical = directory.appendingPathComponent(name)
+                    let aside = directory.appendingPathComponent(item.storageID.uuidString.lowercased() + ".deleted")
+                    // A crash may have set an encrypted original aside before
+                    // committing its deletion. A fresh recovery prefers the
+                    // authenticated referenced blob, including its set-aside name.
+                    var input = canonical
+                    if !strict, try FileSystemSupport.Stamp.existing(canonical) == nil, try FileSystemSupport.Stamp.existing(aside) != nil { input = aside }
+                    try CryptoReader.verifiedCopy(from: input, to: target.appendingPathComponent(name), master: master, id: item.storageID, expectedSize: UInt64(item.size)) { bytes in
                         update(done + min(bytes, item.size))
                     }
                     if counted { report.files += 1 }
@@ -1699,6 +1762,12 @@ public actor VaultStore {
                 let source = directory.appendingPathComponent(part.filename)
                 guard (try? Self.readBrowserPart(part, at: source, key: master)) != nil else { continue }
                 try fm.copyItem(at: source, to: target.appendingPathComponent(part.filename))
+            }
+            // Download preferences are encrypted permanent metadata as well.
+            let downloads = directory.appendingPathComponent("downloads.dat")
+            if let sealed = try? BoundedIO.read(downloads, limit: 1_048_576),
+               (try? KeyDerivation.open(sealed, key: master, aad: Data("FileManager/downloads/v1".utf8))) != nil {
+                try sealed.write(to: target.appendingPathComponent("downloads.dat"), options: [.withoutOverwriting, .completeFileProtection])
             }
             // Manual folder order, verified the same way.
             let order = directory.appendingPathComponent("order.dat")

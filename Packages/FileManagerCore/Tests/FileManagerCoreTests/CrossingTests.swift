@@ -57,6 +57,12 @@ final class CrossingTests: XCTestCase {
         await vault.release(remaining); await vault.lock()
     }
 
+    func testPublicMoveDoesNotRetireChangedSameStampSource() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("CrossingPublic-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try await CrossingFuzz.sourceIntegrity(base: base)
+    }
+
     func testKilledCrossingsResumeWithoutLossOrDuplicates() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("Crossing-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: base) }

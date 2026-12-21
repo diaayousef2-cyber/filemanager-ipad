@@ -4,33 +4,52 @@ import Foundation
 public actor PublicPlaylistStore {
     private let url: URL
     private var cached: [FileAlbum]?
+    private var stamp: FileSystemSupport.Stamp?
     public init(url: URL) { self.url = url }
     public func load() throws -> [FileAlbum] {
-        guard FileManager.default.fileExists(atPath: url.path) else { cached = []; return [] }
-        let input = try PathPolicy.child(url.lastPathComponent, of: url.deletingLastPathComponent())
-        let lists = try JSONDecoder().decode([FileAlbum].self, from: BoundedIO.read(input, limit: 32 * 1_048_576))
-        try FileAlbum.validate(lists, privateMode: false)
-        cached = lists; return lists
+        let actual = try FileSystemSupport.Stamp.existing(url)
+        if let cached, actual == stamp { return cached }
+        let lists: [FileAlbum]
+        if actual == nil { lists = [] }
+        else {
+            let input = try PathPolicy.child(url.lastPathComponent, of: url.deletingLastPathComponent())
+            lists = try JSONDecoder().decode([FileAlbum].self, from: BoundedIO.read(input, limit: 32 * 1_048_576))
+            try FileAlbum.validate(lists, privateMode: false)
+            guard try FileSystemSupport.Stamp.existing(url) == actual else { throw FMError.conflict }
+        }
+        stamp = actual; cached = lists; return lists
     }
     public func save(_ lists: [FileAlbum]) throws {
         try Task.checkCancellation(); try write(lists)
     }
     private func write(_ lists: [FileAlbum]) throws {
-        if try (cached ?? load()) == lists { return }
+        if cached == nil { _ = try load() }
+        // An external modification is not authorization to replace it with an
+        // older optimistic editor snapshot.
+        guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
+        if cached == lists { return }
         try FileAlbum.validate(lists, privateMode: false)
         let encoded = try JSONEncoder().encode(lists)
         guard encoded.count <= 32 * 1_048_576 else { throw FMError.tooLarge }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let output = try PathPolicy.child(url.lastPathComponent, of: url.deletingLastPathComponent())
-        try FileSystemSupport.publish(encoded, to: output, replacing: FileManager.default.fileExists(atPath: output.path))
+        guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
+        try FileSystemSupport.publish(encoded, to: output, replacing: stamp != nil)
         try FileSystemSupport.synchronizeDirectory(output.deletingLastPathComponent())
-        cached = lists
+        stamp = try FileSystemSupport.Stamp(output); cached = lists
     }
     public func relocate(from source: String, to destination: String?) throws -> [FileAlbum]? {
-        let old = try cached ?? load()
-        guard let next = FileAlbum.relocated(old, from: source, to: destination) else { return nil }
+        try relocate(using: PublicPathMap([(source, destination)]))
+    }
+    public func relocate(using map: PublicPathMap) throws -> [FileAlbum]? {
+        guard let next = FileAlbum.relocated(try load(), using: map) else { return nil }
         try write(next); return next
     }
+    public func rebind(path: String, from old: PublicFileIdentity, to new: PublicFileIdentity) throws -> [FileAlbum]? {
+        guard let next = FileAlbum.rebind(try load(), path: path, from: old, to: new) else { return nil }
+        try write(next); return next
+    }
+
 }
 
 /// The public library's picture groups, one JSON file; written only when a group changes.
@@ -55,8 +74,11 @@ public actor PublicPictureGroupStore {
     }
     /// Follows a public move, rename or deletion; nil (and no write) when no group refers to it.
     public func relocate(from source: String, to destination: String?) throws -> [PictureGroup]? {
+        try relocate(using: PublicPathMap([(source, destination)]))
+    }
+    public func relocate(using map: PublicPathMap) throws -> [PictureGroup]? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        guard let next = PictureGroups.relocated(try load(), from: source, to: destination) else { return nil }
+        guard let next = PictureGroups.relocated(try load(), using: map) else { return nil }
         try save(next); return next
     }
 }

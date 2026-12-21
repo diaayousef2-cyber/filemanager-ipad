@@ -300,7 +300,7 @@ extension AppModel {
             } else {
                 let pairs = real.compactMap { change in change.entry.publicPath.map { (path: $0, name: change.name) } }
                 let renamed = try await self.publicStore.rename(pairs)
-                for (pair, new) in Swift.zip(pairs, renamed) { try await self.relocatePublicReferences(from: pair.path, to: new) }
+                try await self.relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.path, Optional($0.1)) })
                 change = .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.path, to: $0.1) })
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
@@ -311,20 +311,30 @@ extension AppModel {
     /// Keeps playback positions, folder order and playlist references attached to public files
     /// after a move or rename.
     func relocatePublicReferences(from source: String, to destination: String?) async throws {
-        guard source != destination else { return }
-        ResumeCenter.shared.relocate(from: source, to: destination)
-        await folderOrder.relocate(from: source, to: destination)
+        try await relocatePublicReferences([(source, destination)])
+    }
+    func relocatePublicReferences(_ changes: [(from: String, to: String?)]) async throws {
+        let map = PublicPathMap(changes)
+        guard !map.isEmpty else { return }
+        ResumeCenter.shared.relocate(using: map)
+        await folderOrder.relocate(using: map)
         if !inVault, !loadingPlaylists, !playlistLoadFailed {
-            if let next = FileAlbum.relocated(playlists, from: source, to: destination) {
-                savePlaylists(next)
-                await playlistSave?.value
-            }
+            if let next = FileAlbum.relocated(playlists, using: map) { savePlaylists(next); await playlistSave?.value }
         } else {
             await playlistSave?.value
-            _ = try await publicPlaylists.relocate(from: source, to: destination)
+            _ = try await publicPlaylists.relocate(using: map)
             if !inVault { await loadPlaylists() }
         }
-        await relocatePictureGroups(from: source, to: destination)
+        await relocatePictureGroups(using: map)
+    }
+    func rebindPublicAlbumOriginal(path: String, from old: PublicFileIdentity, to new: PublicFileIdentity) async throws {
+        if !inVault, !loadingPlaylists, !playlistLoadFailed {
+            if let next = FileAlbum.rebind(playlists, path: path, from: old, to: new) { savePlaylists(next); await playlistSave?.value }
+        } else {
+            await playlistSave?.value
+            _ = try await publicPlaylists.rebind(path: path, from: old, to: new)
+            if !inVault { await loadPlaylists() }
+        }
     }
 
     // MARK: Recently Deleted

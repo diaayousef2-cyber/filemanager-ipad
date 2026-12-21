@@ -115,21 +115,23 @@ import FileManagerCore
     /// A public item was renamed, moved or deleted: its name follows within its folder, and a
     /// renamed or moved folder takes its own arrangement (and its subfolders') along.
     func relocate(from source: String, to destination: String?) async {
-        var orders = await self.orders(vault: nil)
-        guard !orders.isEmpty else { return }
-        var changed = false
-        let folder = PublicStore.parent(of: source), name = String(source.split(separator: "/").last ?? "")
-        if var list = orders[folder], let index = list.firstIndex(of: name) {
-            if let destination, PublicStore.parent(of: destination) == folder { list[index] = String(destination.split(separator: "/").last ?? "") }
-            else { list.remove(at: index) }
-            orders[folder] = list; changed = true
+        await relocate(using: PublicPathMap([(source, destination)]))
+    }
+    func relocate(using map: PublicPathMap) async {
+        let original = await orders(vault: nil)
+        guard !original.isEmpty else { return }
+        var next: [String: [String]] = [:]
+        for (folder, names) in original {
+            guard let destination = map.resolve(folder) else { continue }
+            var seen = Set<String>()
+            let mapped = names.compactMap { name -> String? in
+                guard let path = map.resolve(PublicStore.join(folder, name)), PublicStore.parent(of: path) == destination else { return nil }
+                let value = (path as NSString).lastPathComponent
+                return seen.insert(value).inserted ? value : nil
+            }
+            if !mapped.isEmpty { next[destination] = mapped }
         }
-        for key in orders.keys where key == source || key.hasPrefix(source + "/") {
-            let moved = orders.removeValue(forKey: key)
-            if let destination, let moved { orders[destination + key.dropFirst(source.count)] = moved }
-            changed = true
-        }
-        if changed { write(orders, vault: nil) }
+        if next != original { write(next, vault: nil) }
     }
     /// Lock: the private order leaves memory (it stays sealed on disk).
     func forgetPrivate() { privateOrders = nil }

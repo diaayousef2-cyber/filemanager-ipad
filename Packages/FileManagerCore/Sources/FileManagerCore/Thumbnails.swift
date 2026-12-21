@@ -54,6 +54,11 @@ public struct ThumbnailChoice: Hashable, Sendable {
     /// Names everything that changes the rendered images.
     public var variant: String { encoded().base64EncodedString() }
 
+    /// A revision invalidates rendered images only when their actual presentation changes.
+    public func samePresentation(as other: ThumbnailChoice) -> Bool {
+        mode == other.mode && start == other.start && end == other.end && frames == other.frames && crop == other.crop
+    }
+
     public var valid: Bool {
         guard start.isFinite, end.isFinite, start >= 0, end >= start, crop?.valid ?? true else { return false }
         switch mode {

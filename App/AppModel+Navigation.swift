@@ -229,7 +229,11 @@ extension AppModel {
         if let id = entry.vaultID { return OpenFile(entry: entry, reader: try await vault.reader(for: id)) }
         if let id = entry.trashedID, entry.vaultID == nil { return OpenFile(entry: entry, url: try publicStore.trashedURL(id)) }
         guard let path = entry.publicPath else { throw FMError.invalidData }
-        return OpenFile(entry: entry, url: try publicStore.fileURL(path))
+        let url = try publicStore.fileURL(path)
+        if entry.albumBound, let identity = entry.publicIdentity, PublicFileIdentity.read(url) != identity {
+            throw FMError.unsupported("The original has moved or been replaced. Relink this shortcut.")
+        }
+        return OpenFile(entry: entry, url: url)
     }
     // MARK: Downloads
 

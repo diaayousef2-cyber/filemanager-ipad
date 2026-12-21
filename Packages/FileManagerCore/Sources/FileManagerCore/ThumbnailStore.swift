@@ -71,9 +71,15 @@ public final class ThumbnailStore: @unchecked Sendable {
 
     // MARK: Container
 
+    /// Long presentation paths must not collide merely because their first
+    /// 1024 bytes match. Existing short variants remain readable.
+    static func variantBytes(_ variant: String) -> [UInt8] {
+        if variant.utf8.count <= 1024 { return Array(variant.utf8) }
+        return Array(("sha256:" + SHA256.hash(data: Data(variant.utf8)).map { String(format: "%02x", $0) }.joined()).utf8)
+    }
     /// Header, variant, then each part with its length.
     static func pack(_ parts: [Data], variant: String) -> Data {
-        let name = Array(variant.utf8.prefix(1024))
+        let name = variantBytes(variant)
         var writer = ByteWriter(capacity: 16 + name.count + parts.reduce(0) { $0 + $1.count + 4 })
         writer.bytes(magic); writer.u16(UInt16(name.count)); writer.bytes(name); writer.u16(UInt16(min(parts.count, maximumParts)))
         for part in parts.prefix(maximumParts) { writer.u32(UInt32(part.count)); writer.bytes(part) }
@@ -84,7 +90,7 @@ public final class ThumbnailStore: @unchecked Sendable {
         data.withUnsafeBytes { raw -> [Data]? in
             var reader = ByteReader(raw)
             guard let head = try? reader.bytes(4), head.elementsEqual(magic), let length = try? reader.u16(),
-                  let name = try? reader.bytes(Int(length)), name.elementsEqual(Array(variant.utf8.prefix(1024))),
+                  let name = try? reader.bytes(Int(length)), name.elementsEqual(variantBytes(variant)),
                   let count = try? reader.u16(), count > 0, count <= maximumParts else { return nil }
             var parts: [Data] = []
             for _ in 0..<count {
@@ -108,7 +114,7 @@ public final class ThumbnailStore: @unchecked Sendable {
     func file(_ space: ThumbnailSpace, _ key: ThumbnailSlot) -> URL {
         let name: String
         switch space {
-        case .shared: name = key.slot
+        case .shared: name = key.slot.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 122) } && !key.slot.isEmpty ? key.slot : Self.digest(key.slot)
         case .sealed(let sealer): name = sealer.name("slot|" + key.slot)
         }
         return directory(space, item: key.item).appendingPathComponent(name + ".thumb")
@@ -129,7 +135,7 @@ public final class ThumbnailStore: @unchecked Sendable {
         let url = file(space, key)
         guard let stamp = try? FileSystemSupport.Stamp(url),
               stamp.length <= UInt64(Self.maximumBytes + 64),
-              let stored = try? Data(contentsOf: url, options: .mappedIfSafe), stored.count <= Self.maximumBytes + 64 else { return nil }
+              let stored = try? BoundedIO.read(url, limit: Self.maximumBytes + 64) else { return nil }
         let plain: Data
         switch space {
         case .shared: plain = stored
@@ -141,7 +147,7 @@ public final class ThumbnailStore: @unchecked Sendable {
     }
     /// Replaces the slot's file. Failures are ignored: the cache only saves work.
     public func write(_ parts: [Data], key: ThumbnailSlot, in space: ThumbnailSpace) {
-        guard !parts.isEmpty, parts.count <= Self.maximumParts, parts.reduce(0, { $0 + $1.count }) <= Self.maximumBytes else { return }
+        guard !parts.isEmpty, parts.count <= Self.maximumParts, parts.reduce(0, { $0 + $1.count }) <= Self.maximumBytes - 2048 else { return }
         let url = file(space, key)
         lock.withLock {
             // Serialize publication and eviction. Cancelled jobs must not recreate

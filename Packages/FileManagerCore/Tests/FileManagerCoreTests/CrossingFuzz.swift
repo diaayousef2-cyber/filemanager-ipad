@@ -77,6 +77,50 @@ enum CrossingFuzz {
         return problems
     }
 
+    /// Deterministic regressions for an external edit that preserves both length
+    /// and modification date, during a resume and after the copy is committed.
+    static func sourceIntegrity(base: URL) async throws {
+        let fm = FileManager.default
+        let root = base.appendingPathComponent("Private"), publicRoot = base.appendingPathComponent("Public")
+        try fm.createDirectory(at: publicRoot, withIntermediateDirectories: true)
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let oldCheckpoint = VaultStore.checkpointChunks
+        VaultStore.checkpointChunks = 1
+        defer { VaultStore.checkpointChunks = oldCheckpoint }
+        let original = Data(repeating: 0x43, count: 2 * CryptoReader.chunkSize + 7)
+        var changed = original; changed[0] = 0x99
+        for afterCommit in [false, true] {
+            let name = afterCommit ? "committed.bin" : "paused.bin"
+            let path = publicRoot.appendingPathComponent(name)
+            try original.write(to: path)
+            let date = try FileSystemSupport.Stamp(path).modified
+            let id = try await vault.planIntoVault([name], publicRoot: publicRoot, parent: nil, copy: false, destination: "Private")
+            let counter = CrashSwitch(after: 2)
+            do {
+                _ = try await vault.runCrossing(id, publicRoot: publicRoot, progress: { _ in }) { point in
+                    if afterCommit { if point == "committed" { throw SimulatedCrash() } }
+                    else if point == "chunk" { try counter.hit(point) }
+                }
+                throw FMError.invalidData
+            } catch is SimulatedCrash {}
+            let handle = try FileHandle(forWritingTo: path)
+            try handle.seek(toOffset: 0); try handle.write(contentsOf: Data([0x99])); try handle.close()
+            try fm.setAttributes([.modificationDate: date], ofItemAtPath: path.path)
+            let result = try await vault.runCrossing(id, publicRoot: publicRoot)
+            guard let item = result.vaultItems.first else { throw FMError.invalidData }
+            let reader = try await vault.reader(for: item)
+            let actual = try reader.all(); await vault.release(reader)
+            if afterCommit {
+                guard actual == original, !result.failures.isEmpty, try Data(contentsOf: path) == changed else { throw FMError.invalidData }
+            } else {
+                guard actual == changed, !fm.fileExists(atPath: path.path) else { throw FMError.invalidData }
+            }
+        }
+        await vault.lock()
+        print("PUBLIC_SOURCE_INTEGRITY passed (same-size same-date resume and retirement)")
+    }
+
     private static func oneRound(_ root: URL, random: inout CrossingRandom, label: String) async throws -> (problems: [String], crashes: Int, cancelled: Bool, tampered: Int) {
         let fm = FileManager.default
         var problems: [String] = []

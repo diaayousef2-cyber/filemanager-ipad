@@ -99,4 +99,10 @@ final class ThumbnailTests: XCTestCase {
         store.clear()
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
+    func testLongVariantsDoNotCollide() {
+        let prefix = String(repeating: "a", count: 1500)
+        let boxed = ThumbnailStore.pack([Data([1, 2, 3])], variant: prefix + "one")
+        XCTAssertEqual(ThumbnailStore.unpack(boxed, variant: prefix + "one"), [Data([1, 2, 3])])
+        XCTAssertNil(ThumbnailStore.unpack(boxed, variant: prefix + "two"))
+    }
 }

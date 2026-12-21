@@ -44,6 +44,7 @@ struct ThumbnailEditor: View {
                     case .live: liveControls
                     }
                 }
+                .motion(Design.Motion.move, value: mode)
                 .padding(Design.Space.xl)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
@@ -257,9 +258,9 @@ struct ThumbnailEditor: View {
         case .still: choice = .still(at: max(0, still), crop: crop)
         case .live: choice = ThumbnailChoice(mode: .live, start: start, end: end, frames: count, crop: crop)
         }
+        // No new revision or disk write if the displayed choice is unchanged.
+        if choice == nil && entry.thumbnail == nil || choice.flatMap({ selected in entry.thumbnail.map { selected.samePresentation(as: $0) } }) == true { dismiss(); return }
         if let onSave { onSave(choice); dismiss(); return }
-        // Unchanged: nothing to write.
-        if choice == nil, entry.thumbnail == nil { dismiss(); return }
         model.setThumbnail(entry, choice: choice)
         dismiss()
     }

@@ -332,14 +332,17 @@ public struct ResumeBook: Codable, Equatable, Sendable {
     /// Follows a public rename or move: `from` and every key below `from/` move to `to`.
     public mutating func relocate(from: String, to: String) {
         guard from != to, !from.isEmpty, !to.isEmpty else { return }
-        var moved: [String: ResumePoint] = [:]
-        for (key, point) in points where key == from || key.hasPrefix(from + "/") {
-            points[key] = nil
-            var point = point
-            if key == from { point.name = String((to as NSString).lastPathComponent.prefix(255)) }
-            moved[to + key.dropFirst(from.count)] = point
+        relocate { key in key == from || key.hasPrefix(from + "/") ? to + key.dropFirst(from.count) : key }
+    }
+    public mutating func relocate(using resolve: (String) -> String?) {
+        var next: [String: ResumePoint] = [:]
+        for (key, original) in points {
+            guard let path = resolve(key) else { continue }
+            var point = original
+            if path != key { point.name = String((path as NSString).lastPathComponent.prefix(255)) }
+            if next[path].map({ $0.updated > point.updated }) != true { next[path] = point }
         }
-        points.merge(moved) { _, new in new }
+        points = next
     }
     /// Forgets `path` and everything below it (deleted public items).
     public mutating func remove(prefix path: String) {

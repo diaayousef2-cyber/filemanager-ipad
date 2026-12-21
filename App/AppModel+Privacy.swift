@@ -58,10 +58,10 @@ extension AppModel {
         lock()
         await pendingLock?.value
         do {
-            try await vault.installReplacement(replacement)
+            let retained = try await vault.installReplacement(replacement)
             sealedWorkspaces.removeAll()
             hasVault = true
-            notice = "Restore complete. Open the private library using the backup passcode."
+            notice = retained == nil ? "Restore complete. Open the private library using the backup passcode." : "Restore installed. The previous encrypted library was retained at " + (retained?.lastPathComponent ?? "") + " because cleanup could not be verified."
         } catch {
             notice = "Restore stopped. The original library was kept. " + error.localizedDescription
         }
@@ -90,7 +90,7 @@ extension AppModel {
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
         _ = try? await vault.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
-        await loadPlaylists()
+        albumNavigationPath = []; await loadPlaylists()
         forgetPictureGroups()
         await ResumeCenter.shared.openPrivate(vault: vault)
         guard token == epoch else { throw FMError.locked }
@@ -187,7 +187,7 @@ extension AppModel {
         closingBrowser?.beginVaultLock()
         privateBrowser = nil
         let pendingAlbums = playlistSave
-        playlistGeneration = UUID(); privateAlbumSession = nil; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false
+        playlistGeneration = UUID(); privateAlbumSession = nil; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false; albumNavigationPath = []
         forgetPictureGroups()
         destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
         if clipboard?.vault == true { clipboard = nil }

@@ -166,4 +166,43 @@ final class DownloadPlaylistTests: XCTestCase {
         let items = try await vault.albumItems([item.id]); XCTAssertEqual(items.map(\.id), [item.id])
         let stored = try await vault.playlists(); XCTAssertEqual(stored, [album])
     }
+    func testExternalAlbumMetadataIsNotOverwrittenAndIdentityRetainsOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("a.txt"), other = root.appendingPathComponent("b.txt")
+        try Data("old".utf8).write(to: url)
+        let identity = try XCTUnwrap(PublicFileIdentity.read(url))
+        let ref = PlaylistReference(path: "a.txt", identity: identity)
+        try FileManager.default.moveItem(at: url, to: other)
+        try Data("new".utf8).write(to: url)
+        XCTAssertEqual(PublicFileIdentity.read(other), identity)
+        XCTAssertNotEqual(PublicFileIdentity.read(url), identity)
+        var album = FileAlbum(name: "Original", entries: [ref]); album.reconnect([identity: "b.txt"])
+        XCTAssertEqual(album.entries.first?.path, "b.txt"); XCTAssertEqual(album.entries.first?.identity, identity)
+        let meta = root.appendingPathComponent("albums.json")
+        let first = PublicPlaylistStore(url: meta), second = PublicPlaylistStore(url: meta)
+        try await first.save([album]); _ = try await second.load()
+        let external = FileAlbum(name: "External")
+        try await second.save([external])
+        do { try await first.save([]); XCTFail("Stale cached save must not overwrite external metadata") } catch {}
+        let loaded = try await first.load(); XCTAssertEqual(loaded, [external])
+    }
+    func testPrivateAlbumCacheMaintenanceKeepsIndependentSlots() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let item = try await vault.importData(Data([1]), name: "photo.jpg", parent: nil)
+        let ref = PlaylistReference(item: item.id)
+        var album = FileAlbum(name: "Pictures", entries: [ref])
+        album.cover = AlbumCover(source: ref, thumbnail: .still(at: 0))
+        album.setStyle(AlbumShortcutStyle(source: ref, thumbnail: .still(at: 0)))
+        try await vault.savePlaylists([album])
+        let snapshot = try await vault.thumbnailMaintenanceSnapshot()
+        XCTAssertTrue(snapshot.items.contains(item.id.uuidString))
+        XCTAssertTrue(snapshot.items.contains(album.coverCacheIdentity))
+        XCTAssertTrue(snapshot.items.contains(album.shortcutCacheIdentity(try XCTUnwrap(album.style(for: ref)))))
+        await vault.lock()
+    }
 }

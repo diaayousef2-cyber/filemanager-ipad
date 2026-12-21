@@ -158,7 +158,9 @@ final class FrameSet: NSObject, @unchecked Sendable {
     /// Private content is named by its storage ID (a rename or move keeps it); public files by
     /// their modification date and size.
     static func variant(_ entry: ExplorerEntry) -> String {
-        let content = entry.storage.map { $0.uuidString } ?? "\(entry.modified.timeIntervalSinceReferenceDate)" + (entry.thumbnailIdentity == nil ? "" : "|" + (entry.publicPath ?? entry.id))
+        let publicVersion = entry.publicIdentity.map { "\($0.device):\($0.inode):\($0.created.timeIntervalSinceReferenceDate)" }
+            ?? (entry.thumbnailIdentity == nil ? "" : (entry.publicPath ?? entry.id))
+        let content = entry.storage.map { $0.uuidString } ?? "\(entry.modified.timeIntervalSinceReferenceDate)|" + publicVersion
         return "r1|" + content + "|\(entry.size)|" + (entry.kind == .video ? entry.thumbnail?.variant ?? "auto" : (entry.kind == .image ? entry.thumbnail?.variant ?? "file" : "file"))
     }
     private static func slot(live: Bool, bucket: Int) -> String { (live ? "l" : "s") + String(bucket) }
@@ -259,9 +261,10 @@ final class FrameSet: NSObject, @unchecked Sendable {
     /// after emptying Recently Deleted.
     func sweepPrivate(model: AppModel) async {
         cancelDiskJobs()
-        guard model.inVault, let space = await space(private: true, model: model),
-              let ids = try? await model.vault.allItemIDs() else { return }
-        let store = store, kept = Set(ids.map(\.uuidString))
+        let session = model.presentationID
+        guard model.inVault, let snapshot = try? await model.vault.thumbnailMaintenanceSnapshot(),
+              model.inVault, session == model.presentationID else { return }
+        let store = store, kept = snapshot.items, space = ThumbnailSpace.sealed(snapshot.sealer)
         _ = try? await BackgroundWork.run { store.sweep(keeping: kept, in: space) }
     }
     /// Settings → Clear Thumbnail Cache: every rendered image of every library goes; the choices
@@ -467,6 +470,7 @@ enum SquareRenderer {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let width = (properties?[kCGImagePropertyPixelWidth] as? Double) ?? Double(side)
         let height = (properties?[kCGImagePropertyPixelHeight] as? Double) ?? Double(side)
+        guard width.isFinite, height.isFinite, width > 0, height > 0, side > 0 else { return nil }
         let zoom = crop.flatMap { $0.valid ? min(8, 1 / max($0.width, $0.height)) : nil } ?? 1
         let longest = Int(min(4096, ceil(Double(side) * max(width, height) / max(1, min(width, height)) * zoom)))
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: max(side, longest),

@@ -157,9 +157,12 @@ extension AppModel {
 
     /// A public move, rename or deletion: groups follow (written only when one referred to it).
     func relocatePictureGroups(from source: String, to destination: String?) async {
+        await relocatePictureGroups(using: PublicPathMap([(source, destination)]))
+    }
+    func relocatePictureGroups(using map: PublicPathMap) async {
         let token = inVault ? nil : pictureGroupGeneration
-        guard let next = try? await publicPictureGroups.relocate(from: source, to: destination) else { return }
         await pictureGroupSave?.value
+        guard let next = try? await publicPictureGroups.relocate(using: map) else { return }
         if let token, !inVault, token == pictureGroupGeneration, pictureGroupsState == .loaded { pictureGroups = next }
     }
 }

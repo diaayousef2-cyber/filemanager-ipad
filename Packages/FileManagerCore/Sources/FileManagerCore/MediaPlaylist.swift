@@ -9,10 +9,52 @@ public enum PlaylistMode: String, Codable, CaseIterable, Sendable {
         switch self { case .once: return "play"; case .repeatAll: return "repeat"; case .repeatOne: return "repeat.1"; case .shuffle: return "shuffle" }
     }
 }
+/// A public file's on-volume identity. Renames preserve it without writing an
+/// extended attribute; copies and replacements receive a different identity.
+public struct PublicFileIdentity: Codable, Hashable, Sendable {
+    public let device: UInt64
+    public let inode: UInt64
+    public let created: Date
+    public init?(attributes: [FileAttributeKey: Any]) {
+        guard let device = (attributes[.systemNumber] as? NSNumber)?.uint64Value,
+              let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value, inode != 0,
+              let created = attributes[.creationDate] as? Date, created.timeIntervalSinceReferenceDate.isFinite,
+              let type = attributes[.type] as? FileAttributeType, type == .typeRegular || type == .typeDirectory else { return nil }
+        self.device = device; self.inode = inode; self.created = created
+    }
+    public static func read(_ url: URL) -> Self? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return Self(attributes: attributes)
+    }
+}
 public struct PlaylistReference: Codable, Hashable, Sendable {
     public var path: String?
     public var item: UUID?
-    public init(path: String? = nil, item: UUID? = nil) { self.path = path; self.item = item }
+    public var identity: PublicFileIdentity?
+    public init(path: String? = nil, item: UUID? = nil, identity: PublicFileIdentity? = nil) { self.path = path; self.item = item; self.identity = identity }
+}
+/// A simultaneous set of path changes. A -> B, B -> A is a swap, not
+/// two sequential substitutions. Longest directory match wins.
+public struct PublicPathMap: Sendable {
+    private let paths: [String: String?]
+    public init(_ changes: [(from: String, to: String?)]) {
+        paths = Dictionary(changes.filter { !$0.from.isEmpty && $0.from != $0.to }.map { ($0.from, $0.to) }, uniquingKeysWith: { _, last in last })
+    }
+    public var isEmpty: Bool { paths.isEmpty }
+    public func resolve(_ path: String) -> String? {
+        var prefix = path
+        while !prefix.isEmpty {
+            if let target = paths[prefix] { return target.map { $0 + String(path.dropFirst(prefix.count)) } }
+            guard let slash = prefix.lastIndex(of: "/") else { break }
+            prefix = String(prefix[..<slash])
+        }
+        return path
+    }
+    public func resolve(_ reference: PlaylistReference) -> PlaylistReference? {
+        guard let path = reference.path else { return reference }
+        guard let target = resolve(path) else { return nil }
+        var next = reference; next.path = target; return next
+    }
 }
 public enum SlideshowTransition: String, Codable, CaseIterable, Sendable {
     /// `plain`, not `none`: an optional transition's `.none` would be ambiguous.
@@ -84,6 +126,10 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
     }
     public var smart: Bool { rules != nil }
     public var display: AlbumAppearance { appearance ?? AlbumAppearance() }
+    public var coverCacheIdentity: String { "album-cover-" + id.uuidString }
+    public func shortcutCacheIdentity(_ style: AlbumShortcutStyle) -> String {
+        "album-" + id.uuidString + "-" + (style.cacheID?.uuidString ?? style.source.item?.uuidString ?? style.source.path ?? "")
+    }
     public func style(for source: PlaylistReference) -> AlbumShortcutStyle? {
         shortcutStyles?.first { $0.source == source }
     }
@@ -134,10 +180,15 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
     }
     /// A file relocation changes the references but never writes or copies the file.
     public static func relocated(_ albums: [Self], from source: String, to destination: String?) -> [Self]? {
-        if source == destination { return nil }
+        relocated(albums, using: PublicPathMap([(source, destination)]))
+    }
+    public static func relocated(_ albums: [Self], using map: PublicPathMap) -> [Self]? {
+        guard !map.isEmpty else { return nil }
         func moved(_ reference: PlaylistReference) -> PlaylistReference? {
-            guard let path = reference.path, path == source || path.hasPrefix(source + "/") else { return reference }
-            return destination.map { PlaylistReference(path: $0 + String(path.dropFirst(source.count))) }
+            // An identity-bound shortcut remains as a missing original after deletion.
+            // A different file at the same path cannot inherit its presentation.
+            if let path = reference.path, map.resolve(path) == nil, reference.identity != nil { return reference }
+            return map.resolve(reference)
         }
         var next = albums
         for index in next.indices {
@@ -167,12 +218,66 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
         }
         return next == albums ? nil : next
     }
+    public static func rebind(_ albums: [Self], path: String, from old: PublicFileIdentity, to new: PublicFileIdentity) -> [Self]? {
+        guard old != new else { return nil }
+        func bind(_ ref: PlaylistReference) -> PlaylistReference {
+            guard ref.path == path, ref.identity == old else { return ref }
+            var next = ref; next.identity = new; return next
+        }
+        var result = albums
+        for index in result.indices {
+            var seen = Set<PlaylistReference>()
+            result[index].entries = result[index].entries.map(bind).filter { seen.insert($0).inserted }
+            if let styles = result[index].shortcutStyles {
+                var styled = Set<PlaylistReference>()
+                result[index].shortcutStyles = styles.compactMap { style in
+                    var next = style; next.source = bind(style.source)
+                    guard seen.contains(next.source), styled.insert(next.source).inserted else { return nil }
+                    if let artwork = next.artwork { next.artwork?.source = bind(artwork.source) }
+                    return next
+                }
+            }
+            if let cover = result[index].cover { result[index].cover?.source = bind(cover.source) }
+            if let music = result[index].music { result[index].music = bind(music) }
+        }
+        return result == albums ? nil : result
+    }
+    /// Merge membership and presentation in linear time rather than inserting each
+    /// styled shortcut with a full-array scan.
+    public mutating func add(_ references: [PlaylistReference], styles: [AlbumShortcutStyle]) {
+        guard !smart else { return }
+        let existing = Set(entries)
+        add(references)
+        let wanted = Set(references).subtracting(existing)
+        let additions = styles.filter { wanted.contains($0.source) && !$0.isEmpty }
+        if !additions.isEmpty { shortcutStyles = (shortcutStyles ?? []) + additions }
+    }
+    /// Repair only identity-proven references after a deliberate filesystem search.
+    public mutating func reconnect(_ locations: [PublicFileIdentity: String]) {
+        func move(_ reference: PlaylistReference) -> PlaylistReference {
+            guard let id = reference.identity, let path = locations[id] else { return reference }
+            var next = reference; next.path = path; return next
+        }
+        var seen = Set<PlaylistReference>()
+        entries = entries.map(move).filter { seen.insert($0).inserted }
+        if let styles = shortcutStyles {
+            var used = Set<PlaylistReference>()
+            shortcutStyles = styles.compactMap { style in
+                var next = style; next.source = move(style.source)
+                guard seen.contains(next.source), used.insert(next.source).inserted else { return nil }
+                if let art = next.artwork { next.artwork?.source = move(art.source) }
+                return next
+            }
+        }
+        if let current = cover { cover?.source = move(current.source) }
+        if let current = music { music = move(current) }
+    }
     public static func validate(_ lists: [Self], privateMode: Bool) throws {
         guard lists.count <= 10_000, Set(lists.map(\.id)).count == lists.count,
               lists.reduce(0, { $0 + $1.entries.count }) <= 500_000 else { throw FMError.tooLarge }
         let parents = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0.parentID) })
         func check(_ reference: PlaylistReference) throws {
-            if privateMode { guard reference.item != nil, reference.path == nil else { throw FMError.invalidData } }
+            if privateMode { guard reference.item != nil, reference.path == nil, reference.identity == nil else { throw FMError.invalidData } }
             else { guard reference.item == nil, let path = reference.path else { throw FMError.invalidData }; try PathPolicy.validate(path) }
         }
         for list in lists {

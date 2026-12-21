@@ -474,4 +474,25 @@ final class SecurityTests: XCTestCase {
         XCTAssertFalse(HTTPPolicy.allowed(URL(string: "file:///etc/passwd")!))
         XCTAssertFalse(HTTPPolicy.allowed(URL(string: "https://name:password@example.com/")!))
     }
+    func testFreshRestoreRecoversReferencedSetAsideAndDownloadSettings() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let source = base.appendingPathComponent("Source"), target = base.appendingPathComponent("Target")
+        let vault = VaultStore(root: source, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let item = try await vault.importData(Data("survives".utf8), name: "File.txt", parent: nil)
+        let settings = Data("options".utf8); try await vault.saveDownloadSettings(settings)
+        await vault.lock()
+        let blob = VaultStore.blob(item.storageID, in: source)
+        let aside = source.appendingPathComponent(item.storageID.uuidString.lowercased() + ".deleted")
+        try FileManager.default.moveItem(at: blob, to: aside)
+        let restored = VaultStore(root: target, keys: MemoryDeviceKeyStore())
+        let report = try await restored.restore(from: source, passcode: "2468")
+        XCTAssertEqual(report.files, 1); XCTAssertTrue(report.missing.isEmpty)
+        let reader = try await restored.reader(for: item.id)
+        XCTAssertEqual(try reader.all(), Data("survives".utf8))
+        await restored.release(reader)
+        let options = await restored.downloadSettings(); XCTAssertEqual(options, settings)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: aside.path))
+    }
 }

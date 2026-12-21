@@ -250,9 +250,9 @@ final class CrossingJournal: @unchecked Sendable {
             guard end + UInt64(frame.count) <= UInt64(Self.logLimit) else { throw FMError.tooLarge }
             do {
                 try handle.write(contentsOf: frame)
-                try handle.synchronize()
+                try FileSystemSupport.synchronizeCommit(handle)
             } catch {
-                do { try handle.truncate(atOffset: end); try handle.synchronize(); try handle.seek(toOffset: end) }
+                do { try handle.truncate(atOffset: end); try FileSystemSupport.synchronizeCommit(handle); try handle.seek(toOffset: end) }
                 catch { try? handle.close(); self.handle = nil }
                 throw error
             }
@@ -432,13 +432,20 @@ extension VaultStore {
             for (index, node) in plan.nodes.enumerated() where !node.folder && !journal.state.done.contains(index) {
                 guard let target = node.target, s.inventory[target] == nil else { continue }
                 let blob = Self.blob(target, in: s.directory)
-                let sourceGone = node.source.flatMap { try? PathPolicy.child($0, of: publicRoot) }.map { !fm.fileExists(atPath: $0.path) } ?? true
+                let source = try node.source.map { try PathPolicy.child($0, of: publicRoot) }
+                let stamp = try source.flatMap { try FileSystemSupport.Stamp.existing($0) }
+                func sourceMatches(_ candidate: URL) throws -> Bool {
+                    guard let source, let stamp else { return false }
+                    return try Self.matchPlaintext(source, stamp: stamp, to: candidate, master: s.master, id: target)
+                }
                 if fm.fileExists(atPath: blob.path) {
-                    if sourceGone { salvage.append(index) } else { try? fm.removeItem(at: blob) }
+                    if try sourceMatches(blob) { try fm.removeItem(at: blob) }
+                    else { salvage.append(index) }
                     continue
                 }
                 let partial = folder.appendingPathComponent(target.uuidString.lowercased() + ".dat")
-                if sourceGone, fm.fileExists(atPath: partial.path), Self.completeBlob(partial, master: s.master, id: target) {
+                if fm.fileExists(atPath: partial.path), Self.completeBlob(partial, master: s.master, id: target), try !sourceMatches(partial) {
+                    try beginBlobChanges(s)
                     try fm.moveItem(at: partial, to: blob)
                     salvage.append(index)
                 }
@@ -503,7 +510,7 @@ extension VaultStore {
             try run.hit("commit")
             try recordArrivals(arrived.filter { plan.nodes[$0].target.map { s.inventory[$0] == nil } ?? false }, plan: plan, s: s)
             try run.hit("committed")
-            try finishArrivals(arrived, run: run, s: s, result: &result)
+            try await finishArrivals(arrived, run: run, s: s, result: &result)
             arrived.removeAll(); lastFlush = ProcessInfo.processInfo.systemUptime
         }
         for (index, node) in plan.nodes.enumerated() where !node.folder {
@@ -560,7 +567,9 @@ extension VaultStore {
         guard let attributes = try? fm.attributesOfItem(atPath: source.path), attributes[.type] as? FileAttributeType == .typeRegular else {
             throw CrossingItemError.sourceMissing
         }
-        let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0, modified = attributes[.modificationDate] as? Date
+        let stamp = try FileSystemSupport.Stamp(source)
+        let size = Int64(stamp.length), modified = stamp.modified
+        guard size <= 1 << 40 else { throw FMError.tooLarge }
         let expected = run.journal.state.changed[index] ?? (node.size, node.modified)
         if size != expected.size || !Self.sameDate(modified, expected.modified) {
             // Edited since it was planned (or since the last attempt): start this file again.
@@ -577,17 +586,18 @@ extension VaultStore {
         let checkpoint = opened?.resumeChunk ?? 0
         try await BackgroundWork.run {
             if let writer = opened?.writer {
-                // Validate the previously durable prefix off the vault actor. Resume
-                // from the first damaged record rather than restarting a large file.
+                // Authenticate each saved chunk AND compare it with the current
+                // source. Same-size/same-date external edits must not make a hybrid file.
+                let input = try FileHandle(forReadingFrom: source)
+                defer { try? input.close() }
                 var resumeAt = 0
                 while resumeAt < checkpoint {
                     try Task.checkCancellation()
-                    guard try writer.read(chunk: resumeAt) != nil else { break }
+                    guard let saved = try writer.read(chunk: resumeAt),
+                          try BoundedIO.readUpTo(input, count: saved.count) == saved else { break }
                     resumeAt += 1
                 }
                 run.advance(0, node: index, at: Int64(resumeAt) * Int64(CryptoBlobWriter.chunkSize))
-                let input = try FileHandle(forReadingFrom: source)
-                defer { try? input.close() }
                 try input.seek(toOffset: UInt64(resumeAt) * UInt64(CryptoBlobWriter.chunkSize))
                 var sinceCheckpoint = 0, lastCheckpoint = ProcessInfo.processInfo.systemUptime
                 for chunk in resumeAt..<writer.chunks {
@@ -612,8 +622,7 @@ extension VaultStore {
                 try? FileManager.default.removeItem(at: partial)
                 try CryptoReader.write(data: Data(), to: partial, master: master, id: target)
             }
-            let after = try? FileManager.default.attributesOfItem(atPath: source.path)
-            guard (after?[.size] as? NSNumber)?.int64Value == size, Self.sameDate(after?[.modificationDate] as? Date, modified) else { throw CrossingItemError.sourceChanged }
+            guard try FileSystemSupport.Stamp(source) == stamp else { throw CrossingItemError.sourceChanged }
             // Every record must open before the file may stand in for its source.
             let reader = try CryptoReader(url: partial, master: master, expectedID: target)
             defer { reader.revoke() }
@@ -680,22 +689,41 @@ extension VaultStore {
     }
     /// After their records are durable: a move removes each source that is still the file that
     /// was encrypted; then the nodes are marked done.
-    private func finishArrivals(_ indices: [Int], run: CrossingRun, s: Session, result: inout CrossingResult) throws {
+    private func finishArrivals(_ indices: [Int], run: CrossingRun, s: Session, result: inout CrossingResult) async throws {
         let plan = run.plan, fm = FileManager.default
         var records: [CrossingJournal.Record] = []
         for index in indices {
             let node = plan.nodes[index]
             guard let target = node.target, s.inventory[target] != nil else { continue }
-            if !plan.copy, let path = node.source, let source = try? PathPolicy.child(path, of: run.publicRoot), let attributes = try? fm.attributesOfItem(atPath: source.path) {
-                let expected = run.journal.state.changed[index] ?? (node.size, node.modified)
-                if (attributes[.size] as? NSNumber)?.int64Value == expected.size, Self.sameDate(attributes[.modificationDate] as? Date, expected.modified) {
+            if !plan.copy, let path = node.source {
+                let source = try PathPolicy.child(path, of: run.publicRoot)
+                if let stamp = try FileSystemSupport.Stamp.existing(source) {
+                    let blob = Self.blob(target, in: s.directory), master = s.master
+                    let blobStamp = try FileSystemSupport.Stamp(blob)
+                    run.current("Verifying " + node.name)
                     try run.hit("removeSource")
-                    do {
-                        try fm.removeItem(at: source)
-                        if node.parent == nil { result.removedSources.append(path) }
-                    } catch { result.failures.append(ItemFailure(name: node.name, message: "Copied into the private library, but the original could not be removed.")) }
-                } else {
-                    result.failures.append(ItemFailure(name: node.name, message: "The original changed during the transfer and was kept."))
+                    let verified = try await BackgroundWork.run {
+                        try Self.matchPlaintext(source, stamp: stamp, to: blob, master: master, id: target)
+                    }
+                    guard session === s else { throw FMError.locked }
+                    try Task.checkCancellation()
+                    // Check again after suspension and immediately before deletion.
+                    // A new item at an old path, or modified source, is never retired.
+                    if let final = try FileSystemSupport.Stamp.existing(source), verified,
+                       final == stamp, (try? FileSystemSupport.Stamp(blob)) == blobStamp,
+                       s.inventory[target]?.storageID == target {
+                        do {
+                            try fm.removeItem(at: source)
+                            try FileSystemSupport.synchronizeDirectory(source.deletingLastPathComponent())
+                            if node.parent == nil { result.removedSources.append(path) }
+                        } catch {
+                            records.append(.init(kind: .failed, node: index, text: "Copied into the private library, but the original could not be removed."))
+                            run.finished(index); continue
+                        }
+                    } else {
+                        records.append(.init(kind: .failed, node: index, text: "The original no longer matched the authenticated copy and was kept."))
+                        run.finished(index); continue
+                    }
                 }
             }
             records.append(.init(kind: .done, node: index))
@@ -704,6 +732,27 @@ extension VaultStore {
         try run.hit("done")
         try run.journal.append(records)
         run.publish(force: false)
+    }
+
+    /// Compare the current public bytes with the authenticated vault copy in bounded
+    /// chunks. This is deliberately required before irreversible source retirement.
+    static func matchPlaintext(_ source: URL, stamp: FileSystemSupport.Stamp, to blob: URL, master: SymmetricKey, id: UUID) throws -> Bool {
+        guard try FileSystemSupport.Stamp(source) == stamp else { return false }
+        let blobStamp = try FileSystemSupport.Stamp(blob)
+        let reader = try CryptoReader(url: blob, master: master, expectedID: id)
+        defer { reader.revoke() }
+        guard reader.size == stamp.length else { return false }
+        let handle = try FileHandle(forReadingFrom: source)
+        defer { try? handle.close() }
+        var offset: UInt64 = 0
+        while offset < reader.size {
+            try Task.checkCancellation()
+            let expected = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+            guard !expected.isEmpty, try BoundedIO.readUpTo(handle, count: expected.count) == expected else { return false }
+            offset += UInt64(expected.count)
+        }
+        guard (try handle.read(upToCount: 1) ?? Data()).isEmpty else { return false }
+        return try FileSystemSupport.Stamp(source) == stamp && FileSystemSupport.Stamp(blob) == blobStamp
     }
 
     // MARK: Into the public area
@@ -1005,13 +1054,12 @@ extension VaultStore {
         default: return false
         }
     }
-    /// Removes a folder that holds nothing but what a computer leaves behind (.DS_Store, ._ files).
+    /// Removes only a truly empty source folder; unplanned hidden files stay.
     @discardableResult
     static func removeIfEmpty(_ url: URL) -> Bool {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: url.path) else { return false }
-        guard names.allSatisfy({ $0 == ".DS_Store" || $0.hasPrefix("._") }) else { return false }
-        for name in names { try? fm.removeItem(at: url.appendingPathComponent(name)) }
+        guard names.isEmpty else { return false }
         return (try? FileSystemSupport.removeEmptyDirectory(url)) != nil
     }
     /// Errors that belong to one item; the crossing goes on with the rest. A full disk is not one:

@@ -25,6 +25,8 @@ extension AppModel {
                 privateAlbumSession = nil
             }
             playlists = lists; playlistLoadFailed = false
+            let known = Set(lists.map(\.id))
+            albumNavigationPath = Array(albumNavigationPath.prefix { known.contains($0) })
         } catch {
             guard token == playlistGeneration, privateMode == inVault else { return }
             playlistLoadFailed = true; notice = "Albums could not be read: " + error.localizedDescription
@@ -44,7 +46,7 @@ extension AppModel {
         let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
         if before.count != next.count || next.contains(where: { album in
             guard let prior = old[album.id] else { return true }
-            return prior.entries != album.entries || prior.rules != album.rules || prior.mode != album.mode
+            return prior.entries != album.entries || prior.rules != album.rules || prior.mode != album.mode || prior.display.order != album.display.order || prior.display.ascending != album.display.ascending || prior.shortcutStyles != album.shortcutStyles
         }) { stage.playlistsChanged(next) }
         let token = playlistGeneration, previous = playlistSave, epoch = self.epoch
         playlistSave = Task {
@@ -86,7 +88,11 @@ extension AppModel {
     func albumReference(_ entry: ExplorerEntry) -> PlaylistReference? {
         guard !entry.inTrash else { return nil }
         if inVault { return entry.vaultID.map { PlaylistReference(item: $0) } }
-        return entry.publicPath.map { PlaylistReference(path: $0) }
+        return entry.publicPath.flatMap { path in
+            guard !path.isEmpty else { return nil }
+            let identity = entry.publicIdentity ?? (try? publicStore.fileURL(path)).flatMap(PublicFileIdentity.read)
+            return PlaylistReference(path: path, identity: identity)
+        }
     }
     func changeAlbum(_ id: UUID, _ edit: (inout FileAlbum) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
@@ -99,6 +105,7 @@ extension AppModel {
     }
     func removeAlbum(_ id: UUID) {
         let ids = FileAlbum.descendants(of: id, in: playlists)
+        albumNavigationPath = Array(albumNavigationPath.prefix { !ids.contains($0) })
         savePlaylists(playlists.filter { !ids.contains($0.id) })
     }
     func renameAlbum(_ id: UUID, name: String) {
@@ -108,6 +115,15 @@ extension AppModel {
             try PathPolicy.filename(value)
             guard !playlists.contains(where: { $0.id != id && $0.parentID == album.parentID && FileNaming.key($0.name) == FileNaming.key(value) }) else { throw FMError.conflict }
             changeAlbum(id) { $0.name = value }
+        } catch { notice = FileJob.message(error) }
+    }
+    func updateSmartAlbum(_ id: UUID, name: String, rules: SmartRules) {
+        guard let album = playlists.first(where: { $0.id == id }) else { return }
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try PathPolicy.filename(value); try rules.validate()
+            guard !playlists.contains(where: { $0.id != id && $0.parentID == album.parentID && FileNaming.key($0.name) == FileNaming.key(value) }) else { throw FMError.conflict }
+            changeAlbum(id) { $0.name = value; $0.rules = rules }
         } catch { notice = FileJob.message(error) }
     }
     func moveAlbum(_ id: UUID, to parent: UUID?) {
@@ -123,12 +139,9 @@ extension AppModel {
         guard source != target, let from = playlists.firstIndex(where: { $0.id == source }),
               let to = playlists.firstIndex(where: { $0.id == target }), !playlists[from].smart, !playlists[to].smart else { return }
         var next = playlists
-        let ordered = next[from].entries.filter(refs.contains), existing = Set(next[to].entries)
-        next[to].add(ordered)
+        let ordered = next[from].entries.filter(refs.contains)
         let styles = next[from].shortcutStyles ?? []
-        for style in styles where refs.contains(style.source) && !existing.contains(style.source) {
-            next[to].setStyle(style)
-        }
+        next[to].add(ordered, styles: styles)
         if move { next[from].remove(refs) }
         savePlaylists(next)
     }
@@ -182,8 +195,10 @@ extension AppModel {
                           let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]),
                           v.isSymbolicLink != true, v.isRegularFile == true || v.isDirectory == true else { continue }
                     let folder = v.isDirectory == true
+                    let identity = PublicFileIdentity.read(url)
+                    guard reference.identity == nil || reference.identity == identity else { continue }
                     result[reference] = ExplorerEntry(id: path, name: url.lastPathComponent, kind: folder ? .folder : FileKind(extension: url.pathExtension),
-                        size: folder ? 0 : Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast, publicPath: path, created: v.creationDate, location: PublicStore.parent(of: path))
+                        size: folder ? 0 : Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast, publicPath: path, publicIdentity: identity, albumBound: true, created: v.creationDate, location: PublicStore.parent(of: path))
                 }
                 return result
             }
@@ -202,10 +217,30 @@ extension AppModel {
         return list.entries.compactMap { resolved[$0] }
     }
     func playlistEntries(_ list: FileAlbum) async throws -> [ExplorerEntry] {
-        try await albumEntries(list).filter { MediaStage.supported($0) }
+        let resolved = list.smart ? [:] : try await resolveAlbumReferences(list.entries)
+        let matches = list.smart ? try await albumEntries(list) : []
+        let rows = try await BackgroundWork.run { try AlbumRow.build(album: list, sources: resolved, matches: matches, query: "") }
+        return rows.compactMap(\.original).filter { MediaStage.supported($0) }
+    }
+    func reconnectAlbumOriginals(_ id: UUID) async throws -> Int {
+        guard !inVault, let album = playlists.first(where: { $0.id == id }) else { return 0 }
+        let token = epoch
+        let extras = [album.cover?.source, album.music].compactMap { $0 } + (album.shortcutStyles ?? []).compactMap { $0.artwork?.source }
+        let refs = Array(Set(album.entries + extras))
+        let resolved = try await resolveAlbumReferences(refs)
+        let missing = Set(refs.filter { resolved[$0] == nil }.compactMap(\.identity))
+        let store = publicStore
+        let locations = try await BackgroundWork.run { try store.findAlbumOriginals(missing) }
+        guard !Task.isCancelled, token == epoch, !inVault else { throw FMError.locked }
+        if !locations.isEmpty { changeAlbum(id) { $0.reconnect(locations) }; await playlistSave?.value }
+        return locations.count
     }
     func playPlaylist(_ id: UUID) {
         guard let list = playlists.first(where: { $0.id == id }) else { return }
+        let index = Dictionary(uniqueKeysWithValues: playlists.map { ($0.id, $0) })
+        var path = [id], parent = list.parentID
+        while let value = parent, let next = index[value], path.count < 128 { path.append(value); parent = next.parentID }
+        albumNavigationPath = Array(path.reversed())
         let token = epoch
         attempt {
             let entries = try await self.playlistEntries(list)
@@ -226,7 +261,13 @@ extension AppModel {
     }
     func openAlbumEntry(_ entry: ExplorerEntry, album: FileAlbum, queue: [ExplorerEntry]) {
         playlistLibrary = false
-        if entry.folder { openFolder(entry); return }
+        if entry.folder {
+            if let identity = entry.publicIdentity, let path = entry.publicPath,
+               (try? publicStore.fileURL(path)).flatMap(PublicFileIdentity.read) != identity {
+                notice = "The original folder moved or was replaced. Relink the shortcut."; return
+            }
+            openFolder(entry); return
+        }
         let token = epoch
         attempt {
             let file = try await self.open(entry)
@@ -252,7 +293,11 @@ struct AlbumLibraryView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        NavigationStack { AlbumBrowser(parent: nil).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } } }
+        NavigationStack(path: $model.albumNavigationPath) {
+            AlbumBrowser(parent: nil)
+                .navigationDestination(for: UUID.self) { AlbumDetailView(id: $0) }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        }
     }
 }
 
@@ -278,7 +323,7 @@ private struct AlbumBrowser: View {
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 230), spacing: 16)], spacing: 16) {
                 ForEach(albums) { album in
-                    NavigationLink { AlbumDetailView(id: album.id) } label: { AlbumCard(album: album) }
+                    NavigationLink(value: album.id) { AlbumCard(album: album) }
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button("Play media", systemImage: "play.fill") { model.playPlaylist(album.id) }
@@ -308,23 +353,25 @@ private struct AlbumCard: View {
         VStack(alignment: .leading, spacing: 7) {
             Group {
                 if let picture {
-                    TileImage(entry: picture, style: TileStyle(tileSize: 200, session: model.presentationID), model: model)
+                    TileImage(entry: picture, style: TileStyle(tileSize: 200, obscured: model.obscured, session: model.presentationID), model: model)
                 } else {
                     Rectangle().fill(Color.indigo.opacity(0.12)).overlay {
                         Image(systemName: album.smart ? "sparkles.rectangle.stack" : "rectangle.stack").font(.largeTitle).foregroundStyle(.indigo)
                     }
                 }
-            }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 14))
+            }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
             Text(album.name).font(.headline).lineLimit(1)
             Text(album.smart ? "Smart album" : "\(album.entries.count) shortcuts").font(.caption).foregroundStyle(.secondary)
-        }
+        }.padding(Design.Space.s)
+            .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.panel))
+            .motion(Design.Motion.quick, value: picture?.id)
         .task(id: CoverKey(cover: album.cover, first: Array(album.entries.prefix(24)), live: album.display.liveThumbnails, session: model.presentationID)) {
             picture = nil
-            let refs = album.cover.map { [$0.source] } ?? Array(album.entries.prefix(24))
-            guard let resolved = try? await model.resolveAlbumReferences(refs), !Task.isCancelled,
-                  var candidate = refs.compactMap({ resolved[$0] }).first(where: { $0.kind == .image || $0.kind == .video }) else { return }
-            candidate.thumbnail = album.cover?.thumbnail
-            if candidate.thumbnail != nil { candidate.thumbnailIdentity = "album-cover-" + album.id.uuidString }
+            let refs = (album.cover.map { [$0.source] } ?? []) + Array(album.entries.prefix(24))
+            guard let resolved = try? await model.resolveAlbumReferences(refs), !Task.isCancelled else { return }
+            guard let reference = refs.first(where: { resolved[$0].map { $0.kind == .image || $0.kind == .video } == true }), var candidate = resolved[reference] else { return }
+            candidate.thumbnail = reference == album.cover?.source ? album.cover?.thumbnail : nil
+            if candidate.thumbnail != nil { candidate.thumbnailIdentity = album.coverCacheIdentity }
             if !album.display.liveThumbnails { candidate.thumbnail = stillChoice(candidate.thumbnail) }
             picture = candidate
         }
@@ -337,12 +384,56 @@ private func stillChoice(_ choice: ThumbnailChoice?) -> ThumbnailChoice? {
     guard choice.mode == .live else { return choice }; return ThumbnailChoice(mode: .still, revision: choice.revision, start: choice.start, crop: choice.crop)
 }
 
-private struct AlbumRow: Identifiable {
+private struct AlbumRow: Identifiable, Sendable {
     let ref: PlaylistReference
     let original: ExplorerEntry?
     let image: ExplorerEntry?
     let title: String
+    let displayTitle: String
+    let style: AlbumShortcutStyle?
+    let artworkResolved: Bool
     var id: PlaylistReference { ref }
+
+    nonisolated static func build(album: FileAlbum, sources: [PlaylistReference: ExplorerEntry], matches: [ExplorerEntry], query: String) throws -> [Self] {
+        let styles = Dictionary(uniqueKeysWithValues: (album.shortcutStyles ?? []).map { ($0.source, $0) })
+        let pairs = matches.compactMap { entry -> (PlaylistReference, ExplorerEntry)? in
+            if let id = entry.vaultID { return (PlaylistReference(item: id), entry) }
+            if let path = entry.publicPath { return (PlaylistReference(path: path, identity: entry.publicIdentity), entry) }
+            return nil
+        }
+        let refs = album.smart ? pairs.map(\.0) : album.entries
+        let originals = album.smart ? Dictionary(pairs, uniquingKeysWith: { a, _ in a }) : sources
+        let appearance = album.display
+        var rows: [Self] = []; rows.reserveCapacity(refs.count)
+        for (index, ref) in refs.enumerated() {
+            if index & 255 == 0 { try Task.checkCancellation() }
+            let original = originals[ref], style = styles[ref]
+            let title = style?.alias ?? original?.name ?? "Missing original"
+            guard query.isEmpty || title.localizedStandardContains(query) else { continue }
+            let art = style?.artwork.flatMap { sources[$0.source] }
+            var image = art ?? original
+            let choice = art != nil ? style?.artwork?.thumbnail : style?.thumbnail
+            image?.thumbnail = appearance.liveThumbnails ? choice : stillChoice(choice)
+            if let style, style.artwork != nil || style.thumbnail != nil { image?.thumbnailIdentity = album.shortcutCacheIdentity(style) }
+            let display = !appearance.showExtensions && style?.alias == nil && original?.folder == false ? (title as NSString).deletingPathExtension : title
+            rows.append(AlbumRow(ref: ref, original: original, image: image, title: title, displayTitle: display, style: style, artworkResolved: art != nil))
+        }
+        if appearance.order != .manual {
+            rows.sort { a, b in
+                let result: ComparisonResult
+                switch appearance.order {
+                case .manual, .name: result = a.title.localizedStandardCompare(b.title)
+                case .kind: result = (a.original?.kind.rawValue ?? "").compare(b.original?.kind.rawValue ?? "")
+                case .size: let x = a.original?.size ?? -1, y = b.original?.size ?? -1; result = x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
+                case .modified: result = (a.original?.modified ?? .distantPast).compare(b.original?.modified ?? .distantPast)
+                }
+                if result == .orderedSame { return a.title.localizedStandardCompare(b.title) == .orderedAscending }
+                return appearance.ascending ? result == .orderedAscending : result == .orderedDescending
+            }
+        }
+        try Task.checkCancellation()
+        return rows
+    }
 }
 
 struct AlbumDetailView: View {
@@ -366,51 +457,36 @@ struct AlbumDetailView: View {
     private var album: FileAlbum? { model.playlists.first { $0.id == id } }
     private struct LoadKey: Equatable { let entries: [PlaylistReference]; let art: [PlaylistReference]; let rules: SmartRules?; let epoch: UUID }
     private var loadKey: LoadKey { LoadKey(entries: album?.entries ?? [], art: album?.shortcutStyles?.compactMap { $0.artwork?.source } ?? [], rules: album?.rules, epoch: model.epoch) }
-    private var rows: [AlbumRow] {
-        guard let album else { return [] }
-        let styles = Dictionary(uniqueKeysWithValues: (album.shortcutStyles ?? []).map { ($0.source, $0) })
-        let refs = album.smart ? matches.compactMap { model.albumReference($0) } : album.entries
-        let sources = album.smart ? Dictionary(matches.compactMap { entry in model.albumReference(entry).map { ($0, entry) } }, uniquingKeysWith: { a, _ in a }) : resolved
-        var rows = refs.map { ref -> AlbumRow in
-            let original = sources[ref], style = styles[ref]
-            let art = style?.artwork.flatMap { resolved[$0.source] }
-            var image = art ?? original
-            let choice = art != nil ? style?.artwork?.thumbnail : style?.thumbnail
-            image?.thumbnail = album.display.liveThumbnails ? choice : stillChoice(choice)
-            if let style, style.artwork != nil || style.thumbnail != nil { image?.thumbnailIdentity = "album-" + id.uuidString + "-" + (style.cacheID?.uuidString ?? ref.item?.uuidString ?? ref.path ?? "") }
-            return AlbumRow(ref: ref, original: original, image: image, title: style?.alias ?? original?.name ?? "Missing original")
-        }.filter { search.isEmpty || $0.title.localizedStandardContains(search) }
-        let order = album.display.order
-        if order != .manual {
-            rows.sort { a, b in
-                let result: ComparisonResult
-                switch order {
-                case .manual, .name: result = a.title.localizedStandardCompare(b.title)
-                case .kind: result = (a.original?.kind.rawValue ?? "").compare(b.original?.kind.rawValue ?? "")
-                case .size: let x = a.original?.size ?? -1, y = b.original?.size ?? -1; result = x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
-                case .modified: result = (a.original?.modified ?? .distantPast).compare(b.original?.modified ?? .distantPast)
-                }
-                if result == .orderedSame { return a.title.localizedStandardCompare(b.title) == .orderedAscending }
-                return album.display.ascending ? result == .orderedAscending : result == .orderedDescending
-            }
-        }
-        return rows
+    @State private var visibleRows: [AlbumRow] = []
+    @State private var resolutionRevision = UUID()
+    @State private var reconnecting = false
+    private struct RowKey: Equatable { let album: FileAlbum?; let revision: UUID; let query: String }
+    private var rowKey: RowKey { RowKey(album: album, revision: resolutionRevision, query: search) }
+    private func rebuildRows(_ key: RowKey) async {
+        guard let album = key.album else { visibleRows = []; return }
+        let sources = resolved, matches = matches, query = key.query
+        do {
+            if !query.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+            let rows = try await BackgroundWork.run { try AlbumRow.build(album: album, sources: sources, matches: matches, query: query) }
+            guard !Task.isCancelled, key == rowKey else { return }
+            visibleRows = rows
+        } catch { if !Task.isCancelled { model.notice = FileJob.message(error) } }
     }
     var body: some View {
-        let visibleRows = rows
         Group {
             if let album {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             Label(album.smart ? "Smart album" : "\(album.entries.count) shortcuts", systemImage: "rectangle.stack")
+                            if selecting { Text("\(selected.count) selected").font(.caption.monospacedDigit()).foregroundStyle(Design.accent).contentTransition(.numericText()) }
                             Spacer()
-                            if loading { ProgressView() }
+                            if loading || reconnecting { ProgressView().controlSize(.small).transition(.opacity) }
                         }.font(.subheadline).foregroundStyle(.secondary)
                         let children = model.playlists.filter { $0.parentID == id && (search.isEmpty || $0.name.localizedStandardContains(search)) }
                         if !children.isEmpty {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 14)]) {
-                                ForEach(children) { child in NavigationLink { AlbumDetailView(id: child.id) } label: { AlbumCard(album: child) }.buttonStyle(.plain) }
+                                ForEach(children) { child in NavigationLink(value: child.id) { AlbumCard(album: child) }.buttonStyle(.plain) }
                             }
                         }
                         if visibleRows.isEmpty && !loading && children.isEmpty { ContentUnavailableView("Empty album", systemImage: "rectangle.stack", description: Text("Add shortcuts or create a nested album.")) }
@@ -445,6 +521,19 @@ struct AlbumDetailView: View {
                                     Button("Move Album", systemImage: "folder") { sheet = .moveAlbum }
                                     if album.smart { Button("Edit Rules", systemImage: "sparkles") { sheet = .rules } }
                                     else { Button("Select Shortcuts", systemImage: "checkmark.circle") { selecting = true } }
+                                    if !model.inVault, !album.smart {
+                                        Button("Find Moved Originals", systemImage: "link.badge.plus") {
+                                            guard !reconnecting else { return }
+                                            reconnecting = true
+                                            Task {
+                                                defer { reconnecting = false }
+                                                do {
+                                                    let count = try await model.reconnectAlbumOriginals(id)
+                                                    model.showToast(count == 0 ? "No moved originals found." : "Reconnected \(count) originals.", symbol: "link")
+                                                } catch { model.notice = FileJob.message(error) }
+                                            }
+                                        }.disabled(reconnecting)
+                                    }
                                     Button("Play Media", systemImage: "play.fill") { model.playPlaylist(id) }
                                 }
                             }
@@ -454,6 +543,8 @@ struct AlbumDetailView: View {
         }
         .navigationTitle(album?.name ?? "Album")
         .task(id: loadKey) { await reload(loadKey) }
+        .task(id: rowKey) { await rebuildRows(rowKey) }
+        .motion(Design.Motion.quick, value: selecting)
         .sheet(item: $sheet) { value in editor(value) }
         .alert("Name", isPresented: $promptShown) {
             TextField("Name", text: $name); Button("Save") { applyPrompt() }; Button("Cancel", role: .cancel) {}
@@ -462,25 +553,34 @@ struct AlbumDetailView: View {
     private func cell(_ row: AlbumRow, album: FileAlbum, grid: Bool) -> some View {
         Button {
             if selecting { if !selected.insert(row.ref).inserted { selected.remove(row.ref) } }
-            else if let original = row.original { model.openAlbumEntry(original, album: album, queue: rows.compactMap(\.original)) }
+            else if let original = row.original { model.openAlbumEntry(original, album: album, queue: visibleRows.compactMap(\.original)) }
             else if !album.smart { sheet = .relink(row.ref) }
         } label: {
             Group {
                 if grid {
                     VStack(alignment: .leading, spacing: 6) {
                         artwork(row, album: album, side: album.display.tileSize).aspectRatio(1, contentMode: .fit)
-                        if !album.display.hideNames { Text(displayName(row, album)).font(.subheadline).lineLimit(2) }
+                        if !album.display.hideNames { Text(row.displayTitle).font(.subheadline).lineLimit(2) }
                     }
                 } else {
                     HStack(spacing: 12) {
                         artwork(row, album: album, side: 56).frame(width: 56, height: 56)
-                        VStack(alignment: .leading) { Text(displayName(row, album)).font(.body); Text(row.original?.kind.rawValue.capitalized ?? "Missing original").font(.caption).foregroundStyle(.secondary) }
+                        VStack(alignment: .leading) { Text(row.displayTitle).font(.body); Text(row.original?.kind.rawValue.capitalized ?? "Missing original").font(.caption).foregroundStyle(.secondary) }
                         Spacer()
                     }
                 }
             }.padding(6).contentShape(Rectangle())
                 .background(selected.contains(row.ref) ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain)
+        }.buttonStyle(.press)
+            .overlay(alignment: .topTrailing) {
+                if selecting {
+                    Image(systemName: selected.contains(row.ref) ? "checkmark.circle.fill" : "circle")
+                        .font(.title2).foregroundStyle(selected.contains(row.ref) ? Design.accent : .secondary)
+                        .padding(Design.Space.s).background(.regularMaterial, in: Circle()).padding(Design.Space.s)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .motion(Design.Motion.quick, value: selected.contains(row.ref))
             .accessibilityIdentifier("playlist.item." + (row.original?.name ?? "missing"))
             .contextMenu {
                 if !album.smart {
@@ -489,10 +589,11 @@ struct AlbumDetailView: View {
                     if let original = row.original, original.kind == .image || original.kind == .video {
                         Button("Use Original as Album Cover", systemImage: "rectangle.stack") { model.changeAlbum(id) { $0.cover = AlbumCover(source: row.ref) } }
                     }
-                    if let image = row.image, image.kind == .video || image.kind == .image {
+                    if let image = row.image, image.kind == .video || image.kind == .image,
+                       row.style?.artwork == nil || row.artworkResolved {
                         Button("Edit Thumbnail", systemImage: "crop") { sheet = .edit(image, row.ref) }
                     }
-                    if album.style(for: row.ref) != nil { Button("Reset Shortcut Appearance", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.setStyle(AlbumShortcutStyle(source: row.ref)) } } }
+                    if row.style != nil { Button("Reset Shortcut Appearance", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.setStyle(AlbumShortcutStyle(source: row.ref)) } } }
                     if row.original == nil { Button("Relink Original", systemImage: "link") { sheet = .relink(row.ref) } }
                     if album.display.order == .manual {
                         Button("Move to Beginning", systemImage: "arrow.up.to.line") { model.changeAlbum(id) { $0.entries.removeAll { $0 == row.ref }; $0.entries.insert(row.ref, at: 0) } }
@@ -502,13 +603,9 @@ struct AlbumDetailView: View {
                 }
             }
     }
-    private func displayName(_ row: AlbumRow, _ album: FileAlbum) -> String {
-        guard !album.display.showExtensions, album.style(for: row.ref)?.alias == nil, let original = row.original, !original.folder else { return row.title }
-        return (row.title as NSString).deletingPathExtension
-    }
     private func artwork(_ row: AlbumRow, album: FileAlbum, side: Double) -> some View {
         Group {
-            if let image = row.image { TileImage(entry: image, style: TileStyle(tileSize: side, session: model.presentationID, pictureSide: CGFloat(side)), model: model) }
+            if let image = row.image { TileImage(entry: image, style: TileStyle(tileSize: side, obscured: model.obscured, session: model.presentationID, pictureSide: CGFloat(side)), model: model) }
             else { Rectangle().fill(Color.secondary.opacity(0.12)).overlay { Image(systemName: "link.badge.plus").foregroundStyle(.secondary) } }
         }.clipShape(RoundedRectangle(cornerRadius: 10))
     }
@@ -530,7 +627,7 @@ struct AlbumDetailView: View {
             let values = try await model.resolveAlbumReferences(key.entries + key.art)
             let smart = album.smart ? try await model.albumEntries(album) : []
             guard !Task.isCancelled, key == loadKey else { return }
-            resolved = values; matches = smart
+            resolved = values; matches = smart; resolutionRevision = UUID()
         } catch { if !Task.isCancelled { model.notice = FileJob.message(error) } }
     }
     @ViewBuilder private func editor(_ value: Sheet) -> some View {
@@ -552,7 +649,7 @@ struct AlbumDetailView: View {
                 if configured.kind == .video { ThumbnailEditor(entry: configured) { saveThumbnail($0, ref) } }
                 else { AlbumImageEditor(entry: configured) { saveThumbnail($0, ref) } }
             case .settings: AlbumSettingsEditor(album: album) { appearance, mode, slides, transition in model.changeAlbum(id) { $0.appearance = appearance; $0.mode = mode; $0.slides = slides; $0.transition = transition } }
-            case .rules: if let rules = album.rules { SmartRulesEditor(title: "Edit Smart Album", name: album.name, rules: rules) { name, rules in model.renameAlbum(id, name: name); model.changeAlbum(id) { $0.rules = rules } } }
+            case .rules: if let rules = album.rules { SmartRulesEditor(title: "Edit Smart Album", name: album.name, rules: rules) { name, rules in model.updateSmartAlbum(id, name: name, rules: rules) } }
             case .moveAlbum: AlbumTargetPicker(title: "Move Album", excluded: FileAlbum.descendants(of: id, in: model.playlists), rootAllowed: true, manualOnly: false) { model.moveAlbum(id, to: $0) }
             case .target(let move): AlbumTargetPicker(title: move ? "Move Shortcuts" : "Copy Shortcuts", excluded: [id], rootAllowed: false, manualOnly: true) { target in
                 if let target { model.transferAlbumShortcuts(selected, from: id, to: target, move: move); selecting = false; selected.removeAll() }
@@ -568,9 +665,14 @@ struct AlbumDetailView: View {
         model.changeAlbum(id) { album in
             if let ref {
                 var style = album.style(for: ref) ?? AlbumShortcutStyle(source: ref)
+                let previous = style.artwork != nil ? style.artwork?.thumbnail : style.thumbnail
+                if let choice, let previous, choice.samePresentation(as: previous) { return }
                 if style.artwork != nil { style.artwork?.thumbnailData = choice?.encoded() } else { style.thumbnailData = choice?.encoded() }
                 album.setStyle(style)
-            } else { album.cover?.thumbnailData = choice?.encoded() }
+            } else {
+                if let choice, let previous = album.cover?.thumbnail, choice.samePresentation(as: previous) { return }
+                album.cover?.thumbnailData = choice?.encoded()
+            }
         }
     }
 
@@ -835,6 +937,8 @@ private struct AlbumImageEditor: View {
     let save: (ThumbnailChoice?) -> Void
     @State private var image: UIImage?
     @State private var placement = CropPlacement()
+    @GestureState private var drag = CGSize.zero
+    @GestureState private var magnification = 1.0
     @State private var failure = false
     private var aspect: Double { image.map { Double($0.size.width / max(1, $0.size.height)) } ?? 1 }
     var body: some View {
@@ -843,15 +947,27 @@ private struct AlbumImageEditor: View {
                 if let image {
                     GeometryReader { geometry in
                         let side = min(geometry.size.width, geometry.size.height)
-                        let p = placement.clamped(aspect: aspect), size = CropPlacement.size(aspect: aspect, zoom: p.zoom)
+                        let base = max(1, side)
+                        let p = CropPlacement(zoom: placement.zoom * magnification,
+                                              offsetX: placement.offsetX + Double(drag.width / base),
+                                              offsetY: placement.offsetY + Double(drag.height / base)).clamped(aspect: aspect)
+                        let size = CropPlacement.size(aspect: aspect, zoom: p.zoom)
                         Image(uiImage: image).resizable().frame(width: side * size.width, height: side * size.height)
                             .offset(x: side * p.offsetX, y: side * p.offsetY)
-                            .frame(width: side, height: side).clipped().frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .frame(width: side, height: side).clipped().clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel))
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture().updating($drag) { value, state, _ in state = value.translation }
+                                .onEnded { value in placement = CropPlacement(zoom: placement.zoom, offsetX: placement.offsetX + Double(value.translation.width / base), offsetY: placement.offsetY + Double(value.translation.height / base)).clamped(aspect: aspect) })
+                            .simultaneousGesture(MagnifyGesture().updating($magnification) { value, state, _ in state = Double(value.magnification) }
+                                .onEnded { value in placement.zoom *= Double(value.magnification); placement = placement.clamped(aspect: aspect) })
+                            .onTapGesture(count: 2) { Design.Motion.run(Design.Motion.move) { placement = CropPlacement() } }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }.aspectRatio(1, contentMode: .fit).frame(maxWidth: 480)
                     Slider(value: $placement.zoom, in: 1...8) { Text("Zoom") }
                     Slider(value: $placement.offsetX, in: -4...4) { Text("Horizontal") }
                     Slider(value: $placement.offsetY, in: -4...4) { Text("Vertical") }
-                    Button("Reset Crop") { save(nil); dismiss() }
+                    Text("Drag to position, pinch to zoom, or double-tap to reset.").font(.caption).foregroundStyle(.secondary)
+                    Button("Reset Crop", systemImage: "arrow.counterclockwise") { Design.Motion.run(Design.Motion.move) { placement = CropPlacement() } }
                 } else if failure { ContentUnavailableView("Cannot open photo", systemImage: "photo.badge.exclamationmark") } else { ProgressView("Loading photo") }
             }.padding().navigationTitle("Picture Crop").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

@@ -112,6 +112,34 @@ import FileManagerCore
         reloaded.removeAlbum(first); await reloaded.playlistSave?.value
         XCTAssertTrue(reloaded.playlists.isEmpty); XCTAssertEqual(try Data(contentsOf: original), bytes)
     }
+    func testAlbumSwapAndFindMovedOriginalWithoutMistakingReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+        let first = try model.publicStore.fileURL("Projects/A.txt"), second = try model.publicStore.fileURL("Projects/B.txt")
+        try Data("first".utf8).write(to: first); try Data("second".utf8).write(to: second)
+        let values = try await model.publicStore.list("Projects")
+        let a = AppModel.entry(try XCTUnwrap(values.first { $0.name == "A.txt" }))
+        let b = AppModel.entry(try XCTUnwrap(values.first { $0.name == "B.txt" }))
+        let identity = try XCTUnwrap(a.publicIdentity)
+        model.createAlbum("Swap", parent: nil, adding: [a, b]); await model.playlistSave?.value
+        let id = try XCTUnwrap(model.playlists.first?.id)
+        model.batchRename([(a, "B.txt"), (b, "A.txt")]); try await settle(model)
+        let swapped = try XCTUnwrap(model.playlists.first)
+        XCTAssertEqual(swapped.entries.map(\.path), ["Projects/B.txt", "Projects/A.txt"])
+        XCTAssertEqual(swapped.entries.first?.identity, identity)
+        let moved = try model.publicStore.fileURL("Projects/Moved.txt")
+        try FileManager.default.moveItem(at: second, to: moved)
+        try Data("replacement".utf8).write(to: second)
+        let before = try await model.albumEntries(swapped)
+        XCTAssertEqual(before.map(\.name), ["A.txt"])
+        let repaired = try await model.reconnectAlbumOriginals(id)
+        XCTAssertEqual(repaired, 1)
+        let after = try await model.albumEntries(try XCTUnwrap(model.playlists.first))
+        XCTAssertEqual(after.map(\.name), ["Moved.txt", "A.txt"])
+        XCTAssertEqual(try Data(contentsOf: moved), Data("first".utf8))
+        XCTAssertEqual(try Data(contentsOf: second), Data("replacement".utf8))
+    }
     private func settle(_ model: AppModel) async throws {
         // Let refreshes scheduled by navigation start before waiting on them.
         try await Task.sleep(for: .milliseconds(50))

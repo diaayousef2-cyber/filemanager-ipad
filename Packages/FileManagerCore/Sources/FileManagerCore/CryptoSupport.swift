@@ -94,7 +94,7 @@ enum FileSystemSupport {
         try data.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
         let handle = try FileHandle(forWritingTo: staged)
         defer { try? handle.close() }
-        try handle.synchronize()
+        try synchronizeCommit(handle)
         try handle.close()
         if replacing { try replace(destination, with: staged) }
         else { try FileManager.default.moveItem(at: staged, to: destination) }
