@@ -270,7 +270,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var preparedOnly = false
     var legible: AVPlayerItemLegibleOutput?
     var legibleRelay: LegibleRelay?
-    var externalSubtitles: SubtitleTrack?
+    // The rendered caption stays valid until the next cue start/end. A rewind before the
+    // sampled time naturally falls outside this range; replacing the track always resets it.
+    var externalSubtitles: SubtitleTrack? { didSet { externalSubtitleWindow = nil } }
+    var externalSubtitleWindow: Range<Double>?
     var subtitleTask: Task<Void, Never>?
     var externalTask: Task<Void, Never>?
     /// Assigned only by the stage that owns this exact media item and realm.

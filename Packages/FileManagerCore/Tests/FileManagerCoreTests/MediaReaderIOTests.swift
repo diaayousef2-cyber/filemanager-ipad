@@ -4,6 +4,28 @@ import CryptoKit
 @testable import FileManagerCore
 
 final class MediaReaderIOTests: XCTestCase {
+    func testWriteDataAcceptsNonzeroBasedViewsAcrossSeveralRecordsWithoutPrefixOrSuffix() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let chunk = CryptoReader.chunkSize, skip = 135
+        var backing = Data(count: 2 * chunk + 500)
+        backing.withUnsafeMutableBytes { bytes in
+            let buffer = bytes.bindMemory(to: UInt8.self)
+            for i in buffer.indices { buffer[i] = UInt8(truncatingIfNeeded: (i &* 79) ^ (i >> 7)) }
+        }
+        let key = SymmetricKey(size: .bits256)
+        for size in [0, 17, chunk, 2 * chunk + 1] {
+            let source = backing[skip..<(skip + size)], id = UUID(), destination = directory.appendingPathComponent(id.uuidString)
+            XCTAssertEqual(source.startIndex, skip)
+            try CryptoReader.write(data: source, to: destination, master: key, id: id)
+            let reader = try CryptoReader(url: destination, master: key, expectedID: id)
+            defer { reader.revoke() }
+            XCTAssertEqual(reader.size, UInt64(size))
+            XCTAssertEqual(try reader.all(limit: size), source)
+        }
+    }
+
     func testDirectPullsMatchOriginalIncludingUnalignedBoundariesAndEOF() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

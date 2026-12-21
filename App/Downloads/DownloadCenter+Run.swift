@@ -628,36 +628,7 @@ extension DownloadCenter {
     private func subtitles(_ spool: TransferSpool, format: StreamFormat, shifts: [Int: Double]) async throws -> String? {
         let owned = Owned(spool)
         return try await BackgroundWork.run {
-            let source = try owned.value.reader()
-            var pieces: [(String, Int)] = []
-            var cues: [SubtitleMerge.Cue] = []
-            while true {
-                let head = try source.read(8)
-                if head.isEmpty { break }
-                guard head.count == 8 else { throw FMError.invalidData }
-                let length = Int(head[head.startIndex]) << 24 | Int(head[head.startIndex + 1]) << 16 | Int(head[head.startIndex + 2]) << 8 | Int(head[head.startIndex + 3])
-                let region = Int(head[head.startIndex + 4]) << 24 | Int(head[head.startIndex + 5]) << 16 | Int(head[head.startIndex + 6]) << 8 | Int(head[head.startIndex + 7])
-                guard length <= 64 * 1_048_576 else { throw FMError.invalidData }
-                let body = try source.read(length)
-                guard body.count == length else { throw FMError.invalidData }
-                // DASH subtitles sit on the stream's timeline: they move with the video by the
-                // shift of their region (HLS WebVTT maps itself through X-TIMESTAMP-MAP).
-                let shift = format == .dash ? (shifts[region] ?? shifts[0] ?? 0) : 0
-                switch StreamPayload.sniff(body).kind {
-                case .ttml: cues += SubtitleMerge.ttml(body, offset: shift)
-                case .fragmentedMP4:
-                    let fragments = FragmentSampleSource(DataByteSource(body), kinds: [.text])
-                    while let sample = try fragments.next() {
-                        let scale = Double(max(1, fragments.tracks[sample.track].timescale))
-                        let start = Double(sample.dts) / scale + shift, end = start + Double(sample.duration) / scale
-                        if fragments.tracks[sample.track].codec == "wvtt" { cues += SubtitleMerge.wvttSample(sample.data, start: start, end: end) }
-                        else { cues += SubtitleMerge.ttml(sample.data, offset: shift) }
-                    }
-                default: pieces.append((String(decoding: body, as: UTF8.self), region))
-                }
-            }
-            cues += SubtitleMerge.webVTT(pieces, shifts: shifts, mapped: format == .hls)
-            return cues.isEmpty ? nil : SubtitleMerge.document(cues)
+            try FramedCaptions.document(owned.value.reader(), hls: format == .hls, shifts: shifts)
         }
     }
 

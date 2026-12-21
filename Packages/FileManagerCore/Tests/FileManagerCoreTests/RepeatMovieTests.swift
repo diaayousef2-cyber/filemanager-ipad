@@ -33,6 +33,68 @@ final class RepeatMovieTests: XCTestCase {
         let videoClock = try RepeatMovie.build(source, expectedDuration: 1.986953, maximumRepeats: 2, omitAudio: true)
         XCTAssertEqual(videoClock.duration, movie.duration)
     }
+    private enum InvalidFixture: Error { case invalid }
+
+    /// Independent 32-bit box walk. Only the moov tree is traversed; the final, potentially
+    /// multi-gigabyte virtual mdat is deliberately never materialized.
+    private func field(_ data: Data, _ start: Int, _ width: Int = 4) throws -> UInt64 {
+        guard start >= 0, width >= 1, start <= data.count - width else { throw InvalidFixture.invalid }
+        return data[start..<(start + width)].reduce(0) { ($0 << 8) | UInt64($1) }
+    }
+    private func box(_ path: [String], in data: Data) throws -> Range<Int> {
+        var range = 0..<data.count
+        for key in path {
+            var at = range.lowerBound, found: Range<Int>?
+            while at <= range.upperBound - 8 {
+                let n = Int(try field(data, at)), name = String(decoding: data[(at + 4)..<(at + 8)], as: UTF8.self)
+                guard n >= 8, n <= range.upperBound - at else { throw InvalidFixture.invalid }
+                if name == key { found = (at + 8)..<(at + n); break }
+                at += n
+            }
+            guard let found else { throw InvalidFixture.invalid }; range = found
+        }
+        return range
+    }
+    func testOneChunkRunAcrossAllRepeatsAnd32BitOffsets() throws {
+        let source = try fixture("2s"), movie = try RepeatMovie.build(source, expectedDuration: 2)
+        let tree = ["moov", "trak", "mdia", "minf", "stbl"], runs = try box(tree + ["stsc"], in: movie.header)
+        let offsets = try box(tree + ["stco"], in: movie.header), times = try box(tree + ["stts"], in: movie.header)
+        XCTAssertEqual(movie.repeats, 1800)
+        XCTAssertEqual(try field(movie.header, runs.lowerBound + 4), 1)
+        XCTAssertEqual(try field(movie.header, runs.lowerBound + 8), 1)
+        XCTAssertEqual(try field(movie.header, runs.lowerBound + 12), 60)
+        XCTAssertEqual(try field(movie.header, times.lowerBound + 4), 1)
+        XCTAssertEqual(try field(movie.header, times.lowerBound + 8), UInt64(60 * movie.repeats))
+        XCTAssertEqual(try field(movie.header, offsets.lowerBound + 4), UInt64(movie.repeats))
+        for pass in 0..<movie.repeats {
+            XCTAssertEqual(try field(movie.header, offsets.lowerBound + 8 + 4 * pass),
+                           UInt64(movie.header.count) + UInt64(pass * movie.payload.count))
+        }
+    }
+    func test64BitOffsetsCanSeekPastFourGiBWithoutDuplicatingPayload() throws {
+        var source = try fixture("2s")
+        let payload = try box(["mdat"], in: source)
+        XCTAssertEqual(payload.upperBound, source.count)
+        let originalPrefix = Array(source[payload.lowerBound..<(payload.lowerBound + 80)])
+        let count = 2_500_000
+        source.append(Data(count: count - payload.count))
+        withUnsafeBytes(of: UInt32(count + 8).bigEndian) { bytes in
+            source.replaceSubrange((payload.lowerBound - 8)..<(payload.lowerBound - 4), with: bytes)
+        }
+        let movie = try RepeatMovie.build(source, expectedDuration: 2)
+        XCTAssertEqual(movie.payload.count, count)
+        XCTAssertGreaterThan(movie.length, UInt64(UInt32.max))
+        let offsets = try box(["moov", "trak", "mdia", "minf", "stbl", "co64"], in: movie.header)
+        XCTAssertEqual(try field(movie.header, offsets.lowerBound + 4), UInt64(movie.repeats))
+        let address = try field(movie.header, offsets.lowerBound + 8 + 8 * (movie.repeats - 1), 8)
+        XCTAssertEqual(address, UInt64(movie.header.count + count * (movie.repeats - 1)))
+        XCTAssertGreaterThan(address, UInt64(UInt32.max))
+        var result = [UInt8](repeating: 0, count: originalPrefix.count)
+        let read = result.withUnsafeMutableBufferPointer { movie.read(offset: address, into: $0.baseAddress!, count: $0.count) }
+        XCTAssertEqual(read, originalPrefix.count)
+        XCTAssertEqual(result, originalPrefix)
+    }
+
     func testUnsupportedAndDamagedMoviesFailClosed() throws {
         let original = try fixture("2s")
         XCTAssertThrowsError(try RepeatMovie.build(original, expectedDuration: 1))

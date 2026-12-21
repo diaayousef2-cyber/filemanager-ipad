@@ -13,10 +13,23 @@ final class OpenedPDF: @unchecked Sendable {
             try Task.checkCancellation()
             let document: PDFDocument?
             if let url = file.url { document = PDFDocument(url: url) }
-            else { document = PDFDocument(data: try file.data(limit: DeviceBudget.documentBytes)) }
+            else { document = PDFDocument(data: try file.data(limit: Int(SeekablePrivatePDF.nativePrivateLimit))) }
             guard let document else { throw FMError.unsupported("This PDF cannot be opened.") }
             return OpenedPDF(document)
         }
+    }
+}
+
+/// Public files stay URL-backed at every size; small private documents keep
+/// native text selection and links. Only larger private files use seekable pages.
+enum PDFPresentation: Sendable {
+    case native(OpenedPDF)
+    case paged(SeekablePrivatePDF)
+    static func open(_ file: OpenFile) async throws -> Self {
+        if let reader = file.reader, reader.size > SeekablePrivatePDF.nativePrivateLimit {
+            return .paged(try await SeekablePrivatePDF.open(file))
+        }
+        return .native(try await OpenedPDF.load(file))
     }
 }
 

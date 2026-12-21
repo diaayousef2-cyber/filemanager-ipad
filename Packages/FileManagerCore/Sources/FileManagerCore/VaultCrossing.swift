@@ -128,10 +128,14 @@ final class CrossingJournal: @unchecked Sendable {
         var date: Date?
         var inode: UInt64?
         var digest: String?
+        /// Only for a published public folder; written once to support a safe
+        /// resume without confusing a replacement directory for the original.
+        var folderIdentity: PublicFileIdentity?
     }
     struct State: Sendable {
         var bytes: [Int: Int64] = [:]
         var named: [Int: String] = [:]
+        var folderIdentities: [Int: PublicFileIdentity] = [:]
         var publishing: [Int: String] = [:]
         var publishedIdentity: [Int: (UInt64, Date)] = [:]
         var publishedDigest: [Int: String] = [:]
@@ -141,7 +145,8 @@ final class CrossingJournal: @unchecked Sendable {
         mutating func apply(_ record: Record) {
             switch record.kind {
             case .bytes: bytes[record.node] = record.value ?? 0
-            case .named: if let text = record.text { named[record.node] = text }
+            case .named:
+                if let text = record.text { named[record.node] = text; folderIdentities[record.node] = record.folderIdentity }
             case .publishing:
                 if let text = record.text { publishing[record.node] = text }
                 if let inode = record.inode, let date = record.date { publishedIdentity[record.node] = (inode, date) }
@@ -859,14 +864,28 @@ extension VaultStore {
         var ready: [(index: Int, directory: String, digest: String)] = [], published: [Int] = []
         var readyBytes: Int64 = 0, lastFlush = ProcessInfo.processInfo.systemUptime
         var directories: [Int: String] = [:]
-        /// The public folder of a folder node, made where missing. A top-level folder's name is
-        /// journaled before it is made, so it is chosen once.
+        var folderIDs: [Int: PublicFileIdentity] = [:], unverified = Set<Int>()
+        var folderReceipts: [CrossingJournal.Record] = []
+        func flushFolderReceipts() throws {
+            guard !folderReceipts.isEmpty else { return }
+            try run.journal.append(folderReceipts)
+            folderReceipts.removeAll(keepingCapacity: true)
+        }
+        func folderIdentity(_ url: URL) throws -> PublicFileIdentity {
+            try FileSystemSupport.requireDirectory(url)
+            guard let id = PublicFileIdentity.read(url) else { throw FMError.conflict }
+            return id
+        }
+        /// Cache newly created folders by identity, and retain this proof across
+        /// pauses for moves. A name left behind without a receipt is ambiguous:
+        /// it can still be shown, but must not justify deleting the private folder.
         func directory(of index: Int) throws -> String {
             if let known = directories[index] { return known }
             let node = plan.nodes[index]
             let path: String
             if let parent = node.parent { path = try directory(of: parent) + "/" + node.name }
-            else if let named = run.journal.state.named[index], Self.isDirectoryOrMissing(named, root: run.publicRoot) { path = named }
+            else if let named = run.journal.state.named[index],
+                    run.journal.state.folderIdentities[index] != nil || Self.isDirectoryOrMissing(named, root: run.publicRoot) { path = named }
             else {
                 let base = try Self.publicURL(plan.folder, root: run.publicRoot)
                 let name = try Self.freePublicName(node.name, in: base, folder: true)
@@ -875,9 +894,33 @@ extension VaultStore {
                 try run.hit("named")
             }
             let url = try PathPolicy.child(path, of: run.publicRoot)
-            if !fm.fileExists(atPath: url.path) { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
-            directories[index] = path
+            let prior = run.journal.state.folderIdentities[index]
+            let existed = fm.fileExists(atPath: url.path)
+            if !existed {
+                // A previously published directory disappeared outside the app.
+                // Never silently attach an old move to a new object at its name.
+                guard prior == nil else { throw FMError.conflict }
+                try fm.createDirectory(at: url, withIntermediateDirectories: false)
+            }
+            let identity = try folderIdentity(url)
+            if let prior {
+                guard prior == identity, run.journal.state.named[index] == path else { throw FMError.conflict }
+            } else if !plan.copy {
+                if existed || node.parent.map({ unverified.contains($0) }) == true {
+                    unverified.insert(index)
+                } else {
+                    folderReceipts.append(.init(kind: .named, node: index, text: path, folderIdentity: identity))
+                    if folderReceipts.count >= Self.crossingBatch { try flushFolderReceipts() }
+                }
+            }
+            directories[index] = path; folderIDs[index] = identity
             return path
+        }
+        func verifiedDirectory(_ index: Int) throws -> URL {
+            guard let path = directories[index], let expected = folderIDs[index] else { throw FMError.invalidData }
+            let url = try PathPolicy.child(path, of: run.publicRoot)
+            guard try folderIdentity(url) == expected else { throw FMError.conflict }
+            return url
         }
         func publishReady() throws {
             guard !ready.isEmpty else { return }
@@ -965,12 +1008,21 @@ extension VaultStore {
         }
         try await flush()
         guard session === s else { throw FMError.locked }
-        for index in plan.nodes.indices where plan.nodes[index].folder { _ = try directory(of: index) }
+        var directoryFences = Set<String>()
+        for index in plan.nodes.indices where plan.nodes[index].folder {
+            try Task.checkCancellation()
+            _ = try directory(of: index)
+            let url = try verifiedDirectory(index)
+            directoryFences.insert(url.deletingLastPathComponent().path)
+        }
+        try flushFolderReceipts()
         // All files now have their final collision-resolved paths. Convert a
         // folder's artwork reference only when that media crossed with it.
         let originalIndices = Dictionary(plan.nodes.enumerated().compactMap { index, node in node.sourceID.map { ($0, index) } }, uniquingKeysWith: { first, _ in first })
+        var copiedFolderMetadata: [Int: ItemAnnotation] = [:]
         for (index, node) in plan.nodes.enumerated() where node.folder {
-            guard var annotation = node.annotation, let path = directories[index] else { continue }
+            try Task.checkCancellation()
+            guard !unverified.contains(index), var annotation = node.annotation else { continue }
             if var artwork = annotation.folderArtwork {
                 if let source = artwork.source.item, let member = originalIndices[source],
                    run.journal.state.done.contains(member), let destination = run.journal.state.publishing[member],
@@ -984,21 +1036,38 @@ extension VaultStore {
                 } else { annotation.folderArtwork = nil }
             }
             if !annotation.isEmpty {
-                let url = try PathPolicy.child(path, of: run.publicRoot)
-                let prior = ItemAttributes.annotation(at: url.path)
+                let url = try verifiedDirectory(index)
+                let prior = try ItemAttributes.strictAnnotation(at: url.path, kind: .folder)
+                copiedFolderMetadata[index] = annotation
                 if prior != annotation {
                     guard prior == nil else { throw FMError.conflict }
                     try ItemAttributes.set(ItemAttributes.annotation, annotation.encoded(privateMode: false, kind: .folder), at: url.path)
-                    try FileSystemSupport.synchronizeDirectory(url)
+                    directoryFences.insert(url.path)
                 }
             }
         }
+        // finishPublished fences parents of regular files only. Empty folders
+        // (including empty siblings created after the final file batch) need
+        // their own parent entry to be durable before we retire a private name.
+        if !directoryFences.isEmpty { try run.hit("folderFences") }
+        for path in directoryFences {
+            try Task.checkCancellation()
+            try FileSystemSupport.synchronizeDirectory(URL(fileURLWithPath: path, isDirectory: true))
+        }
         if !plan.copy {
-            // A private folder goes once everything in it went (and nothing new arrived in it).
-            for node in plan.nodes.reversed() where node.folder {
+            for index in plan.nodes.indices.reversed() where plan.nodes[index].folder {
+                let node = plan.nodes[index]
                 guard let id = node.sourceID, let item = s.inventory[id],
-                      Self.privateMetadataMatches(node, item: item), s.inventory.descendants(of: id, liveOnly: false).isEmpty else { continue }
+                      Self.privateMetadataMatches(node, item: item), s.inventory.childIDs(of: id).isEmpty else { continue }
+                if unverified.contains(index) {
+                    result.failures.append(ItemFailure(name: node.name, message: "The destination folder could not be identified. The private folder was kept."))
+                    continue
+                }
                 try run.hit("removeFolder")
+                try Task.checkCancellation()
+                let url = try verifiedDirectory(index)
+                if let expected = copiedFolderMetadata[index],
+                   try ItemAttributes.strictAnnotation(at: url.path, kind: .folder) != expected { throw FMError.conflict }
                 try deletePermanently([id])
             }
         }
@@ -1262,10 +1331,9 @@ extension VaultStore {
     /// Removes only a truly empty source folder; unplanned hidden files stay.
     @discardableResult
     static func removeIfEmpty(_ url: URL) -> Bool {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: url.path) else { return false }
-        guard names.isEmpty else { return false }
-        return (try? FileSystemSupport.removeEmptyDirectory(url)) != nil
+        // rmdir checks emptiness atomically, including hidden or newly added
+        // children; do not allocate every remaining name just to ask if any exist.
+        (try? FileSystemSupport.removeEmptyDirectory(url)) != nil
     }
     /// Errors that belong to one item; the crossing goes on with the rest. A full disk is not one:
     /// every following item would fail the same way, so the crossing stops and can be resumed.

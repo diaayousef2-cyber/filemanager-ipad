@@ -9,6 +9,7 @@ Steps:
   syntax    tree-sitter parse of every Swift file (needs PYTHONPATH=.tools/python or pip tree-sitter)
   host      scripts/host-swift-check.py: pure core rules plus the real vault sources built
             against swift-crypto (needs a Swift toolchain)
+  repeatmovie virtual short-video repeats checked by independent audio/video decode (needs swiftc and FFmpeg)
   recovery  Windows recovery tool suites, format v1 and v2 (needs the cryptography package)
   cguard    production C guards with AddressSanitizer and UBSan (needs clang or .tools/zig)
   shieldjs  seeded fuzz of the browser shield's JavaScript under jsdom (needs Node; installs jsdom once)
@@ -69,6 +70,13 @@ def host(quick: bool):
     return run("Host Swift and vault checks", [sys.executable, "scripts/host-swift-check.py", "--cases", "5000" if quick else "50000"])
 
 
+def repeatmovie(_quick: bool):
+    missing = [tool for tool in ("swiftc", "ffmpeg", "ffprobe") if not shutil.which(tool)]
+    if missing:
+        return "skipped (missing " + ", ".join(missing) + " on PATH)", 0
+    return run("Short-video repeat media parity", [sys.executable, "scripts/check-repeat-movie.py"])
+
+
 def recovery(quick: bool):
     python = python_with("cryptography")
     if not python:
@@ -123,7 +131,7 @@ def extractor(_quick: bool):
     return run("Advanced Detection", [sys.executable, "Extractor/Tests/extractor_tests.py"])
 
 
-STEPS = {"extractor": extractor, "syntax": syntax, "host": host, "recovery": recovery, "cguard": cguard, "shieldjs": shieldjs, "browserjs": browserjs}
+STEPS = {"extractor": extractor, "syntax": syntax, "host": host, "repeatmovie": repeatmovie, "recovery": recovery, "cguard": cguard, "shieldjs": shieldjs, "browserjs": browserjs}
 
 
 def main() -> int:

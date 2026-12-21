@@ -269,7 +269,7 @@ import FileManagerCore
         try makePDF(at: large, xrefAt: 257 * 1_048_576)
         let entry = ExplorerEntry(id: "Large.pdf", name: "Large.pdf", kind: .pdf, size: 257 * 1_048_576 + 200, modified: .now, publicPath: "Large.pdf")
         let file = OpenFile(entry: entry, url: large)
-        let document = try await OpenedPDF.load(file)
+        guard case .native(let document) = try await PDFPresentation.open(file) else { return XCTFail("Large public PDF must stay native and URL-backed") }
         XCTAssertEqual(document.document.pageCount, 1)
         XCTAssertEqual(document.document.documentURL?.resolvingSymlinksInPath().standardizedFileURL, large.resolvingSymlinksInPath().standardizedFileURL)
         let tiny = root.appendingPathComponent("Small.pdf"); try makePDF(at: tiny)
@@ -280,6 +280,10 @@ import FileManagerCore
         let member = try await vault.importFile(encryptedFixture, parent: nil), reader = try await vault.reader(for: member.id)
         try fm.removeItem(at: encryptedFixture)
         let privateFile = OpenFile(entry: AppModel.entry(member), reader: reader)
+        guard case .paged(let pages) = try await PDFPresentation.open(privateFile) else { return XCTFail("Large private PDF must use authenticated ranges") }
+        XCTAssertEqual(pages.pageCount, 1)
+        let full = try await pages.image(page: 1, pixels: 768)
+        XCTAssertEqual(full.height, 768); XCTAssertEqual(full.width, 460)
         let info = try await MetadataReader.pdf(privateFile).flatMap(\.rows)
         XCTAssertTrue(info.contains(InfoRow(label: "Pages", value: "1")))
         XCTAssertTrue(info.contains(InfoRow(label: "Version", value: "PDF 1.4")))

@@ -143,7 +143,10 @@ public final class CryptoReader: @unchecked Sendable {
     public static func write(data: Data, to destination: URL, master: SymmetricKey, id: UUID = UUID()) throws {
         guard data.count <= 256 * chunkSize else { throw FMError.tooLarge }
         try writeStream(length: UInt64(data.count), to: destination, master: master, id: id) { offset, amount in
-            data.subdata(in: Int(offset)..<(Int(offset) + amount))
+            // Data.SubSequence is Data and may begin anywhere in the parent. Hand the
+            // encoder a borrowed record-sized slice, not a zero-based, separately copied buffer.
+            let start = data.startIndex + Int(offset)
+            return data[start..<(start + amount)]
         }
     }
     public static func write(from source: URL, to destination: URL, master: SymmetricKey, id: UUID = UUID()) throws {

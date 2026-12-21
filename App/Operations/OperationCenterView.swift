@@ -198,15 +198,28 @@ private struct JobRow: View {
 /// Bytes, speed, time left and the current file of a transfer; "Stalled" when nothing moved for a while.
 private struct TransferDetails: View {
     @ObservedObject var job: FileJob
+    @State private var stalledSample: Date?
     var body: some View {
-        // Only a transfer actually moving (or waiting for bytes) needs a clock. Paused
-        // and queued rows are completely static until the worker changes their state.
-        if job.state == .running && job.bytesTotal > job.bytesDone {
-            TimelineView(.periodic(from: .now, by: 1)) { context in details(at: context.date) }
-        } else { details(at: .now) }
+        let moving = job.state == .running && job.bytesTotal > job.bytesDone
+        let stalled = moving && (stalledSample == job.lastMoved || job.stalled(at: .now))
+        let observing = moving && stalledSample != job.lastMoved
+        return details(stalled: stalled)
+            .task(id: observing) {
+                guard observing else { return }
+                // Progress itself redraws this row. An alarm is only necessary to
+                // announce the transition from running to stalled. Frequent byte
+                // reports leave this one sleeping task alone; no per-second clock
+                // continues firing after a transfer is stuck, queued or paused.
+                while !Task.isCancelled, job.state == .running, job.bytesTotal > job.bytesDone {
+                    let now = Date()
+                    if job.stalled(at: now) { stalledSample = job.lastMoved; return }
+                    let due = job.lastMoved.addingTimeInterval(FileJob.stallInterval)
+                    let delay = max(0.01, min(FileJob.stallInterval, due.timeIntervalSince(now)))
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                }
+            }
     }
-    private func details(at now: Date) -> some View {
-        let stalled = job.stalled(at: now)
+    private func details(stalled: Bool) -> some View {
         return VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Design.Space.s) {
                     Text(TransferText.bytes(job))
@@ -214,7 +227,7 @@ private struct TransferDetails: View {
                     if job.state == .running, !stalled, let left = job.remaining { Text("· " + TransferText.duration(left) + " left") }
                     if stalled {
                         Label("Stalled", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            .accessibilityLabel("Stalled: no data moved for " + TransferText.duration(now.timeIntervalSince(job.lastMoved)))
+                            .accessibilityLabel("Stalled: no progress for at least " + TransferText.duration(FileJob.stallInterval))
                     }
                 }
                 if let current = job.current, job.state == .running { Text(current).lineLimit(1).truncationMode(.middle) }
@@ -227,9 +240,12 @@ private struct TransferDetails: View {
     static func bytes(_ job: FileJob) -> String {
         ByteCountFormatter.string(fromByteCount: job.bytesDone, countStyle: .file) + " of " + ByteCountFormatter.string(fromByteCount: job.bytesTotal, countStyle: .file)
     }
-    static func speed(_ value: Double) -> String { ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file) + "/s" }
+    static func speed(_ value: Double) -> String {
+        guard value.isFinite, value >= 0, let count = Int64(exactly: value.rounded(.down)) else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: count, countStyle: .file) + "/s"
+    }
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded(.up))
+        guard seconds.isFinite, seconds >= 0, let total = Int(exactly: seconds.rounded(.up)) else { return "—" }
         if total < 60 { return "\(max(1, total)) s" }
         if total < 3600 { return "\(total / 60) min" }
         return "\(total / 3600) h \((total % 3600) / 60) min"

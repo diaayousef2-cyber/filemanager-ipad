@@ -1226,8 +1226,8 @@ public actor VaultStore {
         return result
     }
 
-    public func saveBrowserState(_ data: Data, part: VaultBrowserPart) throws {
-        let s = try current()
+    public func saveBrowserState(_ data: Data, part: VaultBrowserPart, session token: UUID? = nil) throws {
+        let s = try current(session: token)
         try writeMetadata(data, filename: part.filename, domain: part.domain, limit: Self.browserLimit, in: s)
     }
 
@@ -1244,8 +1244,8 @@ public actor VaultStore {
 
     /// The last authenticated browser revision or a verified missing file.
     /// Used only on a failed final save; successful saves need no second hash.
-    public func browserRecoveryBase(_ part: VaultBrowserPart) throws -> Data? {
-        let s = try current()
+    public func browserRecoveryBase(_ part: VaultBrowserPart, session token: UUID? = nil) throws -> Data? {
+        let s = try current(session: token)
         guard let known = s.metadataRevisions[part.filename], !known.readFailed else { throw FMError.conflict }
         return known.digest
     }
@@ -1283,8 +1283,8 @@ public actor VaultStore {
     // MARK: Workspace
 
     /// Session recovery is authenticated ciphertext in RAM, never a disk draft or saved key.
-    public func sealWorkspace(_ data: Data) throws -> Data {
-        let s = try current()
+    public func sealWorkspace(_ data: Data, session token: UUID? = nil) throws -> Data {
+        let s = try current(session: token)
         guard data.count <= 64 * 1_048_576 else { throw FMError.tooLarge }
         return try KeyDerivation.seal(data, key: workspaceKey(s.master), aad: Data("workspace/v1".utf8))
     }
@@ -1308,27 +1308,28 @@ public actor VaultStore {
         try commit(InventoryChange(upserts: [item]))
     }
 
-    public func thumbnailSealer() throws -> ThumbnailSealer { ThumbnailSealer(master: try current().master) }
-    public func allItemIDs() throws -> [UUID] { Array(try inventory.items.keys) }
+    public func thumbnailSealer(session token: UUID? = nil) throws -> ThumbnailSealer { ThumbnailSealer(master: try current(session: token).master) }
     /// One session-consistent snapshot includes custom album slots. If album
     /// metadata is unreadable, refuse eviction rather than dropping those caches.
-    public func thumbnailMaintenanceSnapshot() throws -> (sealer: ThumbnailSealer, items: Set<String>) {
-        let s = try current()
-        var items = Set(s.inventory.items.keys.map(\.uuidString))
-        for item in s.inventory.items.values where item.annotation?.folderArtwork != nil {
-            items.insert("folder-artwork-" + item.id.uuidString)
+    public func thumbnailMaintenanceItems(session token: UUID) throws -> ThumbnailMaintenanceItems {
+        let s = try current(session: token)
+        var originals = [UUID](), items = [String]()
+        originals.reserveCapacity(s.inventory.items.count)
+        for item in s.inventory.items.values {
+            originals.append(item.id)
+            if item.annotation?.folderArtwork != nil { items.append("folder-artwork-" + item.id.uuidString) }
         }
         for group in try pictureGroups() {
-            items.insert("group-cover-" + group.id.uuidString)
-            for member in group.members { items.insert("group-member-\(group.id.uuidString)-\(member.id.uuidString)") }
+            items.append("group-cover-" + group.id.uuidString)
+            for member in group.members { items.append("group-member-\(group.id.uuidString)-\(member.id.uuidString)") }
         }
         for album in try playlists() {
-            if album.cover?.thumbnail != nil || album.cover?.automaticThumbnail == true { items.insert(album.coverCacheIdentity) }
+            if album.cover?.thumbnail != nil || album.cover?.automaticThumbnail == true { items.append(album.coverCacheIdentity) }
             for style in album.shortcutStyles ?? [] where style.artwork != nil || style.thumbnail != nil || style.automaticThumbnail == true {
-                items.insert(album.shortcutCacheIdentity(style))
+                items.append(album.shortcutCacheIdentity(style))
             }
         }
-        return (ThumbnailSealer(master: s.master), items)
+        return ThumbnailMaintenanceItems(originalIDs: originals, customSlots: items)
     }
 
     // MARK: Reading

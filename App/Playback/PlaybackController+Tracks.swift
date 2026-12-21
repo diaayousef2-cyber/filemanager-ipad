@@ -152,8 +152,11 @@ extension PlaybackController {
 
     func updateSubtitle() {
         guard let track = externalSubtitles, subtitleChoice.hasPrefix("external:") else { return }
-        let text = track.text(at: seconds - subtitleDelay)
-        if text != subtitleText { subtitleText = text }
+        let time = seconds - subtitleDelay
+        if time.isFinite, externalSubtitleWindow?.contains(time) == true { return }
+        let display = track.display(at: time)
+        externalSubtitleWindow = time.isFinite && display.until > time ? time..<display.until : nil
+        if display.text != subtitleText { subtitleText = display.text }
     }
 
     fileprivate func embedded(_ text: String?) {

@@ -405,7 +405,7 @@ struct FilePreview: View {
     @EnvironmentObject private var model: AppModel
     let file: OpenFile
     @State private var bytes: Data?
-    @State private var pdf: OpenedPDF?
+    @State private var pdf: PDFPresentation?
     @State private var text = ""
     @State private var original = ""
     @State private var baseline: Data?
@@ -422,7 +422,12 @@ struct FilePreview: View {
     var body: some View {
         NavigationStack {
             Group {
-                if file.entry.kind == .pdf, let pdf { PDFViewRepresentable(document: pdf.document) }
+                if file.entry.kind == .pdf, let pdf {
+                    switch pdf {
+                    case .paged(let document): PrivatePDFReader(document: document)
+                    case .native(let opened): PDFViewRepresentable(document: opened.document)
+                    }
+                }
                 else if file.entry.kind == .text, loaded { TextEditor(text: $text).font(.system(.body, design: .monospaced)).padding(8).accessibilityIdentifier("editor.text").disabled(file.entry.inTrash) }
                 else if file.entry.kind == .html, let bytes { OfflineHTML(data: bytes) }
                 else if file.entry.kind == .archive { ArchiveView(file: file) }
@@ -458,8 +463,10 @@ struct FilePreview: View {
         do {
             switch file.entry.kind {
             case .pdf:
-                let document = try await OpenedPDF.load(file)
-                guard !Task.isCancelled, model.opened?.id == file.id else { return }
+                let scope = ExplorerPresentationScope.current(model)
+                if file.reader != nil, model.privateAlbumSession == nil { throw FMError.locked }
+                let document = try await PDFPresentation.open(file)
+                guard !Task.isCancelled, scope == ExplorerPresentationScope.current(model), model.opened?.id == file.id else { return }
                 pdf = document
             case .html:
                 let content = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.documentBytes) }

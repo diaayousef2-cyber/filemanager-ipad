@@ -26,52 +26,118 @@ public struct SubtitleTrack: Equatable, Sendable {
     public static let inputLimit = 8 * 1_048_576
     public static let cueLimit = 200_000
     public static let textLimit = 2_000
-    /// Longest cue considered when looking backwards for overlapping cues.
-    static let durationLimit = 3_600.0
+    // Rendering can happen on every playback tick. A subtitle overlay cannot usefully show
+    // an unbounded number of simultaneous paragraphs; clip text, never the active-time search.
+    private static let displayByteLimit = 16_384
+    private static let block = 32
 
-    /// Sorted by start time (stable for equal starts).
+    /// Sorted by start time (stable for equal starts). Ordinary nonoverlapping tracks need no index.
     public let cues: [SubtitleCue]
-    private let longest: Double
+    private let leafBase: Int
+    private let endTree: [Double]
 
-    public init(cues: [SubtitleCue]) {
-        let valid = cues.filter { $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end > $0.start && $0.start <= TimeText.limit && !$0.text.isEmpty }
-            .prefix(Self.cueLimit)
-            .map { cue -> SubtitleCue in var cue = cue; cue.end = min(cue.end, cue.start + Self.durationLimit); return cue }
-        self.cues = valid.enumerated().sorted { $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start }.map(\.element)
-        longest = self.cues.reduce(0) { max($0, $1.end - $1.start) }
+    public init(cues input: [SubtitleCue]) {
+        var kept: [SubtitleCue] = []
+        kept.reserveCapacity(min(input.count, Self.cueLimit))
+        var ordered = true
+        for var cue in input {
+            guard cue.start.isFinite, cue.end.isFinite, cue.start >= 0, cue.start < TimeText.limit,
+                  cue.end > cue.start, !cue.text.isEmpty else { continue }
+            cue.end = min(cue.end, TimeText.limit)
+            if let last = kept.last, last.start > cue.start { ordered = false }
+            kept.append(cue)
+            if kept.count == Self.cueLimit { break }
+        }
+        if !ordered { kept.sort { $0.start < $1.start } } // Swift's stable sort preserves source order for ties.
+        cues = kept
+        var priorEnd = -Double.infinity
+        let overlapping = kept.contains { cue in
+            defer { priorEnd = max(priorEnd, cue.end) }
+            return cue.start < priorEnd
+        }
+        guard overlapping else { endTree = []; leafBase = 0; return }
+        var base = 1
+        let blocks = (kept.count + Self.block - 1) / Self.block
+        while base < blocks { base <<= 1 }
+        var maxima = [Double](repeating: -.infinity, count: 2 * base)
+        for (i, cue) in kept.enumerated() {
+            let index = base + i / Self.block
+            maxima[index] = max(maxima[index], cue.end)
+        }
+        if base > 1 {
+            for i in stride(from: base - 1, through: 1, by: -1) { maxima[i] = max(maxima[2*i], maxima[2*i+1]) }
+        }
+        leafBase = base; endTree = maxima
     }
 
-    /// Text shown at `time`: every cue covering it, in start order, one per line.
-    public func text(at time: Double) -> String? {
-        guard time.isFinite, !cues.isEmpty else { return nil }
-        // Last cue starting at or before `time`.
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.cues == rhs.cues }
+
+    /// Same chronological order as the source. Lookup prunes blocks whose last cue already
+    /// expired, even when an earlier cue is still active. `until` is the first possible visual
+    /// change; a player can reuse the result for forward playback until that instant.
+    public func display(at time: Double) -> (text: String?, until: Double) {
+        guard time.isFinite else { return (nil, time) }
+        let upper = firstStart(after: time)
+        var until = upper < cues.count ? cues[upper].start : .infinity
+        guard upper > 0 else { return (nil, until) }
+        var text = "", used = 0, clipped = false
+        func include(_ cue: SubtitleCue) {
+            guard cue.end > time else { return }
+            until = min(until, cue.end)
+            let separator = used == 0 ? 0 : 1
+            let space = Self.displayByteLimit - used - separator
+            if space >= 0, cue.text.utf8.count <= space {
+                if used == 0 { text = cue.text } else { text.append("\n"); text.append(cue.text) }
+                used += separator + cue.text.utf8.count
+            } else {
+                if space > 0 {
+                    if used != 0 { text.append("\n") }
+                    text.append(contentsOf: subtitlePrefix(cue.text[...], bytes: space))
+                }
+                text = String(subtitlePrefix(text[...], bytes: Self.displayByteLimit - 3)) + "…"; clipped = true
+            }
+        }
+        if leafBase == 0 {
+            include(cues[upper - 1])
+        } else {
+            func visit(_ node: Int, _ start: Int, _ width: Int) {
+                guard !clipped, start < upper, endTree[node] > time else { return }
+                if node >= leafBase {
+                    for i in start..<min(upper, start + Self.block) where !clipped { include(cues[i]) }
+                } else {
+                    let half = width / 2
+                    visit(node * 2, start, half)
+                    visit(node * 2 + 1, start + half, half)
+                }
+            }
+            visit(1, 0, leafBase * Self.block)
+        }
+        return (text.isEmpty ? nil : text, until)
+    }
+
+    public func text(at time: Double) -> String? { display(at: time).text }
+
+    private func firstStart(after time: Double) -> Int {
         var low = 0, high = cues.count
         while low < high { let mid = (low + high) / 2; if cues[mid].start <= time { low = mid + 1 } else { high = mid } }
-        var index = low - 1, found: [String] = [], scanned = 0
-        while index >= 0, cues[index].start >= time - longest, scanned < 256 {
-            if cues[index].end > time { found.append(cues[index].text) }
-            index -= 1; scanned += 1
-        }
-        return found.isEmpty ? nil : found.reversed().joined(separator: "\n")
+        return low
     }
 
     /// Start of the next cue strictly after `time`, for "next line" navigation.
     public func nextStart(after time: Double) -> Double? {
         guard time.isFinite else { return nil }
-        var low = 0, high = cues.count
-        while low < high { let mid = (low + high) / 2; if cues[mid].start <= time { low = mid + 1 } else { high = mid } }
-        return low < cues.count ? cues[low].start : nil
+        let i = firstStart(after: time)
+        return i < cues.count ? cues[i].start : nil
     }
 
     public static func parse(_ text: String, format: SubtitleFormat? = nil) throws -> SubtitleTrack {
         guard text.utf8.count <= inputLimit else { throw FMError.tooLarge }
-        var normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        if normalized.hasPrefix("\u{FEFF}") { normalized.removeFirst() }
-        let chosen = format ?? detect(normalized)
+        let content = text.hasPrefix("\u{FEFF}") ? text.dropFirst() : text[...]
+        let chosen = format ?? detect(String(subtitlePrefix(content, bytes: 16_384)))
         let cues: [SubtitleCue]
         switch chosen {
-        case .ass: cues = parseASS(normalized)
-        case .srt, .vtt: cues = parseBlocks(normalized, vtt: chosen == .vtt)
+        case .ass: cues = parseASS(content)
+        case .srt, .vtt: cues = parseBlocks(content, vtt: chosen == .vtt)
         }
         return SubtitleTrack(cues: cues)
     }
@@ -85,7 +151,7 @@ public struct SubtitleTrack: Equatable, Sendable {
 
     // MARK: SubRip and WebVTT
 
-    static func parseBlocks(_ text: String, vtt: Bool) -> [SubtitleCue] {
+    static func parseBlocks(_ text: Substring, vtt: Bool) -> [SubtitleCue] {
         var cues: [SubtitleCue] = []
         var timing: (Double, Double)?, lines: [String] = [], skipping = false
         func flush() {
@@ -96,9 +162,10 @@ public struct SubtitleTrack: Equatable, Sendable {
             timing = nil; lines = []
         }
         var blockStart = true
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for raw in SubtitleLines(text) {
             guard cues.count < cueLimit else { break }
-            let line = String(raw.prefix(4 * textLimit))
+            if raw.isEmpty { flush(); skipping = false; blockStart = true; continue }
+            let line = String(subtitlePrefix(raw, bytes: 16 * textLimit).prefix(4 * textLimit))
             if line.trimmingCharacters(in: .whitespaces).isEmpty { flush(); skipping = false; blockStart = true; continue }
             if blockStart, vtt, ["WEBVTT", "NOTE", "STYLE", "REGION"].contains(where: { line.hasPrefix($0) && (line.count == $0.count || line.dropFirst($0.count).first?.isWhitespace == true) }) {
                 skipping = true; blockStart = false; continue
@@ -152,13 +219,13 @@ public struct SubtitleTrack: Equatable, Sendable {
 
     // MARK: SubStation Alpha
 
-    static func parseASS(_ text: String) -> [SubtitleCue] {
+    static func parseASS(_ text: Substring) -> [SubtitleCue] {
         var cues: [SubtitleCue] = []
         var inEvents = false
         var fields = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
+        for raw in SubtitleLines(text) where !raw.isEmpty {
             guard cues.count < cueLimit else { break }
-            let line = raw.trimmingCharacters(in: .whitespaces)
+            let line = subtitlePrefix(raw, bytes: 16 * textLimit).trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("[") { inEvents = line.lowercased() == "[events]"; continue }
             guard inEvents else { continue }
             if line.lowercased().hasPrefix("format:") {
@@ -240,4 +307,34 @@ public struct SubtitleTrack: Equatable, Sendable {
 
 private extension Character {
     var isASCIIDigit: Bool { isASCII && isNumber }
+}
+
+// A UTF-8 byte boundary that never cuts a Unicode scalar. Slices avoid copying the rest of a long callback/line.
+func subtitlePrefix(_ value: Substring, bytes: Int) -> Substring {
+    guard bytes > 0 else { return value.prefix(0) }
+    let view = value.utf8
+    guard var end = view.index(view.startIndex, offsetBy: bytes, limitedBy: view.endIndex), end != view.endIndex else { return value }
+    while end > view.startIndex, view[end] & 0xC0 == 0x80 { view.formIndex(before: &end) }
+    return value[..<end]
+}
+
+struct SubtitleLines: Sequence, IteratorProtocol {
+    private let text: Substring
+    private var cursor: String.Index
+    init(_ text: Substring) { self.text = text; cursor = text.startIndex }
+    mutating func next() -> Substring? {
+        guard cursor < text.endIndex else { return nil }
+        let bytes = text.utf8
+        let start = cursor, stop = bytes[cursor...].firstIndex { $0 == 10 || $0 == 13 } ?? text.endIndex
+        cursor = stop
+        if cursor < bytes.endIndex {
+            let first = bytes[cursor]; bytes.formIndex(after: &cursor)
+            if first == 13, cursor < bytes.endIndex, bytes[cursor] == 10 { bytes.formIndex(after: &cursor) }
+            // SRT, VTT and ASS assign no additional meaning to a second empty line.
+            if start == stop {
+                while cursor < bytes.endIndex, bytes[cursor] == 10 || bytes[cursor] == 13 { bytes.formIndex(after: &cursor) }
+            }
+        }
+        return text[start..<stop]
+    }
 }

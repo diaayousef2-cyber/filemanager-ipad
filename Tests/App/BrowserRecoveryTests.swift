@@ -99,7 +99,7 @@ import FileManagerCore
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore())
-        try await vault.setup(passcode: "2468")
+        let opening = try await vault.setupSession(passcode: "2468")
         let profile = UUID()
         var history = BrowsingHistory()
         history.record(title: "Previous", address: "https://example.org/earlier", session: profile)
@@ -110,7 +110,7 @@ import FileManagerCore
         ]
         for (part, document) in saved { try await vault.saveBrowserState(document, part: part) }
         let state = try await vault.browserState()
-        let browser = BrowserModel(vault: vault, state: state, shield: try BrowserShield.fixture(in: root, volatile: true))
+        let browser = BrowserModel(vault: vault, state: state, session: opening, shield: try BrowserShield.fixture(in: root, volatile: true))
         XCTAssertEqual(browser.selectedSession, profile)
         XCTAssertEqual(browser.history.entries, history.entries)
         XCTAssertEqual(browser.vaultStoredHosts(profile), ["example.org"])
@@ -128,6 +128,26 @@ import FileManagerCore
         XCTAssertTrue(decoded.requiresDecision)
         let recoveredHistory = try JSONDecoder().decode(BrowsingHistory.self, from: decoded.data)
         XCTAssertEqual(recoveredHistory.entries.count, 2)
+    }
+
+    func testOldPrivateBrowserCannotFlushChangesOrMakeRecoveryDraftAfterVaultReopens() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore())
+        let original = try await vault.setupSession(passcode: "2468")
+        let browser = BrowserModel(vault: vault, state: [:], session: original, shield: try BrowserShield.fixture(in: root, volatile: true))
+        browser.history.record(title: "From old session", address: "https://old.example/", session: browser.selectedSession)
+        browser.save(.history)
+        await vault.lock()
+        let current = try await vault.unlockSession(passcode: "2468")
+        let expected = Data("newer history".utf8)
+        try await vault.saveBrowserState(expected, part: .history, session: current)
+        browser.beginVaultLock()
+        let result = await browser.finishVaultLock()
+        let kept = try await vault.browserState()
+        XCTAssertEqual(kept[.history], expected)
+        XCTAssertTrue(result.unsaved.contains(.history))
+        XCTAssertNil(result.sealed[.history], "Never seal an old browser's draft under a replacement session.")
     }
 
     @MainActor private final class Gate {
@@ -173,8 +193,8 @@ import FileManagerCore
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore())
-        try await vault.setup(passcode: "2468")
-        let browser = BrowserModel(vault: vault, state: [:], shield: try BrowserShield.fixture(in: root, volatile: true))
+        let opening = try await vault.setupSession(passcode: "2468")
+        let browser = BrowserModel(vault: vault, state: [:], session: opening, shield: try BrowserShield.fixture(in: root, volatile: true))
         let tab = browser.selectedTab
         _ = browser.currentView
         let image = try XCTUnwrap(URL(string: "data:image/png;base64," + png.base64EncodedString()))

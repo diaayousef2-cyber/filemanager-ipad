@@ -11,6 +11,31 @@ import FileManagerCore
 @MainActor final class PlaybackTests: XCTestCase {
     private let fixtures = "http://127.0.0.1:8765/Streams/"
 
+    func testExternalCaptionWindowSurvivesClockTicksButNotSeekDelayOrFileReplacement() throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let playback = PlaybackController(file: OpenFile(entry: entry("Film.mp4")), state: paused(), vault: unusedVault(root))
+        defer { playback.stop() }
+        playback.subtitleChoice = "external:Film.srt"
+        playback.externalSubtitles = SubtitleTrack(cues: [.init(start: 1, end: 4, text: "Long"),
+                                                          .init(start: 2, end: 3, text: "Short")])
+        func tick(_ time: Double) { playback.clock.seconds = time; playback.updateSubtitle() }
+        tick(1.1); XCTAssertEqual(playback.subtitleText, "Long")
+        let first = try XCTUnwrap(playback.externalSubtitleWindow)
+        for i in 0..<500 { tick(1.1 + Double(i) / 1000) }
+        XCTAssertEqual(playback.externalSubtitleWindow, first, "stable playback must not query every tick")
+        tick(2); XCTAssertEqual(playback.subtitleText, "Long\nShort")
+        tick(3); XCTAssertEqual(playback.subtitleText, "Long")
+        tick(0.5); XCTAssertNil(playback.subtitleText)
+        tick(2.5); playback.setSubtitleDelay(1); XCTAssertEqual(playback.subtitleText, "Long")
+        playback.setSubtitleDelay(-1); XCTAssertEqual(playback.subtitleText, "Long")
+        playback.setSubtitleDelay(0); XCTAssertEqual(playback.subtitleText, "Long\nShort")
+        playback.externalSubtitles = SubtitleTrack(cues: [.init(start: 0, end: 20, text: "Other")])
+        XCTAssertNil(playback.externalSubtitleWindow)
+        playback.updateSubtitle(); XCTAssertEqual(playback.subtitleText, "Other")
+        tick(20); XCTAssertNil(playback.subtitleText)
+        playback.selectSubtitle("off"); XCTAssertNil(playback.externalSubtitleWindow)
+    }
+
     // MARK: Seeking (B-80, B-81)
 
     func testSavedStreamsAndReferenceSeekTenTimesWithAVisibleFrame() async throws {

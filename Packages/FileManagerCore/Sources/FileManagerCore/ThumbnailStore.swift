@@ -11,13 +11,17 @@ import Crypto
 public struct ThumbnailSealer: Sendable {
     private let sealing: SymmetricKey
     private let naming: SymmetricKey
+    fileprivate let directory: String
     init(master: SymmetricKey) {
         sealing = KeyDerivation.hkdf(master, salt: Data(), info: "FileManager/thumbnails/seal/v1")
-        naming = KeyDerivation.hkdf(master, salt: Data(), info: "FileManager/thumbnails/names/v1")
+        let key = KeyDerivation.hkdf(master, salt: Data(), info: "FileManager/thumbnails/names/v1")
+        naming = key
+        directory = "p-" + Self.name("library", using: key)
     }
     /// 32 hex digits, the same for the same text in the same library.
-    public func name(_ text: String) -> String {
-        HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: naming).prefix(16).map { String(format: "%02x", $0) }.joined()
+    public func name(_ text: String) -> String { Self.name(text, using: naming) }
+    private static func name(_ text: String, using key: SymmetricKey) -> String {
+        Checksum.hex(HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: key).prefix(16))
     }
     func seal(_ data: Data, label: String) throws -> Data { try KeyDerivation.seal(data, key: sealing, aad: Data(label.utf8)) }
     func open(_ data: Data, label: String) throws -> Data { try KeyDerivation.open(data, key: sealing, aad: Data(label.utf8)) }
@@ -30,9 +34,23 @@ public enum ThumbnailSpace: Sendable {
     var directory: String {
         switch self {
         case .shared: return "public"
-        case .sealed(let sealer): return "p-" + sealer.name("library")
+        case .sealed(let sealer): return sealer.directory
         }
     }
+}
+
+/// Value snapshot for maintenance. Original IDs cost 16 bytes each instead of
+/// a String allocation and hash-table slot per item. Format only IDs consumed
+/// by a sweep, off the vault actor; checking an empty cache asks for none.
+public struct ThumbnailMaintenanceItems: Sequence, Sendable {
+    let originalIDs: [UUID]
+    let customSlots: [String]
+    public struct Iterator: IteratorProtocol {
+        fileprivate var custom: IndexingIterator<[String]>
+        fileprivate var originals: IndexingIterator<[UUID]>
+        public mutating func next() -> String? { custom.next() ?? originals.next()?.uuidString }
+    }
+    public func makeIterator() -> Iterator { Iterator(custom: customSlots.makeIterator(), originals: originalIDs.makeIterator()) }
 }
 
 /// One slot of rendered thumbnails: an item, what was rendered (still or live, and the size), and
@@ -59,6 +77,10 @@ public final class ThumbnailStore: @unchecked Sendable {
     // Recency is deliberately RAM-only. Reading a thumbnail never updates its disk metadata.
     // Keep it separate from slow filesystem publication/eviction so display
     // reads need not wait for an initial inventory or a cache trim.
+    private struct SweepChanges { let id: UUID; var updated: Set<String> = [] }
+    private struct Candidates: Sendable { let names: Set<String>; let directory: URL }
+    // Only active sweeps track writes. A racing publication wins over a stale inventory.
+    private var sweeps: [String: SweepChanges] = [:]
     private let recencyLock = NSLock()
     private var access: [URL: Date] = [:]
     private func touched(_ url: URL) {
@@ -81,7 +103,7 @@ public final class ThumbnailStore: @unchecked Sendable {
     /// 1024 bytes match. Existing short variants remain readable.
     static func variantBytes(_ variant: String) -> [UInt8] {
         if variant.utf8.count <= 1024 { return Array(variant.utf8) }
-        return Array(("sha256:" + SHA256.hash(data: Data(variant.utf8)).map { String(format: "%02x", $0) }.joined()).utf8)
+        return Array(("sha256:" + Checksum.hex(SHA256.hash(data: Data(variant.utf8)))).utf8)
     }
     /// Header, variant, then each part with its length.
     static func pack(_ parts: [Data], variant: String) -> Data {
@@ -109,13 +131,14 @@ public final class ThumbnailStore: @unchecked Sendable {
 
     // MARK: Files
 
-    func directory(_ space: ThumbnailSpace, item: String) -> URL {
-        let name: String
+    private static func itemName(_ item: String, in space: ThumbnailSpace) -> String {
         switch space {
-        case .shared: name = Self.digest(item)
-        case .sealed(let sealer): name = sealer.name("item|" + item)
+        case .shared: return digest(item)
+        case .sealed(let sealer): return sealer.name("item|" + item)
         }
-        return root.appendingPathComponent(space.directory, isDirectory: true).appendingPathComponent(name, isDirectory: true)
+    }
+    func directory(_ space: ThumbnailSpace, item: String) -> URL {
+        root.appendingPathComponent(space.directory, isDirectory: true).appendingPathComponent(Self.itemName(item, in: space), isDirectory: true)
     }
     func file(_ space: ThumbnailSpace, _ key: ThumbnailSlot) -> URL {
         let name: String
@@ -127,7 +150,7 @@ public final class ThumbnailStore: @unchecked Sendable {
     }
     /// A short stable name for public items (their paths may be long or contain anything).
     static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        Checksum.hex(SHA256.hash(data: Data(text.utf8)).prefix(16))
     }
 
     /// The stored frames of `key`, or nil when missing, of another variant, or damaged.
@@ -158,6 +181,7 @@ public final class ThumbnailStore: @unchecked Sendable {
             // Serialize publication and eviction. Cancelled jobs must not recreate
             // a cleared cache or write a retired private thumbnail.
             guard !Task.isCancelled else { return }
+            if sweeps[space.directory] != nil { sweeps[space.directory]?.updated.insert(url.deletingLastPathComponent().lastPathComponent) }
             if readSlot(key, in: space, at: url) == parts { touched(url); return }
             var data = Self.pack(parts, variant: key.variant)
             if case .sealed(let sealer) = space {
@@ -186,18 +210,58 @@ public final class ThumbnailStore: @unchecked Sendable {
             // Leave RAM-only recency entries to age out; no extra filesystem work.
         }
     }
-    /// Removes the items of a private library that are not in `items` (deleted since).
-    public func sweep(keeping items: Set<String>, in space: ThumbnailSpace) {
-        let kept = Set(items.map { directory(space, item: $0).lastPathComponent })
-        let folder = root.appendingPathComponent(space.directory, isDirectory: true)
+    private func beginSweep(in space: ThumbnailSpace, id: UUID) -> Candidates? {
         lock.withLock {
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
-            for name in names where !kept.contains(name) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+            let name = space.directory, folder = root.appendingPathComponent(name, isDirectory: true)
+            guard !Task.isCancelled, sweeps[name] == nil,
+                  let listed = try? FileManager.default.contentsOfDirectory(atPath: folder.path), !listed.isEmpty else { return nil }
+            sweeps[name] = SweepChanges(id: id)
+            return Candidates(names: Set(listed), directory: folder)
         }
+    }
+    private func endSweep(in space: ThumbnailSpace, id: UUID) {
+        lock.withLock {
+            if sweeps[space.directory]?.id == id { sweeps.removeValue(forKey: space.directory) }
+        }
+    }
+    private func removeStale<S: Sequence>(_ saved: Candidates, keeping items: S, in space: ThumbnailSpace, id: UUID) where S.Element == String {
+        // Working memory grows with populated cache directories, not vault size.
+        // If all cached items were found, nothing else needs even a UUID string.
+        var stale = saved.names
+        for (offset, item) in items.enumerated() {
+            if offset & 255 == 0, Task.isCancelled { return }
+            stale.remove(Self.itemName(item, in: space))
+            if stale.isEmpty { return }
+        }
+        lock.withLock {
+            guard let window = sweeps[space.directory], window.id == id else { return }
+            for name in stale where !window.updated.contains(name) {
+                guard !Task.isCancelled else { return }
+                try? FileManager.default.removeItem(at: saved.directory.appendingPathComponent(name))
+            }
+        }
+    }
+    public func sweep<S: Sequence>(keeping items: S, in space: ThumbnailSpace) where S.Element == String {
+        let id = UUID()
+        guard let saved = beginSweep(in: space, id: id) else { return }
+        defer { endSweep(in: space, id: id) }
+        removeStale(saved, keeping: items, in: space, id: id)
+    }
+    /// Avoid even asking for a vault/album inventory if nothing is cached. Snapshot on-disk
+    /// candidates before the inventory; newly created or republished slots are never evicted.
+    public func sweep<S: Sequence & Sendable>(in space: ThumbnailSpace, inventory: @Sendable () async throws -> S) async where S.Element == String {
+        let id = UUID()
+        defer { endSweep(in: space, id: id) }
+        do {
+            guard let saved = try await BackgroundWork.run(priority: .utility, { self.beginSweep(in: space, id: id) }) else { return }
+            let kept = try await inventory()
+            try await BackgroundWork.run(priority: .utility) { self.removeStale(saved, keeping: kept, in: space, id: id) }
+        } catch { /* Cache only: a failed inventory must not trigger eviction. */ }
     }
     /// Every rendered image of every library. Choices are kept with the files, not here.
     public func clear() {
         lock.withLock {
+            sweeps.removeAll() // an older worker must not touch newly recreated slots
             try? FileManager.default.removeItem(at: root)
             estimatedBytes = FileManager.default.fileExists(atPath: root.path) ? nil : 0
             recencyLock.withLock { access.removeAll() }

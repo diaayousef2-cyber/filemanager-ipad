@@ -45,7 +45,8 @@ enum JobContext {
     @Published private(set) var bytesTotal: Int64 = 0
     @Published private(set) var speed: Double = 0
     @Published private(set) var lastMoved = Date()
-    private var sample: (time: Date, bytes: Int64)?
+    private var sample: (time: ContinuousClock.Instant, bytes: Int64)?
+    static let stallInterval: TimeInterval = 15
     fileprivate var task: Task<Void, Never>?
     nonisolated let sink: ProgressSink
 
@@ -62,7 +63,7 @@ enum JobContext {
     /// Seconds left at the recent speed.
     var remaining: TimeInterval? { speed > 1 && bytesTotal > bytesDone ? Double(bytesTotal - bytesDone) / speed : nil }
     /// No bytes moved for a while although the transfer runs.
-    func stalled(at now: Date) -> Bool { state == .running && crossingID != nil && bytesTotal > bytesDone && now.timeIntervalSince(lastMoved) >= 15 }
+    func stalled(at now: Date) -> Bool { state == .running && crossingID != nil && bytesTotal > bytesDone && now.timeIntervalSince(lastMoved) >= Self.stallInterval }
     func cancel() {
         if state == .paused { discardAction?(); return }
         task?.cancel()
@@ -76,20 +77,25 @@ enum JobContext {
     func restore(_ progress: CrossingProgress) { applyCrossing(progress); speed = 0; sample = nil }
     nonisolated func report(_ progress: CrossingProgress) { sink.report(progress) }
     fileprivate func applyCrossing(_ progress: CrossingProgress) {
-        let now = Date()
-        if progress.bytesDone != bytesDone || bytesTotal == 0 { lastMoved = now }
+        // A bad journal or a late/reordered sample must never produce a negative
+        // progress bar or overflow UI rate/remaining calculations.
+        let total = max(0, progress.bytesTotal), done = min(total, max(0, progress.bytesDone))
+        let items = max(0, progress.itemsTotal), finished = min(items, max(0, progress.itemsDone))
+        let instant = ContinuousClock.now
+        if done != bytesDone || finished != completed || current != progress.current || bytesTotal == 0 { lastMoved = Date() }
         if let sample {
-            let elapsed = now.timeIntervalSince(sample.time)
+            let duration = sample.time.duration(to: instant).components
+            let elapsed = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
             if elapsed >= 0.5 {
-                let instant = Double(max(0, progress.bytesDone - sample.bytes)) / elapsed
-                speed = speed == 0 ? instant : speed * 0.7 + instant * 0.3
-                self.sample = (now, progress.bytesDone)
+                let rate = Double(max(0, done - sample.bytes)) / elapsed
+                speed = speed == 0 ? rate : speed * 0.7 + rate * 0.3
+                self.sample = (instant, done)
             }
-        } else { sample = (now, progress.bytesDone) }
-        if bytesDone != progress.bytesDone { bytesDone = progress.bytesDone }
-        if bytesTotal != progress.bytesTotal { bytesTotal = progress.bytesTotal }
+        } else { sample = (instant, done) }
+        if bytesDone != done { bytesDone = done }
+        if bytesTotal != total { bytesTotal = total }
         if current != progress.current { current = progress.current }
-        apply(progress.itemsDone, progress.itemsTotal)
+        apply(finished, items)
     }
     /// A paused transfer listed after a restart (or a lock), waiting for Resume or Cancel.
     func markPaused() { sink.flush(closing: true); state = .paused; current = nil; speed = 0 }

@@ -48,6 +48,18 @@ private struct DisposableImports {
     }
 }
 
+/// The vault emits committed batches synchronously from its actor. Preserve
+/// only small root IDs in RAM so a later cancellation/full disk still yields
+/// Undo for already-published imports (never for uncommitted staging).
+final class ImportReceipts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var privateIDs: [UUID] = [], publications: [PublicPublication] = []
+    func vaultBatch(_ batch: [FileManagerCore.LibraryItem]) { lock.withLock { privateIDs.append(contentsOf: batch.map(\.id)) } }
+    func folder(_ id: UUID) { lock.withLock { privateIDs.append(id) } }
+    func published(_ value: PublicPublication) { lock.withLock { publications.append(value) } }
+    func snapshot() -> (vault: [UUID], files: [PublicPublication]) { lock.withLock { (privateIDs, publications) } }
+}
+
 /// File operations as jobs: importing, creating, renaming, Recently Deleted, moving and copying.
 extension AppModel {
     var fileInteractionSession: FileInteractionSession { .init(epoch: epoch, privateMode: inVault) }
@@ -134,15 +146,20 @@ extension AppModel {
             } catch { discard(); if origin == fileInteractionSession { notice = FileJob.message(error) }; return }
             guard !sources.isEmpty, origin == fileInteractionSession else { discard(); return }
             startJob("Importing " + Self.count(sources.count, "item"), symbol: "square.and.arrow.down", cleanup: discard) { job in
-                var changes: [ReversibleChange] = [], imported: [String] = []
+                var changes: [ReversibleChange] = [], imported: [String] = [], replacements: [String: PublicFileIdentity] = [:]
+                let receipts = ImportReceipts()
+                func record() -> UUID? {
+                    let ordinary = receipts.snapshot()
+                    let pub = Dictionary(ordinary.files.map { ($0.path, $0.identity) }, uniquingKeysWith: { _, last in last })
+                    let all: [ReversibleChange] = [.vaultAdded(ordinary.vault), .publicAdded(ordinary.files.map(\.path))] + changes
+                    return self.recordUndo("Import", privateLibrary: privateMode, all, publicIdentities: pub.merging(replacements) { _, newer in newer })
+                }
                 var recorded = false
-                defer { if !recorded, self.fileInteractionSession == origin { self.recordUndo("Import", privateLibrary: privateMode, changes) } }
+                defer { if !recorded, self.fileInteractionSession == origin { _ = record() } }
                 let sourceCount = sources.count
                 let ordinary = sources.filter { replaced[$0.lastPathComponent] == nil }
                 if !ordinary.isEmpty {
-                    imported = try await self.importLocalFiles(ordinary, into: target, session: vaultToken, owned: copies.sources) { done, _ in job.report(done, sourceCount) }
-                    if case .vaultFolder = target { changes.append(.vaultAdded(imported.compactMap(UUID.init(uuidString:)))) }
-                    else { changes.append(.publicAdded(imported)) }
+                    imported = try await self.importLocalFiles(ordinary, into: target, session: vaultToken, owned: copies.sources, receipts: receipts) { done, _ in job.report(done, sourceCount) }
                 }
                 for (index, source) in sources.enumerated() {
                     guard let owner = replaced[source.lastPathComponent] else { continue }
@@ -153,7 +170,8 @@ extension AppModel {
                     do {
                         switch (target, owner) {
                         case (.publicFolder, .publicItem(let path, let identity)):
-                            if let retired = try await self.publicStore.replaceFile(source, at: path, expected: identity, consumingCopy: copies.sources[source]) {
+                            if let receipt = try await self.publicStore.replacePublication(source, at: path, expected: identity, consumingCopy: copies.sources[source]), let retired = receipt.displacedTrash {
+                                replacements[path] = receipt.identity
                                 changes += [.publicTrashed([retired]), .publicAdded([path])]
                                 imported.append(path)
                             }
@@ -182,7 +200,7 @@ extension AppModel {
                     } catch { if Self.stopsJob(error) { throw error }; job.fail(source.lastPathComponent, error) }
                 }
                 guard origin == self.fileInteractionSession else { return }
-                let undo = self.recordUndo("Import", privateLibrary: privateMode, changes)
+                let undo = record()
                 recorded = true
                 self.reveal(imported.last, of: job)
                 self.announce(job, "Imported " + Self.count(imported.count, "item"), symbol: "square.and.arrow.down.fill", undo: undo)
@@ -199,7 +217,7 @@ extension AppModel {
     }
     /// Copies files and folder trees into a library folder. Returns the new items' identifiers.
     /// A file that cannot be read is reported on the running job and the rest go on.
-    func importLocalFiles(_ urls: [URL], into target: FolderTarget, session supplied: UUID? = nil, owned: [URL: PublicFileIdentity] = [:], progress: @escaping @Sendable (Int, Int) -> Void) async throws -> [String] {
+    func importLocalFiles(_ urls: [URL], into target: FolderTarget, session supplied: UUID? = nil, owned: [URL: PublicFileIdentity] = [:], receipts: ImportReceipts? = nil, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> [String] {
         let job = JobContext.job, session = supplied ?? privateAlbumSession
         var imported: [String] = []
         switch target {
@@ -213,13 +231,13 @@ extension AppModel {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 guard Self.isDirectory(url) else { files.append(url); continue }
-                do { imported.append(try await importVaultFolder(url, parent: parent, session: session)) }
+                do { imported.append(try await importVaultFolder(url, parent: parent, session: session, created: { receipts?.folder($0) })) }
                 catch { if Self.stopsJob(error) { throw error }; job?.fail(url.lastPathComponent, error) }
             }
             // Security scope is needed while reading; files keep theirs for the whole batch.
             let scopes = files.map { $0.startAccessingSecurityScopedResource() }
             defer { for (url, scoped) in Swift.zip(files, scopes) where scoped { url.stopAccessingSecurityScopedResource() } }
-            let result = try await vault.importFiles(files, parent: parent, session: session, progress: progress)
+            let result = try await vault.importFiles(files, parent: parent, session: session, committed: { receipts?.vaultBatch($0) }, progress: progress)
             for failure in result.failures { job?.fail(failure) }
             imported += result.items.map(\.id.uuidString)
         case .publicFolder(let folder):
@@ -228,7 +246,10 @@ extension AppModel {
                 job?.step(url.lastPathComponent, done: index, of: urls.count)
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do { imported.append(try await publicStore.importFile(url, in: folder, consumingCopy: owned[url])) }
+                do {
+                    let receipt = try await publicStore.importPublication(url, in: folder, consumingCopy: owned[url])
+                    receipts?.published(receipt); imported.append(receipt.path)
+                }
                 catch { if Self.stopsJob(error) { throw error }; job?.fail(url.lastPathComponent, error) }
                 progress(index + 1, urls.count)
             }
@@ -236,17 +257,24 @@ extension AppModel {
         return imported
     }
     /// Recreates a folder tree inside the private library. Returns the new folder ID.
-    func importVaultFolder(_ url: URL, parent: UUID?, session token: UUID, strict: Bool = false, depth: Int = 0) async throws -> String {
+    func importVaultFolder(_ url: URL, parent: UUID?, session token: UUID, strict: Bool = false, depth: Int = 0, created: ((UUID) -> Void)? = nil) async throws -> String {
         guard depth < 256 else { throw FMError.tooLarge }
         let folder = try await vault.createFolder(name: url.lastPathComponent, parent: parent, uniquing: true, session: token)
+        created?(folder.id)
         do {
         let children: [(url: URL, folder: Bool)] = try await BackgroundWork.run {
             let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
-            return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]).compactMap { (child: URL) -> (url: URL, folder: Bool)? in
+            return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys), options: strict ? [] : [.skipsHiddenFiles]).compactMap { (child: URL) -> (url: URL, folder: Bool)? in
                 let values = try child.resourceValues(forKeys: keys)
-                guard values.isSymbolicLink != true else { return nil }
+                if strict { try PathPolicy.filename(child.lastPathComponent) }
+                guard values.isSymbolicLink != true else {
+                    if strict { throw FMError.unsupported("The replacement contains a symbolic link and was not installed.") }
+                    return nil
+                }
                 if values.isDirectory == true { return (url: child, folder: true) }
-                return values.isRegularFile == true ? (url: child, folder: false) : nil
+                if values.isRegularFile == true { return (url: child, folder: false) }
+                if strict { throw FMError.unsupported("The replacement contains an unsupported file and was not installed.") }
+                return nil
             }
         }
         for child in children where child.folder {
@@ -632,17 +660,17 @@ extension AppModel {
     }
     /// Runs a private-library change on chunks of 64 items; a chunk that fails is retried item by
     /// item so one bad item never stops the rest. Returns the results of the parts that worked.
-    private func eachChunk<Value>(_ ids: [UUID], job: FileJob, names: [UUID: String], _ body: ([UUID]) async throws -> [Value]) async throws -> [Value] {
+    private func eachChunk<Value>(_ ids: [UUID], job: FileJob, names: [UUID: String], committed: ([Value]) -> Void = { _ in }, _ body: ([UUID]) async throws -> [Value]) async throws -> [Value] {
         var results: [Value] = []
         var start = 0
         while start < ids.count {
             try Task.checkCancellation()
             let chunk = Array(ids[start..<min(ids.count, start + 64)])
             job.step(nil, done: start, of: ids.count)
-            do { results += try await body(chunk) }
+            do { let values = try await body(chunk); committed(values); results += values }
             catch where chunk.count > 1 && !Self.stopsJob(error) {
                 for id in chunk {
-                    do { results += try await body([id]) }
+                    do { let values = try await body([id]); committed(values); results += values }
                     catch { if Self.stopsJob(error) { throw error }; job.fail(names[id] ?? "Item", error) }
                 }
             } catch { if Self.stopsJob(error) { throw error }; job.fail(names[chunk[0]] ?? "Item", error) }
@@ -699,32 +727,39 @@ extension AppModel {
         let privateMode = inVault, session = privateAlbumSession, origin = fileInteractionSession, publicIDs = identitiesForAction(items)
         let title = (copy ? "Copying " : "Moving ") + Self.count(items.count, "item") + " to “" + destination + "”"
         startJob(title, symbol: copy ? "doc.on.doc" : "folder", weight: copy ? .heavy : .light) { job in
-            var changes: [ReversibleChange] = []
+            var changes: [ReversibleChange] = [], witnesses: [String: PublicFileIdentity] = [:]
             var recorded = false
-            defer { if !recorded, self.fileInteractionSession == origin { self.recordUndo(copy ? "Copy" : "Move", privateLibrary: privateMode, changes) } }
+            defer { if !recorded, self.fileInteractionSession == origin { self.recordUndo(copy ? "Copy" : "Move", privateLibrary: privateMode, changes, publicIdentities: witnesses) } }
             var failed: [ExplorerEntry] = [], newest: String?
             switch target {
             case .publicFolder(let folder):
                 let byPath = Dictionary(items.compactMap { entry in entry.publicPath.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
                 let paths = PublicStore.topLevel(items.compactMap(\.publicPath))
-                var pairs: [ReversibleChange.PathPair] = [], added: [String] = []
+                var adds: [String] = [], moves: [ReversibleChange.PathPair] = []
+                func flush() {
+                    if !adds.isEmpty { changes.append(.publicAdded(adds)); adds = [] }
+                    if !moves.isEmpty { changes.append(.publicMoved(moves)); moves = [] }
+                }
+                defer { flush() }
                 for (index, path) in paths.enumerated() {
                     try Task.checkCancellation()
                     job.step((path as NSString).lastPathComponent, done: index, of: paths.count)
                     do {
                         guard let sourceID = publicIDs[path] else { throw FMError.conflict }
-                        let result: String
+                        let receipt: PublicPublication
                         if case .publicItem(let dest, let identity) = replaced[byPath[path]?.name ?? ""] {
-                            if let retired = try await self.publicStore.replaceFile(self.publicStore.fileURL(path), at: dest, expected: identity,
-                                                                                   sourceIdentity: sourceID, moving: !copy) {
-                                changes.append(.publicTrashed([retired]))
-                            } else { continue }
-                            result = dest
-                        } else {
-                            result = try await self.publicStore.transfer(path, to: folder, copy: copy, expectedIdentity: sourceID)
+                            guard let exchanged = try await self.publicStore.replacePublication(self.publicStore.fileURL(path), at: dest, expected: identity,
+                                                                                                sourceIdentity: sourceID, moving: !copy),
+                                  let retired = exchanged.displacedTrash else { continue }
+                            flush(); changes.append(.publicTrashed([retired])); receipt = exchanged
+                        } else { receipt = try await self.publicStore.transferPublication(path, to: folder, copy: copy, expectedIdentity: sourceID) }
+                        let result = receipt.path
+                        witnesses[result] = receipt.identity
+                        if copy { adds.append(result) }
+                        else if result != path {
+                            moves.append(.init(from: path, to: result))
+                            try await self.relocatePublicReferences(from: path, to: result)
                         }
-                        if copy { added.append(result) }
-                        else if result != path { pairs.append(.init(from: path, to: result)); try await self.relocatePublicReferences(from: path, to: result) }
                         newest = result
                     } catch {
                         if Self.stopsJob(error) { throw error }
@@ -732,13 +767,16 @@ extension AppModel {
                         if let entry = byPath[path] { failed.append(entry) }
                     }
                 }
-                changes.append(copy ? .publicAdded(added) : .publicMoved(pairs))
             case .vaultFolder(let parent):
                 let ids = try await self.vault.topLevel(items.compactMap(\.vaultID))
                 let byID = Dictionary(items.compactMap { entry in entry.vaultID.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
                 guard let session else { throw FMError.locked }
                 let normal = ids.filter { replaced[byID[$0]?.name ?? ""] == nil }
-                var made: [FileManagerCore.LibraryItem] = try await self.eachChunk(normal, job: job, names: Self.names(items)) { chunk in
+                func note(_ batch: [FileManagerCore.LibraryItem]) {
+                    if copy { changes.append(.vaultAdded(batch.map(\.id))) }
+                    else { changes.append(.vaultMoved(batch.filter { $0.parent != byID[$0.id]?.parentID }.map { .init(id: $0.id, from: byID[$0.id]?.parentID) })) }
+                }
+                var made: [FileManagerCore.LibraryItem] = try await self.eachChunk(normal, job: job, names: Self.names(items), committed: note) { chunk in
                     try await self.vault.transfer(chunk, to: parent, copy: copy, session: session)
                 }
                 for id in ids {
@@ -760,20 +798,20 @@ extension AppModel {
                             }
                         } catch { if copy { try? await self.vault.moveToTrash([candidate], session: session) }; throw error }
                         changes.append(.vaultTrashed([previous.id]))
+                        if copy { changes.append(.vaultAdded([candidate])) }
+                        else { changes.append(.vaultMoved([.init(id: id, from: item.parentID)])) }
                         made.append(try await self.vault.item(candidate))
                     } catch { if Self.stopsJob(error) { throw error }; job.fail(item.name,error) }
                 }
                 let done = Set(made.map(\.id))
                 failed = ids.filter { !done.contains($0) && !copy }.compactMap { byID[$0] }
-                if copy { changes.append(.vaultAdded(made.map(\.id))) }
-                else { changes.append(.vaultMoved(made.filter { $0.parent != byID[$0.id]?.parentID }.map { .init(id: $0.id, from: byID[$0.id]?.parentID) })) }
                 newest = made.last?.id.uuidString
             }
             if !copy, let clipboard = self.clipboard, Set(clipboard.entries.map(\.id)) == Set(items.map(\.id)) { self.clipboard = nil }
             if job.privateLibrary == self.inVault { self.selecting = false }
             self.reveal(newest, of: job)
             guard self.fileInteractionSession == origin else { return }
-            let undo = self.recordUndo(copy ? "Copy" : "Move", privateLibrary: privateMode, changes)
+            let undo = self.recordUndo(copy ? "Copy" : "Move", privateLibrary: privateMode, changes, publicIdentities: witnesses)
             recorded = true
             let moved = items.count - job.failures.count
             self.announce(job, (copy ? "Copied " : "Moved ") + Self.count(moved, "item") + " to “" + destination + "”", symbol: copy ? "doc.on.doc.fill" : "folder.fill", undo: undo)

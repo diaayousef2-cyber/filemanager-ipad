@@ -35,6 +35,16 @@ enum FMError: Error { case invalidData }
    precondition(vfr.omitsAudio && abs(vfr.duration - 1.986953) < 0.0000001)
    var vfrOutput = vfr.header; for _ in 0..<vfr.repeats { vfrOutput.append(vfr.payload) }
    try vfrOutput.write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
+   // A generated movie with a real, aligned unmuted track. Emit it for independent FFmpeg
+   // packet/clock and decoded-sample verification; keep the source and decoder untouched.
+   if CommandLine.arguments.count == 7 {
+       let source = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[5]))
+       let movie = try RepeatMovie.build(source, expectedDuration: 2, maximumRepeats: 3)
+       precondition(!movie.omitsAudio && movie.repeats == 3)
+       var output = movie.header
+       for _ in 0..<movie.repeats { output.append(movie.payload) }
+       try output.write(to: URL(fileURLWithPath: CommandLine.arguments[6]))
+   }
    let large=try RepeatMovie.build(input,expectedDuration:2)
    print("50000 virtual reads, 10000 mutated movies, \(input.count) truncations, audio edit rejection passed; \(large.repeats) passes / \(large.header.count) index bytes / \(large.payload.count) compressed payload bytes")
    try expected.write(to:URL(fileURLWithPath:CommandLine.arguments[2]))

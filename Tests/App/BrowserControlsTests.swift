@@ -247,8 +247,8 @@ import XCTest
         let (_, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
         let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore())
-        try await vault.setup(passcode: "2468")
-        let browser = BrowserModel(vault: vault, state: [:], shield: try BrowserShield.fixture(in: root, volatile: true))
+        let opening = try await vault.setupSession(passcode: "2468")
+        let browser = BrowserModel(vault: vault, state: [:], session: opening, shield: try BrowserShield.fixture(in: root, volatile: true))
         let primary = browser.selectedSession
         let page = browser.currentView
         XCTAssertNil(page.configuration.websiteDataStore.identifier)
@@ -277,7 +277,7 @@ import XCTest
             _ = try await vault.browserState()
             XCTFail("Locked vault returned browser state")
         } catch FMError.locked {}
-        try await vault.unlock(passcode: "2468")
+        let reopening = try await vault.unlockSession(passcode: "2468")
         let state = try await vault.browserState()
         let backupFolder = root.appendingPathComponent("Backups")
         try FileManager.default.createDirectory(at: backupFolder, withIntermediateDirectories: true)
@@ -294,7 +294,7 @@ import XCTest
             XCTAssertFalse(String(decoding: raw, as: UTF8.self).contains("vault-checkpoint"))
         }
 
-        let restored = BrowserModel(vault: vault, state: state, shield: try BrowserShield.fixture(in: root, volatile: true))
+        let restored = BrowserModel(vault: vault, state: state, session: reopening, shield: try BrowserShield.fixture(in: root, volatile: true))
         XCTAssertEqual(Set(restored.sessions.map(\.id)), [primary, isolated])
         XCTAssertFalse(restored.sessions.contains { $0.id == privateProfile })
         restored.switchSession(primary)
@@ -333,8 +333,8 @@ import XCTest
         let (_, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
         let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore())
-        try await vault.setup(passcode: "2468")
-        let browser = BrowserModel(vault: vault, state: [:], shield: try BrowserShield.fixture(in: root, volatile: true))
+        let opening = try await vault.setupSession(passcode: "2468")
+        let browser = BrowserModel(vault: vault, state: [:], session: opening, shield: try BrowserShield.fixture(in: root, volatile: true))
         let profile = browser.selectedSession
         let keepPage = browser.currentView
         let keep = "http://localhost:8765", erase = "http://127.0.0.1:8765"

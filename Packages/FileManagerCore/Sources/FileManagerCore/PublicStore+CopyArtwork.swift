@@ -11,6 +11,9 @@ extension PublicStore {
     /// Only batches containing a folder need relational metadata fixups. All
     /// copy/scan work is outside the actor. Original files are never modified.
     nonisolated func copyWithArtwork(_ jobs: [(String, String)]) async throws -> [String] {
+        try await copyArtworkPublications(jobs).map(\.path)
+    }
+    nonisolated func copyArtworkPublications(_ jobs: [(String, String)], expected: [String: PublicFileIdentity] = [:]) async throws -> [PublicPublication] {
         let fm = FileManager.default
         var roots: [CopyRoot] = []
         defer { for root in roots { try? fm.removeItem(at: root.staged) } }
@@ -19,11 +22,13 @@ extension PublicStore {
             let source = try fileURL(path), target = destination.isEmpty ? root : try fileURL(destination)
             let src = Self.fileSystemKey(path), dst = Self.fileSystemKey(destination)
             guard src != dst, !dst.hasPrefix(src + "/"), Self.isDirectory(target) else { throw FMError.invalidPath }
+            guard let initial = PublicFileIdentity.read(source), expected[path] == nil || expected[path] == initial else { throw FMError.conflict }
             let isFolder = Self.isDirectory(source)
             guard isFolder || Self.isRegularFile(source) else { throw FMError.invalidPath }
             let stage = try StagingArea.freshURL()
             roots.append(CopyRoot(path: path, destination: destination, original: source, staged: stage, folder: isFolder))
             try fm.copyItem(at: source, to: stage)
+            guard PublicFileIdentity.read(source) == initial else { throw FMError.conflict }
         }
         let fixes = try plannedCoverFixes(roots)
         try Task.checkCancellation()
@@ -125,7 +130,7 @@ extension PublicStore {
 
     /// Assign final collision-resolved names together. Write only deliberately
     /// changed cover xattrs, on staged copies, before their folders become visible.
-    private func publishArtworkCopies(_ roots: [CopyRoot], fixes: [CoverFix]) throws -> [String] {
+    private func publishArtworkCopies(_ roots: [CopyRoot], fixes: [CoverFix]) throws -> [PublicPublication] {
         var paths: [String] = [], reserved: Set<String> = [], parents = Set<URL>()
         for item in roots {
             let directory = item.destination.isEmpty ? root : try fileURL(item.destination)
@@ -136,6 +141,10 @@ extension PublicStore {
             }
             let path = Self.join(item.destination, name)
             reserved.insert(Self.fileSystemKey(path)); paths.append(path); parents.insert(directory)
+        }
+        let receipts = try zip(roots, paths).map { item, path in
+            guard let identity = PublicFileIdentity.read(item.staged) else { throw FMError.conflict }
+            return PublicPublication(path: path, identity: identity)
         }
         let order = roots.indices.filter { !roots[$0].folder } + roots.indices.filter { roots[$0].folder }
         let ranks = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
@@ -153,7 +162,7 @@ extension PublicStore {
         do {
             for i in order {
                 let destination = try fileURL(paths[i])
-                try FileManager.default.moveItem(at: roots[i].staged, to: destination)
+                try Self.renameExclusively(roots[i].staged, to: destination)
                 parents.insert(roots[i].staged.deletingLastPathComponent())
             }
             for fix in deferred {
@@ -171,6 +180,6 @@ extension PublicStore {
             throw error
         }
         for directory in parents { try FileSystemSupport.synchronizeDirectory(directory) }
-        return paths
+        return receipts
     }
 }

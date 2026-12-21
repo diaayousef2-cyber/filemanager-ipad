@@ -19,6 +19,7 @@ public struct RepeatMovie: Sendable {
 
     public static let byteLimit = 32 * 1_048_576
     private static let maxSamples = 1_000_000
+    private static let headerLimit = 16 * 1_048_576
 
     private struct Box {
         let type: String
@@ -28,22 +29,33 @@ public struct RepeatMovie: Sendable {
     private static func invalid() -> FMError { .invalidData }
     private static func uint(_ data: Data, _ offset: Int, _ width: Int = 4) throws -> UInt64 {
         guard offset >= 0, width > 0, width <= 8, offset <= data.count - width else { throw invalid() }
-        var value: UInt64 = 0
-        for i in offset..<(offset + width) { value = (value << 8) | UInt64(data[data.startIndex + i]) }
-        return value
+        return data.withUnsafeBytes { raw in
+            switch width {
+            case 4: return UInt64(UInt32(bigEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+            case 8: return UInt64(bigEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+            default:
+                var value: UInt64 = 0
+                for i in offset..<(offset + width) { value = (value << 8) | UInt64(raw[i]) }
+                return value
+            }
+        }
     }
     private static func int(_ data: Data, _ offset: Int, _ width: Int = 4) throws -> Int {
         guard let value = Int(exactly: try uint(data, offset, width)) else { throw invalid() }
         return value
     }
     private static func append(_ value: UInt64, width: Int = 4, to data: inout Data) throws {
-        guard width == 8 || value < (UInt64(1) << (width * 8)) else { throw invalid() }
-        for shift in stride(from: (width - 1) * 8, through: 0, by: -8) { data.append(UInt8(truncatingIfNeeded: value >> shift)) }
+        guard width > 0, width <= 8, width == 8 || value < (UInt64(1) << (width * 8)) else { throw invalid() }
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0.suffix(width)) }
     }
     private static func patch(_ data: inout Data, _ offset: Int, _ value: UInt64, _ width: Int = 4) throws {
-        guard offset >= 0, offset <= data.count - width else { throw invalid() }
-        var bytes = Data(); try append(value, width: width, to: &bytes)
-        data.replaceSubrange(offset..<(offset + width), with: bytes)
+        guard width > 0, width <= 8, offset >= 0, offset <= data.count - width,
+              width == 8 || value < (UInt64(1) << (width * 8)) else { throw invalid() }
+        data.withUnsafeMutableBytes { destination in
+            withUnsafeBytes(of: value.bigEndian) { source in
+                _ = memcpy(destination.baseAddress!.advanced(by: offset), source.baseAddress!.advanced(by: 8 - width), width)
+            }
+        }
     }
     private static func box(_ type: String, _ body: Data) throws -> Data {
         guard type.utf8.count == 4 else { throw invalid() }
@@ -137,13 +149,19 @@ public struct RepeatMovie: Sendable {
         guard repeatCount >= 2 else { throw invalid() }
         let context = Context(repeats: repeatCount, period: period, movieScale: scale, payloadOffset: mdat.offset, payloadCount: mdat.body.count)
         let prefix = try box(ftyp.type, ftyp.body)
-        let draft = try rewriteMovie(movie, context: context, base: 0)
-        let base = prefix.count + draft.count + 16
+        var fixups: [ChunkFixup] = []
         var header = prefix
-        header.append(try rewriteMovie(movie, context: context, base: base))
+        header.append(try rewriteMovie(movie, context: context, bodyStart: prefix.count + 8, fixups: &fixups))
+        let base = header.count + 16
+        guard base <= headerLimit else { throw invalid() }
+        // The compressed payload address is known only after moov is complete. Do not parse,
+        // validate and rebuild every expanded sample table a second time to learn that address.
+        try header.withUnsafeMutableBytes { raw in
+            for fixup in fixups { try fixup.fill(raw, base: base, context: context) }
+        }
         try append(1, to: &header); header.append(contentsOf: "mdat".utf8)
         try append(UInt64(mdat.body.count) * UInt64(repeatCount) + 16, width: 8, to: &header)
-        guard header.count == base, header.count <= 16 * 1_048_576 else { throw invalid() }
+        guard header.count == base else { throw invalid() }
         return RepeatMovie(header: header, payload: mdat.body, duration: period, sourceDuration: declared, repeats: repeatCount, omitsAudio: omittedAudio)
     }
 
@@ -157,6 +175,37 @@ public struct RepeatMovie: Sendable {
         }
         let payloadOffset: Int
         let payloadCount: Int
+        /// Include the largest legal header as a conservative address bound. A large virtual
+        /// movie still uses co64 even though its single physical payload is at most 32 MiB.
+        var chunkWidth: Int {
+            UInt64(payloadCount) * UInt64(repeats) + UInt64(headerLimit) <= UInt64(UInt32.max) ? 4 : 8
+        }
+    }
+
+    /// One small patch plan per retained track, not one relocation object per virtual chunk.
+    private struct ChunkFixup {
+        let start: Int
+        let offsets: [Int]
+        func fill(_ raw: UnsafeMutableRawBufferPointer, base: Int, context: Context) throws {
+            let width = context.chunkWidth, count = offsets.count * context.repeats
+            guard start >= 0, start <= raw.count, count <= (raw.count - start) / width else { throw invalid() }
+            var pointer = raw.baseAddress!.advanced(by: start)
+            for pass in 0..<context.repeats {
+                let passBase = UInt64(base) + UInt64(pass) * UInt64(context.payloadCount)
+                for relative in offsets {
+                    let address = passBase + UInt64(relative)
+                    // ISO boxes need not be word-aligned.
+                    if width == 4 {
+                        let value = UInt32(address).bigEndian
+                        withUnsafeBytes(of: value) { _ = memcpy(pointer, $0.baseAddress!, 4) }
+                    } else {
+                        let value = address.bigEndian
+                        withUnsafeBytes(of: value) { _ = memcpy(pointer, $0.baseAddress!, 8) }
+                    }
+                    pointer = pointer.advanced(by: width)
+                }
+            }
+        }
     }
 
     private static func repeatDuration(_ body: Data, field: Int, width: Int, repeats: Int) throws -> Data {
@@ -166,21 +215,21 @@ public struct RepeatMovie: Sendable {
         var copy = body; try patch(&copy, field, value, width); return copy
     }
 
-    private static func rewriteMovie(_ movie: [Box], context c: Context, base: Int) throws -> Data {
+    private static func rewriteMovie(_ movie: [Box], context c: Context, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
         var result = Data()
         for child in movie {
             var body = child.body
             if child.type == "mvhd" {
                 let f = try timeFields(body)
                 try patch(&body, f.duration, c.movieDuration, f.width)
-            } else if child.type == "trak" { body = try rewriteTrack(body, context: c, base: base) }
+            } else if child.type == "trak" { body = try rewriteTrack(body, context: c, bodyStart: bodyStart + result.count + 8, fixups: &fixups) }
             else if child.type != "udta" { continue } // metadata is not needed for decoding
             result.append(try box(child.type, body))
         }
         return try box("moov", result)
     }
 
-    private static func rewriteTrack(_ data: Data, context c: Context, base: Int) throws -> Data {
+    private static func rewriteTrack(_ data: Data, context c: Context, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
         var result = Data()
         let children = try boxes(data)
         let tkhd = try one(children, "tkhd")
@@ -212,6 +261,7 @@ public struct RepeatMovie: Sendable {
                 try patch(&expanded, 8, c.movieDuration, w)
                 body = try box("elst", expanded)
             case "mdia":
+                let mediaStartInHeader = bodyStart + result.count + 8
                 let contents = try boxes(body), mdhd = try one(contents, "mdhd"), mf = try timeFields(mdhd.body)
                 let scale = try uint(mdhd.body, mf.scale), ticks = try uint(mdhd.body, mf.duration, mf.width)
                 guard scale > 0, ticks > 0, ticks <= scale * 3,
@@ -221,6 +271,7 @@ public struct RepeatMovie: Sendable {
                     var value = part.body
                     if part.type == "mdhd" { value = try repeatDuration(value, field: mf.duration, width: mf.width, repeats: c.repeats) }
                     if part.type == "minf" {
+                        let minfStart = mediaStartInHeader + body.count + 8
                         let list = try boxes(value)
                         let reference = try one(boxes(one(list, "dinf").body), "dref").body
                         guard reference.count >= 8, try int(reference, 4) == 1 else { throw invalid() }
@@ -229,7 +280,8 @@ public struct RepeatMovie: Sendable {
                               location.type == "url ", try uint(location.body, 0) == 1 else { throw invalid() }
                         value = Data()
                         for item in list {
-                            let revised = item.type == "stbl" ? try rewriteTables(item.body, context: c, ticks: ticks, mediaStart: mediaStart, base: base) : item.body
+                            let revised = item.type == "stbl" ? try rewriteTables(item.body, context: c, ticks: ticks, mediaStart: mediaStart,
+                                bodyStart: minfStart + value.count + 8, fixups: &fixups) : item.body
                             value.append(try box(item.type, revised))
                         }
                     }
@@ -289,7 +341,7 @@ public struct RepeatMovie: Sendable {
         guard let longest = lengths.max(), mediaStart + Int64(ticks) - last <= longest * 2 else { throw invalid() }
     }
 
-    private static func rewriteTables(_ input: Data, context c: Context, ticks: UInt64, mediaStart: Int64, base: Int) throws -> Data {
+    private static func rewriteTables(_ input: Data, context c: Context, ticks: UInt64, mediaStart: Int64, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
         let tables = try boxes(input)
         guard Set(tables.map(\.type)).count == tables.count,
               tables.allSatisfy({ ["stsd", "stts", "ctts", "stsc", "stsz", "stco", "co64", "stss", "sdtp"].contains($0.type) }) else { throw invalid() }
@@ -303,19 +355,24 @@ public struct RepeatMovie: Sendable {
         let width = chunks.type == "stco" ? 4 : 8, chunkCount = try table(chunks.body, stride: width)
         let runs = try one(tables, "stsc").body, runCount = try table(runs, stride: 12)
         let desc = try one(tables, "stsd").body, descriptions = try int(desc, 4)
-        guard chunkCount > 0, runCount > 0, runCount <= chunkCount, descriptions > 0 else { throw invalid() }
+        guard chunkCount > 0, chunkCount <= samples, runCount > 0, runCount <= chunkCount, descriptions > 0 else { throw invalid() }
         let descriptionBoxes = try boxes(desc.subdata(in: 8..<desc.count))
         guard descriptionBoxes.count == descriptions,
               try descriptionBoxes.allSatisfy({ try uint($0.body, 6, 2) == 1 }) else { throw invalid() }
-        var chunkOffsets: [Int] = [], sample = 0, run = 0
+        var chunkOffsets: [Int] = [], shapes: [(first: Int, samples: Int, format: Int)] = [], sample = 0, run = 0, previousFirst = 0
+        chunkOffsets.reserveCapacity(chunkCount); shapes.reserveCapacity(runCount)
         for index in 0..<runCount {
-            let first = try int(runs, 8 + index * 12)
-            guard first > 0, first <= chunkCount, index == 0 ? first == 1 : first > (try int(runs, 8 + (index - 1) * 12)) else { throw invalid() }
+            let first = try int(runs, 8 + index * 12), count = try int(runs, 12 + index * 12), format = try int(runs, 16 + index * 12)
+            guard first > previousFirst, first <= chunkCount, index != 0 || first == 1,
+                  count > 0, format > 0, format <= descriptions else { throw invalid() }
+            previousFirst = first
+            if let last = shapes.last, last.samples == count, last.format == format { continue }
+            shapes.append((first, count, format))
         }
         for index in 0..<chunkCount {
-            if run + 1 < runCount, try int(runs, 8 + (run + 1) * 12) == index + 1 { run += 1 }
-            let count = try int(runs, 12 + run * 12), description = try int(runs, 16 + run * 12)
-            guard count > 0, count <= samples - sample, description > 0, description <= descriptions else { throw invalid() }
+            if run + 1 < shapes.count, shapes[run + 1].first == index + 1 { run += 1 }
+            let count = shapes[run].samples
+            guard count <= samples - sample else { throw invalid() }
             let absolute = try int(chunks.body, 8 + index * width, width)
             guard absolute >= c.payloadOffset else { throw invalid() }
             let relative = absolute - c.payloadOffset
@@ -345,40 +402,63 @@ public struct RepeatMovie: Sendable {
                         guard value > 0, n * value <= ticks - duration else { throw invalid() }
                         duration += n * value
                     }
-                    entries.append((n, value))
+                    if entries.last?.1 == value { entries[entries.count - 1].0 += n } else { entries.append((n, value)) }
                 }
-                guard sum == samples, kind != "stts" || duration == ticks else { throw invalid() }
-                var expanded: [(UInt64, UInt64)] = []
-                for _ in 0..<c.repeats {
-                    for (n, value) in entries {
-                        if let last = expanded.last, last.1 == value { expanded[expanded.count - 1].0 += n }
-                        else { expanded.append((n, value)) }
-                    }
+                guard sum == samples, kind != "stts" || duration == ticks,
+                      let first = entries.first, let last = entries.last else { throw invalid() }
+                let merges = first.1 == last.1
+                let outCount = entries.count * c.repeats - (merges ? c.repeats - 1 : 0)
+                guard bodyStart + result.count + 16 + outCount * 8 <= headerLimit else { throw invalid() }
+                body = body.prefix(4); body.reserveCapacity(8 + outCount * 8)
+                try append(UInt64(outCount), to: &body)
+                func encode(_ pair: (UInt64, UInt64), to output: inout Data) throws {
+                    try append(pair.0, to: &output); try append(pair.1, to: &output)
                 }
-                body = body.prefix(4)
-                try append(UInt64(expanded.count), to: &body)
-                for (n, value) in expanded { try append(n, to: &body); try append(value, to: &body) }
+                if entries.count == 1 { try encode((first.0 * UInt64(c.repeats), first.1), to: &body) }
+                else if merges {
+                    // Encode a pass only once; merge the adjacent equal runs at each seam.
+                    var middle = Data()
+                    for entry in entries.dropFirst().dropLast() { try encode(entry, to: &middle) }
+                    var crossing = middle; try encode((first.0 + last.0, first.1), to: &crossing)
+                    try encode(first, to: &body)
+                    for _ in 1..<c.repeats { body.append(crossing) }
+                    body.append(middle); try encode(last, to: &body)
+                } else {
+                    var pattern = Data(capacity: entries.count * 8)
+                    for entry in entries { try encode(entry, to: &pattern) }
+                    for _ in 0..<c.repeats { body.append(pattern) }
+                }
             case "stsz":
                 body = sizes.prefix(12)
                 try patch(&body, 8, UInt64(samples * c.repeats))
-                if fixed == 0 { for _ in 0..<c.repeats { body.append(sizes.dropFirst(12)) } }
+                if fixed == 0 {
+                    let pattern = sizes.dropFirst(12), size = 12 + pattern.count * c.repeats
+                    guard bodyStart + result.count + 8 + size <= headerLimit else { throw invalid() }
+                    body.reserveCapacity(size)
+                    for _ in 0..<c.repeats { body.append(pattern) }
+                }
             case "stsc":
-                body = runs.prefix(4)
-                try append(UInt64(runCount * c.repeats), to: &body)
-                for pass in 0..<c.repeats {
-                    for i in 0..<runCount {
-                        try append(UInt64(try int(runs, 8 + i * 12) + pass * chunkCount), to: &body)
-                        body.append(runs[(12 + i * 12)..<(20 + i * 12)])
+                let first = shapes[0], last = shapes[shapes.count - 1]
+                let merges = first.samples == last.samples && first.format == last.format
+                let count = shapes.count * c.repeats - (merges ? c.repeats - 1 : 0)
+                guard bodyStart + result.count + 16 + count * 12 <= headerLimit else { throw invalid() }
+                body = runs.prefix(4); body.reserveCapacity(8 + count * 12)
+                try append(UInt64(count), to: &body)
+                // A normal one-run track needs just one entry, even for 1800 repeats.
+                for pass in 0..<(shapes.count == 1 ? 1 : c.repeats) {
+                    let start = merges && pass != 0 ? 1 : 0
+                    for shape in shapes[start...] {
+                        try append(UInt64(shape.first + pass * chunkCount), to: &body)
+                        try append(UInt64(shape.samples), to: &body); try append(UInt64(shape.format), to: &body)
                     }
                 }
             case "stco", "co64":
-                kind = "co64"; body = chunks.body.prefix(4)
-                try append(UInt64(chunkCount * c.repeats), to: &body)
-                for pass in 0..<c.repeats {
-                    for offset in chunkOffsets {
-                        try append(UInt64(base) + UInt64(pass) * UInt64(c.payloadCount) + UInt64(offset), width: 8, to: &body)
-                    }
-                }
+                let width = c.chunkWidth, count = chunkCount * c.repeats, start = bodyStart + result.count + 16
+                guard start + count * width <= headerLimit else { throw invalid() }
+                kind = width == 4 ? "stco" : "co64"
+                body = chunks.body.prefix(4); try append(UInt64(count), to: &body)
+                fixups.append(ChunkFixup(start: start, offsets: chunkOffsets))
+                body.append(Data(count: count * width))
             case "stss":
                 let count = try table(body, stride: 4)
                 guard count > 0, try int(body, 8) == 1 else { throw invalid() }
@@ -394,7 +474,9 @@ public struct RepeatMovie: Sendable {
                 guard body.count == samples + 4 else { throw invalid() }
                 let original = body
                 body = body.prefix(4)
-                for _ in 0..<c.repeats { body.append(original.dropFirst(4)) }
+                let pattern = original.dropFirst(4)
+                body.reserveCapacity(4 + pattern.count * c.repeats)
+                for _ in 0..<c.repeats { body.append(pattern) }
             default: break
             }
             result.append(try box(kind, body))

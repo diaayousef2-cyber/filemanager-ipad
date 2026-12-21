@@ -250,10 +250,11 @@ final class DownloadPlaylistTests: XCTestCase {
         album.cover = AlbumCover(source: ref, thumbnail: .still(at: 0))
         album.setStyle(AlbumShortcutStyle(source: ref, thumbnail: .still(at: 0)))
         try await vault.savePlaylists([album])
-        let snapshot = try await vault.thumbnailMaintenanceSnapshot()
-        XCTAssertTrue(snapshot.items.contains(item.id.uuidString))
-        XCTAssertTrue(snapshot.items.contains(album.coverCacheIdentity))
-        XCTAssertTrue(snapshot.items.contains(album.shortcutCacheIdentity(try XCTUnwrap(album.style(for: ref)))))
+        let session = try await vault.metadataSession()
+        let items = try await vault.thumbnailMaintenanceItems(session: session)
+        XCTAssertTrue(items.contains(item.id.uuidString))
+        XCTAssertTrue(items.contains(album.coverCacheIdentity))
+        XCTAssertTrue(items.contains(album.shortcutCacheIdentity(try XCTUnwrap(album.style(for: ref)))))
         await vault.lock()
     }
 }

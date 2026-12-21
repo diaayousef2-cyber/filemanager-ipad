@@ -383,11 +383,17 @@ struct ThumbnailSeed {
     /// Removes the private library's images of items it no longer has. Run after unlocking and
     /// after emptying Recently Deleted.
     func sweepPrivate(model: AppModel) async {
-        let session = model.presentationID
-        guard model.inVault, let snapshot = try? await model.vault.thumbnailMaintenanceSnapshot(),
-              model.inVault, session == model.presentationID else { return }
-        let store = store, kept = snapshot.items, space = ThumbnailSpace.sealed(snapshot.sealer)
-        _ = try? await BackgroundWork.run { store.sweep(keeping: kept, in: space) }
+        let origin = model.fileInteractionSession
+        guard model.inVault, let access = model.privateAlbumSession,
+              let space = await space(private: true, model: model), origin == model.fileInteractionSession else { return }
+        let vault = model.vault
+        await store.sweep(in: space) {
+            // Validate again after the cache scan, not only before starting it.
+            guard await MainActor.run(body: { model.fileInteractionSession == origin && model.privateAlbumSession == access }) else { throw CancellationError() }
+            let items = try await vault.thumbnailMaintenanceItems(session: access)
+            guard await MainActor.run(body: { model.fileInteractionSession == origin && model.privateAlbumSession == access }) else { throw CancellationError() }
+            return items
+        }
     }
     /// Settings → Clear Thumbnail Cache: every rendered image of every library goes; the choices
     /// stay with the files and the images are made again when shown.
@@ -410,9 +416,9 @@ struct ThumbnailSeed {
 
     private func space(private isPrivate: Bool, model: AppModel) async -> ThumbnailSpace? {
         guard isPrivate else { return .shared }
-        let session = model.presentationID
+        guard model.inVault, let session = model.privateAlbumSession else { return nil }
         if let sealer, sealer.session == session { return .sealed(sealer.value) }
-        guard let made = try? await model.vault.thumbnailSealer(), session == model.presentationID else { return nil }
+        guard let made = try? await model.vault.thumbnailSealer(session: session), model.inVault, session == model.privateAlbumSession else { return nil }
         sealer = (session, made)
         return .sealed(made)
     }
@@ -520,6 +526,11 @@ struct ThumbnailSeed {
         return await body(file)
     }
 
+    static func quickLookRequest(for url: URL, pixels: Int) -> QLThumbnailGenerator.Request {
+        let side = max(1, min(ThumbnailPlan.buckets.last ?? 1024, pixels))
+        return QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: side, height: side), scale: 1, representationTypes: .thumbnail)
+    }
+
     private static func renderStill(_ file: OpenFile, bucket: Int) async -> Poster? {
         let entry = file.entry
         switch entry.kind {
@@ -535,9 +546,15 @@ struct ThumbnailSeed {
             return try? await BackgroundWork.run { Poster(DocumentRendering.firstPage(file, side: bucket)) }
         default:
             guard let url = file.url else { return nil }
-            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: bucket, height: bucket), scale: 2, representationTypes: .thumbnail)
-            guard let picture = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage else { return nil }
-            return Poster(SquareRenderer.top(picture, side: bucket))
+            // The bucket is already in physical pixels. Applying a second Retina
+            // scale generated up to four times the needed native bitmap area.
+            let request = quickLookRequest(for: url, pixels: bucket)
+            let picture = try? await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage
+            } onCancel: { QLThumbnailGenerator.shared.cancel(request) }
+            guard let picture, !Task.isCancelled else { return nil }
+            return try? await BackgroundWork.run { Poster(SquareRenderer.top(picture, side: bucket)) }
         }
     }
 

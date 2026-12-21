@@ -310,7 +310,7 @@ private struct LibraryFile: Codable {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.trimMemory() } }
     }
 
-    init(vault: VaultStore, state: [VaultBrowserPart: Data], unreadable: Set<VaultBrowserPart> = [], session: UUID? = nil, shield: BrowserShield? = nil) {
+    init(vault: VaultStore, state: [VaultBrowserPart: Data], unreadable: Set<VaultBrowserPart> = [], session: UUID, shield: BrowserShield? = nil) {
         // These URLs are used only by the public browser.
         sessionsURL = URL.applicationSupportDirectory.appendingPathComponent("Browser.json")
         historyURL = sessionsURL
@@ -354,7 +354,7 @@ private struct LibraryFile: Codable {
     }
 
     @discardableResult func finishVaultLock() async -> BrowserLockDrafts {
-        guard privateLibrary, !tornDown, let vault else { return BrowserLockDrafts() }
+        guard privateLibrary, !tornDown, let vault, let vaultSession else { return BrowserLockDrafts() }
         if let finalStorageCapture { await finalStorageCapture.value }
         else { await captureLiveStorage() }
         finalStorageCapture = nil
@@ -371,12 +371,12 @@ private struct LibraryFile: Codable {
                 let data = try encoded(part)
                 guard data.count <= 16 * 1_048_576 else { throw FMError.tooLarge }
                 let base: Data?, unverified: Bool
-                do { base = try await vault.browserRecoveryBase(part); unverified = false }
+                do { base = try await vault.browserRecoveryBase(part, session: vaultSession); unverified = false }
                 catch { base = nil; unverified = true }
                 let draft = BrowserRecoveryDraft(part: part.rawValue, base: base, data: data,
                                                  requiresDecision: unverified || protectedParts.contains(part) || outcome.unsaved.contains(part))
                 let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-                outcome.sealed[part] = try await vault.sealWorkspace(encoder.encode(draft))
+                outcome.sealed[part] = try await vault.sealWorkspace(encoder.encode(draft), session: vaultSession)
             } catch { outcome.unsaved.insert(part) }
         }
         tearDown()
@@ -1890,7 +1890,8 @@ private struct LibraryFile: Codable {
     private func write(_ parts: Set<BrowserFilePart>) {
         let parts = parts.intersection(dirtyParts).subtracting(protectedParts)
         guard !parts.isEmpty else { return }
-        if let vault {
+        if privateLibrary {
+            guard let vault, let vaultSession else { return }
             for part in parts { due[part] = nil; dirtyParts.remove(part) }
             let previous = vaultWrites
             vaultWrites = Task {
@@ -1902,7 +1903,7 @@ private struct LibraryFile: Codable {
                         }
                         let total = shieldTotal
                         let document = try encoded(part)
-                        try await vault.saveBrowserState(document, part: part)
+                        try await vault.saveBrowserState(document, part: part, session: vaultSession)
                         retryCount[part] = nil
                         if part == .library { savedShieldTotal = total }
                     } catch {

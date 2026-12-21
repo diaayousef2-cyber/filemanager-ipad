@@ -93,16 +93,19 @@ extension AppModel {
     var redoTitle: String? { history.lastRedo(privateLibrary: inVault).map { "Redo " + $0.action } }
     /// Notes a finished operation. `changes` are in the order they happened.
     @discardableResult
-    func recordUndo(_ action: String, privateLibrary: Bool, _ changes: [ReversibleChange]) -> UUID? {
+    func recordUndo(_ action: String, privateLibrary: Bool, _ changes: [ReversibleChange], publicIdentities: [String: PublicFileIdentity]? = nil) -> UUID? {
         // The step belongs to the library on screen; inside the private library it may also hold
         // changes to the public area (made through its Public folder).
         let kept = changes.filter { !$0.isEmpty }
         guard !kept.isEmpty else { return nil }
-        let step = witnessedStep(action: action, privateLibrary: privateLibrary, changes: kept)
+        let step = witnessedStep(action: action, privateLibrary: privateLibrary, changes: kept, witnessed: publicIdentities)
         history.record(step)
         return step.id
     }
-    private func witnessedStep(action: String, privateLibrary: Bool, changes: [ReversibleChange]) -> UndoStep {
+    private func witnessedStep(action: String, privateLibrary: Bool, changes: [ReversibleChange], witnessed: [String: PublicFileIdentity]? = nil) -> UndoStep {
+        // A producer receipt is authoritative, including a missing path. Never
+        // let an external replacement become the object an earlier job can undo.
+        if let witnessed { return UndoStep(action: action, privateLibrary: privateLibrary, changes: changes, publicIDs: witnessed) }
         var ids: [String: PublicFileIdentity] = [:]
         for change in changes {
             let paths: [String]

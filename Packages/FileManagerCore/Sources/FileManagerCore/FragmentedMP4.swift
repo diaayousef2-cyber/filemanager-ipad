@@ -9,6 +9,7 @@ public final class FragmentSampleSource: MediaSampleSource {
     private let input: BufferedByteSource
     private let regions: [Int64]
     private let kinds: Set<MediaTrackKind>
+    private let regionAtPosition: ((Int64) -> Int)?
     // A fragment can span gigabytes. Keep its compact description, never the whole media body.
     private var spans: [Span] = []
     private var spanIndex = 0, sampleIndex = 0
@@ -65,10 +66,12 @@ public final class FragmentSampleSource: MediaSampleSource {
         var region: Int
     }
 
-    public init(_ bytes: MediaByteSource, discontinuities: [Int64] = [], kinds: Set<MediaTrackKind> = [.video, .audio]) {
+    public init(_ bytes: MediaByteSource, discontinuities: [Int64] = [], kinds: Set<MediaTrackKind> = [.video, .audio],
+                regionAtPosition: ((Int64) -> Int)? = nil) {
         input = BufferedByteSource(bytes)
         regions = discontinuities.sorted()
         self.kinds = kinds
+        self.regionAtPosition = regionAtPosition
     }
 
     public func next() throws -> MediaSample? {
@@ -85,6 +88,7 @@ public final class FragmentSampleSource: MediaSampleSource {
     }
 
     private func region(_ position: Int64) -> Int {
+        if let regionAtPosition { return regionAtPosition(position) }
         var low = 0, high = regions.count
         while low < high { let mid = (low + high) / 2; if regions[mid] <= position { low = mid + 1 } else { high = mid } }
         return low
