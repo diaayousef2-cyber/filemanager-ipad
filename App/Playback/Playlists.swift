@@ -375,8 +375,8 @@ struct AlbumDetailView: View {
             let original = sources[ref], style = styles[ref]
             let art = style?.artwork.flatMap { resolved[$0.source] }
             var image = art ?? original
-            image?.thumbnail = art != nil ? style?.artwork?.thumbnail : style?.thumbnail
-            if !album.display.liveThumbnails { image?.thumbnail = stillChoice(image?.thumbnail) }
+            let choice = art != nil ? style?.artwork?.thumbnail : style?.thumbnail
+            image?.thumbnail = album.display.liveThumbnails ? choice : stillChoice(choice)
             if let style, style.artwork != nil || style.thumbnail != nil { image?.thumbnailIdentity = "album-" + id.uuidString + "-" + (style.cacheID?.uuidString ?? ref.item?.uuidString ?? ref.path ?? "") }
             return AlbumRow(ref: ref, original: original, image: image, title: style?.alias ?? original?.name ?? "Missing original")
         }.filter { search.isEmpty || $0.title.localizedStandardContains(search) }
