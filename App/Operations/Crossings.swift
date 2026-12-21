@@ -41,12 +41,21 @@ extension AppModel {
                 id = try await plan(); job.crossingID = id
             }
             let result = try await self.vault.runCrossing(id, publicRoot: self.publicStore.root) { progress in job.report(progress) }
-            for path in result.removedSources { try? await self.relocatePublicReferences(from: path, to: nil) }
+            // One pass over resume/album/dock references, not one full pass and save per path.
+            if !result.removedSources.isEmpty {
+                do { try await self.relocatePublicReferences(result.removedSources.map { (from: $0, to: nil) }) }
+                catch { job.fail("Updating Public library references", error) }
+            }
+            try Task.checkCancellation()
+            guard token == self.epoch, self.inVault else { throw CancellationError() }
+            job.flushProgress()
             for failure in result.failures { job.fail(failure) }
-            let moved = job.total - result.failures.count
             let verb = job.title.hasPrefix("Moving") ? "Moved " : job.symbol == "lock.doc" ? "Encrypted " : "Decrypted "
             self.reveal(result.vaultItems.last?.uuidString ?? result.publicPaths.last, of: job)
-            self.announce(job, verb + Self.count(max(0, moved), "file"), symbol: "checkmark.circle.fill", undo: nil)
+            // Some failures describe folder attributes rather than a failed file transfer;
+            // subtracting every warning would undercount otherwise successful files.
+            self.announce(job, job.failures.isEmpty ? verb + Self.count(job.completed, "file") : "Transfer finished with issues",
+                          symbol: "checkmark.circle.fill", undo: nil)
         }, ended: { [weak self] job, error in
             guard let self else { return }
             // A transfer whose library locked leaves no trace here; its journal waits for the next unlock.

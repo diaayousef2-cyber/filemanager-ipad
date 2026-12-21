@@ -149,6 +149,75 @@ import XCTest
         XCTAssertEqual(browser.recentlyClosedTabs.count, 1)
     }
 
+    func testPartialSiteSettingsAreReadableButNeverOverwriteTheSavedOriginal() throws {
+        let (baseline, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = root.appendingPathComponent("Browser Library.json")
+        let source = Data(#"{"sites":{"healthy.org":{"zoom":125},"future.org":{"zoom":"unknown"}}}"#.utf8)
+        try source.write(to: saved)
+        let browser = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: baseline.shield)
+        XCTAssertEqual(browser.siteSettings["healthy.org"]?.zoom, 125)
+        XCTAssertTrue(browser.protectedParts.contains(.library))
+        browser.changePreference(\.suggestions, to: !browser.preferences.suggestions)
+        browser.persistNow()
+        XCTAssertEqual(try Data(contentsOf: saved), source)
+    }
+
+    func testUndoRestoresOriginalOpenerAfterDraggingAChildBeforeItsParent() throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let parent = BrowserTab(title: "Parent", address: "https://example.test/parent")
+        var child = BrowserTab(title: "Child", address: "https://example.test/child")
+        child.opener = parent.id
+        var grandchild = BrowserTab(title: "Grandchild", address: "https://example.test/grandchild")
+        grandchild.opener = child.id
+        browser.insertTab(parent, select: false)
+        browser.insertTab(child, select: false)
+        browser.insertTab(grandchild, select: false)
+        XCTAssertTrue(browser.moveTab(child.id, beside: parent.id, after: false))
+        XCTAssertTrue(browser.moveTab(grandchild.id, beside: child.id, after: false))
+        let before = browser.tabs
+        browser.closeTabs([parent.id, child.id, grandchild.id]); browser.undoClose()
+        XCTAssertEqual(browser.tabs, before)
+        XCTAssertEqual(browser.origins(of: grandchild.id).map(\.id), [child.id, parent.id])
+    }
+
+    func testTranslationFailureRestoresTheVisibleDOMButNotALaterPageEdit() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let view = browser.currentView
+        browser.navigate(controls + "first")
+        try await waitForPage("First browser fixture", in: browser)
+        let tab = browser.selectedTab, translator = browser.translator
+        let ticket = translator.prepare(tab)
+        translator.begin(tab, pair: .init(source: .init(identifier: "es"), target: .init(identifier: "en")))
+        browser.connectTranslator()
+        let script = "document.body.innerHTML = '<p id=p>primero</p><b id=b>segundo</b><i>tercero</i>';" +
+            PageTranslationScript.source + "\nreturn fmTranslate.start(fmTranslate.sample().documentID, owner)"
+        let raw = try await view.callAsyncJavaScript(script, arguments: ["owner": ticket.uuidString], in: nil, contentWorld: PageTranslationScript.world)
+        let rows = try XCTUnwrap(raw as? [[Any]])
+        let items = rows.compactMap { row -> (Int, String)? in
+            guard row.count == 2, let id = row[0] as? NSNumber, let text = row[1] as? String else { return nil }
+            return (id.intValue, text)
+        }
+        XCTAssertEqual(items.map { $0.1 }, ["primero", "segundo", "tercero"])
+        translator.enqueue(tab, items: Array(items.prefix(2)))
+        translator.enqueue(tab, items: Array(items.suffix(1)))
+        var batches = 0
+        await translator.process { texts in
+            batches += 1
+            if batches == 1 { return Dictionary(uniqueKeysWithValues: texts.map { ($0.0, "Translated") }) }
+            let interim = try await view.evaluateJavaScript("document.getElementById('p').textContent") as? String
+            XCTAssertEqual(interim, "Translated")
+            _ = try await view.evaluateJavaScript("document.getElementById('b').firstChild.nodeValue='Site update'")
+            throw CocoaError(.fileReadUnknown)
+        }
+        XCTAssertEqual(batches, 2)
+        XCTAssertFalse(translator.translating(tab))
+        let result = try await view.evaluateJavaScript("Array.from(document.body.children,x=>x.textContent)") as? [String]
+        XCTAssertEqual(result, ["primero", "Site update", "tercero"])
+    }
+
     func testWebKitAppendsAnExplicitNextPageWithoutReplacingTheDocument() async throws {
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }

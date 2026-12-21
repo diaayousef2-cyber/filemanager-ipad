@@ -232,7 +232,7 @@ extension AppModel {
     func open(_ entry: ExplorerEntry) async throws -> OpenFile {
         if let id = entry.vaultID {
             guard inVault, let session = privateAlbumSession else { throw FMError.locked }
-            let reader = try await vault.reader(for: id, session: session)
+            let reader = try await vault.reader(for: id, session: session, expectedStorage: entry.storage)
             guard inVault, privateAlbumSession == session else { await vault.release(reader); throw FMError.locked }
             return OpenFile(entry: entry, reader: reader)
         }

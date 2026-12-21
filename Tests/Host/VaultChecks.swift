@@ -432,6 +432,14 @@ struct VaultChecks {
             }
             expect(dropped == nil, "registry does not retain dropped readers")
             let live = try await store.reader(for: note.id, session: old)
+            let editable = try await store.importData(Data("before".utf8), name: "editable.txt", parent: nil, session: old)
+            try await store.saveText(editable.id, text: "after", session: old)
+            await expectError("old content cannot open replaced reader", { ($0 as? FMError) == .conflict }) {
+                _ = try await store.reader(for: editable.id, session: old, expectedStorage: editable.storageID)
+            }
+            await expectError("old content cannot expose encrypted replacement", { ($0 as? FMError) == .conflict }) {
+                _ = try await store.encryptedFileURL(for: editable.id, session: old, expectedStorage: editable.storageID)
+            }
             try await store.moveToTrash([note.id], session: old)
             guard let tomb = try await store.item(note.id).trashed else { throw FMError.invalidData }
             _ = try await store.restoreFromTrash([note.id], session: old)
@@ -452,6 +460,8 @@ struct VaultChecks {
             do { _ = try live.read(offset: 0, count: 1); expect(false, "active reader not revoked") }
             catch { expect((error as? FMError) == .locked, "active reader revoked") }
             let fresh = try await store.unlockSession(passcode: "2468")
+            await expectError("retired session cannot enumerate", { ($0 as? FMError) == .locked }) { _ = try await store.list(parent: nil, session: old) }
+            await expectError("retired session cannot open reader", { ($0 as? FMError) == .locked }) { _ = try await store.reader(for: editable.id, session: old) }
             await expectError("retired session cannot import", { ($0 as? FMError) == .locked }) {
                 _ = try await store.importData(Data([0]), name: "late.bin", parent: nil, session: old)
             }

@@ -81,10 +81,13 @@ private struct LibraryFile: Codable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         bookmarks = try? values.decodeIfPresent(BookmarkTree.self, forKey: .bookmarks)
         preferences = try? values.decodeIfPresent(BrowserPreferences.self, forKey: .preferences)
-        sites = (try? values.decodeIfPresent([String: Lenient<BrowserSiteSettings>].self, forKey: .sites))?.compactMapValues(\.value)
+        let records = try? values.decodeIfPresent([String: Lenient<BrowserSiteSettings>].self, forKey: .sites)
+        sites = records?.compactMapValues(\.value)
+        // Keep good site choices usable, but never serialize their partial map over the original.
+        let lostSite = records?.count != sites?.count
         func present(_ key: CodingKeys) -> Bool { values.contains(key) && (try? values.decodeNil(forKey: key)) == false }
         hasUnreadableField = values.allKeys.isEmpty || (present(.bookmarks) && bookmarks == nil) ||
-            (present(.preferences) && preferences == nil) || (present(.sites) && sites == nil)
+            (present(.preferences) && preferences == nil) || (present(.sites) && (sites == nil || lostSite))
     }
 
     private struct Lenient<Value: Decodable>: Decodable {
@@ -1200,6 +1203,29 @@ private struct LibraryFile: Codable {
     func put(_ tab: BrowserTab, at index: Int) {
         sessions[sessionIndex].tabs.insert(tab, at: max(0, min(tabs.count, index)))
         if !incognito { save() }
+    }
+
+    /// The visible strip order is independent of who opened whom. Reattach a restored child's
+    /// missing opener only after its entire closed batch has had a chance to return.
+    func restoreBatchOpeners(_ expected: [UUID: UUID]) {
+        guard !expected.isEmpty else { return }
+        var group = sessions[sessionIndex]
+        let ids = Set(group.tabs.map(\.id))
+        var links = Dictionary(uniqueKeysWithValues: group.tabs.compactMap { tab in tab.opener.map { (tab.id, $0) } })
+        for (child, parent) in expected where ids.contains(child) && ids.contains(parent) && links[child] == nil {
+            links[child] = parent
+        }
+        let valid = BrowserTabChain.resolved(group.tabs.map(\.id), openers: links)
+        var changed = false
+        for i in group.tabs.indices where group.tabs[i].opener == nil {
+            let id = group.tabs[i].id
+            if let want = expected[id], valid[id] == want {
+                group.tabs[i].opener = want
+                changed = true
+            }
+        }
+        if changed { sessions[sessionIndex] = group }
+        // Restoring and inserting the tabs already scheduled this session's save.
     }
 
     /// Opens a link in the other profile kind: a regular tab from Incognito never happens; from a regular

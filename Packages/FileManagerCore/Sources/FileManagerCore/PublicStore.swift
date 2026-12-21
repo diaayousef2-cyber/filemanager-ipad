@@ -376,24 +376,43 @@ public actor PublicStore {
     /// Copies a file or folder into the library, keeping both when the name is taken. The copy
     /// runs outside the actor; only publishing it under a free name runs inside.
     @discardableResult
-    public nonisolated func importFile(_ source: URL, in path: String) async throws -> String {
+    public nonisolated func importFile(_ source: URL, in path: String, consumingCopy owned: PublicFileIdentity? = nil) async throws -> String {
         try PathPolicy.filename(source.lastPathComponent)
         let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
         guard values.isSymbolicLink != true, values.isRegularFile == true || values.isDirectory == true else {
             throw FMError.unsupported("Only files and folders can be imported.")
         }
-        _ = path.isEmpty ? root : try PathPolicy.child(path, of: root)
+        let directory = path.isEmpty ? root : try PathPolicy.child(path, of: root)
+        if let owned, try acceptsDisposableCopy(source, identity: owned, destination: directory) {
+            // The picker already made this private copy. Rename it into place instead
+            // of allocating and writing a second multi-GB temporary payload.
+            try Task.checkCancellation()
+            return try await publish(source, named: source.lastPathComponent, in: path, style: .number, expectedSource: owned)
+        }
         let pending = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: pending) }
         try FileManager.default.copyItem(at: source, to: pending)
         try Task.checkCancellation()
         return try await publish(pending, named: source.lastPathComponent, in: path, style: .number)
     }
+    /// Ownership comes only from our private staging or a system-provided import
+    /// copy, never a Files URL opened in place. A live library or Trash path is
+    /// never consumable even if a caller accidentally supplies an identity for it.
+    private nonisolated func acceptsDisposableCopy(_ source: URL, identity: PublicFileIdentity, destination: URL) throws -> Bool {
+        guard PublicFileIdentity.read(source) == identity else { throw FMError.conflict }
+        let parts = source.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
+        for protected in [root, trashRoot] {
+            let base = protected.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
+            guard !parts.starts(with: base), !base.starts(with: parts) else { throw FMError.invalidPath }
+        }
+        return PublicFileIdentity.read(destination)?.device == identity.device
+    }
+
     /// Replaces exactly the item that was on screen when Replace was confirmed.
     /// Copies are completed outside the actor. If an import's source *is* the
     /// destination there are no disk writes, and nothing goes to Recently Deleted.
     public nonisolated func replaceFile(_ source: URL, at path: String, expected: PublicFileIdentity,
-                                        sourceIdentity: PublicFileIdentity? = nil, moving: Bool = false) async throws -> UUID? {
+                                        sourceIdentity: PublicFileIdentity? = nil, moving: Bool = false, consumingCopy owned: PublicFileIdentity? = nil) async throws -> UUID? {
         try Self.checkMutable(path)
         let original = try fileURL(path)
         guard let incoming = PublicFileIdentity.read(source), PublicFileIdentity.read(original) == expected,
@@ -402,6 +421,10 @@ public actor PublicStore {
         let a = source.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
         let b = original.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
         guard !a.starts(with: b), !b.starts(with: a) else { throw FMError.invalidPath }
+        if let owned, try acceptsDisposableCopy(source, identity: owned, destination: original),
+           PublicFileIdentity.read(trashRoot.deletingLastPathComponent())?.device == owned.device {
+            return try await publishReplacement(source, sourceID: owned, at: path, expected: expected)
+        }
         if moving {
             let rootParts = root.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
             guard a.starts(with: rootParts) else { throw FMError.invalidPath }
@@ -416,6 +439,7 @@ public actor PublicStore {
         let folderDate = isFolder ? try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate : nil
         try FileManager.default.copyItem(at: source, to: staged)
         try Task.checkCancellation()
+        if isFolder { try prepareReplacementArtwork(from: source, staged: staged, to: path) }
         if let stamp, try FileSystemSupport.Stamp(source) != stamp { throw FMError.conflict }
         if isFolder, try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate != folderDate { throw FMError.conflict }
         guard PublicFileIdentity.read(source) == incoming,
@@ -499,8 +523,17 @@ public actor PublicStore {
         guard Self.isDirectory(directory) else { throw FMError.invalidPath }
         let unique = try FileNaming.unique(name, folder: Self.isDirectory(item), style: style) { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
         let originalParent = item.deletingLastPathComponent()
-        if let id = expectedSource, PublicFileIdentity.read(item) != id { throw FMError.conflict }
-        try FileManager.default.moveItem(at: item, to: directory.appendingPathComponent(unique))
+        if let id = expectedSource {
+            guard PublicFileIdentity.read(item) == id else { throw FMError.conflict }
+            // Unlike Foundation's moveItem a rename never silently starts a
+            // cross-volume copy and never overwrites a name claimed meanwhile.
+            let target = directory.appendingPathComponent(unique)
+            let code = item.withUnsafeFileSystemRepresentation { source in target.withUnsafeFileSystemRepresentation { destination -> Int32 in
+                guard let source, let destination else { return EINVAL }
+                return fm_download_rename_exclusive(source, destination)
+            } }
+            guard code == 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+        } else { try FileManager.default.moveItem(at: item, to: directory.appendingPathComponent(unique)) }
         try FileSystemSupport.synchronizeDirectory(directory)
         if originalParent.standardizedFileURL != directory.standardizedFileURL {
             try FileSystemSupport.synchronizeDirectory(originalParent)

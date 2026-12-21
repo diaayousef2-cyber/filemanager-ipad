@@ -77,6 +77,81 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
 @MainActor final class DownloadTests: XCTestCase {
     private let server = "http://127.0.0.1:8765"
 
+    func testIgnoredRangeDiscardsPrefixAndRequiresExactPartialResponses() throws {
+        let url = URL(string: "https://example.test/plain-segment")!
+        func response(_ code: Int, _ headers: [String: String]) -> HTTPURLResponse {
+            HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
+        }
+        let prefix: Int64 = 64 << 20, range = (prefix + 3)..<(prefix + 7)
+        var window = StreamBodyWindow(requested: range, limit: 4, maximum: 16)
+        try window.begin(response(200, ["Content-Length": String(prefix + 20)]))
+        let reusable = Data(repeating: 7, count: 1 << 20)
+        for _ in 0..<64 {
+            XCTAssertTrue(try window.consume(reusable))
+            XCTAssertTrue(window.data.isEmpty, "A discarded prefix must not reside in the collector")
+        }
+        XCTAssertFalse(try window.consume(Data([0, 1, 2, 3, 4, 5, 6, 7, 8])))
+        XCTAssertEqual(try window.finish(), Data([3, 4, 5, 6]))
+        var partial = StreamBodyWindow(requested: 3..<7, limit: 4, maximum: 16)
+        XCTAssertThrowsError(try partial.begin(response(206, [:])))
+        XCTAssertThrowsError(try partial.begin(response(206, ["Content-Range": "bytes 2-5/100"])))
+        try partial.begin(response(206, ["Content-Range": "bytes 3-6/*", "Content-Length": "4"]))
+        XCTAssertTrue(try partial.consume(Data([3, 4])))
+        XCTAssertThrowsError(try partial.finish())
+        XCTAssertTrue(try partial.consume(Data([5, 6])))
+        XCTAssertEqual(try partial.finish(), Data([3, 4, 5, 6]))
+        XCTAssertThrowsError(try partial.consume(Data([7])))
+        XCTAssertThrowsError(try StreamBodyWindow.range(.init(offset: Int64.max - 1, length: 10)))
+        var large = StreamBodyWindow(requested: nil, limit: 8, maximum: 24)
+        XCTAssertThrowsError(try large.begin(response(200, ["Content-Length": "12"]))) { XCTAssertTrue($0 is StreamBodyNeedsRoom) }
+        XCTAssertThrowsError(try large.begin(response(200, ["Content-Length": "25"]))) { XCTAssertEqual($0 as? FMError, .tooLarge) }
+    }
+
+    func testOversizedAndLengthlessSegmentsDrainInOrderWithoutStarvingSmallBodies() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sizes = [211, 22, 150, 11, 199, 31, 30, 29]
+        var tracks: [StreamTrackPlan] = [], expected: [Data] = [], spools: [PlainSpool] = []
+        for track in 0..<3 {
+            var pieces: [StreamPlanPiece] = [], bytes = Data()
+            for (n, count) in sizes.enumerated() {
+                let seed = 51 * track + n
+                let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(count)&seed=\(seed)&nolength=\(n.isMultiple(of: 2) ? 1 : 0)")!
+                pieces.append(.init(url: url, range: nil, key: nil, sequence: UInt64(n), isInit: false, region: 0, duration: 1))
+                bytes.append(contentsOf: [0, 0, 0, UInt8(count), 0, 0, 0, 0]); bytes.append(expectedFile(count, seed: seed))
+            }
+            tracks.append(.init(role: .subtitle, pieces: pieces)); expected.append(bytes)
+            spools.append(try PlainSpool(url: root.appendingPathComponent("track-\(track)")))
+        }
+        defer { spools.forEach { $0.close() } }
+        let plan = StreamPlan(format: .files, source: tracks[0].pieces[0].url, tracks: tracks, keys: [], live: false, duration: 8, quality: nil)
+        let http = TransferHTTP(identity: .init(cookies: [], context: .init())); defer { http.close() }
+        let engine = StreamTransfer(plan: plan, progress: .init(tracks: tracks.count), http: http, spools: spools, connections: 12, recording: nil,
+                                    limits: .init(piece: 64, pool: 128, exceptional: 256), refresh: { _, _ in nil }, persist: { _, _ in }, report: { _, _, _, _ in })
+        let (_, end) = try await engine.run()
+        XCTAssertEqual(end.tracks.map(\.appended), [8, 8, 8])
+        for (index, spool) in spools.enumerated() {
+            XCTAssertEqual(try spool.reader().read(expected[index].count), expected[index])
+        }
+    }
+
+    func testFixedDownloadWithMissingSegmentFailsRatherThanPublishingIncompleteMedia() async throws {
+        let good = URL(string: "\(server)/dl/file?key=\(UUID())&size=20&seed=91")!
+        let missing = URL(string: "\(server)/missing/\(UUID()).vtt")!
+        let pieces: [StreamPlanPiece] = [good, missing, good].enumerated().map {
+            .init(url: $0.element, range: nil, key: nil, sequence: UInt64($0.offset), isInit: false, region: 0, duration: 1)
+        }
+        let plan = StreamPlan(format: .files, source: good, tracks: [.init(role: .subtitle, pieces: pieces)], keys: [], live: false, duration: 3, quality: nil)
+        let http = TransferHTTP(identity: .init(cookies: [], context: .init())); defer { http.close() }
+        let spool = DownloadSpoolProbe(fails: false)
+        let engine = StreamTransfer(plan: plan, progress: .init(tracks: 1), http: http, spools: [spool], connections: 1, recording: nil,
+                                    refresh: { _, _ in nil }, persist: { _, _ in }, report: { _, _, _, _ in })
+        do { _ = try await engine.run(); XCTFail("A fixed download must never complete with a missing segment") }
+        catch { XCTAssertTrue(error is StreamExpired, String(describing: error)) }
+        XCTAssertEqual(engine.snapshot.1.tracks[0].appended, 1); XCTAssertNil(engine.snapshot.1.missing)
+    }
+
     override func tearDown() { DownloadSettings().save(); super.tearDown() }
 
     func testCheckpointWriterCoalescesByRealmRetriesFailuresAndHonorsDiscard() async throws {

@@ -4,9 +4,8 @@ import VLCKit
 import FileManagerCore
 
 /// The editor's own preview: an `AVPlayer` on the trimmed, re-timed composition with the
-/// color, crop and rotation applied, rebuilt 150 ms after a change. A second, muted player
-/// shows the original at the same moment for the before/after view. Nothing touches the file
-/// until Export.
+/// color, crop and rotation applied, rebuilt 150 ms after a change. A second decoder lives
+/// only while the original is actually visible in before/after or touch-and-hold.
 @MainActor final class EditorPreview: ObservableObject {
     let source: AVURLAsset?
     let sourceDuration: Double
@@ -26,7 +25,7 @@ import FileManagerCore
     private var observer: Any?
     private var observed: AVPlayer?
     private var stillTask: Task<Void, Never>?
-    private var stillSource: CIImage?
+    private var stillSource: (time: Double, image: CIImage)?
     private var stillMaker: VLCStillMaker?
     private var stopped = false
 
@@ -35,12 +34,22 @@ import FileManagerCore
         sourceDuration = playback.duration
         if !playback.usingVLC, !playback.streamed, let asset = playback.asset {
             source = asset
-            if kind == .video { let player = AVPlayer(playerItem: AVPlayerItem(asset: asset)); player.isMuted = true; original = player }
         } else {
             source = nil
             problem = playback.streamed ? "Saved streams cannot be edited yet. Play them here, or export them once they are saved as a single video." :
                 "Motion preview and export need a format Apple's decoder supports. Colors, crop and rotation are previewed on a still frame."
             if kind == .video, !playback.streamed { stillMaker = VLCStillMaker(playback: playback) }
+        }
+    }
+
+    var canCompare: Bool { !stopped && kind == .video && source != nil }
+    func setComparing(_ wanted: Bool) {
+        if wanted, canCompare, let source {
+            guard original == nil else { return }
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: source))
+            player.isMuted = true; original = player; syncOriginal(force: true)
+        } else if let previous = original {
+            previous.pause(); previous.replaceCurrentItem(with: nil); original = nil
         }
     }
 
@@ -68,10 +77,12 @@ import FileManagerCore
                 let target = map?.edited(fromSource: previous) ?? 0
                 self.clock.seconds = target
                 await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                try Task.checkCancellation()
+                guard !self.stopped, player.currentItem === item else { return }
                 self.syncOriginal(force: true)
                 if self.playing { player.playImmediately(atRate: 1) }
                 self.problem = nil
-            } catch is CancellationError {} catch { self.problem = error.localizedDescription }
+            } catch is CancellationError {} catch { if !Task.isCancelled && !self.stopped { self.problem = error.localizedDescription } }
             if !Task.isCancelled { self.building = false }
         }
     }
@@ -93,7 +104,9 @@ import FileManagerCore
         guard let original, let map else { return }
         let target = map.source(fromEdited: clock.seconds)
         let drift = abs(original.currentTime().seconds - target)
-        if force || !playing || drift > 0.15 { original.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
+        if force || drift > (playing ? 0.15 : 1.0 / 120) {
+            original.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         if playing { if original.rate != Float(map.speed) { original.rate = Float(map.speed) } } else if original.rate != 0 { original.pause() }
     }
 
@@ -116,17 +129,26 @@ import FileManagerCore
 
     private func refreshStill(at time: Double) {
         guard let stillMaker else { return }
-        let edits = self.edits
+        let edits = self.edits, requested = time.isFinite ? min(max(0, time), max(0, sourceDuration)) : 0
         stillTask?.cancel()
         stillTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            guard let self, !Task.isCancelled else { return }
-            if self.stillSource == nil { self.stillSource = await stillMaker.frame(at: time) }
-            guard let source = self.stillSource, !Task.isCancelled else { return }
-            let upright = source.extent.size
-            let output = VideoRendering.outputSize(upright: upright, edits: edits, maxSide: 1280)
-            let rendered = VideoRendering.render(source, edits: edits, output: output)
-            if let cg = VideoRendering.context.createCGImage(rendered, from: CGRect(origin: .zero, size: output)) { self.still = UIImage(cgImage: cg) }
+            guard let self, !self.stopped, !Task.isCancelled else { return }
+            let source: CIImage
+            if let cached = self.stillSource, cached.time == requested { source = cached.image }
+            else {
+                guard let fresh = await stillMaker.frame(at: requested), !Task.isCancelled, !self.stopped else { return }
+                source = fresh; self.stillSource = (requested, fresh)
+            }
+            // On the fallback path a real Core Image render can otherwise block gestures on
+            // the main actor. Filters share the export context; only one rendered still is kept.
+            let cg = try? await BackgroundWork.run {
+                try Task.checkCancellation()
+                let output = VideoRendering.outputSize(upright: source.extent.size, edits: edits, maxSide: 1280)
+                let rendered = VideoRendering.render(source, edits: edits, output: output)
+                return VideoRendering.context.createCGImage(rendered, from: CGRect(origin: .zero, size: output))
+            }
+            if let cg, !Task.isCancelled, !self.stopped { self.still = UIImage(cgImage: cg) }
         }
     }
 
@@ -134,8 +156,8 @@ import FileManagerCore
         stopped = true; build?.cancel(); stillTask?.cancel(); stillMaker?.cancel()
         if let observer, let observed { observed.removeTimeObserver(observer) }
         observer = nil; observed = nil
-        edited?.pause(); edited?.replaceCurrentItem(with: nil); original?.pause(); original?.replaceCurrentItem(with: nil)
-        edited = nil; original = nil; still = nil; stillSource = nil
+        edited?.pause(); edited?.replaceCurrentItem(with: nil); setComparing(false)
+        edited = nil; still = nil; stillSource = nil
     }
 }
 
@@ -144,6 +166,7 @@ import FileManagerCore
     private let make: () -> VLCMedia?
     private var thumbnailer: VLCMediaThumbnailer?
     private var relay: ThumbnailRelay?
+    private var request: UUID?
     private let duration: Double
     private let width: CGFloat
     init(playback: PlaybackController, width: CGFloat = 1280) {
@@ -154,17 +177,27 @@ import FileManagerCore
     }
     func frame(at time: Double) async -> CIImage? { await image(at: time).map { CIImage(cgImage: $0) } }
     func image(at time: Double) async -> CGImage? {
-        guard let media = make() else { return nil }
-        return await withCheckedContinuation { continuation in
-            let relay = ThumbnailRelay { image in continuation.resume(returning: image) }
-            let thumbnailer = VLCMediaThumbnailer(media: media, delegate: relay, andVLCLibrary: nil)
-            thumbnailer.thumbnailWidth = width; thumbnailer.thumbnailHeight = 0
-            thumbnailer.snapshotPosition = Float(duration > 0 ? min(0.98, max(0.02, time / duration)) : 0.1)
-            self.relay = relay; self.thumbnailer = thumbnailer
-            thumbnailer.fetchThumbnail()
+        cancel()
+        guard !Task.isCancelled, let media = make() else { return nil }
+        let id = UUID(); request = id
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let relay = ThumbnailRelay { [weak self] image in
+                    if self?.request == id { self?.detach() }
+                    continuation.resume(returning: image)
+                }
+                let thumbnailer = VLCMediaThumbnailer(media: media, delegate: relay, andVLCLibrary: nil)
+                thumbnailer.thumbnailWidth = width; thumbnailer.thumbnailHeight = 0
+                thumbnailer.snapshotPosition = Float(duration > 0 ? min(1, max(0, time / duration)) : 0.1)
+                self.relay = relay; self.thumbnailer = thumbnailer
+                thumbnailer.fetchThumbnail()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in if self?.request == id { self?.cancel() } }
         }
     }
-    func cancel() { thumbnailer?.delegate = nil; thumbnailer = nil; relay = nil }
+    private func detach() { request = nil; thumbnailer?.delegate = nil; thumbnailer = nil; relay = nil }
+    func cancel() { let current = relay; detach(); current?.cancel() }
 }
 
 /// Before/after: the original on the left of the line, the edit on the right; hold to see
@@ -192,16 +225,27 @@ private struct PreviewStage: View {
                     Rectangle().fill(.white).frame(width: 2).shadow(radius: 2).position(x: width * split, y: geometry.size.height / 2)
                     Image(systemName: "arrow.left.and.right.circle.fill").font(.title).foregroundStyle(.white, .black.opacity(0.5))
                         .position(x: width * split, y: geometry.size.height / 2)
-                        .gesture(DragGesture(minimumDistance: 0).onChanged { split = min(0.95, max(0.05, $0.location.x / max(1, width))) })
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("editor.preview")).onChanged { split = min(0.95, max(0.05, $0.location.x / max(1, width))) })
                         .accessibilityLabel("Before and after divider")
+                        .accessibilityValue(split.formatted(.percent.precision(.fractionLength(0))))
+                        .accessibilityAdjustableAction { direction in
+                            switch direction {
+                            case .increment: split = min(0.95, split + 0.05)
+                            case .decrement: split = max(0.05, split - 0.05)
+                            @unknown default: break
+                            }
+                        }
                     HStack { tag("Before"); Spacer(); tag("After") }.padding(10).frame(maxHeight: .infinity, alignment: .top)
                 }
                 if holding { tag("Original").padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading) }
                 if preview.building { ProgressView().tint(.white).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing) }
             }
+            .coordinateSpace(name: "editor.preview")
             .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 30, perform: {}, onPressingChanged: { holding = $0 && preview.original != nil })
+            .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 30, perform: { holding = preview.canCompare }, onPressingChanged: { if !$0 { holding = false } })
         }
+        .onChange(of: compare || holding, initial: true) { _, shown in preview.setComparing(shown) }
+        .onDisappear { holding = false; preview.setComparing(false) }
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain).accessibilityLabel("Edited preview").accessibilityHint("Touch and hold to see the original.")
     }
@@ -242,7 +286,7 @@ struct EditorView: View {
                     if preview.duration > 0 {
                         EditorTimeline(preview: preview, clock: preview.clock)
                     }
-                    if file.entry.kind == .video, preview.original != nil {
+                    if preview.canCompare {
                         Picker("View", selection: $compare) { Text("Edited").tag(false); Text("Before / After").tag(true) }.pickerStyle(.segmented)
                     }
                     if let message = preview.problem { Label(message, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary) }

@@ -55,6 +55,9 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
     private var destination: Target?
     private var incoming: UIView?
     private var outgoing: UIView?
+    /// A fading snapshot is still a real view on screen. Keep it removable
+    /// when the session/scene changes, even after its swipe has ended.
+    private var fading: UIView?
     private let dim = UIView()
     private let shade = EdgeShade()
     private var progress: CGFloat = 0
@@ -88,16 +91,23 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
         if context == awaiting {
             arrived = true
             if phase == .covering { uncover() }
-        } else if phase == .tracking {
+        } else if phase != .idle || fading != nil {
             clear()
         }
+    }
+
+    /// The browser may change location before its off-main listing is ready.
+    /// Keep only the destination our active gesture is actually waiting for.
+    func navigating(to context: String) {
+        guard context != awaiting, active || fading != nil else { return }
+        clear()
     }
 
     // MARK: Gesture
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let container else { return false }
-        if phase == .covering { finishCover() }
+        if phase == .covering || fading != nil { clear() }
         guard phase == .idle, allowed() else { return false }
         let velocity = pan.velocity(in: container), moved = pan.translation(in: container)
         let sideways = abs(velocity.x) > 0 || abs(velocity.y) > 0 ? velocity : moved
@@ -261,11 +271,18 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
         let still = incoming
         incoming = nil
         clear()
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { still?.alpha = 0 } completion: { _ in still?.removeFromSuperview() }
+        fading = still
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { still?.alpha = 0 } completion: { [weak self] _ in
+            still?.removeFromSuperview()
+            if self?.fading === still { self?.fading = nil }
+        }
     }
 
     func clear() {
-        if phase == .tracking { pan.isEnabled = false; pan.isEnabled = true }
+        let wasTracking = phase == .tracking
+        phase = .idle
+        if wasTracking { pan.isEnabled = false; pan.isEnabled = true }
+        fading?.layer.removeAllAnimations(); fading?.removeFromSuperview(); fading = nil
         animator?.stopAnimation(true); animator = nil
         reveal?.cancel(); reveal = nil
         for view in [incoming, outgoing, dim, shade] as [UIView?] { view?.removeFromSuperview(); view?.transform = .identity; view?.alpha = 1 }

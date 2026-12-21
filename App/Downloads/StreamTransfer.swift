@@ -68,15 +68,15 @@ final class StreamTransfer: @unchecked Sendable {
     /// When a piece last arrived whole: the link and the host still work.
     private var lastSuccess: ContinuousClock.Instant?
     private var lastSlowdown: ContinuousClock.Instant?
-    private static let bufferLimit = 192 * 1_048_576
+    private let limits: StreamInputLimits
 
     init(plan: StreamPlan, progress: StreamProgress, http: TransferHTTP, spools: [TransferSpool], connections: Int, recording: RecordingControl?,
-         checkpointInterval: Duration = .seconds(5), refresh: @escaping Refresh, persist: @escaping @Sendable (StreamPlan, StreamProgress) -> Void,
+         checkpointInterval: Duration = .seconds(5), limits: StreamInputLimits = .standard, refresh: @escaping Refresh, persist: @escaping @Sendable (StreamPlan, StreamProgress) -> Void,
          report: @escaping @Sendable (Int, Int, Int64, Int) -> Void) {
         self.plan = plan; self.progress = progress; durable = (plan, progress); self.http = http; self.spools = spools
-        self.checkpointInterval = checkpointInterval
+        self.checkpointInterval = checkpointInterval; self.limits = limits
         concurrency = max(1, min(16, connections)); self.recording = recording; self.refresh = refresh; self.persist = persist; self.report = report
-        received = progress.tracks.reduce(0) { $0 + $1.length }
+
     }
 
     /// Callers persist this even on an I/O error. It must never pair a newer
@@ -85,11 +85,18 @@ final class StreamTransfer: @unchecked Sendable {
 
     func run() async throws -> (StreamPlan, StreamProgress) {
         try Task.checkCancellation()
-        guard spools.count == plan.tracks.count, progress.tracks.count == plan.tracks.count else { throw FMError.invalidData }
+        guard !spools.isEmpty, spools.count <= 256, spools.count == plan.tracks.count,
+              progress.tracks.count == plan.tracks.count else { throw FMError.invalidData }
+        var known: Int64 = 0
         for (index, spool) in spools.enumerated() {
-            let length = progress.tracks[index].length
-            if spool.length != length { try spool.truncate(to: length) }
+            let state = progress.tracks[index], pieces = plan.tracks[index].pieces
+            guard (0...pieces.count).contains(state.appended), (0...DownloadPolicy.maximum).contains(state.length),
+                  state.seconds.isFinite, state.seconds >= 0, spool.length >= state.length else { throw FMError.invalidData }
+            // Shrink an unacknowledged tail. Never extend a missing prefix with zeros.
+            if spool.length != state.length { try spool.truncate(to: state.length) }
+            known += state.length
         }
+        lock.withLock { received = known }
         do {
             try await withTaskCancellationHandler {
                 while true {
@@ -117,50 +124,90 @@ final class StreamTransfer: @unchecked Sendable {
 
     // MARK: Scheduling
 
+    private struct Ticket: Sendable {
+        var track: Int, index: Int, bytes: Int
+        var large: Bool, retry: Bool
+    }
+    private enum PieceResult: Sendable { case ready(Data), needsRoom, appended }
+
     private func downloadAvailable() async throws {
-        try await withThrowingTaskGroup(of: (Int, Int, Data).self) { group in
-            var running = 0, buffered = 0
+        try await withThrowingTaskGroup(of: (Ticket, PieceResult).self) { group in
+            var running = 0, charged = 0, largeInFlight = false
             var next = lock.withLock { progress.tracks.map(\.appended) }
             var waiting: [[Int: Data]] = Array(repeating: [:], count: next.count)
-            func schedule() {
-                while running < lock.withLock({ concurrency }) {
-                    let choice: Int? = lock.withLock {
-                        var best: (track: Int, seconds: Double)?
-                        for track in plan.tracks.indices where next[track] < plan.tracks[track].pieces.count {
-                            let ahead = next[track] - progress.tracks[track].appended
-                            guard ahead < max(4, concurrency * 2), buffered < Self.bufferLimit || ahead == 0 else { continue }
+            var deferred: [Set<Int>] = Array(repeating: [], count: next.count)
+            func schedule() throws {
+                while true {
+                    let ticket: Ticket? = try lock.withLock {
+                        guard running < concurrency else { return nil }
+                        var best: (ticket: Ticket, seconds: Double)?
+                        for track in plan.tracks.indices {
+                            let frontier = progress.tracks[track].appended
+                            let retry = deferred[track].contains(frontier)
+                            let index = retry ? frontier : next[track]
+                            guard index < plan.tracks[track].pieces.count,
+                                  index - frontier < max(4, concurrency * 2) else { continue }
+                            let span = try StreamBodyWindow.range(plan.tracks[track].pieces[index].range)
+                            let amount = span.map { $0.upperBound - $0.lowerBound } ?? Int64(limits.piece)
+                            guard amount <= Int64(limits.exceptional) else { throw FMError.tooLarge }
+                            let large = retry || amount > Int64(limits.piece)
+                            if large {
+                                guard !largeInFlight, index == frontier else { continue }
+                            } else if Int(amount) > limits.pool - charged { continue }
+                            let ticket = Ticket(track: track, index: index, bytes: large ? limits.exceptional : Int(amount), large: large, retry: retry)
                             let seconds = progress.tracks[track].seconds
-                            if best == nil || seconds < best!.seconds { best = (track, seconds) }
+                            if best == nil || seconds < best!.seconds { best = (ticket, seconds) }
                         }
-                        return best?.track
+                        return best?.ticket
                     }
-                    guard let track = choice else { return }
-                    let index = next[track]
-                    next[track] += 1
+                    guard let ticket else { return }
+                    if ticket.retry { deferred[ticket.track].remove(ticket.index) } else { next[ticket.track] += 1 }
                     running += 1
-                    group.addTask { (track, index, try await self.piece(track, index)) }
+                    if ticket.large { largeInFlight = true } else { charged += ticket.bytes }
+                    group.addTask {
+                        if ticket.large {
+                            try await StreamOversizeLane.shared.perform {
+                                let data = try await self.piece(ticket.track, ticket.index, limit: ticket.bytes)
+                                try Task.checkCancellation()
+                                try self.append(data, track: ticket.track, at: ticket.index)
+                            }
+                            return (ticket, .appended)
+                        }
+                        do { return (ticket, .ready(try await self.piece(ticket.track, ticket.index, limit: ticket.bytes))) }
+                        catch is StreamBodyNeedsRoom { return (ticket, .needsRoom) }
+                    }
                 }
             }
-            schedule()
-            while let (track, index, data) = try await group.next() {
+            try schedule()
+            while let (ticket, result) = try await group.next() {
                 running -= 1
-                waiting[track][index] = data
-                buffered += data.count
-                while let ready = waiting[track][lock.withLock({ progress.tracks[track].appended })] {
-                    waiting[track].removeValue(forKey: lock.withLock { progress.tracks[track].appended })
-                    buffered -= ready.count
-                    try append(ready, track: track)
+                let track = ticket.track
+                if ticket.large { largeInFlight = false } else { charged -= ticket.bytes }
+                switch result {
+                case .needsRoom: deferred[track].insert(ticket.index)
+                case .ready(let data):
+                    waiting[track][ticket.index] = data; charged += data.count
+                case .appended: break
+                }
+                while true {
+                    let frontier = lock.withLock { progress.tracks[track].appended }
+                    guard let ready = waiting[track].removeValue(forKey: frontier) else { break }
+                    charged -= ready.count
+                    try append(ready, track: track, at: frontier)
                 }
                 try checkpoint(force: false)
-                schedule()
+                try schedule()
             }
+            // Do not accidentally finalize a partial recording if scheduling could not progress.
+            guard lock.withLock({ plan.tracks.indices.allSatisfy { progress.tracks[$0].appended == plan.tracks[$0].pieces.count } })
+            else { throw FMError.invalidData }
         }
     }
 
     /// Appends the next piece of `track` (in order).
-    private func append(_ data: Data, track: Int) throws {
+    private func append(_ data: Data, track: Int, at index: Int) throws {
         try lock.withLock {
-            let index = progress.tracks[track].appended
+            guard progress.tracks[track].appended == index else { throw FMError.invalidData }
             let piece = plan.tracks[track].pieces[index]
             let spool = spools[track]
             if plan.tracks[track].role == .subtitle {
@@ -169,8 +216,8 @@ final class StreamTransfer: @unchecked Sendable {
                 for value in [UInt32(data.count), UInt32(clamping: piece.region)] {
                     record.append(contentsOf: [UInt8(value >> 24), UInt8(value >> 16 & 0xFF), UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF)])
                 }
-                record.append(data)
                 try spool.append(record)
+                try spool.append(data)
             } else {
                 if let last = progress.tracks[track].lastRegion, piece.region != last { progress.tracks[track].regions.append(spool.length) }
                 try spool.append(data)
@@ -205,7 +252,7 @@ final class StreamTransfer: @unchecked Sendable {
     // MARK: One piece
 
     /// The bytes of piece `index` of `track`, ready to append.
-    private func piece(_ track: Int, _ index: Int) async throws -> Data {
+    private func piece(_ track: Int, _ index: Int, limit: Int) async throws -> Data {
         var clock = RetryClock(limit: 10)
         var renewals = 0, refusals = 0, damaged = 0
         while true {
@@ -215,7 +262,7 @@ final class StreamTransfer: @unchecked Sendable {
                 return (piece, plan.tracks[track].role, piece.key.map { plan.keys[$0] }, coordinatorVersion(track))
             }
             do {
-                var data = try await fetch(piece)
+                var data = try await fetch(piece, limit: limit)
                 if let keyIndex = piece.key, let keyAddress {
                     let key = try await key(keyIndex, keyAddress)
                     do { data = try HLSDecryption.decrypt(data, key: key, iv: keyAddress.vector(sequence: piece.sequence)) }
@@ -229,7 +276,7 @@ final class StreamTransfer: @unchecked Sendable {
                 let ready = try clean(data, track: track, role: role, piece: piece)
                 lock.withLock { lastSuccess = .now }
                 return ready
-            } catch {
+            } catch is StreamBodyNeedsRoom { throw StreamBodyNeedsRoom() } catch {
                 var problem = TransferProblem.classify(error)
                 if error is StreamPageError { problem = .expired }
                 if case .throttled = problem { slowDown { max(1, $0 - 1) } }
@@ -274,10 +321,10 @@ final class StreamTransfer: @unchecked Sendable {
         lock.withLock { lastSuccess.map { ContinuousClock.now - $0 < .seconds(seconds) } ?? false }
     }
 
-    /// Leaves out a piece the server has lost (players jump over it too) while the rest of the
-    /// stream still arrives: at most 2 % of the pieces, and never an initialization piece.
+    /// Only a live recording can outlive its sliding server window. A fixed download may
+    /// fail or resume later, but cannot silently skip a requested file or caption segment.
     private func skip(_ piece: StreamPlanPiece, status: Int?) async throws -> Bool {
-        guard !piece.isInit, let status, [404, 410, 500, 502, 503, 504].contains(status) else { return false }
+        guard recording != nil, lock.withLock({ plan.live }), !piece.isInit, let status, [404, 410].contains(status) else { return false }
         // A refusal is quicker than a segment: the pieces requested beside this one show whether
         // the stream itself still works, once they have had time to arrive.
         for _ in 0..<60 where !working(within: 60) { try await Task.sleep(for: .milliseconds(250)) }
@@ -292,51 +339,28 @@ final class StreamTransfer: @unchecked Sendable {
 
     private struct StreamPageError: Error {}
 
-    private func fetch(_ piece: StreamPlanPiece) async throws -> Data {
+    private func fetch(_ piece: StreamPlanPiece, limit: Int) async throws -> Data {
+        let range = try StreamBodyWindow.range(piece.range)
         var request = URLRequest(url: piece.url)
-        if let range = piece.range { request.setValue("bytes=\(range.offset)-\(range.end - 1)", forHTTPHeaderField: "Range") }
-        let limit = Int(min(piece.range?.length ?? 512 * 1_048_576, 512 * 1_048_576))
-        final class Body: @unchecked Sendable { var data = Data(); var response: HTTPURLResponse?; var error: Error? }
-        let body = Body()
+        if let range { request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range") }
+        final class Body: @unchecked Sendable {
+            var window: StreamBodyWindow
+            var error: Error?
+            init(_ window: StreamBodyWindow) { self.window = window }
+        }
+        let body = Body(.init(requested: range, limit: limit, maximum: limits.exceptional))
         try await http.stream(request) { [self] event in
-            switch event {
-            case .response(let response):
-                body.response = response
-                guard (200..<300).contains(response.statusCode) else {
-                    body.error = HTTPStatusError(status: response.statusCode, retryAfter: TransferHTTP.retryAfter(response)); return false
+            do {
+                switch event {
+                case .response(let response): try body.window.begin(response); return true
+                case .data(let data):
+                    lock.withLock { received += Int64(data.count) }
+                    return try body.window.consume(data)
                 }
-                // No verdict from the type alone (some CDNs label segments text/html): `clean`
-                // looks at the bytes.
-                if response.expectedContentLength > 0 { body.data.reserveCapacity(Int(min(response.expectedContentLength, Int64(limit)))) }
-                return true
-            case .data(let data):
-                lock.withLock { received += Int64(data.count) }
-                // A server that ignores the range sends the whole file: keep reading up to the range's end.
-                let cap = piece.range.map { body.response?.statusCode == 200 ? Int(min($0.end, 1 << 30)) : Int($0.length) } ?? limit
-                guard body.data.count + data.count <= max(cap, 1) else {
-                    if piece.range != nil, body.response?.statusCode == 200 { body.data.append(data.prefix(cap - body.data.count)); return false }
-                    body.error = FMError.tooLarge; return false
-                }
-                body.data.append(data)
-                return true
-            }
+            } catch { body.error = error; return false }
         }
         if let error = body.error { throw error }
-        guard let response = body.response else { throw URLError(.badServerResponse) }
-        if let range = piece.range {
-            if response.statusCode == 206 {
-                let span = response.value(forHTTPHeaderField: "Content-Range") ?? ""
-                let total = span.split(separator: "/").last.flatMap { Int64($0) } ?? (range.end)
-                guard Int64(body.data.count) == range.length,
-                      span.isEmpty || DownloadPolicy.contentRange(span, expected: range.offset..<range.end, total: max(total, range.end)) else { throw TransferInterruption.shortBody }
-                return body.data
-            }
-            guard Int64(body.data.count) >= range.end else { throw TransferInterruption.shortBody }
-            return body.data.subdata(in: Int(range.offset)..<Int(range.end))
-        }
-        if response.expectedContentLength > 0, Int64(body.data.count) < response.expectedContentLength { throw TransferInterruption.shortBody }
-        guard !body.data.isEmpty else { throw TransferInterruption.shortBody }
-        return body.data
+        return try body.window.finish()
     }
 
     /// Strips a disguising prefix and checks the payload kind against the track.

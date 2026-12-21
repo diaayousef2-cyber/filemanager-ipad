@@ -2720,10 +2720,14 @@ final class ThumbnailRelay: NSObject, VLCMediaThumbnailerDelegate, @unchecked Se
     init(done: @escaping @MainActor @Sendable (CGImage?) -> Void) { self.done = done }
     /// A cancelled thumbnailer never calls back: finish with no image so no waiter hangs.
     deinit { if once.claim() { let done = self.done; DispatchQueue.main.async { MainActor.assumeIsolated { done(nil) } } } }
+    func cancel() { finish(nil) }
     func mediaThumbnailerDidTimeOut(_ mediaThumbnailer: VLCMediaThumbnailer) {
-        guard once.claim() else { return }; let done = self.done; DispatchQueue.main.async { MainActor.assumeIsolated { done(nil) } }
+        finish(nil)
     }
     func mediaThumbnailer(_ mediaThumbnailer: VLCMediaThumbnailer, didFinishThumbnail thumbnail: CGImage) {
-        guard once.claim() else { return }; let done = self.done; DispatchQueue.main.async { MainActor.assumeIsolated { done(thumbnail) } }
+        finish(thumbnail)
+    }
+    private func finish(_ image: CGImage?) {
+        guard once.claim() else { return }; let done = self.done; DispatchQueue.main.async { MainActor.assumeIsolated { done(image) } }
     }
 }

@@ -248,9 +248,9 @@ class RecoveryV2Tests(unittest.TestCase):
         self.assertTrue(self.report(output)["incomplete"])
         unnamed = {p.name: p.read_bytes() for p in (output / "Recovered Without Names").iterdir()}
         self.assertEqual(unnamed.get("b.txt"), b"x", "named from the journal")
-        self.assertEqual(sorted(unnamed.values(), key=len), sorted([b"x", b"note body\n", b"deleted later\n", PHOTO], key=len)[:0] + sorted(unnamed.values(), key=len))
-        self.assertIn(PHOTO, unnamed.values())
-        self.assertIn(b"note body\n", unnamed.values())
+        # No surviving snapshot can tie the deleted entry to a storage ID.
+        # All four independently stored byte strings must survive exactly once.
+        self.assertCountEqual(unnamed.values(), [b"x", b"note body\n", b"deleted later\n", PHOTO])
         self.assertTrue(any(name.endswith(".txt") for name in unnamed if unnamed[name] == b"note body\n"), "named by content")
 
     def test_damaged_files_keep_every_intact_part(self):

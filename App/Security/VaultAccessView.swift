@@ -16,6 +16,8 @@ struct VaultAccessView: View {
         case restore(URL)
     }
 
+    @State private var leaving = false
+    @State private var initialized = false
     @State private var step = Step.unlock
     @State private var digits = ""
     @State private var failures = 0
@@ -49,7 +51,7 @@ struct VaultAccessView: View {
             .background(Design.canvas.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { digits = ""; dismiss() }.disabled(working).accessibilityIdentifier("vault.cancel")
+                    Button("Cancel") { leaving = true; digits = ""; model.unlockPrompt = false; dismiss() }.disabled(working).accessibilityIdentifier("vault.cancel")
                 }
                 if showsBack {
                     ToolbarItem(placement: .navigation) { Button("Back") { go(model.hasVault ? .unlock : .create) }.disabled(working) }
@@ -57,7 +59,7 @@ struct VaultAccessView: View {
             }
         }
         .interactiveDismissDisabled(working)
-        .onAppear(perform: start)
+        .task { await start() }
         .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.folder]) { result in
             switch result {
             case .success(let url): go(.restore(url))
@@ -174,17 +176,25 @@ struct VaultAccessView: View {
 
     // MARK: Actions
 
-    private func start() {
-        // The keypad needs no keyboard: one left up by a text field (the search field) goes.
+    private func start() async {
+        // SwiftUI cancels this task if the sheet leaves during either actor lookup.
+        // The epoch/prompt checks also cover an explicit cancel in the same turn.
+        let epoch = model.epoch
+        func visible() -> Bool { !leaving && model.unlockPrompt && !model.inVault && model.epoch == epoch }
+        guard !Task.isCancelled, visible() else { return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        step = model.hasVault ? .unlock : .create
+        if !initialized { initialized = true; step = model.hasVault ? .unlock : .create }
+        guard model.hasVault, step == .unlock else { return }
         biometricKind = model.biometricKind
-        Task {
-            await refreshLockout()
-            biometricReady = model.hasVault ? await model.vault.biometricUnlockAvailable() : false
-            // Face ID starts by itself once, like the system Lock Screen.
-            if biometricReady, !triedBiometrics { unlockWithBiometrics() }
-        }
+        let status = await model.lockoutStatus()
+        guard !Task.isCancelled, visible() else { return }
+        lockout = status
+        let ready = await VaultBiometricOffer.available(while: visible) { await model.vault.biometricUnlockAvailable() }
+        guard !Task.isCancelled, visible() else { return }
+        biometricReady = ready
+        // Face ID must not steal focus after typing begins or other UI opens.
+        if ready, !triedBiometrics, !working, digits.isEmpty, !forgotHelp,
+           !choosingRecoveryFolder, !choosingBackup, step == .unlock { unlockWithBiometrics() }
     }
     private func go(_ next: Step) { digits = ""; message = nil; step = next }
     private func refreshLockout() async {
@@ -206,13 +216,16 @@ struct VaultAccessView: View {
         }
     }
     private func unlockWithBiometrics() {
+        guard !working, !leaving, model.unlockPrompt, !model.inVault else { return }
+        let epoch = model.epoch
         triedBiometrics = true
         working = true; message = nil
         Task {
+            defer { working = false }
+            guard !leaving, model.unlockPrompt, !model.inVault, model.epoch == epoch else { return }
             do { try await model.unlockWithBiometrics() }
             catch is CancellationError {}
-            catch { message = error.localizedDescription; biometricReady = await model.vault.biometricUnlockAvailable() }
-            working = false
+            catch { if !leaving, model.epoch == epoch { message = error.localizedDescription; biometricReady = await model.vault.biometricUnlockAvailable() } }
         }
     }
     private func create(_ passcode: String) {
@@ -240,6 +253,16 @@ struct VaultAccessView: View {
             }
             working = false
         }
+    }
+}
+
+/// Both the asynchronous capabilities lookup and its result must belong to the
+/// same screen. No authentication is requested by this availability probe.
+@MainActor enum VaultBiometricOffer {
+    static func available(while visible: () -> Bool, probe: () async -> Bool) async -> Bool {
+        guard !Task.isCancelled, visible() else { return false }
+        let ready = await probe()
+        return ready && !Task.isCancelled && visible()
     }
 }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 import AVFoundation
 import ImageIO
-import PDFKit
+import CoreGraphics
 import FileManagerCore
 
 /// One line of Get Info.
@@ -52,15 +52,15 @@ enum MetadataReader {
     }
     static func imageGroups(_ properties: [String: Any]) -> [InfoGroup] {
         var picture: [InfoRow] = []
-        if let width = properties[kCGImagePropertyPixelWidth as String] as? Int, let height = properties[kCGImagePropertyPixelHeight as String] as? Int {
+        if let width = properties[kCGImagePropertyPixelWidth as String] as? Int, let height = properties[kCGImagePropertyPixelHeight as String] as? Int, width > 0, height > 0 {
             picture.append(InfoRow(label: "Dimensions", value: "\(width) × \(height)"))
-            let megapixels = Double(width * height) / 1_000_000
+            let megapixels = Double(width) * Double(height) / 1_000_000
             if megapixels >= 0.1 { picture.append(InfoRow(label: "Resolution", value: megapixels.formatted(.number.precision(.fractionLength(1))) + " MP")) }
         }
         if let frames = properties["FrameCount"] as? Int, frames > 1 { picture.append(InfoRow(label: "Frames", value: String(frames))) }
         if let model = properties[kCGImagePropertyColorModel as String] as? String { picture.append(InfoRow(label: "Color", value: model + ((properties[kCGImagePropertyDepth as String] as? Int).map { ", \($0)-bit" } ?? ""))) }
         if let profile = properties[kCGImagePropertyProfileName as String] as? String { picture.append(InfoRow(label: "Profile", value: profile)) }
-        if let dpi = properties[kCGImagePropertyDPIWidth as String] as? Double, dpi > 0 { picture.append(InfoRow(label: "Density", value: "\(Int(dpi.rounded())) dpi")) }
+        if let dpi = properties[kCGImagePropertyDPIWidth as String] as? Double, dpi > 0, let rounded = Int(exactly: dpi.rounded()) { picture.append(InfoRow(label: "Density", value: "\(rounded) dpi")) }
 
         var camera: [InfoRow] = []
         let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
@@ -70,9 +70,9 @@ enum MetadataReader {
         if let model { camera.append(InfoRow(label: "Camera", value: make.map { model.hasPrefix($0) ? model : $0 + " " + model } ?? model)) }
         if let lens = exif[kCGImagePropertyExifLensModel as String] as? String { camera.append(InfoRow(label: "Lens", value: lens)) }
         var exposure: [String] = []
-        if let focal = exif[kCGImagePropertyExifFocalLength as String] as? Double { exposure.append(focal.formatted(.number.precision(.fractionLength(0...1))) + " mm") }
-        if let aperture = exif[kCGImagePropertyExifFNumber as String] as? Double { exposure.append("ƒ/" + aperture.formatted(.number.precision(.fractionLength(0...1)))) }
-        if let time = exif[kCGImagePropertyExifExposureTime as String] as? Double, time > 0 { exposure.append(shutter(time)) }
+        if let focal = exif[kCGImagePropertyExifFocalLength as String] as? Double, focal.isFinite, focal > 0 { exposure.append(focal.formatted(.number.precision(.fractionLength(0...1))) + " mm") }
+        if let aperture = exif[kCGImagePropertyExifFNumber as String] as? Double, aperture.isFinite, aperture > 0 { exposure.append("ƒ/" + aperture.formatted(.number.precision(.fractionLength(0...1)))) }
+        if let time = exif[kCGImagePropertyExifExposureTime as String] as? Double, time.isFinite, time > 0 { exposure.append(shutter(time)) }
         if let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first { exposure.append("ISO \(iso)") }
         if !exposure.isEmpty { camera.append(InfoRow(label: "Exposure", value: exposure.joined(separator: "  "))) }
         if let taken = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String { camera.append(InfoRow(label: "Taken", value: exifDate(taken) ?? taken)) }
@@ -80,18 +80,26 @@ enum MetadataReader {
 
         var place: [InfoRow] = []
         if let gps = properties[kCGImagePropertyGPSDictionary as String] as? [String: Any],
-           let latitude = gps[kCGImagePropertyGPSLatitude as String] as? Double, let longitude = gps[kCGImagePropertyGPSLongitude as String] as? Double {
-            let north = (gps[kCGImagePropertyGPSLatitudeRef as String] as? String) != "S"
-            let east = (gps[kCGImagePropertyGPSLongitudeRef as String] as? String) != "W"
+           let latitude = gps[kCGImagePropertyGPSLatitude as String] as? Double, let longitude = gps[kCGImagePropertyGPSLongitude as String] as? Double, abs(latitude) <= 90, abs(longitude) <= 180 {
+            func positive(_ reference: String?, plus: String, minus: String, value: Double) -> Bool {
+                switch reference?.uppercased() { case plus: return true; case minus: return false; default: return value >= 0 }
+            }
+            let north = positive(gps[kCGImagePropertyGPSLatitudeRef as String] as? String, plus: "N", minus: "S", value: latitude)
+            let east = positive(gps[kCGImagePropertyGPSLongitudeRef as String] as? String, plus: "E", minus: "W", value: longitude)
             place.append(InfoRow(label: "Coordinates", value: coordinate(latitude, positive: north, letters: ("N", "S")) + ", " + coordinate(longitude, positive: east, letters: ("E", "W"))))
-            if let altitude = gps[kCGImagePropertyGPSAltitude as String] as? Double { place.append(InfoRow(label: "Altitude", value: "\(Int(altitude.rounded())) m")) }
+            if let altitude = gps[kCGImagePropertyGPSAltitude as String] as? Double {
+                let signed = (gps[kCGImagePropertyGPSAltitudeRef as String] as? NSNumber)?.intValue == 1 ? -abs(altitude) : altitude
+                if let rounded = Int(exactly: signed.rounded()) { place.append(InfoRow(label: "Altitude", value: "\(rounded) m")) }
+            }
         }
         return [InfoGroup(title: "Picture", rows: picture), InfoGroup(title: "Camera", rows: camera), InfoGroup(title: "Location", rows: place)].filter { !$0.rows.isEmpty }
     }
     /// "1/250 s" for short exposures, "2.5 s" for long ones.
     static func shutter(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "Unknown" }
         if seconds >= 0.5 { return seconds.formatted(.number.precision(.fractionLength(0...1))) + " s" }
-        return "1/\(Int((1 / seconds).rounded())) s"
+        if let reciprocal = Int(exactly: (1 / seconds).rounded()) { return "1/\(reciprocal) s" }
+        return seconds.formatted(.number.notation(.scientific).precision(.significantDigits(1...3))) + " s"
     }
     static func coordinate(_ degrees: Double, positive: Bool, letters: (String, String)) -> String {
         abs(degrees).formatted(.number.precision(.fractionLength(5))) + "° " + (positive ? letters.0 : letters.1)
@@ -119,13 +127,15 @@ enum MetadataReader {
         var groups: [InfoGroup] = []
         if let track = try? await asset.loadTracks(withMediaType: .video).first {
             var rows: [InfoRow] = []
-            if let size = try? await track.load(.naturalSize), let transform = try? await track.load(.preferredTransform) {
-                let shown = size.applying(transform)
-                rows.append(InfoRow(label: "Dimensions", value: "\(Int(abs(shown.width).rounded())) × \(Int(abs(shown.height).rounded()))"))
+            if let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                let bounds = CGRect(origin: .zero, size: size).applying(transform).standardized
+                if let width = Int(exactly: bounds.width.rounded()), let height = Int(exactly: bounds.height.rounded()), width > 0, height > 0 {
+                    rows.append(InfoRow(label: "Dimensions", value: "\(width) × \(height)"))
+                }
             }
-            if let rate = try? await track.load(.nominalFrameRate), rate > 0 { rows.append(InfoRow(label: "Frame rate", value: Double(rate).formatted(.number.precision(.fractionLength(0...2))) + " fps")) }
+            if let rate = try? await track.load(.nominalFrameRate), rate.isFinite, rate > 0 { rows.append(InfoRow(label: "Frame rate", value: Double(rate).formatted(.number.precision(.fractionLength(0...2))) + " fps")) }
             if let codec = await codecName(track) { rows.append(InfoRow(label: "Codec", value: codec)) }
-            if let bits = try? await track.load(.estimatedDataRate), bits > 0 { rows.append(InfoRow(label: "Bit rate", value: bitrate(Double(bits)))) }
+            if let bits = try? await track.load(.estimatedDataRate), bits.isFinite, bits > 0 { rows.append(InfoRow(label: "Bit rate", value: bitrate(Double(bits)))) }
             groups.append(InfoGroup(title: "Video", rows: rows))
         }
         if let track = try? await asset.loadTracks(withMediaType: .audio).first {
@@ -134,9 +144,9 @@ enum MetadataReader {
             if let formats = try? await track.load(.formatDescriptions), let format = formats.first,
                let basic = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
                 if basic.mChannelsPerFrame > 0 { rows.append(InfoRow(label: "Channels", value: channels(Int(basic.mChannelsPerFrame)))) }
-                if basic.mSampleRate > 0 { rows.append(InfoRow(label: "Sample rate", value: (basic.mSampleRate / 1000).formatted(.number.precision(.fractionLength(0...1))) + " kHz")) }
+                if basic.mSampleRate.isFinite, basic.mSampleRate > 0 { rows.append(InfoRow(label: "Sample rate", value: (basic.mSampleRate / 1000).formatted(.number.precision(.fractionLength(0...1))) + " kHz")) }
             }
-            if let bits = try? await track.load(.estimatedDataRate), bits > 0 { rows.append(InfoRow(label: "Bit rate", value: bitrate(Double(bits)))) }
+            if let bits = try? await track.load(.estimatedDataRate), bits.isFinite, bits > 0 { rows.append(InfoRow(label: "Bit rate", value: bitrate(Double(bits)))) }
             groups.append(InfoGroup(title: "Audio", rows: rows))
         }
         if let metadata = try? await asset.load(.commonMetadata) {
@@ -169,7 +179,8 @@ enum MetadataReader {
         return String(decoding: bytes.map { (32...126).contains($0) ? $0 : 63 }, as: UTF8.self)
     }
     static func bitrate(_ bitsPerSecond: Double) -> String {
-        bitsPerSecond >= 1_000_000 ? (bitsPerSecond / 1_000_000).formatted(.number.precision(.fractionLength(1))) + " Mbit/s"
+        guard bitsPerSecond.isFinite, bitsPerSecond >= 0 else { return "Unknown" }
+        return bitsPerSecond >= 1_000_000 ? (bitsPerSecond / 1_000_000).formatted(.number.precision(.fractionLength(1))) + " Mbit/s"
             : "\(Int((bitsPerSecond / 1000).rounded())) kbit/s"
     }
     static func channels(_ count: Int) -> String {
@@ -184,44 +195,83 @@ enum MetadataReader {
 
     // MARK: Documents
 
-    private static func pdf(_ file: OpenFile) async throws -> [InfoGroup] {
+    static func pdf(_ file: OpenFile) async throws -> [InfoGroup] {
         try await BackgroundWork.run {
-            let document: PDFDocument?
-            if let url = file.url { document = PDFDocument(url: url) }
-            else { document = PDFDocument(data: try file.data(limit: DeviceBudget.documentBytes)) }
-            guard let document else { return [] }
-            var rows = [InfoRow(label: "Pages", value: String(document.pageCount))]
-            let attributes = document.documentAttributes ?? [:]
-            for (key, label) in [(PDFDocumentAttribute.titleAttribute, "Title"), (.authorAttribute, "Author"), (.creatorAttribute, "Created with"), (.producerAttribute, "Producer")] {
-                if let value = attributes[key] as? String, !value.trimmingCharacters(in: .whitespaces).isEmpty { rows.append(InfoRow(label: label, value: value)) }
+            try Task.checkCancellation()
+            // Reading a page count or title does not justify loading the entire
+            // encrypted PDF; use the same seekable provider as its thumbnail.
+            guard let provider = file.seekableProvider(), let document = CGPDFDocument(provider) else { return [] }
+            var rows: [InfoRow] = []
+            if !document.isEncrypted || document.isUnlocked {
+                rows.append(InfoRow(label: "Pages", value: String(document.numberOfPages)))
+                if let info = document.info {
+                    func field(_ key: String) -> CGPDFStringRef? {
+                        var result: CGPDFStringRef?
+                        return CGPDFDictionaryGetString(info, key, &result) ? result : nil
+                    }
+                    for (key, label) in [("Title", "Title"), ("Author", "Author"), ("Creator", "Created with"), ("Producer", "Producer")] {
+                        if let raw = field(key), let string = CGPDFStringCopyTextString(raw) {
+                            let value = (string as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !value.isEmpty { rows.append(InfoRow(label: label, value: value)) }
+                        }
+                    }
+                    if let raw = field("CreationDate"), let created = CGPDFStringCopyDate(raw) {
+                        rows.append(InfoRow(label: "Written", value: (created as Date).formatted(date: .abbreviated, time: .shortened)))
+                    }
+                }
             }
-            if let created = attributes[PDFDocumentAttribute.creationDateAttribute] as? Date { rows.append(InfoRow(label: "Written", value: created.formatted(date: .abbreviated, time: .shortened))) }
-            rows.append(InfoRow(label: "Version", value: "PDF \(document.majorVersion).\(document.minorVersion)"))
-            if document.isEncrypted { rows.append(InfoRow(label: "Protection", value: document.isLocked ? "Password required" : "Encrypted")) }
+            var major: Int32 = 0, minor: Int32 = 0
+            document.getVersion(majorVersion: &major, minorVersion: &minor)
+            rows.append(InfoRow(label: "Version", value: "PDF \(major).\(minor)"))
+            if document.isEncrypted { rows.append(InfoRow(label: "Protection", value: document.isUnlocked ? "Encrypted" : "Password required")) }
+            try Task.checkCancellation()
             return [InfoGroup(title: "Document", rows: rows)]
         }
     }
     private static func archive(_ file: OpenFile) async throws -> [InfoGroup] {
         guard let url = file.url else { return [InfoGroup(title: "Archive", rows: [InfoRow(label: "Contents", value: "Extract to see the contents")])] }
         do {
-            let members = try await BackgroundWork.run { try ArchiveEngine.walk(url: url) }
-            let files = members.filter { !$0.directory }
-            return [InfoGroup(title: "Archive", rows: [
-                InfoRow(label: "Contains", value: AppModel.count(files.count, "file") + ", " + AppModel.count(members.count - files.count, "folder")),
-                InfoRow(label: "Expanded size", value: ByteCountFormatter.string(fromByteCount: files.reduce(Int64(0)) { $0 + $1.size }, countStyle: .file))
-            ])]
+            return try await BackgroundWork.run {
+                let members = try ArchiveEngine.walk(url: url)
+                var files = 0, bytes: Int64 = 0
+                for member in members where !member.directory {
+                    try Task.checkCancellation()
+                    let size = bytes.addingReportingOverflow(member.size)
+                    guard member.size >= 0, !size.overflow else { throw FMError.tooLarge }
+                    files += 1; bytes = size.partialValue
+                }
+                return [InfoGroup(title: "Archive", rows: [
+                    InfoRow(label: "Contains", value: AppModel.count(files, "file") + ", " + AppModel.count(members.count - files, "folder")),
+                    InfoRow(label: "Expanded size", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                ])]
+            }
         } catch is CancellationError { throw CancellationError() }
         catch { return [InfoGroup(title: "Archive", rows: [InfoRow(label: "Contents", value: FileJob.message(error))])] }
     }
+    /// Swift treats Windows CRLF as one grapheme, so comparing characters
+    /// only with LF missed entire Windows files. Count both totals in one pass.
+    static func textShape(_ text: String) throws -> (lines: Int, characters: Int) {
+        var lines = text.isEmpty ? 0 : 1, characters = 0
+        for character in text {
+            if characters & 4095 == 0 { try Task.checkCancellation() }
+            if character.isNewline { lines += 1 }
+            characters += 1
+        }
+        return (lines, characters)
+    }
+
     private static func text(_ file: OpenFile) async throws -> [InfoGroup] {
         guard file.entry.size <= 8 * 1_048_576 else { return [] }
         let counts: (lines: Int, words: Int, characters: Int)? = try await BackgroundWork.run {
             let data = try file.data(limit: 8 * 1_048_576)
-            guard let text = String(data: data, encoding: .utf8) else { return nil }
+            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { return nil }
             var words = 0
-            text.enumerateSubstrings(in: text.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, _ in words += 1 }
-            let lines = text.isEmpty ? 0 : text.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
-            return (lines, words, text.count)
+            text.enumerateSubstrings(in: text.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, stop in
+                if Task.isCancelled { stop = true } else { words += 1 }
+            }
+            try Task.checkCancellation()
+            let counts = try textShape(text)
+            return (counts.lines, words, counts.characters)
         }
         guard let counts else { return [] }
         return [InfoGroup(title: "Text", rows: [

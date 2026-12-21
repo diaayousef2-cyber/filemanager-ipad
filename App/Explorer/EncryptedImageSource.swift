@@ -32,11 +32,10 @@ extension OpenFile {
                     guard !Task.isCancelled else { return written }
                     let chunk = UInt64(CryptoReader.chunkSize), offset = start + UInt64(written)
                     let amount = min(Int(chunk - offset % chunk), requested - written)
-                    guard let bytes = try? reader.read(offset: offset, count: amount),
-                          bytes.count == amount else { return written }
-                    bytes.withUnsafeBytes { raw in
-                        if let address = raw.baseAddress { buffer.advanced(by: written).copyMemory(from: address, byteCount: amount) }
-                    }
+                    // ImageIO owns the destination. Fill it directly rather than
+                    // allocating and copying an additional Data for every record.
+                    let target = buffer.advanced(by: written).assumingMemoryBound(to: UInt8.self)
+                    guard (try? reader.read(offset: offset, into: target, count: amount)) == amount else { return written }
                     written += amount
                 }
                 return written

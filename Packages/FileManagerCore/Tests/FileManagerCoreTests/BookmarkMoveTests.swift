@@ -3,6 +3,17 @@ import XCTest
 @testable import FileManagerCore
 
 final class BookmarkMoveTests: XCTestCase {
+    func testForwardMarkPreservesOriginAndEscapedPathButIgnoresQueryAndFragment() throws {
+        func url(_ string: String) throws -> URL { try XCTUnwrap(URL(string: string)) }
+        let mark = BrowserForwardMark(depth: 2, url: try url("https://example.org:443/a%2Fb?start=1"))
+        XCTAssertEqual(mark.place(depth: 2, url: try url("https://EXAMPLE.org/a%2Fb?start=2#here"), ahead: []), .here)
+        for wrong in ["http://example.org/a%2Fb", "https://example.org:8443/a%2Fb", "https://example.org/a/b"] {
+            XCTAssertEqual(mark.place(depth: 2, url: try url(wrong), ahead: []), .gone)
+            XCTAssertEqual(mark.place(depth: 1, url: nil, ahead: [try url(wrong)]), .gone)
+        }
+        XCTAssertEqual(mark.place(depth: 1, url: nil, ahead: [try url("https://example.org/a%2Fb#ok")]), .behind)
+    }
+
     func testDeepestBookmarkCountsWhenAnAncestorMovesAndPickerAgrees() throws {
         var tree = BookmarkTree()
         let box = try tree.addFolder(title: "Box", in: nil)

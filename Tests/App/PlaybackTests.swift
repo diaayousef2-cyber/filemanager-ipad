@@ -576,7 +576,16 @@ import FileManagerCore
         let size = try XCTUnwrap(preview.edited?.currentItem?.videoComposition?.renderSize)
         // 96×64 turned a quarter: 64×96, then half the width: 32×96.
         XCTAssertEqual(size.width, 32); XCTAssertEqual(size.height, 96)
-        XCTAssertNotNil(preview.original, "before/after has the original")
+        XCTAssertTrue(preview.canCompare)
+        XCTAssertNil(preview.original, "the default edited-only view must not reserve an unused decoder")
+        preview.setComparing(true)
+        let reference = try XCTUnwrap(preview.original)
+        XCTAssertTrue(reference.isMuted); XCTAssertNotNil(reference.currentItem)
+        preview.setComparing(true); XCTAssertTrue(preview.original === reference)
+        preview.setComparing(false)
+        XCTAssertNil(preview.original); XCTAssertNil(reference.currentItem, "the hidden comparison releases its decoder")
+        preview.stop(); preview.setComparing(true)
+        XCTAssertNil(preview.original, "a late view callback cannot reopen a stopped preview")
         XCTAssertFalse(edits.visualIdentity)
         XCTAssertEqual(playback.edits, VideoEdits(), "the pane's own edits are untouched until the editor changes them")
     }

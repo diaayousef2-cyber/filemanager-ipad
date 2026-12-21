@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 import FileManagerCore
@@ -8,6 +9,43 @@ import FileManagerCore
 struct FileInteractionSession: Equatable, Sendable {
     let epoch: UUID
     let privateMode: Bool
+}
+
+/// Only Files’ asCopy results and the item provider’s private staging copies
+/// may be consumed. Bind cleanup to those exact objects, not to names that
+/// may have acquired a new occupant while a conflict sheet was open.
+private struct DisposableImports {
+    private(set) var sources: [URL: PublicFileIdentity] = [:]
+    private var containers: [URL: PublicFileIdentity] = [:]
+    init(_ urls: [URL], cleanup: [URL], excluded: [URL]) {
+        guard !cleanup.isEmpty else { return }
+        func key(_ url: URL) -> [String] { url.standardizedFileURL.resolvingSymlinksInPath().pathComponents }
+        let fm = FileManager.default
+        let allowed = ([fm.temporaryDirectory] + fm.urls(for: .documentDirectory, in: .userDomainMask).map { $0.appendingPathComponent("Inbox") }).map(key)
+        let protected = excluded.map(key)
+        let owned = Set(cleanup.map { $0.standardizedFileURL })
+        func safe(_ url: URL) -> Bool {
+            let parts = key(url)
+            return allowed.contains { parts.count > $0.count && parts.starts(with: $0) }
+                && !protected.contains { parts.starts(with: $0) || $0.starts(with: parts) }
+        }
+        for source in urls {
+            let slot = source.deletingLastPathComponent()
+            let ownsSource = owned.contains(source.standardizedFileURL)
+            guard ownsSource || owned.contains(slot.standardizedFileURL), safe(source),
+                  let id = PublicFileIdentity.read(source) else { continue }
+            sources[source] = id
+            if !ownsSource, safe(slot), let container = PublicFileIdentity.read(slot) { containers[slot] = container }
+        }
+    }
+    func discard() {
+        for (url, expected) in sources where PublicFileIdentity.read(url) == expected { try? FileManager.default.removeItem(at: url) }
+        // rmdir removes only an empty private envelope. Never recurse into an
+        // unexpected file supplied after the import.
+        for (slot, id) in containers where PublicFileIdentity.read(slot) == id {
+            _ = slot.withUnsafeFileSystemRepresentation { $0.map { Darwin.rmdir($0) } }
+        }
+    }
 }
 
 /// File operations as jobs: importing, creating, renaming, Recently Deleted, moving and copying.
@@ -72,7 +110,8 @@ extension AppModel {
     /// lists temporary copies (from the picker or a drop) that are removed afterwards, whatever
     /// the outcome.
     func importURLs(_ urls: [URL], into target: FolderTarget? = nil, cleanup: [URL] = [], startedIn: FileInteractionSession? = nil) {
-        let discard: @MainActor () -> Void = { for url in cleanup { try? FileManager.default.removeItem(at: url) } }
+        let copies = DisposableImports(urls, cleanup: cleanup, excluded: [publicStore.root, vault.root, support])
+        let discard: @MainActor () -> Void = { copies.discard() }
         let origin = startedIn ?? fileInteractionSession
         guard !urls.isEmpty, origin == fileInteractionSession else { discard(); return }
         let target = target ?? creationTarget, privateMode = inVault, vaultToken = privateAlbumSession
@@ -101,7 +140,7 @@ extension AppModel {
                 let sourceCount = sources.count
                 let ordinary = sources.filter { replaced[$0.lastPathComponent] == nil }
                 if !ordinary.isEmpty {
-                    imported = try await self.importLocalFiles(ordinary, into: target, session: vaultToken) { done, _ in job.report(done, sourceCount) }
+                    imported = try await self.importLocalFiles(ordinary, into: target, session: vaultToken, owned: copies.sources) { done, _ in job.report(done, sourceCount) }
                     if case .vaultFolder = target { changes.append(.vaultAdded(imported.compactMap(UUID.init(uuidString:)))) }
                     else { changes.append(.publicAdded(imported)) }
                 }
@@ -114,7 +153,7 @@ extension AppModel {
                     do {
                         switch (target, owner) {
                         case (.publicFolder, .publicItem(let path, let identity)):
-                            if let retired = try await self.publicStore.replaceFile(source, at: path, expected: identity) {
+                            if let retired = try await self.publicStore.replaceFile(source, at: path, expected: identity, consumingCopy: copies.sources[source]) {
                                 changes += [.publicTrashed([retired]), .publicAdded([path])]
                                 imported.append(path)
                             }
@@ -147,7 +186,7 @@ extension AppModel {
                 recorded = true
                 self.reveal(imported.last, of: job)
                 self.announce(job, "Imported " + Self.count(imported.count, "item"), symbol: "square.and.arrow.down.fill", undo: undo)
-                job.retry = self.retryImport(job, sources: sources, target: target)
+                job.retry = self.retryImport(job, sources: sources.filter { copies.sources[$0] == nil }, target: target)
             }
         }
     }
@@ -160,7 +199,7 @@ extension AppModel {
     }
     /// Copies files and folder trees into a library folder. Returns the new items' identifiers.
     /// A file that cannot be read is reported on the running job and the rest go on.
-    func importLocalFiles(_ urls: [URL], into target: FolderTarget, session supplied: UUID? = nil, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> [String] {
+    func importLocalFiles(_ urls: [URL], into target: FolderTarget, session supplied: UUID? = nil, owned: [URL: PublicFileIdentity] = [:], progress: @escaping @Sendable (Int, Int) -> Void) async throws -> [String] {
         let job = JobContext.job, session = supplied ?? privateAlbumSession
         var imported: [String] = []
         switch target {
@@ -169,9 +208,11 @@ extension AppModel {
             var files: [URL] = []
             for url in urls {
                 try Task.checkCancellation()
-                guard Self.isDirectory(url) else { files.append(url); continue }
+                // Open the scope before inspecting an in-place provider folder;
+                // without it, a folder may appear unreadable and be sent as a file.
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard Self.isDirectory(url) else { files.append(url); continue }
                 do { imported.append(try await importVaultFolder(url, parent: parent, session: session)) }
                 catch { if Self.stopsJob(error) { throw error }; job?.fail(url.lastPathComponent, error) }
             }
@@ -187,7 +228,7 @@ extension AppModel {
                 job?.step(url.lastPathComponent, done: index, of: urls.count)
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do { imported.append(try await publicStore.importFile(url, in: folder)) }
+                do { imported.append(try await publicStore.importFile(url, in: folder, consumingCopy: owned[url])) }
                 catch { if Self.stopsJob(error) { throw error }; job?.fail(url.lastPathComponent, error) }
                 progress(index + 1, urls.count)
             }

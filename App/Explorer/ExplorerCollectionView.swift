@@ -425,7 +425,16 @@ extension UIResponder {
         self.reduceMotion = reduceMotion
         if !painting, collectionView.isEditing != new.style.selecting { collectionView.isEditing = new.style.selecting }
         // Covered or locked: no picture of a listing outlives what it showed.
-        if new.style.obscured { pictures = [] }
+        let snapshotBoundary = old.style.session != new.style.session || Self.library(old.context) != Self.library(new.context)
+        let presentationHidden = new.style.obscured || !new.style.presentationVisible
+        if snapshotBoundary || presentationHidden {
+            if !pictures.isEmpty { pictures = [] }
+            swipe?.clear()
+        } else if old.context != new.context {
+            // Navigator changes before a newly-arranged listing can arrive.
+            // Abort third-context overlays without waiting for a disk browse.
+            swipe?.navigating(to: new.context)
+        }
         // Picking ended elsewhere (the passcode screen came up): the list scrolls again; the model has
         // already cleared its picks, and is not changed during a view update.
         if !new.holdPicks, holding { endHold(clearingPicks: false) }
@@ -440,7 +449,7 @@ extension UIResponder {
         }
         if geometryChanged && !layoutChanged { collectionView.collectionViewLayout.invalidateLayout() }
         if layoutChanged || appliedRevision != new.listing.revision || appliedCollapsed != new.collapsed || (rootChanged && new.listing.sections.isEmpty) {
-            applySnapshot(forceReload: layoutChanged)
+            applySnapshot(forceReload: layoutChanged, captureLeft: !snapshotBoundary && !presentationHidden)
         } else if old.style != new.style || old.gallery != new.gallery || old.selection != new.selection || old.highlighted != new.highlighted || old.cut != new.cut {
             reconfigureVisible()
         }
@@ -449,7 +458,7 @@ extension UIResponder {
 
     /// Applies the listing. Big or unrelated changes reload without diffing; small edits in the
     /// same place animate. Every visible cell and header is configured again.
-    private func applySnapshot(forceReload: Bool) {
+    private func applySnapshot(forceReload: Bool, captureLeft: Bool) {
         let listing = state.listing
         sectionInfo = Dictionary(listing.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var snapshot = NSDiffableDataSourceSnapshot<String, String>()
@@ -467,7 +476,7 @@ extension UIResponder {
         // Keep the root footer available in an empty library.
         if snapshot.sectionIdentifiers.isEmpty, state.isLibraryRoot { snapshot.appendSections(["root.empty"]) }
         let contextChanged = appliedContext != state.context
-        if contextChanged, let left = appliedContext { keepPicture(of: left) }
+        if contextChanged, captureLeft, let left = appliedContext { keepPicture(of: left) }
         let large = snapshot.numberOfItems > 5_000 || appliedItemCount > 5_000
         let reload = forceReload || contextChanged || large || appliedRevision < 0
         appliedRevision = listing.revision

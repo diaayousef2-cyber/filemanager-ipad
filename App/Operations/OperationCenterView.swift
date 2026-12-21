@@ -51,7 +51,7 @@ private struct JobCapsule: View {
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
         .task {
-            try? await Task.sleep(for: .milliseconds(300))
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             visible = true
         }
         .accessibilityElement(children: .contain)
@@ -104,7 +104,7 @@ struct OperationCenterView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Clear") { center.clear() }.disabled(!center.jobs.contains { !$0.active })
+                    Button("Clear") { center.clear() }.disabled(!center.jobs.contains { !$0.active && $0.state != .paused })
                 }
             }
         }
@@ -199,22 +199,27 @@ private struct JobRow: View {
 private struct TransferDetails: View {
     @ObservedObject var job: FileJob
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let stalled = job.stalled(at: context.date)
-            VStack(alignment: .leading, spacing: 2) {
+        // Only a transfer actually moving (or waiting for bytes) needs a clock. Paused
+        // and queued rows are completely static until the worker changes their state.
+        if job.state == .running && job.bytesTotal > job.bytesDone {
+            TimelineView(.periodic(from: .now, by: 1)) { context in details(at: context.date) }
+        } else { details(at: .now) }
+    }
+    private func details(at now: Date) -> some View {
+        let stalled = job.stalled(at: now)
+        return VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Design.Space.s) {
                     Text(TransferText.bytes(job))
                     if job.state == .running, job.speed > 0, !stalled { Text("· " + TransferText.speed(job.speed)) }
                     if job.state == .running, !stalled, let left = job.remaining { Text("· " + TransferText.duration(left) + " left") }
                     if stalled {
                         Label("Stalled", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            .accessibilityLabel("Stalled: no data moved for " + TransferText.duration(context.date.timeIntervalSince(job.lastMoved)))
+                            .accessibilityLabel("Stalled: no data moved for " + TransferText.duration(now.timeIntervalSince(job.lastMoved)))
                     }
                 }
                 if let current = job.current, job.state == .running { Text(current).lineLimit(1).truncationMode(.middle) }
             }
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        }
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
     }
 }
 

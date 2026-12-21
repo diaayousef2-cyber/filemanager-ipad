@@ -280,6 +280,9 @@ import FileManagerCore
         let member = try await vault.importFile(encryptedFixture, parent: nil), reader = try await vault.reader(for: member.id)
         try fm.removeItem(at: encryptedFixture)
         let privateFile = OpenFile(entry: AppModel.entry(member), reader: reader)
+        let info = try await MetadataReader.pdf(privateFile).flatMap(\.rows)
+        XCTAssertTrue(info.contains(InfoRow(label: "Pages", value: "1")))
+        XCTAssertTrue(info.contains(InfoRow(label: "Version", value: "PDF 1.4")))
         let poster = try await BackgroundWork.run { DocumentRendering.firstPage(privateFile, side: 128) }
         XCTAssertEqual(poster?.width, 128); XCTAssertEqual(poster?.height, 128)
         let cancelled = await Task {

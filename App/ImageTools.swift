@@ -10,23 +10,39 @@ struct StrippedImage: Sendable {
     let fileExtension: String?
 }
 
+/// Re-encoding may hold encoder frames in addition to the current decode. Bound
+/// both the biggest frame and total requested work before decoding each frame.
+struct ImageReencodeBudget {
+    static let frameLimit = 100_000_000
+    static let totalLimit = 180_000_000
+    private(set) var remaining = totalLimit
+    mutating func admit(width: Int, height: Int) -> Bool {
+        guard width > 0, height > 0, width <= min(Self.frameLimit, remaining) / height else { return false }
+        remaining -= width * height
+        return true
+    }
+}
+
 enum ImageTools {
-    /// Decoding larger images to re-encode them would need too much memory.
-    static let maximumPixels = 400_000_000
 
     /// Removes location, camera, date and author metadata while keeping the pixels and
     /// orientation. A lossless rewrite is tried first; when the result still carries private
     /// metadata, the pixels are re-encoded without any. The returned image is always verified.
     static func strippedMetadata(_ data: Data) throws -> StrippedImage {
+        try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let type = CGImageSourceGetType(source), CGImageSourceGetCount(source) > 0 else { throw FMError.invalidData }
-        if let copied = losslessCopy(source, type: type), let check = CGImageSourceCreateWithData(copied as CFData, nil),
-           !hasAnyIdentifyingMetadata(check) {
+              let type = CGImageSourceGetType(source) else { throw FMError.invalidData }
+        let count = CGImageSourceGetCount(source)
+        guard count > 0 else { throw FMError.invalidData }
+        guard count <= 10_000 else { throw FMError.tooLarge }
+        if let copied = losslessCopy(source, type: type),
+           try verified(copied, matches: source, strict: true) {
             return StrippedImage(data: copied, fileExtension: nil)
         }
+        try Task.checkCancellation()
         let encoded = try reencode(source, type: type)
-        guard let check = CGImageSourceCreateWithData(encoded.data as CFData, nil), !hasPrivateMetadata(check) else {
-            throw FMError.unsupported("Location and camera details could not be removed from this image, so it was not shared.")
+        guard try verified(encoded.data, matches: source, strict: false) else {
+            throw FMError.unsupported("This image could not be shared without its metadata while preserving its frames and layout.")
         }
         return encoded
     }
@@ -48,39 +64,51 @@ enum ImageTools {
         return output as Data
     }
 
-    private static func reencode(_ source: CGImageSource, type: CFString) throws -> StrippedImage {
+    static func reencode(_ source: CGImageSource, type: CFString) throws -> StrippedImage {
         let count = CGImageSourceGetCount(source)
         let first = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
-        let width = (first[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-        let height = (first[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-        guard width > 0, height > 0, width.multipliedReportingOverflow(by: height).partialValue <= maximumPixels,
-              !width.multipliedReportingOverflow(by: height).overflow else { throw FMError.tooLarge }
+        guard (1...10_000).contains(count) else { throw FMError.tooLarge }
         let writable = (CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? []
         let original = type as String
         let target: String
         if writable.contains(original) { target = original }
+        else if count > 1 { throw FMError.unsupported("Converting this format would lose its animation or pages.") }
         else if (first[kCGImagePropertyHasAlpha] as? Bool) == true { target = UTType.png.identifier }
         else { target = UTType.jpeg.identifier }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output as CFMutableData, target as CFString, count, nil) else { throw FMError.invalidData }
-        for index in 0..<count {
-            guard let image = CGImageSourceCreateImageAtIndex(source, index, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw FMError.invalidData }
-            let frame = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
-            var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.92]
-            if let value = frame[kCGImagePropertyOrientation] { properties[kCGImagePropertyOrientation] = value }
-            // Animation timing is display data, not personal data.
-            if let gif = frame[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
-                var timing: [CFString: Any] = [:]
-                for key in [kCGImagePropertyGIFDelayTime, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFLoopCount] { timing[key] = gif[key] }
-                properties[kCGImagePropertyGIFDictionary] = timing
+        let container = properties(source)
+        var playback: [CFString: Any] = [:]
+        for (dictionary, loop) in [(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFLoopCount),
+                                   (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGLoopCount)] {
+            if let value = (container[dictionary] as? [CFString: Any])?[loop] as? NSNumber {
+                playback[dictionary] = [loop: value]
             }
-            if let png = frame[kCGImagePropertyPNGDictionary] as? [CFString: Any] {
-                var timing: [CFString: Any] = [:]
-                for key in [kCGImagePropertyAPNGDelayTime, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGLoopCount] { timing[key] = png[key] }
-                if !timing.isEmpty { properties[kCGImagePropertyPNGDictionary] = timing }
-            }
-            CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         }
+        if !playback.isEmpty { CGImageDestinationSetProperties(destination, playback as CFDictionary) }
+        var budget = ImageReencodeBudget()
+        for index in 0..<count {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                let frame = properties(source, at: index)
+                guard let width = dimension(frame[kCGImagePropertyPixelWidth]), let height = dimension(frame[kCGImagePropertyPixelHeight]),
+                      budget.admit(width: width, height: height) else { throw FMError.tooLarge }
+                guard let image = CGImageSourceCreateImageAtIndex(source, index, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw FMError.invalidData }
+                var safe: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.92]
+                if let value = frame[kCGImagePropertyOrientation] as? NSNumber { safe[kCGImagePropertyOrientation] = value }
+                // Copy timing only, never a whole source metadata dictionary.
+                for (dict, delay, raw) in [(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFDelayTime, kCGImagePropertyGIFUnclampedDelayTime),
+                                           (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGDelayTime, kCGImagePropertyAPNGUnclampedDelayTime)] {
+                    if let values = frame[dict] as? [CFString: Any] {
+                        var timing: [CFString: Any] = [:]
+                        for key in [delay, raw] { if let n = values[key] as? NSNumber { timing[key] = n } }
+                        if !timing.isEmpty { safe[dict] = timing }
+                    }
+                }
+                CGImageDestinationAddImage(destination, image, safe as CFDictionary)
+            }
+        }
+        try Task.checkCancellation()
         guard CGImageDestinationFinalize(destination) else { throw FMError.invalidData }
         let ext = target == original ? nil : UTType(target)?.preferredFilenameExtension
         return StrippedImage(data: output as Data, fileExtension: ext)
@@ -93,40 +121,77 @@ enum ImageTools {
 
     // MARK: Verification
 
-    /// Strict check for the lossless path: only layout data may remain.
-    static func hasAnyIdentifyingMetadata(_ source: CGImageSource) -> Bool {
-        for index in 0..<CGImageSourceGetCount(source) {
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any] ?? [:]
-            if hasPrivateMetadata(properties) { return true }
-            if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
-               exif.keys.contains(where: { !layoutExifKeys.contains($0) }) { return true }
-            if let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
-               tiff.keys.contains(where: { !layoutTIFFKeys.contains($0) }) { return true }
-        }
-        return false
+    private static func properties(_ source: CGImageSource, at index: Int? = nil) -> [CFString: Any] {
+        if let index { return CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:] }
+        return CGImageSourceCopyProperties(source, nil) as? [CFString: Any] ?? [:]
     }
-    /// Lenient check for re-encoded output: encoders add layout EXIF, never these.
-    static func hasPrivateMetadata(_ source: CGImageSource) -> Bool {
-        (0..<CGImageSourceGetCount(source)).contains { index in
-            hasPrivateMetadata(CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any] ?? [:])
-        }
+    private static func dimension(_ value: Any?) -> Int? {
+        (value as? NSNumber).flatMap { Int(exactly: $0.doubleValue) }.flatMap { $0 > 0 ? $0 : nil }
     }
-    static func hasPrivateMetadata(_ properties: [String: Any]) -> Bool {
+    /// The container and ALL pages must be clean. Check display properties
+    /// alongside privacy in one pass so no frame can be silently dropped.
+    private static func verified(_ data: Data, matches source: CGImageSource, strict: Bool) throws -> Bool {
+        try Task.checkCancellation()
+        guard let output = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return false }
+        let count = CGImageSourceGetCount(source)
+        guard count == CGImageSourceGetCount(output) else { return false }
+        let before = properties(source), after = properties(output)
+        guard clean(after, strict: strict) else { return false }
+        if count > 1 {
+            for (dict, key) in [(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFLoopCount), (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGLoopCount)] {
+                let original = (before[dict] as? [CFString: Any])?[key] as? NSNumber
+                let result = (after[dict] as? [CFString: Any])?[key] as? NSNumber
+                if original != result { return false }
+            }
+        }
+        for index in 0..<count {
+            try Task.checkCancellation()
+            let a = properties(source, at: index), b = properties(output, at: index)
+            guard clean(b, strict: strict) else { return false }
+            for dimensionKey in [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight] {
+                guard let n = dimension(a[dimensionKey]), dimension(b[dimensionKey]) == n else { return false }
+            }
+            guard (dimension(a[kCGImagePropertyOrientation]) ?? 1) == (dimension(b[kCGImagePropertyOrientation]) ?? 1) else { return false }
+            if count > 1 {
+                for (dict, delay, raw) in [(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFDelayTime, kCGImagePropertyGIFUnclampedDelayTime),
+                                           (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGDelayTime, kCGImagePropertyAPNGUnclampedDelayTime)] {
+                    func seconds(_ props: [CFString: Any]) -> Double? {
+                        guard let values = props[dict] as? [CFString: Any] else { return nil }
+                        return ((values[raw] ?? values[delay]) as? NSNumber)?.doubleValue
+                    }
+                    if let original = seconds(a) {
+                        guard let result = seconds(b), original.isFinite, result.isFinite, abs(original - result) <= 0.001 else { return false }
+                    }
+                }
+            }
+        }
+        return true
+    }
+    private static func clean(_ properties: [CFString: Any], strict: Bool) -> Bool {
+        guard !hasPrivateMetadata(properties) else { return false }
+        guard strict else { return true }
+        if let exif = properties[kCGImagePropertyExifDictionary] as? [String: Any],
+           exif.keys.contains(where: { !layoutExifKeys.contains($0) }) { return false }
+        if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [String: Any],
+           tiff.keys.contains(where: { !layoutTIFFKeys.contains($0) }) { return false }
+        return true
+    }
+    static func hasPrivateMetadata(_ properties: [CFString: Any]) -> Bool {
         for key in privateDictionaries where properties[key] != nil { return true }
-        if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
+        if let exif = properties[kCGImagePropertyExifDictionary] as? [String: Any],
            exif.keys.contains(where: { privateExifKeys.contains($0) }) { return true }
-        if let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
+        if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [String: Any],
            tiff.keys.contains(where: { privateTIFFKeys.contains($0) }) { return true }
-        if let png = properties[kCGImagePropertyPNGDictionary as String] as? [String: Any],
+        if let png = properties[kCGImagePropertyPNGDictionary] as? [String: Any],
            png.keys.contains(where: { privatePNGKeys.contains($0) }) { return true }
         return false
     }
-    private static let privateDictionaries: [String] = [
+    private static let privateDictionaries: [CFString] = [
         kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyMakerAppleDictionary,
         kCGImagePropertyExifAuxDictionary, kCGImagePropertyMakerCanonDictionary, kCGImagePropertyMakerNikonDictionary,
         kCGImagePropertyMakerFujiDictionary, kCGImagePropertyMakerOlympusDictionary, kCGImagePropertyMakerPentaxDictionary,
         kCGImagePropertyMakerMinoltaDictionary, kCGImageProperty8BIMDictionary, kCGImagePropertyCIFFDictionary, kCGImagePropertyDNGDictionary
-    ].map { $0 as String }
+    ]
     private static let privateExifKeys: Set<String> = Set([
         kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized, kCGImagePropertyExifSubsecTime,
         kCGImagePropertyExifSubsecTimeOriginal, kCGImagePropertyExifSubsecTimeDigitized, kCGImagePropertyExifOffsetTime,

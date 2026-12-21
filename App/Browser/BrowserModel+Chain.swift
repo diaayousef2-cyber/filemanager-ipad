@@ -173,12 +173,16 @@ extension BrowserModel {
         }
         let events = Set(batch.tabs)
         let members = (recentlyClosed[selectedSession] ?? []).filter { events.contains($0.event) }.sorted { $0.index < $1.index }
+        var missingOpeners: [UUID: UUID] = [:]
         for (index, closed) in members.enumerated() {
+            let missing = closed.tab.opener.flatMap { parent in tabs.contains { $0.id == parent } ? nil : parent }
             if !restore(closed, at: closed.index) { break }
+            if let missing { missingOpeners[closed.id] = missing }
             // Remove only the actual untouched stand-in, after the first successful restore.
             // It must not consume one of the 40 slots needed to restore a previously full session.
             if index == 0, let placeholder { close([placeholder], in: sessionIndex, remember: false) }
         }
+        restoreBatchOpeners(missingOpeners)
         if let selected = batch.selected { selectTab(selected) }
     }
 

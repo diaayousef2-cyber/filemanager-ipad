@@ -159,8 +159,11 @@ public struct BrowserForwardMark: Equatable, Sendable {
         /// On the page itself; on one before it; or the page has been left for another.
         case here, behind, gone
     }
+    private struct Address: Equatable, Sendable {
+        let scheme: String, host: String, port: Int?, path: String
+    }
     private let depth: Int
-    private let address: String
+    private let address: Address?
 
     public init(depth: Int, url: URL?) { self.depth = depth; address = Self.key(url) }
 
@@ -170,8 +173,14 @@ public struct BrowserForwardMark: Equatable, Sendable {
         return ahead.indices.contains(distance) && Self.key(ahead[distance]) == address ? .behind : .gone
     }
 
-    /// Pages rewrite their query and fragment while they are open.
-    private static func key(_ url: URL?) -> String { url.map { ($0.host ?? "") + $0.path } ?? "" }
+    /// A page may rewrite its query and fragment; a different origin or encoded path is never the same page.
+    private static func key(_ url: URL?) -> Address? {
+        guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let scheme = parts.scheme?.lowercased() ?? "", host = parts.host?.lowercased() ?? ""
+        let port = parts.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : nil)
+        let path = parts.percentEncodedPath
+        return Address(scheme: scheme, host: host, port: port, path: path.isEmpty && !host.isEmpty ? "/" : path)
+    }
 }
 
 /// Where a tab carried by the finger goes. Along the strip it keeps to the strip's row, so a sideways

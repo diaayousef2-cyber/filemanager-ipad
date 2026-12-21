@@ -92,7 +92,11 @@ enum JobContext {
         apply(progress.itemsDone, progress.itemsTotal)
     }
     /// A paused transfer listed after a restart (or a lock), waiting for Resume or Cancel.
-    func markPaused() { state = .paused; current = nil }
+    func markPaused() { sink.flush(closing: true); state = .paused; current = nil; speed = 0 }
+
+    /// A quick operation can finish before the first display tick. Summaries must use its
+    /// reported numbers, not the previous screen update.
+    func flushProgress() { sink.flush() }
 
     /// Progress from any thread. Updates reach the screen at most ten times a second.
     nonisolated func report(_ completed: Int, _ total: Int) { sink.report(completed, total) }
@@ -112,6 +116,7 @@ enum JobContext {
         return error.localizedDescription
     }
     fileprivate func end(_ state: State) {
+        sink.flush(closing: true)
         self.state = state; current = nil; task = nil; speed = 0
         if total > 0, state == .finished { completed = total }
         if state == .finished, bytesTotal > 0 { bytesDone = bytesTotal }
@@ -120,31 +125,41 @@ enum JobContext {
 
 /// Coalesces progress reports from background threads into one main-actor update per 100 ms.
 final class ProgressSink: @unchecked Sendable {
+    private enum Update { case counts(Int, Int), crossing(CrossingProgress) }
     private let lock = NSLock()
-    private var latest: (Int, Int)?
-    private var latestCrossing: CrossingProgress?
-    private var scheduled = false
+    private var latest: Update?
+    private var scheduled = false, closed = false
     /// Set once, on the main actor, before any report.
     @MainActor weak var target: FileJob?
-    func report(_ completed: Int, _ total: Int) { schedule { $0.latest = (completed, total) } }
-    func report(_ progress: CrossingProgress) { schedule { $0.latestCrossing = progress } }
-    private func schedule(_ update: (ProgressSink) -> Void) {
+    func report(_ completed: Int, _ total: Int) { schedule(.counts(completed, total)) }
+    func report(_ progress: CrossingProgress) { schedule(.crossing(progress)) }
+    private func schedule(_ update: Update) {
         let start = lock.withLock { () -> Bool in
-            update(self)
+            guard !closed else { return false }
+            latest = update
             defer { scheduled = true }
             return !scheduled
         }
         guard start else { return }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
-            guard let self else { return }
-            let (counts, crossing) = self.take()
-            if let crossing { self.target?.applyCrossing(crossing) }
-            else if let counts { self.target?.apply(counts.0, counts.1) }
+            self?.flush(timerFired: true)
         }
     }
-    private func take() -> ((Int, Int)?, CrossingProgress?) {
-        lock.withLock { scheduled = false; defer { latestCrossing = nil }; return (latest, latestCrossing) }
+    /// Only the display timer relinquishes the pending timer slot. An explicit flush
+    /// won't schedule a duplicate wake. Closing atomically fences late worker callbacks.
+    @MainActor fileprivate func flush(closing: Bool = false, timerFired: Bool = false) {
+        let next: Update? = lock.withLock {
+            if timerFired { scheduled = false }
+            if closing { closed = true }
+            defer { latest = nil }
+            return latest
+        }
+        switch next {
+        case .counts(let done, let total): target?.apply(done, total)
+        case .crossing(let progress): target?.applyCrossing(progress)
+        case nil: break
+        }
     }
 }
 
@@ -156,25 +171,33 @@ final class ProgressSink: @unchecked Sendable {
     /// Heavy jobs at once per library: the public library copies with APFS clones and can
     /// overlap; the private library encrypts and is limited by its single journal.
     static func limit(privateLibrary: Bool) -> Int { privateLibrary ? 1 : 2 }
+    /// Separate from visible history: a cancelled private worker may still be draining
+    /// native IO after a lock. Keep its background/restore barrier, never its row.
+    private var inFlight: [UUID: FileJob] = [:]
     private var running: [Bool: Int] = [:]
     private var waiting: [Bool: [(id: UUID, resume: CheckedContinuation<Void, Error>)]] = [:]
     private var backgroundTime = UIBackgroundTaskIdentifier.invalid
     private static let keptFinished = 20
 
     var active: [FileJob] { jobs.filter(\.active) }
-    var hasActive: Bool { jobs.contains(where: \.active) }
+    var hasActive: Bool { !inFlight.isEmpty }
 
     /// Starts `body` as a job. It waits for its turn when heavy, then runs; the result is
     /// recorded on the job. `body` returning normally finishes it; a thrown error fails it.
     func start(_ job: FileJob, body: @escaping @MainActor (FileJob) async throws -> Void, ended: @escaping @MainActor (FileJob, Error?) -> Void) {
+        inFlight[job.id] = job
         jobs.insert(job, at: 0)
         trim()
         holdBackgroundTime()
         job.task = Task { [weak self] in
+            guard let self else { job.end(.cancelled); ended(job, CancellationError()); return }
             var failure: Error?
             do {
-                try await self?.admit(job)
-                defer { self?.leave(job) }
+                try await self.admit(job)
+                defer { self.leave(job) }
+                // A queued admission can be cancelled between resuming its continuation
+                // and actually running on the main actor. Pass the turn on without starting it.
+                try Task.checkCancellation()
                 job.state = .running
                 try await JobContext.$job.withValue(job) { try await body(job) }
                 try Task.checkCancellation()
@@ -183,11 +206,11 @@ final class ProgressSink: @unchecked Sendable {
             else if failure != nil { job.end(.failed) }
             else { job.end(job.failures.isEmpty ? .finished : .failed) }
             ended(job, failure)
-            self?.jobEnded()
+            self.jobEnded(job)
         }
     }
     func cancelAll(privateLibrary: Bool) {
-        for job in jobs where job.active && job.privateLibrary == privateLibrary { job.cancel() }
+        for job in inFlight.values where job.privateLibrary == privateLibrary { job.cancel() }
         // Jobs still waiting for their turn give up at once.
         for entry in waiting[privateLibrary] ?? [] { entry.resume.resume(throwing: CancellationError()) }
         waiting[privateLibrary] = []
@@ -199,7 +222,7 @@ final class ProgressSink: @unchecked Sendable {
     /// Removes private jobs from the list (after a lock) or every finished job.
     func clear(privateLibrary: Bool? = nil) {
         jobs.removeAll { job in
-            if let privateLibrary { return job.privateLibrary == privateLibrary && !job.active }
+            if let privateLibrary { return job.privateLibrary == privateLibrary }
             return !job.active && job.state != .paused
         }
     }
@@ -239,7 +262,8 @@ final class ProgressSink: @unchecked Sendable {
 
     // MARK: Housekeeping
 
-    private func jobEnded() {
+    private func jobEnded(_ job: FileJob) {
+        inFlight[job.id] = nil
         trim()
         if !hasActive { releaseBackgroundTime() }
     }

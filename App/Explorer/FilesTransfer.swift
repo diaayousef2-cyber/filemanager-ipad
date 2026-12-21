@@ -77,27 +77,34 @@ extension AppModel {
     /// Private items ask first; their readable copies live in protected temporary storage only
     /// until the picker closes.
     func exportToFiles(_ entries: [ExplorerEntry], confirmed: Bool = false) {
-        let items = entries.filter { !$0.inTrash }
+        let items = entries.filter { !$0.inTrash && $0.id != Self.publicMirrorID }
         guard !items.isEmpty else { return }
         let encrypted = items.contains { $0.vaultID != nil }
         if encrypted && !confirmed { confirmation = .exportToFiles(items); return }
+        let origin = fileInteractionSession, session = privateAlbumSession, request = UUID()
+        exportPresentation = request
         run("Preparing export") {
+            guard self.fileInteractionSession == origin, self.exportPresentation == request else { throw CancellationError() }
+            var scratch: URL?, handedToPicker = false
+            defer { if !handedToPicker, let scratch { try? FileManager.default.removeItem(at: scratch) } }
             var urls: [URL] = []
-            var scratch: URL?
             if encrypted {
+                guard let session else { throw FMError.locked }
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Preview/Export-" + UUID().uuidString, isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
                 scratch = directory
-                do { urls = try await self.materializeVault(items, into: directory) }
-                catch { try? FileManager.default.removeItem(at: directory); throw error }
-            } else {
-                urls = try items.compactMap(\.publicPath).map { try self.publicStore.fileURL($0) }
+                urls = try await self.materializeVault(items.filter { $0.vaultID != nil }, into: directory, session: session)
             }
-            let token = self.epoch
+            guard origin == self.fileInteractionSession, self.exportPresentation == request else { throw CancellationError() }
+            urls += try items.filter { $0.vaultID == nil }.map(self.publicExportURL)
+            try Task.checkCancellation()
+            guard !urls.isEmpty else { throw FMError.invalidPath }
             let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
+            let disposable = scratch
+            handedToPicker = true
             DocumentPickerPresenter.shared.present(picker) { [weak self] exported in
-                if let scratch { try? FileManager.default.removeItem(at: scratch) }
-                guard let self, token == self.epoch, !exported.isEmpty else { return }
+                if let disposable { try? FileManager.default.removeItem(at: disposable) }
+                guard let self, origin == self.fileInteractionSession, request == self.exportPresentation, !exported.isEmpty else { return }
                 self.selecting = false
                 self.showToast("Exported " + Self.count(exported.count, "item") + " to Files", symbol: "folder.badge.plus")
             }

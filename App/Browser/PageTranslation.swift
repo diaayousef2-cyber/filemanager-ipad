@@ -158,7 +158,7 @@ enum PageTranslationScript {
     private(set) var tickets: [UUID: UUID] = [:]
     private var running = false
     var apply: (UUID, UUID, [[Any]]) -> Void = { _, _, _ in }
-    var failed: (UUID, String) -> Void = { _, _ in }
+    var failed: (UUID, UUID, String) -> Void = { _, _, _ in }
 
     func translating(_ tab: UUID) -> Bool { tabs[tab] != nil || tickets[tab] != nil }
 
@@ -206,37 +206,45 @@ enum PageTranslationScript {
         try await session.value.translations(from: requests.value)
     }
 
-    /// Runs while the session lives: every batch of its pair, visible tabs' text first as it was queued.
+    /// The system provider adapts Apple's responses; the same serial state machine is testable
+    /// without prompting for an on-device language download.
     func run(_ session: TranslationSession) async {
+        await process { items in
+            let requests = items.map { TranslationSession.Request(sourceText: $0.1, clientIdentifier: String($0.0)) }
+            let responses = try await Self.translate(Unchecked(value: session), Unchecked(value: requests))
+            var values: [Int: String] = [:]
+            for response in responses {
+                if let key = response.clientIdentifier.flatMap(Int.init) { values[key] = response.targetText }
+            }
+            return values
+        }
+    }
+
+    /// Runs while the session lives, one batch at a time. A late response or error never
+    /// applies to a replacement page, even if its text IDs begin at one again.
+    func process(_ perform: ([(Int, String)]) async throws -> [Int: String]) async {
         guard !running, let configuration else { return }
         running = true
         defer { running = false; startIfNeeded() }
         while let index = queue.firstIndex(where: { $0.pair.source == configuration.source && $0.pair.target == configuration.target }) {
             let batch = queue.remove(at: index)
             guard tabs[batch.tab] == batch.pair, tickets[batch.tab] == batch.ticket else { continue }
-            let requests = batch.items.map { TranslationSession.Request(sourceText: $0.1, clientIdentifier: String($0.0)) }
             do {
-                let responses = try await Self.translate(Unchecked(value: session), Unchecked(value: requests))
+                let values = try await perform(batch.items)
                 guard tabs[batch.tab] == batch.pair, tickets[batch.tab] == batch.ticket else { continue }
-                var values: [Int: String] = [:]
-                for response in responses {
-                    if let key = response.clientIdentifier.flatMap(Int.init) { values[key] = response.targetText }
-                }
                 // A missing provider response must release its JS slot too. Keep that piece original.
                 let pairs: [[Any]] = batch.items.map { id, source in [id, values[id] ?? source] }
                 apply(batch.tab, batch.ticket, pairs)
             } catch is CancellationError {
                 if Task.isCancelled, tickets[batch.tab] == batch.ticket { queue.insert(batch, at: 0) }
                 else if tickets[batch.tab] == batch.ticket {
-                    stop(batch.tab); failed(batch.tab, "Cancelled")
+                    stop(batch.tab); failed(batch.tab, batch.ticket, "Cancelled")
                 }
                 return
             } catch {
-                // The person declined the download, or the pair is not available: stop this tab.
-                let tab = batch.tab
-                guard tickets[tab] == batch.ticket else { continue }
-                stop(tab)
-                failed(tab, error.localizedDescription)
+                guard tickets[batch.tab] == batch.ticket else { continue }
+                stop(batch.tab)
+                failed(batch.tab, batch.ticket, error.localizedDescription)
             }
         }
     }
@@ -245,23 +253,36 @@ enum PageTranslationScript {
 extension BrowserModel {
     /// Translates the tab's page into the person's language, or shows the original again.
     func toggleTranslation(_ tab: UUID) {
-        if translator.translating(tab) { showOriginal(tab) } else { Task { await translate(tab) } }
+        if translator.translating(tab) { showOriginal(tab) } else { requestTranslation(tab) }
+    }
+
+    private func restoreTranslation(_ tab: UUID, owner: UUID) {
+        views[tab]?.callAsyncJavaScript("globalThis.fmTranslate?.restore(owner)", arguments: ["owner": owner.uuidString], in: nil, in: PageTranslationScript.world, completionHandler: nil)
     }
 
     func showOriginal(_ tab: UUID) {
-        let owner = translator.tickets[tab]?.uuidString ?? ""
+        if let owner = translator.tickets[tab] { restoreTranslation(tab, owner: owner) }
         translator.stop(tab)
-        views[tab]?.callAsyncJavaScript("globalThis.fmTranslate?.restore(owner)", arguments: ["owner": owner], in: nil, in: PageTranslationScript.world, completionHandler: nil)
     }
 
-    /// Finds the page's language and the person's, then starts translating what the page shows.
-    func translate(_ tab: UUID, pair known: PageTranslator.Pair? = nil) async {
+    /// Reserve synchronously, not when a queued Task eventually starts. Show Original or a
+    /// second load can then cancel this exact request before language detection even begins.
+    private func requestTranslation(_ tab: UUID, pair: PageTranslator.Pair? = nil) {
         guard browsingAvailable, let view = views[tab], let url = pageURL(tab) else { return }
+        if let owner = translator.tickets[tab] { restoreTranslation(tab, owner: owner) }
         let ticket = translator.prepare(tab), generation = documentGeneration[tab, default: 0]
+        Task { [weak self, weak view] in
+            guard let self, let view else { return }
+            await self.translate(tab, pair: pair, ticket: ticket, generation: generation, view: view, url: url)
+        }
+    }
+
+    private func translate(_ tab: UUID, pair known: PageTranslator.Pair?, ticket: UUID, generation: UInt64, view: WKWebView, url: URL) async {
         func current() -> Bool { browsingAvailable && views[tab] === view && pageURL(tab) == url &&
             documentGeneration[tab, default: 0] == generation && translator.tickets[tab] == ticket }
+        guard current() else { return }
         var started = false
-        defer { if !started && translator.tickets[tab] == ticket { translator.stop(tab) } }
+        defer { if !started && translator.tickets[tab] == ticket { showOriginal(tab) } }
         let script = PageTranslationScript.source
         guard let sample = try? await view.callAsyncJavaScript(script + "\nreturn globalThis.fmTranslate.sample()", arguments: [:], in: nil, contentWorld: PageTranslationScript.world) as? [String: Any],
               let documentID = sample["documentID"] as? String, current() else { return }
@@ -297,8 +318,7 @@ extension BrowserModel {
     /// A translated tab opened another page: it is translated as well once it has loaded.
     func translationPageFinished(_ tab: UUID) {
         guard let pair = translator.tabs[tab] else { return }
-        translator.pageChanged(tab)
-        Task { await translate(tab, pair: pair) }
+        requestTranslation(tab, pair: pair)
     }
 
     func connectTranslator() {
@@ -306,8 +326,10 @@ extension BrowserModel {
             guard let self, self.browsingAvailable else { return }
             self.views[tab]?.callAsyncJavaScript("globalThis.fmTranslate?.apply(owner,pairs)", arguments: ["owner": owner.uuidString, "pairs": pairs], in: nil, in: PageTranslationScript.world, completionHandler: nil)
         }
-        translator.failed = { [weak self] tab, reason in
-            self?.showBanner(tab, BrowserBanner(title: "Translation stopped: " + reason, symbol: "translate"))
+        translator.failed = { [weak self] tab, owner, reason in
+            guard let self, self.browsingAvailable else { return }
+            self.restoreTranslation(tab, owner: owner)
+            self.showBanner(tab, BrowserBanner(title: "Translation stopped: " + reason, symbol: "translate"))
         }
     }
 

@@ -369,6 +369,8 @@ final class AppModel: ObservableObject {
     @Published var selection: Set<String> = [] { didSet { if selection.isEmpty { selectionWitnesses.removeAll() } } }
     private var selectionWitnesses: [String: ExplorerSelectionWitness] = [:]
     var navigationRequest = UUID()
+    var exportPresentation = UUID()
+    private var searchRequest = UUID()
     @Published var clipboard: FileClipboard?
     @Published var toast: Toast?
     /// Closing a share sheet removes the temporary copies it was given.
@@ -646,6 +648,7 @@ final class AppModel: ObservableObject {
     private func stopReadingLengths() { durationTask?.cancel(); durationTask = nil }
     private func searchChanged() {
         searchTask?.cancel()
+        let request = UUID(); searchRequest = request
         let query = itemQuery
         guard searchEverywhere, !query.isEmpty, destination.explorer else {
             searching = false
@@ -655,7 +658,7 @@ final class AppModel: ObservableObject {
         searching = true
         let token = epoch, privateMode = listsVault
         searchTask = Task {
-            defer { if token == epoch { searching = false } }
+            defer { if token == epoch, request == searchRequest { searching = false } }
             do {
                 try await Task.sleep(for: .milliseconds(250))
                 let results: [ExplorerEntry]

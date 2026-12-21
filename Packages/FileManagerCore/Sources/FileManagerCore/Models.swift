@@ -29,13 +29,21 @@ public enum FMError: LocalizedError, Equatable {
     }
 }
 public enum PathPolicy {
+    // The filesystem and CGuard use UTF-8 components. Borrow contiguous bytes
+    // instead of allocating an Array and iterating Swift Characters per record.
+    private static func accepts(_ value: String, component: Bool) -> Bool {
+        guard value.utf8.count <= (component ? 255 : 4096) else { return false }
+        var text = value
+        return text.withUTF8 { bytes in
+            fm_safe_path(bytes.baseAddress, bytes.count) == 1 &&
+                (!component || !bytes.contains(UInt8(ascii: "/")))
+        }
+    }
     public static func validate(_ path: String) throws {
-        let bytes = Array(path.utf8)
-        guard bytes.withUnsafeBufferPointer({ fm_safe_path($0.baseAddress, $0.count) }) == 1 else { throw FMError.invalidPath }
+        guard accepts(path, component: false) else { throw FMError.invalidPath }
     }
     public static func filename(_ name: String) throws {
-        try validate(name)
-        guard !name.contains("/") else { throw FMError.invalidPath }
+        guard accepts(name, component: true) else { throw FMError.invalidPath }
     }
     public static func child(_ path: String, of root: URL) throws -> URL {
         try validate(path)

@@ -124,6 +124,7 @@ class RecoveryHostTests(unittest.TestCase):
         if not INTEROP.is_dir() or not (INTEROP / "Index").is_dir():
             create_interop_fixture(INTEROP)
         cls.run_dir = new_run_dir()
+        cls.addClassCleanup(shutil.rmtree, cls.run_dir)
         cls.main_items, cls.main_files = make_full_fixture()
         cls.main_backup = write_backup(
             cls.run_dir / "main" / "Index", cls.main_items, cls.main_files,

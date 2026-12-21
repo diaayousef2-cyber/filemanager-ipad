@@ -19,6 +19,25 @@ extension ExplorerEntry {
     }
 }
 
+extension PictureGroupCover {
+    /// A group tile and its editor must resolve the very same presentation,
+    /// including the live segment saved by an earlier group.
+    func presentation(for member: PictureGroupMember) -> ThumbnailChoice? {
+        guard self.member == member.id else {
+            return member.kind == "video" ? ThumbnailChoice(mode: .still, revision: member.id, start: member.playback.seconds) : nil
+        }
+        switch self {
+        case let .custom(_, data): return data.flatMap(ThumbnailChoice.init(encoded:))
+        case let .frame(_, seconds): return ThumbnailChoice(mode: .still, revision: member.id, start: seconds)
+        case .live:
+            let start = max(0, member.playback.loop?.start ?? member.playback.seconds)
+            let end = max(start + LiveFramePlan.minimumLength, member.playback.loop?.end ?? start + 4)
+            return ThumbnailChoice(mode: .live, revision: member.id, start: start, end: end, frames: 20)
+        case .mosaic: return nil
+        }
+    }
+}
+
 /// A group's picture uses the ordinary thumbnail renderer and its clipping-aware
 /// animation clock, rather than an extra continuously running AVPlayer.
 struct PictureGroupCoverView: View {
@@ -40,19 +59,9 @@ struct PictureGroupCoverView: View {
     var body: some View {
         ZStack {
             Color.black
-            switch group.cover {
-            case .mosaic: mosaic
-            case let .frame(memberID, seconds):
-                cover(memberID, choice: ThumbnailChoice(mode: .still, revision: memberID, start: seconds))
-            case let .live(memberID):
-                if let member = group.members.first(where: { $0.id == memberID }) {
-                    let start = max(0, member.playback.loop?.start ?? member.playback.seconds)
-                    let end = max(start + 0.1, member.playback.loop?.end ?? start + 4)
-                    cover(memberID, choice: ThumbnailChoice(mode: .live, revision: memberID, start: start, end: end, frames: 20))
-                } else { mosaic }
-            case let .custom(memberID, bytes):
-                cover(memberID, choice: bytes.flatMap(ThumbnailChoice.init(encoded:)))
-            }
+            if let id = group.cover.member, let member = group.members.first(where: { $0.id == id }) {
+                MemberPicture(groupID: group.id, member: member, custom: true, choice: group.cover.presentation(for: member), side: 192, batch: sources)
+            } else { mosaic }
         }
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(.white.opacity(0.08)))
@@ -63,11 +72,6 @@ struct PictureGroupCoverView: View {
             guard !Task.isCancelled, key == request else { return }
             loadedSources = result; loadedKey = request
         }
-    }
-    @ViewBuilder private func cover(_ memberID: UUID, choice: ThumbnailChoice?) -> some View {
-        if let member = group.members.first(where: { $0.id == memberID }) {
-            MemberPicture(groupID: group.id, member: member, custom: true, choice: choice, side: 192, batch: sources)
-        } else { mosaic }
     }
     private var mosaic: some View {
         let members = Array(group.members.prefix(4))
@@ -425,20 +429,19 @@ private struct GroupCoverEditor: View {
         }
         .task {
             guard var found = await model.pictureGroupEntry(member.source), !Task.isCancelled else { failed = true; return }
-            if let group = model.pictureGroups.first(where: { $0.id == groupID }), group.cover.member == member.id {
-                if case let .custom(_, bytes) = group.cover { found.thumbnail = bytes.flatMap(ThumbnailChoice.init(encoded:)) }
-                else if case let .frame(_, seconds) = group.cover { found.thumbnail = .still(at: seconds) }
-                else { found.thumbnail = .still(at: member.playback.seconds) }
-            } else { found.thumbnail = found.kind == .video ? .still(at: member.playback.seconds) : nil }
+            guard let group = model.pictureGroups.first(where: { $0.id == groupID }),
+                  group.members.contains(where: { $0.id == member.id && $0.source == member.source }) else { failed = true; return }
+            found.thumbnail = group.cover.presentation(for: member)
             entry = found
         }
     }
     private func save(_ choice: ThumbnailChoice?) {
         model.changePictureGroup(groupID) { group in
-            guard group.members.contains(where: { $0.id == member.id }) else { return }
-            if case let .custom(current, bytes) = group.cover, current == member.id {
-                if choice == nil && bytes == nil { return }
-                if let previous = bytes.flatMap(ThumbnailChoice.init(encoded:)), let choice, previous.samePresentation(as: choice) { return }
+            guard let current = group.members.first(where: { $0.id == member.id && $0.source == member.source }) else { return }
+            if group.cover.member == current.id {
+                let previous = group.cover.presentation(for: current)
+                if previous == nil && choice == nil { return }
+                if let previous, let choice, previous.samePresentation(as: choice) { return }
             }
             group.cover = .custom(member: member.id, thumbnailData: choice?.encoded())
         }

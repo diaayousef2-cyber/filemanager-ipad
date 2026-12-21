@@ -315,10 +315,26 @@ import FileManagerCore
         async let second = jobs.value("key") { counter.runs += 1; try? await Task.sleep(for: .milliseconds(200)); return Task.isCancelled ? nil : 7 }
         let values = await [first, second]
         XCTAssertEqual(values, [7, 7]); XCTAssertEqual(counter.runs, 1, "one job for both requesters")
-        // The last requester leaving cancels the job.
-        let token = jobs.start("slow") { try? await Task.sleep(for: .seconds(5)); counter.cancelled = Task.isCancelled; return 1 }
+        // A job cancelled before the main actor can start it must not open its file.
+        let never = jobs.start("never") { counter.runs += 1; return 1 }
+        jobs.detach("never", requester: try XCTUnwrap(never))
+        // Wait for a subsequently enqueued actor job as a deterministic barrier.
+        _ = await jobs.value("barrier") { 0 }
+        XCTAssertEqual(counter.runs, 1)
+
+        // Separately prove that removing the last requester cancels *running* work.
+        let began = expectation(description: "source opened")
+        let ended = expectation(description: "cancelled source released")
+        let token = jobs.start("slow") {
+            began.fulfill()
+            do { try await Task.sleep(for: .seconds(30)) } catch {}
+            counter.cancelled = Task.isCancelled
+            ended.fulfill()
+            return 1
+        }
+        await fulfillment(of: [began], timeout: 5)
         jobs.detach("slow", requester: try XCTUnwrap(token))
-        try await Task.sleep(for: .milliseconds(100))
+        await fulfillment(of: [ended], timeout: 5)
         XCTAssertTrue(counter.cancelled)
     }
 }

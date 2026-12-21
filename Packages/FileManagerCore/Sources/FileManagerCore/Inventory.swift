@@ -37,43 +37,52 @@ public final class Inventory {
     public init(_ list: [LibraryItem], strictNames: Bool) throws {
         guard list.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
         var map = [UUID: LibraryItem](minimumCapacity: list.count)
+        var folderCount = 0, rootCount = 0
+        var trashed: [UUID] = []
         for (offset, item) in list.enumerated() {
             if offset & 4095 == 0 { try Task.checkCancellation() }
             guard map.updateValue(item, forKey: item.id) == nil else { throw FMError.invalidData }
             try Self.validateFields(item)
+            if item.folder { folderCount += 1 }
+            if item.parent == nil { rootCount += 1 }
+            if item.trashed != nil { trashed.append(item.id) }
         }
         items = map
-        children.reserveCapacity(list.count / 8)
-        for item in list {
+        children.reserveCapacity(min(folderCount, list.count / 8))
+        storage.reserveCapacity(list.count - folderCount)
+        roots.reserveCapacity(rootCount)
+        for (offset, item) in list.enumerated() {
+            if offset & 4095 == 0 { try Task.checkCancellation() }
             if let parent = item.parent {
                 guard let folder = map[parent], folder.folder, parent != item.id else { throw FMError.invalidData }
                 children[parent, default: []].insert(item.id)
             } else { roots.insert(item.id) }
             if !item.folder { guard storage.updateValue(item.id, forKey: item.storageID) == nil else { throw FMError.invalidData } }
         }
-        // Depth and cycles: depths are memoized, so the whole check is linear.
-        var depths = [UUID: Int](minimumCapacity: map.count)
-        for item in list where depths[item.id] == nil {
-            var chain: [UUID] = [item.id], cursor = item.parent
-            var base = 0
-            while let current = cursor {
-                if let known = depths[current] { base = known + 1; break }
-                guard chain.count <= Self.maximumDepth else { throw FMError.invalidData }
-                chain.append(current); cursor = map[current]?.parent
+        // Only nonempty folders can be ancestors. Validate each parent path
+        // once; millions of leaf files need no depth entry, Set, or path array.
+        // A parent with a child must itself be strictly below the depth limit.
+        var depths = [UUID: Int](minimumCapacity: children.count), chain: [UUID] = []
+        chain.reserveCapacity(min(children.count, Self.maximumDepth + 1))
+        for (offset, parent) in children.keys.enumerated() {
+            if offset & 4095 == 0 { try Task.checkCancellation() }
+            if depths[parent] != nil { continue }
+            chain.removeAll(keepingCapacity: true)
+            var cursor: UUID? = parent, depth = -1
+            while let id = cursor {
+                if let cached = depths[id] { depth = cached; break }
+                // A cycle never reaches a root or a validated parent.
+                guard chain.count < Self.maximumDepth else { throw FMError.invalidData }
+                chain.append(id)
+                cursor = map[id]?.parent
             }
-            // `chain` runs from the item to its outermost unknown ancestor.
-            if Set(chain).count != chain.count { throw FMError.invalidData }
-            for (offset, id) in chain.reversed().enumerated() {
-                let depth = base + offset
-                guard depth <= Self.maximumDepth else { throw FMError.invalidData }
-                depths[id] = depth
-            }
+            guard depth + chain.count < Self.maximumDepth else { throw FMError.invalidData }
+            for id in chain.reversed() { depth += 1; depths[id] = depth }
         }
-        recomputeVisibility()
+        try rebuildVisibility(trashed: &trashed)
         if strictNames {
-            var parents: [UUID?] = [nil]
-            parents += children.keys.map { Optional($0) }
-            for parent in parents { _ = try names(in: parent, strict: true) }
+            _ = try names(in: nil, strict: true)
+            for parent in children.keys { _ = try names(in: parent, strict: true) }
         }
     }
 
@@ -315,19 +324,19 @@ public final class Inventory {
         guard let parent else { return }
         visibleCounts[parent, default: 0] += 1
     }
-    /// Full rebuild of `hidden` and `visibleCounts`, used at load.
-    private func recomputeVisibility() {
-        var result = Set<UUID>(), queue: [UUID] = []
-        for item in items.values where item.trashed != nil { queue.append(item.id); result.insert(item.id) }
+    /// Direct child totals are already known. Charge only hidden entries to
+    /// their parent rather than walking all media again to rebuild visibility.
+    private func rebuildVisibility(trashed queue: inout [UUID]) throws {
+        visibleCounts = children.mapValues(\.count)
+        guard !queue.isEmpty else { return }
+        hidden = Set(queue)
         var cursor = 0
         while cursor < queue.count {
+            if cursor & 4095 == 0 { try Task.checkCancellation() }
             let id = queue[cursor]; cursor += 1
-            for child in children[id] ?? [] where result.insert(child).inserted { queue.append(child) }
+            decrement(items[id]?.parent)
+            for child in children[id] ?? [] where hidden.insert(child).inserted { queue.append(child) }
         }
-        hidden = result
-        var counts: [UUID: Int] = [:]
-        for item in items.values where !result.contains(item.id) { if let parent = item.parent { counts[parent, default: 0] += 1 } }
-        visibleCounts = counts
     }
 
     // MARK: Consistency (tests)

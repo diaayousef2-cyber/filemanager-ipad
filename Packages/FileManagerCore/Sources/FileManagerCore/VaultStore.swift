@@ -523,7 +523,7 @@ public actor VaultStore {
     private var inventory: Inventory { get throws { try current().inventory } }
 
     /// Visible children of a folder. Deleted items and their contents are excluded.
-    public func list(parent: UUID?) throws -> [LibraryItem] { try inventory.visibleChildren(of: parent) }
+    public func list(parent: UUID?, session token: UUID? = nil) throws -> [LibraryItem] { try current(session: token).inventory.visibleChildren(of: parent) }
     /// Comparison keys (`FileNaming.key`) of the visible names in a folder.
     public func nameKeys(in parent: UUID?) throws -> Set<String> { try inventory.liveNameKeys(in: parent) }
     /// The visible items in `parent` that already use one of `names`, by name.
@@ -1332,9 +1332,10 @@ public actor VaultStore {
     /// An explicitly requested encrypted-file export. This is the original
     /// authenticated container, not a plaintext stream or a vault key/catalog.
     /// The caller may present it as a file URL; never delete the returned URL.
-    public func encryptedFileURL(for id: UUID) throws -> URL {
-        let s = try current()
+    public func encryptedFileURL(for id: UUID, session token: UUID? = nil, expectedStorage: UUID? = nil) throws -> URL {
+        let s = try current(session: token)
         guard let item = s.inventory[id], !item.folder, s.inventory.isVisible(id) else { throw FMError.invalidPath }
+        guard expectedStorage == nil || item.storageID == expectedStorage else { throw FMError.conflict }
         let url = blob(item.storageID, in: s.directory)
         let stamp = try FileSystemSupport.Stamp(url)
         let reader = try CryptoReader(url: url, master: s.master, expectedID: item.storageID)
@@ -1343,9 +1344,10 @@ public actor VaultStore {
         return url
     }
 
-    public func reader(for id: UUID, session token: UUID? = nil) throws -> CryptoReader {
+    public func reader(for id: UUID, session token: UUID? = nil, expectedStorage: UUID? = nil) throws -> CryptoReader {
         let s = try current(session: token)
         guard let item = s.inventory[id], !item.folder else { throw FMError.invalidPath }
+        guard expectedStorage == nil || item.storageID == expectedStorage else { throw FMError.conflict }
         let result = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
         guard result.size == UInt64(item.size) else { result.revoke(); throw FMError.invalidData }
         readers.removeAll { $0.reader == nil }
@@ -1838,20 +1840,32 @@ public actor VaultStore {
         let total = libraries.reduce(Int64(0)) { sum, library in library.items.reduce(sum) { $0 + ($1.folder ? 0 : $1.size) } }
         var done: Int64 = 0, damaged: [String] = []
         for library in libraries {
-            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", Self.annotationFile] + VaultBrowserPart.allCases.map(\.filename) {
+            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName] + Self.sideDocumentNames {
+                try Task.checkCancellation()
                 let source = library.source.appendingPathComponent(name)
                 guard let stamp = try FileSystemSupport.Stamp.existing(source) else {
                     if name == VaultLedger.journalName { throw FMError.conflict }
                     continue
                 }
                 let target = library.target.appendingPathComponent(name)
-                try fm.copyItem(at: source, to: target)
+                if name == VaultCatalog.fileName || name == VaultCatalog.copyName || name == VaultLedger.journalName {
+                    try fm.copyItem(at: source, to: target)
+                } else {
+                    // A checked backup must satisfy the same metadata contract as
+                    // strict restore. Write the original verified bytes, never reencrypt.
+                    let sealed = try Self.validatedSideDocument(name, at: source, master: library.master)
+                    try sealed.write(to: target, options: [.withoutOverwriting, .completeFileProtection])
+                }
                 guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
                 let handle = try FileHandle(forWritingTo: target)
                 defer { try? handle.close() }
                 try handle.synchronize()
             }
             guard try VaultCatalog.read(library.target).vaultID == library.id else { throw FMError.conflict }
+        }
+        // Check the small required documents for *both* libraries before spending
+        // hours copying media. Neither a partial nor an invalid backup is published.
+        for library in libraries {
             // The snapshot and every file are authenticated chunk by chunk while copying.
             let snapshot = try CryptoReader(url: library.source.appendingPathComponent(VaultLedger.snapshotName), master: library.master, domain: VaultLedger.domain)
             let snapshotID = snapshot.id; snapshot.revoke()
@@ -2071,6 +2085,8 @@ public actor VaultStore {
         try restoreCopy(from: chosen, passcode: passcode, strict: false, progress: progress)
     }
 
+    private static let sideDocumentNames = ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", annotationFile] + VaultBrowserPart.allCases.map(\.filename)
+
     private static func validatedSideDocument(_ name: String, at url: URL, master: SymmetricKey) throws -> Data {
         let domain: Data, limit: Int
         switch name {
@@ -2256,7 +2272,7 @@ public actor VaultStore {
             // those same bytes. A fresh salvage may omit a corrupt sidecar
             // with an explicit warning; a replacement rejects it entirely.
             // Neither path writes an unverified copy or reencrypts unchanged data.
-            for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", Self.annotationFile] + VaultBrowserPart.allCases.map(\.filename) {
+            for name in Self.sideDocumentNames {
                 let original = directory.appendingPathComponent(name)
                 let ciphertext: Data
                 do {

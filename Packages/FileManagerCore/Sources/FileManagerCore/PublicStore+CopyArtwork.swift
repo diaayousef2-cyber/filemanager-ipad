@@ -99,6 +99,30 @@ extension PublicStore {
         return fixes
     }
 
+    /// A replacement already has a final name. For a copied public directory,
+    /// remap internal targets to the staged objects’ identities before the
+    /// atomic exchange. No write touches the originals or unrelated covers.
+    nonisolated func prepareReplacementArtwork(from original: URL, staged: URL, to destination: String) throws {
+        let base = root.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        let components = original.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        guard components.count > base.count, components.map(Self.fileSystemKey).starts(with: base.map(Self.fileSystemKey)) else { return }
+        let path = components.dropFirst(base.count).joined(separator: "/")
+        guard (try? fileURL(path)) != nil else { return }
+        let item = CopyRoot(path: path, destination: destination, original: original, staged: staged, folder: true)
+        for fix in try plannedCoverFixes([item]) {
+            try Task.checkCancellation()
+            try applyCopyArtwork(fix, base: destination, to: fix.folder.staged)
+        }
+    }
+    private nonisolated func applyCopyArtwork(_ fix: CoverFix, base: String, to folder: URL) throws {
+        var note = fix.annotation
+        guard var cover = note.folderArtwork else { return }
+        cover.source = PlaylistReference(path: fix.target.suffix.isEmpty ? base : Self.join(base, fix.target.suffix), identity: fix.target.identity)
+        note.folderArtwork = cover
+        try ItemAttributes.set(ItemAttributes.annotation, note.encoded(privateMode: false, kind: .folder), at: folder.path)
+        try FileSystemSupport.synchronizeItemMetadata(folder)
+    }
+
     /// Assign final collision-resolved names together. Write only deliberately
     /// changed cover xattrs, on staged copies, before their folders become visible.
     private func publishArtworkCopies(_ roots: [CopyRoot], fixes: [CoverFix]) throws -> [String] {
@@ -113,15 +137,6 @@ extension PublicStore {
             let path = Self.join(item.destination, name)
             reserved.insert(Self.fileSystemKey(path)); paths.append(path); parents.insert(directory)
         }
-        func apply(_ fix: CoverFix, to folder: URL) throws {
-            var note = fix.annotation
-            guard var cover = note.folderArtwork else { return }
-            let base = paths[fix.target.index]
-            cover.source = PlaylistReference(path: fix.target.suffix.isEmpty ? base : Self.join(base, fix.target.suffix), identity: fix.target.identity)
-            note.folderArtwork = cover
-            try ItemAttributes.set(ItemAttributes.annotation, note.encoded(privateMode: false, kind: .folder), at: folder.path)
-            try FileSystemSupport.synchronizeItemMetadata(folder)
-        }
         let order = roots.indices.filter { !roots[$0].folder } + roots.indices.filter { roots[$0].folder }
         let ranks = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
         var deferred: [CoverFix] = []
@@ -132,7 +147,7 @@ extension PublicStore {
                 // Keep the original reference if an interruption prevents the
                 // later sibling from being published. Update it after both exist.
                 deferred.append(fix)
-            } else { try apply(fix, to: fix.folder.staged) }
+            } else { try applyCopyArtwork(fix, base: paths[fix.target.index], to: fix.folder.staged) }
         }
         try Task.checkCancellation()
         do {
@@ -147,7 +162,7 @@ extension PublicStore {
                 let target = try fileURL(fix.target.suffix.isEmpty ? targetRoot : Self.join(targetRoot, fix.target.suffix))
                 guard PublicFileIdentity.read(target) == fix.target.identity,
                       try ItemAttributes.strictAnnotation(at: folder.path, kind: .folder) == fix.annotation else { continue }
-                try apply(fix, to: folder)
+                try applyCopyArtwork(fix, base: paths[fix.target.index], to: folder)
             }
         } catch {
             // Earlier selected roots may already be visible. Do not remove a

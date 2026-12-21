@@ -381,6 +381,7 @@ extension DownloadCenter {
             // A crash can leave extra bytes after a committed checkpoint. The
             // already-downloaded fast path must use the same bounds as resume.
             for (spool, track) in zip(spools, progress.tracks) where spool.length != track.length {
+                guard spool.length >= track.length else { throw MissingDownloadPayload() }
                 try spool.truncate(to: track.length)
                 _ = try spool.commit()
             }
