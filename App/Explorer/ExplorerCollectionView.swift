@@ -41,9 +41,14 @@ struct ExplorerCollectionView: UIViewRepresentable {
     let model: AppModel
     let state: ExplorerCollectionState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.thumbnailPlaybackVisible) private var presentationVisible
     func makeCoordinator() -> ExplorerCoordinator { ExplorerCoordinator(model: model) }
     func makeUIView(context: Context) -> ExplorerContainer { context.coordinator.makeView() }
-    func updateUIView(_ view: ExplorerContainer, context: Context) { context.coordinator.update(state, reduceMotion: reduceMotion) }
+    func updateUIView(_ view: ExplorerContainer, context: Context) {
+        var presentation = state
+        presentation.style.presentationVisible = presentationVisible
+        context.coordinator.update(presentation, reduceMotion: reduceMotion)
+    }
     static func dismantleUIView(_ view: ExplorerContainer, coordinator: ExplorerCoordinator) { coordinator.tearDown() }
 }
 

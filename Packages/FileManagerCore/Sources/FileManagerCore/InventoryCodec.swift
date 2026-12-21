@@ -14,7 +14,7 @@ public struct InventoryChange: Sendable, Equatable {
 ///
 /// | Field | Size | Present when |
 /// | --- | --- | --- |
-/// | flags | 1 | always: 0x01 folder, 0x04 parent, 0x08 content ID, 0x10 poster time (read only), 0x20 deleted date, 0x40 thumbnail, 0x80 dates |
+/// | flags | 1 | always: 0x01 folder, 0x02 annotation, 0x04 parent, 0x08 content ID, 0x10 poster time (read only), 0x20 deleted date, 0x40 thumbnail, 0x80 dates |
 /// | id | 16 | always |
 /// | parent | 16 | 0x04 |
 /// | content ID | 16 | 0x08 |
@@ -25,6 +25,7 @@ public struct InventoryChange: Sendable, Equatable {
 /// | name length | 2 (UInt16) then UTF-8 name | always, 1…255 bytes |
 /// | thumbnail | 1 (UInt8 length, 37 or 69) then `ThumbnailChoice` | 0x40: the video's chosen still or live thumbnail and its square crop (formerly a color tag list here, refused) |
 /// | added date, created date | 8 + 8 (Float64, seconds since 2001) | 0x80, both finite: when the item entered the library, and the original's creation date |
+/// | annotation | 3 (AN1 marker), 2 (UInt16 length) then validated encoded metadata | 0x02, 1…16384 bytes |
 ///
 /// A snapshot is `FMI2`, UInt32 version 1, UInt64 count, then the records. A journal
 /// entry is UInt32 upsert count, records, UInt32 removal count, then 16-byte IDs.
@@ -32,7 +33,8 @@ public struct InventoryChange: Sendable, Equatable {
 public enum InventoryCodec {
     public static let maximumItems = 2_000_000
     public static let snapshotMagic: [UInt8] = Array("FMI2".utf8)
-    private static let knownFlags: UInt8 = 0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80
+    static let maximumRecordBytes = 512 + ItemAnnotation.maximumEncodedBytes
+    private static let knownFlags: UInt8 = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80
 
     // MARK: Encoding
 
@@ -59,6 +61,11 @@ public enum InventoryCodec {
         if item.contentID != nil { flags |= 0x08 }
         // 0x10 (a bare poster time) is read but no longer written: 0x40 carries the whole choice.
         let thumbnail = item.thumbnail.map { $0.encoded() }
+        // Inventory.check validates every item before publication. If an
+        // invalid caller bypasses it, preserve a deliberately invalid marker
+        // rather than silently dropping user data.
+        let annotation = item.annotation.map { (try? $0.encoded(privateMode: true, kind: item.kind)) ?? Data([0]) }
+        if annotation != nil { flags |= 0x02 }
         if thumbnail != nil { flags |= 0x40 }
         if item.trashed != nil { flags |= 0x20 }
         let dates = item.added.map { added in (added.timeIntervalSinceReferenceDate, (item.created ?? added).timeIntervalSinceReferenceDate) }
@@ -74,14 +81,16 @@ public enum InventoryCodec {
         writer.u16(UInt16(truncatingIfNeeded: name.count)); writer.bytes(name)
         if let thumbnail { writer.u8(UInt8(thumbnail.count)); writer.bytes(thumbnail) }
         if flags & 0x80 != 0, let dates { writer.f64(dates.0); writer.f64(dates.1) }
+        if let annotation { writer.bytes([0x41, 0x4e, 0x31]); writer.u16(UInt16(annotation.count)); writer.bytes(annotation) }
     }
 
     /// Exact encoded length, without allocating a copy of the inventory.
     static func encodedSize(_ item: LibraryItem) -> Int {
         let dates = item.added.map { ($0.timeIntervalSinceReferenceDate, (item.created ?? $0).timeIntervalSinceReferenceDate) }
         let thumbnail = item.thumbnail.map { 1 + $0.encoded().count } ?? 0
+        let annotation = item.annotation.map { 5 + ((try? $0.encoded(privateMode: true, kind: item.kind))?.count ?? 1) } ?? 0
         return 35 + (item.parent == nil ? 0 : 16) + (item.contentID == nil ? 0 : 16)
-            + (item.trashed == nil ? 0 : 8) + item.name.utf8.count + thumbnail
+            + (item.trashed == nil ? 0 : 8) + item.name.utf8.count + thumbnail + annotation
             + (dates.map { $0.0.isFinite && $0.1.isFinite } == true ? 16 : 0)
     }
 
@@ -149,6 +158,18 @@ public enum InventoryCodec {
         item.modified = Date(timeIntervalSinceReferenceDate: modified)
         item.contentID = content
         item.thumbnail = thumbnail
+        if flags & 0x02 != 0 {
+            // 0x02 previously marked a retired favorite bit with no tail.
+            // Require the new marker so that format remains explicitly refused.
+            guard reader.remaining >= 5, try reader.bytes(3).elementsEqual([0x41, 0x4e, 0x31]) else {
+                throw FMError.unsupported("This version cannot open the library’s inventory format.")
+            }
+            let length = Int(try reader.u16())
+            guard (1...ItemAnnotation.maximumEncodedBytes).contains(length) else { throw FMError.invalidData }
+            let annotation = try ItemAnnotation.decode(Data(try reader.bytes(length)), privateMode: true)
+            try annotation.validate(privateMode: true, kind: item.kind)
+            item.annotation = annotation.isEmpty ? nil : annotation
+        }
         item.trashed = trashed.map { Date(timeIntervalSinceReferenceDate: $0) }
         // Records without dates (made before they existed) keep none, rather than "now".
         item.added = dates.map { Date(timeIntervalSinceReferenceDate: $0.0) }

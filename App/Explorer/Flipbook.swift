@@ -25,6 +25,8 @@ extension EnvironmentValues {
     private var slowTimer: Timer?
     private var wakeTimer: Timer?
     private var lastVisibilityCheck: CFTimeInterval = 0
+    private var visibilityQueued = false
+    private var lastFastScroll: CFTimeInterval = 0
     var scrollingFast = false { didSet { if oldValue != scrollingFast { update() } } }
 
     private init() {
@@ -50,26 +52,74 @@ extension EnvironmentValues {
     }
 
     func scrolled(speed: Double) {
-        if speed > 2_500 { scrollingFast = true }
-        slowTimer?.invalidate()
-        slowTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { _ in
-            Task { @MainActor in FlipbookClock.shared.scrollingFast = false; FlipbookClock.shared.visibilityChanged() }
+        let now = CACurrentMediaTime()
+        if speed > 2_500 {
+            lastFastScroll = now; scrollingFast = true
+            // One reusable timer per fast scroll, not one allocation per
+            // scroll delegate callback.
+            if slowTimer == nil {
+                slowTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { _ in
+                    Task { @MainActor in
+                        let clock = FlipbookClock.shared
+                        if CACurrentMediaTime() - clock.lastFastScroll >= 0.12 {
+                            clock.slowTimer?.invalidate(); clock.slowTimer = nil
+                            clock.scrollingFast = false; clock.visibilityChanged()
+                        }
+                    }
+                }
+            }
+        } else if speed < 1_200 {
+            slowTimer?.invalidate(); slowTimer = nil; scrollingFast = false
         }
-        if speed < 1_200 { scrollingFast = false }
-        if CACurrentMediaTime() - lastVisibilityCheck >= 0.10 { update() }
+        if now - lastVisibilityCheck >= 0.10 { visibilityChanged() }
     }
 
-    func add(_ surface: FlipbookSurface) { surfaces.add(surface); update() }
+    func add(_ surface: FlipbookSurface) { surfaces.add(surface); visibilityChanged() }
     func remove(_ surface: FlipbookSurface) {
-        surfaces.remove(surface); surface.pauseClock(); active.removeAll { $0 === surface }; update()
+        surfaces.remove(surface); surface.pauseClock(); active.removeAll { $0 === surface }; visibilityChanged()
     }
-    func visibilityChanged() { update() }
+    func visibilityChanged() {
+        guard !visibilityQueued else { return }
+        visibilityQueued = true
+        DispatchQueue.main.async { [weak self] in self?.update() }
+    }
+
+    /// A full-screen cover, sheet or popover may obscure the window while
+    /// the underlying collection's UIKit views remain mounted.
+    private func modalViews(in window: UIWindow) -> [UIView] {
+        var result: [UIView] = []
+        var controller = window.rootViewController
+        while let current = controller {
+            if let presented = current.presentedViewController {
+                if let view = presented.viewIfLoaded, view.window === window { result.append(view) }
+                controller = presented
+            } else if let navigation = current as? UINavigationController { controller = navigation.visibleViewController }
+            else if let tabs = current as? UITabBarController { controller = tabs.selectedViewController }
+            else { break }
+        }
+        return result
+    }
 
     private func update() {
+        visibilityQueued = false
         let now = CACurrentMediaTime()
         lastVisibilityCheck = now
         let mounted = surfaces.allObjects.filter { $0.presentationVisible && $0.window != nil }
-        let next = allowed ? mounted.filter { $0.nearViewport } : []
+        var modals: [ObjectIdentifier: [UIView]] = [:]
+        let next = allowed ? mounted.filter { surface in
+            guard surface.nearViewport, let window = surface.window else { return false }
+            let key = ObjectIdentifier(window)
+            let covers: [UIView]
+            if let cached = modals[key] { covers = cached }
+            else { covers = modalViews(in: window); modals[key] = covers }
+            let rect = surface.convert(surface.bounds, to: window)
+            for cover in covers where !surface.isDescendant(of: cover) {
+                let region = cover.convert(cover.bounds, to: window)
+                let overlap = region.intersection(rect)
+                if !overlap.isNull, overlap.width * overlap.height >= rect.width * rect.height * 0.95 { return false }
+            }
+            return true
+        } : []
         let keys = Set(next.map(ObjectIdentifier.init))
         for surface in active where !keys.contains(ObjectIdentifier(surface)) { surface.pauseClock() }
         active = next
@@ -165,7 +215,7 @@ final class FlipbookSurface: UIView {
         show(index: 0)
     }
     func advance(at time: CFTimeInterval) {
-        guard let frames, frames.interval.isFinite, frames.interval > 0, !frames.frames.isEmpty else { return }
+        guard presentationVisible, window != nil, let frames, frames.interval.isFinite, frames.interval > 0, !frames.frames.isEmpty else { return }
         if let previousTick { elapsed += max(0, min(time - previousTick, 0.25)) }
         previousTick = time
         let period = frames.interval * Double(frames.frames.count)

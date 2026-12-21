@@ -49,6 +49,9 @@ struct TileStyle: Equatable {
     /// A presentation can freeze a live thumbnail without changing its
     /// stored choice or forcing a different on-disk cache variant.
     var allowLiveThumbnails = true
+    /// Separate from whether this folder wants live thumbnails: covering a
+    /// presentation pauses them without changing cache variants.
+    var presentationVisible = true
     var hidesStandardNames = false
     /// Height of the (square) image area of a standard grid tile.
     var imageHeight: CGFloat { (tileSize - 12).rounded() }
@@ -88,6 +91,7 @@ struct MediaTileImage: View {
     let style: TileStyle
     let model: AppModel
     var symbolSize: CGFloat = 38
+    @Environment(\.thumbnailPlaybackVisible) private var parentVisible
     @State private var image: UIImage?
     @State private var frames: FrameSet?
     /// What `image` or `frames` really show (variant and size); nil for the placeholder. A new
@@ -119,7 +123,7 @@ struct MediaTileImage: View {
     }
     @ViewBuilder private var picture: some View {
         if !style.obscured, source == representedSource, let frames {
-            if wantsLive { FlipbookView(frames: frames) }
+            if wantsLive { FlipbookView(frames: frames).environment(\.thumbnailPlaybackVisible, parentVisible && style.presentationVisible) }
             else if let first = frames.frames.first { Image(decorative: first, scale: 1).resizable().scaledToFill() }
         } else if !style.obscured, source == representedSource, let image {
             Image(uiImage: image).resizable().scaledToFill()

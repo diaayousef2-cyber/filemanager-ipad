@@ -83,6 +83,7 @@ public final class Inventory {
               item.modified.timeIntervalSinceReferenceDate.isFinite, item.trashed.map({ $0.timeIntervalSinceReferenceDate.isFinite }) ?? true,
               item.parent != item.id else { throw FMError.invalidData }
         if item.folder { guard item.contentID == nil else { throw FMError.invalidData } }
+        if let annotation = item.annotation { try annotation.validate(privateMode: true, kind: item.kind) }
     }
 
     // MARK: Queries

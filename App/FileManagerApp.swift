@@ -617,8 +617,7 @@ final class AppModel: ObservableObject {
                     let ids = items.map(\.id)
                     let locations = try await vault.locations(for: ids)
                     let counts = try await vault.childCounts()
-                    let annotations = (try? await vault.itemAnnotations(for: ids)) ?? [:]
-                    results = items.map { item in var entry = Self.entry(item); entry.location = locations[item.id]; entry.childCount = item.folder ? counts[item.id] ?? 0 : nil; entry.annotation = annotations[item.id]; return entry }
+                    results = items.map { item in var entry = Self.entry(item); entry.location = locations[item.id]; entry.childCount = item.folder ? counts[item.id] ?? 0 : nil; return entry }
                 } else {
                     let items = query.text.isEmpty ? try await publicStore.allFiles() : try await publicStore.search(query.text)
                     results = items.map { item in var entry = Self.entry(item); entry.location = PublicStore.parent(of: item.path); return entry }
@@ -696,11 +695,9 @@ final class AppModel: ObservableObject {
         case .files:
             let counts = try await vault.childCounts()
             let records = try await vault.list(parent: folder)
-            let annotations = (try? await vault.itemAnnotations(for: records.map(\.id))) ?? [:]
             let items = records.map { item in
                 var entry = Self.entry(item)
                 if item.folder { entry.childCount = counts[item.id] ?? 0 }
-                entry.annotation = annotations[item.id]
                 return entry
             }
             guard folder == nil else { return items }
@@ -766,7 +763,7 @@ final class AppModel: ObservableObject {
 
     nonisolated static func entry(_ item: FileManagerCore.LibraryItem) -> ExplorerEntry {
         ExplorerEntry(id: item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.modified, vaultID: item.id,
-                      thumbnail: item.thumbnail, storage: item.folder ? nil : item.storageID, created: item.created, parentID: item.parent, added: item.added)
+                      thumbnail: item.thumbnail, annotation: item.annotation, storage: item.folder ? nil : item.storageID, created: item.created, parentID: item.parent, added: item.added)
     }
     nonisolated static func entry(_ item: PublicEntry) -> ExplorerEntry {
         ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path, publicIdentity: item.identity,

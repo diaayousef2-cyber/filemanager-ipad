@@ -69,6 +69,9 @@ public struct LibraryItem: Identifiable, Codable, Hashable, Sendable {
     public var modified: Date
     /// A video's chosen thumbnail (still or live, and its square crop); nil is automatic.
     public var thumbnail: ThumbnailChoice?
+    /// Optional searchable description, persistent A–B range and folder art.
+    /// Stored in the authenticated inventory journal with this record.
+    public var annotation: ItemAnnotation?
     public var contentID: UUID?
     /// Set while the item sits in Recently Deleted. Its descendants are hidden with it.
     public var trashed: Date?

@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import CryptoKit
 @testable import FileManagerCore
 
 final class ItemAnnotationTests: XCTestCase {
@@ -36,6 +37,58 @@ final class ItemAnnotationTests: XCTestCase {
         XCTAssertNil(album.style(for: ref))
     }
 
+    func testStreamingInventoryDecodesAnnotationsAcrossChunkBoundaries() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = SymmetricKey(size: .bits256)
+        let items = (0..<310).map { index -> LibraryItem in
+            var item = LibraryItem(name: "file-\(index).txt")
+            item.annotation = ItemAnnotation(note: String(repeating: "x", count: 4096))
+            return item
+        }
+        let ledger = try VaultLedger.create(in: root, master: key, items: items)
+        let reader = try CryptoReader(url: ledger.snapshotURL, master: key, domain: VaultLedger.domain)
+        defer { reader.revoke() }
+        XCTAssertGreaterThan(reader.size, UInt64(CryptoReader.chunkSize))
+        let canonical = InventoryCodec.encodeSnapshot(items, count: items.count)
+        XCTAssertEqual(try reader.all(), canonical)
+        XCTAssertEqual(try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot), items)
+    }
+
+    func testCrossingRetainsDescriptionLoopAndFolderArtwork() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let publicRoot = root.appendingPathComponent("Public")
+        let publicStore = PublicStore(root: publicRoot, trash: root.appendingPathComponent("Trash"))
+        let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore(), transferRoot: root.appendingPathComponent("Transfers"))
+        try await vault.setup(passcode: "2468")
+        _ = try await publicStore.createFolder("Example", in: "")
+        let clip = try await publicStore.save(Data("synthetic video".utf8), named: "clip.mp4", in: "Example")
+        let original = ItemAnnotation(note: "description", alwaysLoop: ABLoop(start: 1, end: 2))
+        try await publicStore.setAnnotation(clip, value: original)
+        let identity = try XCTUnwrap(PublicFileIdentity.read(try publicStore.fileURL(clip)))
+        let cover = AlbumCover(source: PlaylistReference(path: clip, identity: identity), thumbnail: .still(at: 1))
+        try await publicStore.setAnnotation("Example", value: ItemAnnotation(note: "folder notes", folderArtwork: cover))
+        let first = try await vault.planIntoVault(["Example"], publicRoot: publicRoot, parent: nil, copy: true, destination: "Private")
+        let imported = try await vault.runCrossing(first, publicRoot: publicRoot, progress: {_ in })
+        let folderID = try XCTUnwrap(imported.vaultItems.first)
+        let folder = try await vault.item(folderID)
+        let children = try await vault.list(parent: folderID)
+        let item = try XCTUnwrap(children.first)
+        XCTAssertEqual(item.annotation, original)
+        XCTAssertEqual(folder.annotation?.folderArtwork?.source.item, item.id)
+        let second = try await vault.planIntoPublic([folderID], folder: "", copy: true, destination: "Public")
+        let exported = try await vault.runCrossing(second, publicRoot: publicRoot, progress: {_ in })
+        let path = try XCTUnwrap(exported.publicPaths.first)
+        let duplicate = path + "/clip.mp4"
+        XCTAssertEqual(PublicStore.annotation(at: try publicStore.fileURL(duplicate)), original)
+        let newFolder = PublicStore.annotation(at: try publicStore.fileURL(path))
+        XCTAssertEqual(newFolder?.note, "folder notes")
+        XCTAssertEqual(newFolder?.folderArtwork?.source.path, duplicate)
+        XCTAssertEqual(try Data(contentsOf: publicStore.fileURL(duplicate)), Data("synthetic video".utf8))
+    }
+
     func testEncryptedNotesSurviveLockAndSearch() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -46,8 +99,11 @@ final class ItemAnnotationTests: XCTestCase {
         try await vault.updateAnnotation(file.id, patch: .note("nineteen pineapples"), session: token)
         let matches = try await vault.search("pineapples")
         XCTAssertEqual(matches.map(\.id), [file.id])
-        let ciphertext = try Data(contentsOf: root.appendingPathComponent("annotations.dat"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("annotations.dat").path))
+        let ciphertext = try Data(contentsOf: root.appendingPathComponent(VaultLedger.journalName))
         XCTAssertNil(ciphertext.range(of: Data("nineteen pineapples".utf8)))
+        try await vault.updateAnnotation(file.id, patch: .note("nineteen pineapples"), session: token)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(VaultLedger.journalName)), ciphertext, "No-op metadata does not append another record")
         await vault.lock()
         try await vault.unlock(passcode: "2468")
         let loaded = try await vault.itemAnnotations(for: [file.id])

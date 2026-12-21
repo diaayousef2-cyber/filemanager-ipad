@@ -315,11 +315,13 @@ public actor PublicStore {
                    let manifest = ["Play.m3u8", "Play.mpd"].first(where: { Self.isRegularFile(url.appendingPathComponent($0)) }) {
                     enumerator.skipDescendants()
                     let file = url.appendingPathComponent(manifest)
-                    guard files, matches || nameFilter(manifest),
+                    let manifestAnnotation = annotationQuery == nil ? nil : ItemAttributes.annotation(at: file.path)
+                    let manifestMatches = annotationQuery.map { manifestAnnotation?.note?.localizedStandardContains($0) == true } ?? false
+                    guard files, matches || nameFilter(manifest) || manifestMatches,
                           let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
                     result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
                                               modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
-                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true), identity: PublicFileIdentity.read(file), annotation: annotationQuery == nil ? nil : ItemAttributes.annotation(at: file.path)))
+                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true), identity: PublicFileIdentity.read(file), annotation: manifestAnnotation))
                     if result.count >= limit { break }
                 }
                 continue

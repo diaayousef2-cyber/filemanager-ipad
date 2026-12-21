@@ -419,7 +419,7 @@ extension InventoryCodec {
         try CryptoReader.write(length: UInt64(length), to: url, master: master, id: id,
                                domain: VaultLedger.domain, replacing: replacing) { offset, amount in
             guard offset == UInt64(position) else { throw FMError.invalidData }
-            var writer = ByteWriter(capacity: amount + 512)
+            var writer = ByteWriter(capacity: amount + InventoryCodec.maximumRecordBytes)
             writer.bytes(pending)
             while writer.data.count < amount {
                 guard let item = next.next() else { throw FMError.invalidData }
@@ -435,7 +435,7 @@ extension InventoryCodec {
         }
     }
 
-    /// Read only a bounded, authenticated window. A record is at most 512 bytes.
+    /// Read only a bounded, authenticated window. A record is bounded by the item metadata limit.
     /// The same record decoder is used for the journal and for the old Data API.
     static func decodeSnapshot(_ source: CryptoReader, maximum: Int) throws -> [LibraryItem] {
         guard maximum >= 16, source.size <= UInt64(maximum) else { throw FMError.tooLarge }
@@ -454,7 +454,7 @@ extension InventoryCodec {
         var items: [LibraryItem] = []; items.reserveCapacity(Int(count))
         for index in 0..<count {
             if index & 4095 == 0 { try Task.checkCancellation() }
-            if window.count - cursor < 512 && consumed + UInt64(window.count - cursor) < source.size {
+            if window.count - cursor < maximumRecordBytes && consumed + UInt64(window.count - cursor) < source.size {
                 let nextOffset = consumed + UInt64(window.count - cursor)
                 var remaining = Data(window.dropFirst(cursor))
                 remaining.append(try source.read(offset: nextOffset, count: CryptoReader.chunkSize))

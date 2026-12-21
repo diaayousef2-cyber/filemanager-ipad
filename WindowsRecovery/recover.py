@@ -329,7 +329,7 @@ def _finite(value):
 
 def _decode_item(reader):
     flags = reader.unpack("<B")
-    if flags & ~(0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80):
+    if flags & ~(0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80):
         raise UnsupportedInventoryError("This version cannot open the library's inventory format.")
     item_id = uuid.UUID(bytes=reader.take(16))
     parent = uuid.UUID(bytes=reader.take(16)) if flags & 0x04 else None
@@ -360,6 +360,15 @@ def _decode_item(reader):
         created = reader.unpack("<d")
         if not (_finite(added) and _finite(created)):
             raise RecoveryError("Invalid inventory record.")
+    if flags & 0x02:
+        # Authenticated metadata attached to the file; Windows recovery
+        # extracts original media even when these optional UI choices are present.
+        if reader.remaining < 5 or bytes(reader.take(3)) != b"AN1":
+            raise UnsupportedInventoryError("This version cannot open the library's inventory format.")
+        length = reader.unpack("<H")
+        if not 1 <= length <= 16384:
+            raise RecoveryError("Invalid inventory annotation.")
+        reader.take(length)
     folder = bool(flags & 0x01)
     if folder and content is not None:
         raise RecoveryError("Invalid inventory record.")

@@ -287,10 +287,8 @@ extension AppModel {
         let resolved: [PlaylistReference: ExplorerEntry]
         if privateMode {
             let files = try await vault.albumItems(references.compactMap(\.item))
-            let notes = (try? await vault.itemAnnotations(for: files.map(\.id))) ?? [:]
             resolved = Dictionary(files.map { item in
-                var entry = Self.entry(item); entry.annotation = notes[item.id]
-                return (PlaylistReference(item: item.id), entry)
+                (PlaylistReference(item: item.id), Self.entry(item))
             }, uniquingKeysWith: { a, _ in a })
         } else {
             resolved = try await BackgroundWork.run {
@@ -588,7 +586,7 @@ struct AlbumRow: Identifiable, Sendable {
             if index & 255 == 0 { try Task.checkCancellation() }
             let original = originals[ref], style = styles[ref]
             let title = style?.alias ?? original?.name ?? (ref.path.map { ($0 as NSString).lastPathComponent } ?? "Missing original")
-            guard query.isEmpty || title.localizedStandardContains(query) else { continue }
+            guard query.isEmpty || title.localizedStandardContains(query) || original?.annotation?.note?.localizedStandardContains(query) == true else { continue }
             let art = style?.artwork.flatMap { sources[$0.source] }
             var image = art ?? original
             let choice: ThumbnailChoice?

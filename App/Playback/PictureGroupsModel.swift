@@ -112,9 +112,7 @@ extension AppModel {
         if let id = reference.item {
             guard inVault, await vault.isVisible(id), let item = try? await vault.item(id), !item.folder,
                   token == epoch, inVault else { return nil }
-            let annotations = (try? await vault.itemAnnotations(for: [id])) ?? [:]
-            guard token == epoch, inVault else { return nil }
-            var entry = Self.entry(item); entry.annotation = annotations[id]
+            let entry = Self.entry(item)
             pictureGroupEntries[reference] = entry; return entry
         }
         guard !inVault, let path = reference.path, let url = try? publicStore.fileURL(path) else { return nil }

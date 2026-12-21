@@ -250,8 +250,7 @@ struct LibraryFilePicker: View {
             if isPrivate {
                 guard model.inVault else { throw FMError.locked }
                 let files = global.isEmpty ? try await model.vault.list(parent: folders.last?.vaultID) : try await model.vault.search(global)
-                let annotations = (try? await model.vault.itemAnnotations(for: files.map(\.id))) ?? [:]
-                values = files.map { item in var entry = AppModel.entry(item); entry.annotation = annotations[item.id]; return entry }
+                values = files.map(AppModel.entry)
                 if !global.isEmpty {
                     let locations = try await model.vault.locations(for: files.map(\.id))
                     for i in values.indices { if let id = values[i].vaultID { values[i].location = locations[id] } }

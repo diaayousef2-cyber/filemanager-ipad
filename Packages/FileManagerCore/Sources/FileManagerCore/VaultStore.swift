@@ -92,8 +92,7 @@ public actor VaultStore {
         let albumSession = UUID()
         var albumCache: [FileAlbum]?
         var albumStamp: FileSystemSupport.Stamp?
-        var annotationCache: [UUID: ItemAnnotation]?
-        var annotationStamp: FileSystemSupport.Stamp?
+        var annotationMigrationChecked = false
         var spare: SpareLibrary?
         var marked = false
         var needsRecovery = false
@@ -327,6 +326,10 @@ public actor VaultStore {
             throw error
         }
         repair = result.droppedChanges || result.rebuilt || result.recoveredFiles > 0 ? result : nil
+        // Only the intermediate sidecar release needs this. Leave a damaged
+        // sidecar untouched so opening and recovering the original media
+        // remains possible. Normal releases do not write anything here.
+        try? migrateAnnotationsIfNeeded(opened)
         if loaded.ledger.mustCompact { try? loaded.ledger.compact(inventory.items.values, count: inventory.count) }
     }
     /// The second library's folder: the subfolder named by a UUID that holds a catalog,
@@ -487,11 +490,10 @@ public actor VaultStore {
         let inventory = try inventory
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, limit > 0 else { return [] }
-        let notes = (try? itemAnnotations()) ?? [:]
         var result: [LibraryItem] = [], examined = 0
         for item in inventory.items.values {
             examined += 1; if examined & 1023 == 0 { try Task.checkCancellation() }
-            guard !inventory.isHidden(item.id), item.name.localizedStandardContains(needle) || notes[item.id]?.note?.localizedStandardContains(needle) == true else { continue }
+            guard !inventory.isHidden(item.id), item.name.localizedStandardContains(needle) || item.annotation?.note?.localizedStandardContains(needle) == true else { continue }
             result.append(item); if result.count >= limit { break }
         }
         return result
@@ -900,43 +902,56 @@ public actor VaultStore {
         for value in result.values { try value.validate(privateMode: true) }
         return result
     }
+    /// One-time, idempotent migration for the intermediate encrypted sidecar.
+    /// The inventory journal now carries metadata in the same authenticated
+    /// record as each file, so one description edit appends only one item.
+    func migrateAnnotationsIfNeeded(_ s: Session) throws {
+        guard !s.annotationMigrationChecked else { return }
+        let url = s.directory.appendingPathComponent(Self.annotationFile)
+        guard try FileSystemSupport.Stamp.existing(url) != nil else { s.annotationMigrationChecked = true; return }
+        let legacy = try Self.decodeAnnotations(at: url, key: s.master)
+        var batch: [LibraryItem] = []
+        for (id, annotation) in legacy {
+            guard var item = s.inventory[id], item.annotation == nil else { continue }
+            try annotation.validate(privateMode: true, kind: item.kind)
+            item.annotation = annotation.isEmpty ? nil : annotation
+            batch.append(item)
+            if batch.count >= 128 { try commit(InventoryChange(upserts: batch)); batch.removeAll(keepingCapacity: true) }
+        }
+        if !batch.isEmpty { try commit(InventoryChange(upserts: batch)) }
+        // Journal commits were durable before removing the old copy. If
+        // interrupted halfway, already migrated entries are skipped on retry.
+        try fm.removeItem(at: url)
+        try FileSystemSupport.synchronizeDirectory(s.directory)
+        s.annotationMigrationChecked = true
+    }
+
     public func itemAnnotations() throws -> [UUID: ItemAnnotation] {
         let s = try current()
-        let url = s.directory.appendingPathComponent(Self.annotationFile)
-        let stamp = try FileSystemSupport.Stamp.existing(url)
-        if let cached = s.annotationCache, stamp == s.annotationStamp { return cached }
-        let values = stamp == nil ? [:] : try Self.decodeAnnotations(at: url, key: s.master)
-        guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
-        s.annotationCache = values; s.annotationStamp = stamp
-        return values
+        try migrateAnnotationsIfNeeded(s)
+        return Dictionary(s.inventory.items.values.compactMap { item in item.annotation.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
     public func itemAnnotations(for ids: [UUID]) throws -> [UUID: ItemAnnotation] {
-        let all = try itemAnnotations()
-        return Dictionary(ids.compactMap { id in all[id].map { (id, $0) } }, uniquingKeysWith: { first, _ in first })
+        let s = try current()
+        try migrateAnnotationsIfNeeded(s)
+        return Dictionary(ids.compactMap { id in s.inventory[id]?.annotation.map { (id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
     public func updateAnnotation(_ id: UUID, patch: ItemAnnotationPatch, session token: UUID) throws {
-        guard try current().albumSession == token else { throw FMError.locked }
-        let prior = try itemAnnotations()[id]
-        try setAnnotation(id, value: patch.applying(to: prior), session: token)
+        let s = try current()
+        guard s.albumSession == token else { throw FMError.locked }
+        try migrateAnnotationsIfNeeded(s)
+        try setAnnotation(id, value: patch.applying(to: s.inventory[id]?.annotation), session: token)
     }
     public func setAnnotation(_ id: UUID, value: ItemAnnotation?, session token: UUID) throws {
         let s = try current()
-        guard s.albumSession == token, let item = s.inventory.items[id], !s.inventory.isHidden(id) else { throw FMError.locked }
-        var values = try itemAnnotations()
+        guard s.albumSession == token else { throw FMError.locked }
+        try migrateAnnotationsIfNeeded(s)
+        guard var item = s.inventory[id], !s.inventory.isHidden(id) else { throw FMError.invalidPath }
         let next = value.flatMap { $0.isEmpty ? nil : $0 }
         if let next { try next.validate(privateMode: true, kind: item.kind) }
-        if values[id] == next { return }
-        values[id] = next
-        // Purged items no longer need their annotation. A trashed item still does.
-        values = values.filter { s.inventory.items[$0.key] != nil }
-        let url = s.directory.appendingPathComponent(Self.annotationFile)
-        let plain = try JSONEncoder().encode(values)
-        guard plain.count <= Self.annotationLimit else { throw FMError.tooLarge }
-        guard try FileSystemSupport.Stamp.existing(url) == s.annotationStamp else { throw FMError.conflict }
-        try FileSystemSupport.publish(KeyDerivation.seal(plain, key: s.master, aad: Self.annotationDomain),
-                                      to: url, replacing: s.annotationStamp != nil)
-        try FileSystemSupport.synchronizeDirectory(s.directory)
-        s.annotationCache = values; s.annotationStamp = try FileSystemSupport.Stamp(url)
+        guard item.annotation != next else { return }
+        item.annotation = next
+        try commit(InventoryChange(upserts: [item]))
     }
 
     // MARK: Resume positions
@@ -1047,8 +1062,8 @@ public actor VaultStore {
     public func thumbnailMaintenanceSnapshot() throws -> (sealer: ThumbnailSealer, items: Set<String>) {
         let s = try current()
         var items = Set(s.inventory.items.keys.map(\.uuidString))
-        for (id, annotation) in try itemAnnotations() where annotation.folderArtwork != nil {
-            items.insert("folder-artwork-" + id.uuidString)
+        for item in s.inventory.items.values where item.annotation?.folderArtwork != nil {
+            items.insert("folder-artwork-" + item.id.uuidString)
         }
         for group in try pictureGroups() {
             items.insert("group-cover-" + group.id.uuidString)
@@ -1330,6 +1345,10 @@ public actor VaultStore {
                 guard var item = inventory[original], let newID = mapping[original] else { throw FMError.invalidData }
                 let oldStorage = item.storageID
                 item.id = newID
+                if var annotation = item.annotation, var artwork = annotation.folderArtwork,
+                   let old = artwork.source.item, let replacement = mapping[old] {
+                    artwork.source = PlaylistReference(item: replacement); annotation.folderArtwork = artwork; item.annotation = annotation
+                }
                 item.parent = original == id ? parent : item.parent.flatMap { mapping[$0] }
                 item.trashed = nil
                 // A copy enters the library now; its original's creation date stays.

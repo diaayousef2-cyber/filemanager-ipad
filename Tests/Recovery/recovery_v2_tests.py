@@ -100,6 +100,16 @@ class RecoveryV2Tests(unittest.TestCase):
                 self.assertEqual((backup / "inventory.dat").read_bytes(), snapshot)
                 self.assertFalse(output.exists())
 
+    def test_new_annotation_records_do_not_prevent_recovery(self):
+        backup, output = self.copy("annotations")
+        plain = bytearray(fx.snapshot_plain([fx.item(uid(1), "Clips", folder=True)]))
+        plain[16] |= 0x02
+        note = json.dumps({"note": "A description preserved in the encrypted record"}).encode()
+        plain += b"AN1" + struct.pack("<H", len(note)) + note
+        (backup / "inventory.dat").write_bytes(fx.chunked(fx.MASTER, fx.SNAPSHOT_ID, bytes(plain), b"inventory", "annotations"))
+        recover.recover(backup, output, PASSCODE)
+        self.assertTrue((output / "Clips").is_dir())
+
     def test_thumbnail_records_are_skipped(self):
         backup, output = self.copy("thumbnail")
         plain = bytearray(fx.snapshot_plain([fx.item(uid(1), "Clips", folder=True)]))
