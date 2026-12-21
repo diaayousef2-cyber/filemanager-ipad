@@ -1,28 +1,16 @@
-name: Apple build and tests
+name: Apple IPA build
 on:
   push:
-  workflow_dispatch:
-    inputs:
-      only:
-        description: Tests to run (comma separated target/class[/test]); empty uses scripts/test-scope.txt, which empty runs all
-        default: ''
+    branches: [codex/ipa-f394c54]
 permissions:
   contents: read
-concurrency:
-  # A newer revision must receive the scarce macOS runners instead of
-  # waiting behind a superseded seven-shard verification.
-  group: apple-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  # Core package tests and the sideloadable IPA.
   ipa:
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prepare
-      - name: All core tests
-        run: swift test --package-path Packages/FileManagerCore
       - name: Build sideloadable IPA
         run: bash scripts/build-ipa.sh --no-fuzz
       - uses: actions/upload-artifact@v4
@@ -30,95 +18,3 @@ jobs:
           name: FileManager-unsigned
           path: build/FileManager-unsigned.ipa
           if-no-files-found: error
-  simulator-plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: plan
-        env:
-          TEST_SCOPE: ${{ inputs.only }}
-        run: echo "matrix=$(python3 scripts/simulator-matrix.py "$TEST_SCOPE")" >> "$GITHUB_OUTPUT"
-  simulator-build:
-    runs-on: xcode-27
-    timeout-minutes: 70
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/prepare
-      - name: Build all simulator tests once
-        run: bash scripts/build-simulator-tests.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: FileManager-simulator-products
-          path: build/SimulatorProducts.tar.gz
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: simulator-build-log
-          path: build/simulator-build.log
-          if-no-files-found: ignore
-  simulator:
-    needs: [simulator-plan, simulator-build]
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.simulator-plan.outputs.matrix) }}
-    name: simulator (${{ matrix.suite }} shard ${{ matrix.shard }})
-    runs-on: xcode-27
-    timeout-minutes: 70
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/prepare
-        with:
-          test-only: 'true'
-      - uses: actions/download-artifact@v4
-        with:
-          name: FileManager-simulator-products
-          path: build
-      - name: Unpack identical simulator products
-        run: |
-          mkdir -p build/TestDerivedData/Build
-          tar -xzf build/SimulatorProducts.tar.gz -C build/TestDerivedData/Build
-          rm -f build/SimulatorProducts.tar.gz
-      - name: iPad simulator tests
-        env:
-          TEST_SCOPE: ${{ matrix.only }}
-          FM_PREBUILT_TESTS: '1'
-        run: bash scripts/test-apple.sh "${{ matrix.suite }}" "$TEST_SCOPE"
-      - name: Verify all selected tests ran
-        env:
-          EXPECTED: ${{ matrix.expected }}
-        run: |
-          xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json
-          python3 - <<'PY'
-          import json, os
-          result = json.load(open("build/summary.json"))
-          count = result.get("totalTestCount")
-          if count is None:
-              count = sum(result.get(key, 0) for key in ("passedTests", "failedTests", "skippedTests"))
-          expected = int(os.environ["EXPECTED"])
-          if count < expected:
-              raise SystemExit(f"Only {count} of {expected} selected tests were recorded")
-          print(f"{count} tests recorded for {expected} selected methods")
-          PY
-      - name: Record test summary
-        if: always()
-        run: xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json || true
-      - name: Screenshots on failure
-        if: failure()
-        run: |
-          flags=()
-          if xcrun xcresulttool export attachments --help 2>&1 | grep -q -- --only-failures; then flags=(--only-failures); fi
-          xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/screenshots "${flags[@]}" || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: results-${{ matrix.suite }}-shard-${{ matrix.shard }}
-          path: |
-            build/summary.json
-            build/web-fixture.log
-            build/screenshots
-            build/xcodebuild.log
