@@ -181,6 +181,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var repeatPeriod: [ObjectIdentifier: Double] = [:]
     private var continuousReport: (seconds: Double, at: CFTimeInterval)?
     private var continuousSeek: (seconds: Double, until: CFTimeInterval)?
+    private var repeatClock = VLCRepeatClock()
+    private var frontSince = 0.0
+    /// For diagnostics and regression tests: accepted absolute time, never
+    /// an unvalidated VLC watch-time interpolation.
+    var confirmedContinuousTime: Double? { continuousRepeat ? continuousReport?.seconds : nil }
     private var vlcChoicesToRestore: (audio: String, subtitle: String)?
     var continuousRepeat: Bool { vlc.map { repeatPeriod[ObjectIdentifier($0)] != nil } ?? false }
     private var spareCue: Double?
@@ -543,6 +548,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let vlc = makeVLCPlayer(start: frontHasStartOption ? restoreSeconds : nil, paused: false, movie: movie)
         if movie != nil { vlc.timeChangeUpdateInterval = 0.05 }
         self.vlc = vlc
+        frontSince = CACurrentMediaTime()
+        repeatClock.reset(seconds: movie != nil ? 0 : nil, at: frontSince)
         vlcSlots = [vlc, nil]; setFront(0)
         if let view = slotViews[0]?.view { attach(view: view, slot: 0) }
         vlcRestored = false; vlcHasPlayed = false; buffering = false; positionTrusted = false; continuousSeek = nil
@@ -601,6 +608,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         ownLoops[ObjectIdentifier(vlc)] = nil
         vlcRestored = true; positionTrusted = true
         observedEnd = false; lastReport = nil; continuousReport = nil; continuousSeek = nil
+        frontSince = CACurrentMediaTime(); repeatClock.reset(seconds: start, at: frontSince)
         clock.seconds = start; hold(start); updateSubtitle()
         vlc.rate = effectiveRate
         vlc.play()
@@ -679,6 +687,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private func teardownVLC() {
         confirmedLocalIndex = false; vlcChoicesToRestore = nil
+        repeatClock.reset()
         clearRepeatMovie()
         dropSpare(); vlcStartedAt = nil; resumeLatency = 0.045
         frameToken &+= 1; clockHold = nil; setWaiting(false)
@@ -806,6 +815,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             // Stopped at the end: VLC plays on only by opening the file again.
             if vlcHasPlayed, vlc.state == .stopped { reopenVLC(vlc, at: seconds < duration - 0.05 ? seconds : 0) }
             else {
+                if isShortVideoRepeat {
+                    let position = continuousRepeat ? repeatClock.seconds : seconds
+                    repeatClock.reset(seconds: position, at: CACurrentMediaTime())
+                }
                 if let held = heldAt { seekVLC(vlc, to: held) }
                 vlc.rate = effectiveRate; vlc.play()
             }
@@ -855,6 +868,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if let vlc {
             cancelTurn()
             vlc.rate = effectiveRate
+            if isShortVideoRepeat { repeatClock.reset(seconds: continuousRepeat ? repeatClock.seconds : position, at: CACurrentMediaTime()) }
             continuousReport = nil
             if lastReport != nil { lastReport = (position, CACurrentMediaTime()); if !continuousRepeat { scheduleTurn() } }
         } else { player?.rate = effectiveRate }
@@ -1422,6 +1436,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             continuousReport = nil
             continuousSeek = (mapped, CACurrentMediaTime() + 1)
         } else { mapped = target }
+        if isShortVideoRepeat { repeatClock.reset(seconds: mapped, at: CACurrentMediaTime()) }
         player.time = Self.vlcTime(mapped)
     }
 
@@ -1503,6 +1518,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         loopApplied = wanted
         if continuousRepeat { return }
         if eligible {
+            if changed || repeatClock.seconds == nil { repeatClock.reset(seconds: min(duration, seconds), at: CACurrentMediaTime()) }
             if muted, !repeatBuildMuted, repeatMovie == nil, repeatBuild == nil { repeatBuildAttempted = false }
             vlc.timeChangeUpdateInterval = 0.05
             prepareRepeatMovie()
@@ -1711,8 +1727,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // Do not expose an empty slot on a short whole-file repeat.
         let needsPicture = isShortVideoRepeat && videoSize.width > 0
         let outputReady = !needsPicture || (spare.hasVideoOut && spare.videoSize.width > 0)
-        if outputReady, (at.map { LoopTiming.cued(at: $0, start: start, end: loopApplied?.end ?? duration,
-                                    fps: loopApplied?.full == true && !needsPicture ? 0 : frameRate) } ?? firstPicture) {
+        if outputReady, (firstPicture || at.map { LoopTiming.cued(at: $0, start: start, end: loopApplied?.end ?? duration,
+                                    fps: loopApplied?.full == true && !needsPicture ? 0 : frameRate) } == true) {
             spareSettling = false; spareReady = true; spareAttempts = 0
             spareWatch?.cancel(); spareWatch = nil
             spare.audio?.isMuted = true
@@ -1771,6 +1787,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         frontHasStartOption = false
         if oldState == .playing { old.pause() }
         vlc = spare; vlcSpare = old; spareOpenedAtZero = false
+        frontSince = CACurrentMediaTime()
+        repeatClock.reset(seconds: start, at: frontSince)
         setFront(slot)
         updateSeekability(spare)
         spareReady = false; spareSettling = false; spareAttempts = 0; spareOpened = true
@@ -1790,7 +1808,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // Frame stepping a recently drained decoder can leave its input clock
         // moving over a stale picture. Never recycle that stepped input for a
         // short full-file repeat; prepare an unseeked start in its place.
-        else if replaceInput || isShortVideoRepeat { dropSpare(restoreSafetyLoop: false); openSpare(at: start) }
+        else if replaceInput || needsFreshLoopInput { dropSpare(restoreSafetyLoop: false); openSpare(at: start) }
         else if oldState == .paused { settleSpare(old) }
         else if oldState != .playing { dropSpare(); openSpare(at: start) }
         else { watchSpare() }
@@ -1799,6 +1817,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     private var isShortVideoRepeat: Bool {
         loopApplied?.full == true && duration <= 3 && file.entry.kind == .video
+    }
+
+    private var needsFreshLoopInput: Bool {
+        guard let loop = loopApplied, file.entry.kind == .video else { return false }
+        return loop.end - loop.start <= 3
     }
 
     /// One timer per phase. Keep its deadline across ordinary clock reports.
@@ -1894,7 +1917,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         disarmTurn()
         guard rolling else { return }
         prerollStart = nil
-        if isShortVideoRepeat {
+        if needsFreshLoopInput {
             dropSpare(restoreSafetyLoop: !continuousRepeat)
             return
         }
@@ -1979,10 +2002,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     // MARK: VLC events (each player's own, sorted here: the one in front, or the waiting one)
 
-    fileprivate func vlcState(_ state: VLCMediaPlayerState, from id: ObjectIdentifier) {
+    fileprivate func vlcState(_ state: VLCMediaPlayerState, from id: ObjectIdentifier, at measuredAt: CFTimeInterval) {
         guard !stopped else { return }
         if let vlc, ObjectIdentifier(vlc) == id {
+            guard measuredAt >= frontSince else { return }
             if state == .paused && vlc.isPlaying { return }
+            if state == .stopped && vlc.state != .stopped { return }
+            if state == .stopping && vlc.state != .stopping && vlc.state != .stopped { return }
             frontState(vlc, state)
         } else if let spare = vlcSpare, ObjectIdentifier(spare) == id {
             if state == .paused && spare.isPlaying { return }
@@ -2082,16 +2108,17 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         MediaSession.shared.changed(self)
     }
 
-    fileprivate func vlcBuffering(_ active: Bool, from id: ObjectIdentifier) {
-        guard !stopped, let vlc, ObjectIdentifier(vlc) == id, buffering != active else { return }
+    fileprivate func vlcBuffering(_ active: Bool, from id: ObjectIdentifier, at measuredAt: CFTimeInterval) {
+        guard !stopped, let vlc, ObjectIdentifier(vlc) == id, measuredAt >= frontSince, buffering != active else { return }
         buffering = active
+        if isShortVideoRepeat { repeatClock.reset(seconds: repeatClock.seconds, at: measuredAt) }
         if active { cancelTurn(); lastReport = nil; continuousReport = nil }
         setWaiting(active && playing)
     }
 
     fileprivate func vlcTimeReport(from id: ObjectIdentifier, milliseconds: Double?, at measuredAt: CFTimeInterval) {
         guard !stopped, let vlc, ObjectIdentifier(vlc) == id,
-              measuredAt >= (lastReport?.at ?? 0) else { return }
+              measuredAt >= max(frontSince, lastReport?.at ?? 0) else { return }
         if duration <= 0, repeatPeriod[id] == nil, let length = vlc.media?.length.value?.doubleValue, length > 0 {
             duration = length / 1000; syncLoop()
         }
@@ -2107,19 +2134,26 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if (suspended || !wantsPlay) && !frameBusy && vlc.isPlaying { vlc.pause() }
         guard positionTrusted || restoreSeconds == 0, !scrubbing, heldAt == nil,
               let value = milliseconds, value >= 0 else { return }
-        let raw = value / 1000
+        var raw = value / 1000
         if continuousRepeat, let seek = continuousSeek {
             if abs(raw - seek.seconds) > max(0.1, Double(effectiveRate) * 0.32), measuredAt < seek.until { return }
             continuousSeek = nil; continuousReport = nil
         }
-        if continuousRepeat, playing, let previous = continuousReport, raw + 0.005 < previous.seconds { return }
+        if isShortVideoRepeat, playing, !buffering {
+            let end = continuousRepeat ? (vlcTurnRange?.end ?? duration) : duration
+            guard let accepted = repeatClock.accept(raw, at: measuredAt, rate: Double(effectiveRate), end: end,
+                                                   mayWrap: !continuousRepeat) else { return }
+            raw = accepted
+        }
         let reported = mediaTime(raw, player: vlc)
         guard report(reported), playing, !buffering else { return }
         if continuousRepeat {
             // The clock stays in original-file coordinates even though VLC
             // reads monotonically through the expanded source.
-            lastReport = (reported, measuredAt)
-            continuousReport = (raw, measuredAt)
+            if continuousReport?.seconds != raw {
+                lastReport = (reported, measuredAt)
+                continuousReport = (raw, measuredAt)
+            }
             if let movie = repeatMovie, movie.duration * Double(movie.repeats) - raw < 10 * Double(max(1, effectiveRate)),
                vlcSpare == nil, seamlessAllowed { openSpare(at: 0) }
             if vlcSpare != nil { scheduleTurn() }
@@ -2438,9 +2472,15 @@ final class VLCRelay: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable {
         let id = player
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { if let owner = self?.owner { body(owner, id) } } }
     }
-    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) { later { $0.vlcState(newState, from: $1) } }
+    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
+        let at = CACurrentMediaTime()
+        later { $0.vlcState(newState, from: $1, at: at) }
+    }
     func mediaPlayerLengthChanged(_ length: Int64) { later { $0.vlcLength(length, from: $1) } }
-    func mediaPlayerBufferingChanged(_ progress: Float) { later { $0.vlcBuffering(progress < 1, from: $1) } }
+    func mediaPlayerBufferingChanged(_ progress: Float) {
+        let at = CACurrentMediaTime()
+        later { $0.vlcBuffering(progress < 1, from: $1, at: at) }
+    }
     func mediaPlayerTimeChanged(_ aNotification: Notification) {
         // VLCKit interpolates its clock immediately before this callback. A new
         // decoder time point can overwrite it before the main queue runs.

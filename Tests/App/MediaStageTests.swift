@@ -332,21 +332,25 @@ import FileManagerCore
         try await waitUntil("continuous VLC input") { p.continuousRepeat && p.vlc?.hasVideoOut == true }
         if direct { XCTAssertEqual(p.vlcPlayers.count, 1, "repeat was prepared before the first VLC frame") }
         let decoder = try XCTUnwrap(p.vlc)
+        try await waitUntil("first accepted clock sample") { (p.confirmedContinuousTime ?? -1) >= 0.1 && !p.waiting }
         XCTAssertEqual(p.duration, 2, accuracy: 0.01)
         var lastPass = -1, cuts = 0, previousCut: CFTimeInterval?
         var previousRaw = -1.0
         let deadline = CACurrentMediaTime() + 25
         while cuts < passes, CACurrentMediaTime() < deadline {
-            let raw = (decoder.time.value?.doubleValue ?? 0) / 1000
+            let raw = p.confirmedContinuousTime ?? -1
             if raw >= 0 {
-                XCTAssertGreaterThanOrEqual(raw + 0.025, previousRaw, "VLC clock rewound")
+                guard raw + 0.025 >= previousRaw else { XCTFail("Accepted VLC clock rewound: \(raw) after \(previousRaw)"); return }
                 previousRaw = max(previousRaw, raw)
                 let pass = Int(raw / 2)
                 if pass > lastPass, lastPass >= 0 {
                     let now = CACurrentMediaTime(); cuts += 1
                     if let previousCut { XCTAssertEqual(now - previousCut, 2, accuracy: 0.15, "repeat cadence") }
                     previousCut = now
-                    print("VLC_CONTINUOUS pass=\(pass) raw=\(raw) clock=\(p.timelinePosition())")
+                    XCTAssertLessThan(p.timelinePosition(), 0.6, "the slider must reset with the actual repeat")
+                    print("VLC_CONTINUOUS pass=\(pass) accepted=\(raw) decoder=\(decoder.time.value?.doubleValue ?? -1) clock=\(p.timelinePosition())")
+                    // Allow the natural display time of one source frame.
+                    try await Task.sleep(for: .milliseconds(verifySound ? 90 : 40))
                     let before = root.appendingPathComponent("first-\(cuts).png")
                     decoder.saveVideoSnapshot(at: before.path, withWidth: 48, andHeight: 32)
                     let first = try await checkPicture(before, first: true)
@@ -355,11 +359,12 @@ import FileManagerCore
                     decoder.saveVideoSnapshot(at: after.path, withWidth: 48, andHeight: 32)
                     let moved = try await checkPicture(after, first: nil)
                     XCTAssertGreaterThan(moved, first + 8, "first frame froze at repeat \(cuts)")
+                    XCTAssertLessThan(p.timelinePosition(), 1.2, "no stale seek slider jump after a repeat")
                 }
                 lastPass = max(lastPass, pass)
             }
-            XCTAssertTrue(p.vlc === decoder, "the decoder must not restart or switch on every repeat")
-            XCTAssertTrue(p.playing && !p.waiting && decoder.hasVideoOut)
+            guard p.vlc === decoder else { XCTFail("The decoder restarted during a continuous pass"); return }
+            guard p.playing && !p.waiting && decoder.hasVideoOut else { XCTFail("Continuous VLC output stalled"); return }
             XCTAssertGreaterThanOrEqual(p.timelinePosition(), 0)
             XCTAssertLessThanOrEqual(p.timelinePosition(), 2)
             try await Task.sleep(for: .milliseconds(12))
@@ -368,7 +373,7 @@ import FileManagerCore
         XCTAssertEqual(p.vlcPlayers.count, 1, "only one decoder in steady state")
         p.go(to: 0.75)
         try await waitUntil("logical seek after many passes") {
-            let raw = (decoder.time.value?.doubleValue ?? -1000) / 1000
+            let raw = p.confirmedContinuousTime ?? -1
             return raw > 0.5 && raw < 1.15 && abs(p.seconds - 0.75) < 0.4
         }
         p.pause()

@@ -2,6 +2,26 @@ import XCTest
 @testable import FileManagerCore
 
 final class PlaybackPolicyTests: XCTestCase {
+    func testVLCRepeatClockRejectsImpossibleInterpolationAndFalseWrap() {
+        var clock = VLCRepeatClock()
+        clock.reset(seconds: 0, at: 100)
+        for i in 1...40 {
+            let t = Double(i) / 20
+            XCTAssertNil(clock.accept(6157.071, at: 100 + t, rate: 1, end: 3600))
+            XCTAssertNil(clock.accept(t + 4, at: 100 + t, rate: 1, end: 3600))
+            XCTAssertEqual(clock.accept(t, at: 100 + t, rate: 1, end: 3600) ?? -1, t, accuracy: 0.000001)
+        }
+        XCTAssertNil(clock.accept(0.05, at: 102.05, rate: 1, end: 3600))
+        clock.reset(seconds: 1.9, at: 20)
+        XCTAssertNil(clock.accept(0.01, at: 20.01, rate: 1, end: 2))
+        XCTAssertEqual(clock.accept(0.02, at: 20.12, rate: 1, end: 2, mayWrap: true), 0.02)
+        clock.reset(seconds: 0, at: 30)
+        for i in 1...100 {
+            _ = clock.accept(Double(i) * 0.09, at: 30 + Double(i) * 0.01, rate: 1, end: 3600)
+        }
+        XCTAssertLessThan(clock.seconds ?? 100, 1.2, "small biases cannot accumulate")
+    }
+
     func testLoopbackRequestsRefuseTraversalAndParseRanges() {
         let token = "AbCdEfGhIjKlMnOpQrStUv01"
         func parse(_ target: String, _ headers: [String] = []) -> LoopbackHTTP.Parsed {
