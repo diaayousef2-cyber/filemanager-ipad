@@ -283,7 +283,7 @@ struct VaultChecks {
         func anyFolder() -> UUID? { let folders = model.values.filter(\.folder); return folders.isEmpty || random.chance(15) ? nil : folders.randomElement(using: &random)?.id }
         for step in 0..<steps {
             var change = InventoryChange()
-            switch random.int(0...9) {
+            switch random.int(0...10) {
             case 0, 1:
                 for _ in 0..<random.int(1...4) {
                     var item = LibraryItem(parent: anyFolder(), name: random.pick(names), folder: random.chance(40))
@@ -326,6 +326,12 @@ struct VaultChecks {
                 }
             case 8:
                 if let id = anyID(), var item = model[id], !item.folder { item.contentID = random.chance(50) ? UUID() : model.values.first { !$0.folder && $0.id != id }?.storageID; change.upserts.append(item) }
+            case 9:
+                // Metadata-only changes must not perturb any structural index.
+                if let id = anyID(), var item = model[id] {
+                    item.annotation = ItemAnnotation(note: "description \(step)")
+                    change.upserts.append(item)
+                }
             default:
                 // Deliberately malformed changes.
                 if let id = anyID(), let item = model[id] {

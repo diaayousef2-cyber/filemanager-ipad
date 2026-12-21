@@ -170,6 +170,29 @@ final class SecurityTests: XCTestCase {
         await vault.lock()
     }
 
+    func testRescueBeyondCollisionBudgetKeepsEveryFile() async throws {
+        let vault = VaultStore(root: scratch.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "1234")
+        var expected = Set<UUID>()
+        for index in 0..<40 {
+            let item = try await vault.createText(name: "file-\(index).txt", text: "sample \(index)", parent: nil)
+            expected.insert(item.storageID)
+        }
+        await vault.lock()
+        try FileManager.default.removeItem(at: vault.root.appendingPathComponent(VaultLedger.journalName))
+        try await vault.unlock(passcode: "1234")
+        let files = try await vault.allFiles()
+        XCTAssertEqual(Set(files.map(\.storageID)), expected)
+        XCTAssertEqual(Set(files.map(\.name)).count, expected.count)
+        XCTAssertTrue(files.contains { $0.name.hasPrefix("Recovered File ") })
+        for file in files {
+            let reader = try await vault.reader(for: file.id)
+            XCTAssertTrue(String(decoding: try reader.all(), as: UTF8.self).hasPrefix("sample "))
+            await vault.release(reader)
+        }
+        await vault.lock()
+    }
+
     func testInterruptedPublicMoveNeverPublishesPlaintextInsidePrivateOrDeletesOriginalForChangedCopy() async throws {
         let privateRoot = scratch.appendingPathComponent("Private")
         let publicRoot = scratch.appendingPathComponent("Public")

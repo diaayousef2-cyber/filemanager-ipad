@@ -661,8 +661,10 @@ public actor VaultStore {
     private func rescueFiles(hints: [UUID: LibraryItem]) throws -> Int {
         let s = try current(), inventory = s.inventory
         var upserts: [LibraryItem] = [], rescued = 0
+        var stagedIDs = Set<UUID>()
         var folder: UUID?
         var taken: [UUID?: Set<String>] = [:]
+        var saturatedNames: [UUID?: Set<String>] = [:]
         /// "Recovered Files" at the top level: the existing folder, or a new one.
         func recoveredFolder() throws -> UUID {
             if let folder { return folder }
@@ -673,21 +675,39 @@ public actor VaultStore {
             let reserved = inventory.liveNameKeys(in: nil)
             var named = created
             named.name = try FileNaming.unique(created.name, folder: true) { reserved.contains(FileNaming.key($0)) }
-            upserts.append(named); folder = named.id; taken[named.id] = []
+            upserts.append(named); stagedIDs.insert(named.id); folder = named.id; taken[named.id] = []
             return named.id
         }
         for orphan in try orphanBlobs() {
             try Task.checkCancellation()
-            // Only data that authenticates under this library's key is a file of ours.
-            guard let reader = try? CryptoReader(url: orphan.url, master: s.master, expectedID: orphan.id) else { continue }
-            let head = (try? reader.read(offset: 0, count: FileSniffer.prefix)) ?? Data()
+            // A foreign or broken header is not a recoverable file. I/O
+            // errors must instead abort recovery, leaving the marker for retry.
+            let reader: CryptoReader
+            do { reader = try CryptoReader(url: orphan.url, master: s.master, expectedID: orphan.id) }
+            catch FMError.invalidData { continue }
+            let head: Data
             let size = Int64(reader.size)
-            reader.revoke()
+            do {
+                defer { reader.revoke() }
+                // A damaged first chunk must not hide all later authentic
+                // chunks. Keep the file with an unknown extension in that case.
+                do { head = try reader.read(offset: 0, count: FileSniffer.prefix) }
+                catch FMError.invalidData { head = Data() }
+                catch CryptoKitError.authenticationFailure { head = Data() }
+                catch let error as CryptoKitError {
+                    #if !canImport(CryptoKit)
+                    if case .underlyingCoreCryptoError = error { head = Data() }
+                    else { throw error }
+                    #else
+                    throw error
+                    #endif
+                }
+            }
             var item: LibraryItem
             var parent: UUID?, placed = false
             if var hint = hints[orphan.id], hint.size == size, !hint.folder {
                 // Back where it was, under its name, when that place still exists.
-                if inventory[hint.id] != nil || upserts.contains(where: { $0.id == hint.id }) { hint.id = UUID() }
+                if inventory[hint.id] != nil || stagedIDs.contains(hint.id) { hint.id = UUID() }
                 hint.contentID = hint.id == orphan.id ? nil : orphan.id
                 hint.trashed = nil
                 if hint.parent == nil { placed = true }
@@ -701,15 +721,37 @@ public actor VaultStore {
             }
             if !placed { parent = try recoveredFolder() }
             item.parent = parent
-            item.name = try FileNaming.unique(item.name, folder: false) {
-                let key = FileNaming.key($0)
+            func unavailable(_ name: String) -> Bool {
+                let key = FileNaming.key(name)
                 return taken[parent]?.contains(key) == true || inventory.owner(ofName: key, in: parent) != nil
             }
+            // Journal hints keep their original names whenever possible.
+            // For thousands of identical names, stop searching numeric suffixes
+            // and use the stable storage identity. Recovery must not hit the
+            // generic 10,000-name collision limit or quadratic retry cost.
+            let originalKey = FileNaming.key(item.name)
+            func fallbackName() throws -> String {
+                let extensionName = FileSniffer.fileExtension(for: head)
+                let fallback = "Recovered File " + orphan.id.uuidString.lowercased() + "." + extensionName
+                return try FileNaming.unique(fallback, folder: false, taken: unavailable)
+            }
+            if saturatedNames[parent]?.contains(originalKey) == true {
+                item.name = try fallbackName()
+            } else {
+                do { item.name = try FileNaming.unique(item.name, folder: false, limit: 32, taken: unavailable) }
+                catch FMError.conflict {
+                    saturatedNames[parent, default: []].insert(originalKey)
+                    item.name = try fallbackName()
+                }
+            }
             taken[parent, default: []].insert(FileNaming.key(item.name))
-            upserts.append(item); rescued += 1
+            upserts.append(item); stagedIDs.insert(item.id); rescued += 1
             // Large rescues are recorded in steps, so progress survives an interruption.
             if upserts.count >= 5_000 {
-                try commit(InventoryChange(upserts: upserts)); upserts.removeAll()
+                try commit(InventoryChange(upserts: upserts))
+                upserts.removeAll(keepingCapacity: true)
+                stagedIDs.removeAll(keepingCapacity: true)
+                taken.removeAll(keepingCapacity: true)
             }
         }
         if !upserts.isEmpty { try commit(InventoryChange(upserts: upserts)) }

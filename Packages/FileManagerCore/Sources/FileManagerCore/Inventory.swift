@@ -103,13 +103,20 @@ public final class Inventory {
     }
     /// Every descendant, parents before children. `liveOnly` skips deleted items and their contents.
     public func descendants(of id: UUID, liveOnly: Bool) -> [UUID] {
-        var result: [UUID] = [], queue: [UUID] = [id], cursor = 0
-        while cursor < queue.count {
-            let current = queue[cursor]; cursor += 1
-            for child in children[current] ?? [] {
+        // The result itself is the breadth-first work queue; large folder
+        // operations no longer keep a second array of every descendant.
+        var result: [UUID] = []
+        var cursor = 0
+        func appendChildren(of parent: UUID) {
+            for child in children[parent] ?? [] {
                 guard !liveOnly || items[child]?.trashed == nil else { continue }
-                result.append(child); queue.append(child)
+                result.append(child)
             }
+        }
+        appendChildren(of: id)
+        while cursor < result.count {
+            let current = result[cursor]; cursor += 1
+            appendChildren(of: current)
         }
         return result
     }
@@ -183,15 +190,22 @@ public final class Inventory {
             result.append(contentsOf: movedIn[id] ?? [])
             return result
         }
+        let relocatedFolders = Set(upserts.values.lazy.filter {
+            $0.folder && (self.items[$0.id]?.parent != $0.parent || self.items[$0.id] == nil)
+        }.map(\.id))
         for item in upserts.values where items[item.id]?.parent != item.parent || items[item.id] == nil {
-            var depth = 0, cursor = item.parent
+            var depth = 0, cursor = item.parent, coveredByAncestor = false
             while let current = cursor {
                 guard current != item.id else { throw FMError.unsupported("A folder cannot be placed inside itself.") }
                 depth += 1
                 guard depth <= Self.maximumDepth, let parent = post(current) else { throw FMError.invalidData }
+                if relocatedFolders.contains(current) { coveredByAncestor = true }
                 cursor = parent.parent
             }
-            guard item.folder else { continue }
+            // A moved/new ancestor covers this subtree already in the final
+            // tree. Checking every nested import folder separately can visit
+            // the same millions of descendants up to 128 times.
+            guard item.folder, !coveredByAncestor else { continue }
             // The deepest descendant must stay within the limit too.
             var level = [item.id], height = 0, seen: Set<UUID> = [item.id]
             while !level.isEmpty {
@@ -249,7 +263,16 @@ public final class Inventory {
             hidden.remove(id); visibleCounts.removeValue(forKey: id); children.removeValue(forKey: id); nameCache.removeValue(forKey: id)
         }
         for item in change.upserts {
-            if let old = items[item.id] { detach(old) }
+            if let old = items[item.id] {
+                // Poster, description, loop and other pure metadata edits
+                // leave every structural index alone.
+                if old.parent == item.parent, old.name == item.name,
+                   old.trashed == item.trashed, old.storageID == item.storageID {
+                    items[item.id] = item
+                    continue
+                }
+                detach(old)
+            }
             items[item.id] = item
             attach(item)
         }

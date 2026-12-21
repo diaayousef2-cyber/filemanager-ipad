@@ -183,9 +183,15 @@ final class VaultLedger {
         for name in [snapshotName, journalName, previousName] {
             let source = directory.appendingPathComponent(name)
             if try FileSystemSupport.Stamp.existing(source) != nil {
-                try fm.copyItem(at: source, to: kept.appendingPathComponent(name))
+                let copy = kept.appendingPathComponent(name)
+                try fm.copyItem(at: source, to: copy)
+                let handle = try FileHandle(forUpdating: copy)
+                defer { try? handle.close() }
+                try FileSystemSupport.synchronizeCommit(handle)
             }
         }
+        try FileSystemSupport.synchronizeDirectory(kept)
+        try FileSystemSupport.synchronizeDirectory(directory)
     }
 
     /// Reads the snapshot and replays the journal. It never refuses to open for damaged
@@ -285,7 +291,7 @@ final class VaultLedger {
                     let handle = try FileHandle(forUpdating: journalURL)
                     defer { try? handle.close() }
                     try handle.truncate(atOffset: good)
-                    try handle.synchronize()
+                    try FileSystemSupport.synchronizeCommit(handle)
                     ledger.journalStamp = try FileSystemSupport.Stamp(journalURL)
                 }
             }
@@ -313,7 +319,7 @@ final class VaultLedger {
             try file.write(contentsOf: sealed)
             try FileSystemSupport.synchronizeCommit(file)
             let stamp = try FileSystemSupport.Stamp(journalURL)
-            guard stamp.inode == journalStamp?.inode, stamp.length == next else { throw FMError.conflict }
+            guard stamp.inode == journalStamp?.inode, stamp.device == journalStamp?.device, stamp.length == next else { throw FMError.conflict }
             journalStamp = stamp
         } catch {
             let original = journalStamp
@@ -358,6 +364,9 @@ final class VaultLedger {
         catch { try FileManager.default.copyItem(at: snapshotURL, to: link) }
         #endif
         try FileSystemSupport.replace(directory.appendingPathComponent(Self.previousName), with: link)
+        // The old snapshot must be durable under its recovery name before
+        // replacing the active snapshot; both directory entries matter.
+        try FileSystemSupport.synchronizeDirectory(directory)
         let previous = (snapshotID, snapshotBytes, key)
         snapshotID = UUID()
         key = Self.journalKey(master, snapshot: snapshotID)
