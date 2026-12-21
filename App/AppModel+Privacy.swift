@@ -187,7 +187,7 @@ extension AppModel {
         closingBrowser?.beginVaultLock()
         privateBrowser = nil
         let pendingAlbums = playlistSave
-        playlistGeneration = UUID(); privateAlbumSession = nil; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false; albumNavigationPath = []
+        playlistGeneration = UUID(); privateAlbumSession = nil; albumSourceRevisions = [:]; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false; albumNavigationPath = []
         forgetPictureGroups()
         destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
         if clipboard?.vault == true { clipboard = nil }
@@ -316,7 +316,10 @@ extension AppModel {
         if wasAway { browser.returnedFromBackground(); privateBrowser?.returnedFromBackground() }
         hasVault = await vault.exists
         // Files may have changed through the Files app while the app was away.
-        if wasAway, destination.explorer { await refresh() }
+        if wasAway {
+            albumFilesystemRevision = UUID()
+            if destination.explorer { await refresh() }
+        }
     }
     func captureChanged() {
         if captured { privacyLock() }

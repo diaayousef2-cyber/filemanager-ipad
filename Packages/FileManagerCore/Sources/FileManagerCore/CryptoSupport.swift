@@ -67,7 +67,26 @@ enum FileSystemSupport {
         let inode: UInt64
         let length: UInt64
         let modified: Date
+        #if canImport(Darwin)
+        // Data writes and metadata changes update ctime even if a program
+        // restores the old mtime. Keep nanosecond precision for final guards.
+        let changeSeconds: Int64
+        let changeNanos: Int64
+        #endif
         init(_ url: URL) throws {
+            #if canImport(Darwin)
+            var info = stat()
+            let status = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { return -1 }
+                return lstat(path, &info)
+            }
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), info.st_size >= 0 else { throw FMError.invalidPath }
+            device = UInt64(UInt32(bitPattern: info.st_dev)); inode = UInt64(info.st_ino)
+            length = UInt64(info.st_size)
+            modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+            changeSeconds = Int64(info.st_ctimespec.tv_sec); changeNanos = Int64(info.st_ctimespec.tv_nsec)
+            #else
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             guard attrs[.type] as? FileAttributeType == .typeRegular,
                   let size = attrs[.size] as? NSNumber, let date = attrs[.modificationDate] as? Date else { throw FMError.invalidPath }
@@ -75,10 +94,12 @@ enum FileSystemSupport {
             inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
             length = size.uint64Value
             modified = date
+            #endif
         }
         static func existing(_ url: URL) throws -> Stamp? {
             do { return try Stamp(url) }
             catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+            catch let error as POSIXError where error.code == .ENOENT { return nil }
         }
     }
 

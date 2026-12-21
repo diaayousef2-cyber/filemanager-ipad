@@ -63,6 +63,12 @@ final class CrossingTests: XCTestCase {
         try await CrossingFuzz.sourceIntegrity(base: base)
     }
 
+    func testTamperedDecryptedCopyAndMoveReportDurableFailure() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("CrossingDestination-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try await CrossingFuzz.destinationIntegrity(base: base)
+    }
+
     func testKilledCrossingsResumeWithoutLossOrDuplicates() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("Crossing-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: base) }

@@ -99,6 +99,25 @@ final class ThumbnailTests: XCTestCase {
         store.clear()
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
+    func testIncrementalCacheBudgetTrimsAtCapacityAndAccountsForReplacement() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CacheBudget-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ThumbnailStore(root: root, limit: 1_000)
+        let first = ThumbnailSlot(item: "first", slot: "s128", variant: "a")
+        let second = ThumbnailSlot(item: "second", slot: "s128", variant: "a")
+        let third = ThumbnailSlot(item: "third", slot: "s128", variant: "a")
+        let small = [Data(repeating: 1, count: 300)]
+        store.write(small, key: first, in: .shared)
+        store.write(small, key: second, in: .shared)
+        var newer = first; newer.variant = "b"
+        for n in 0..<20 { store.write([Data(repeating: UInt8(n), count: 300)], key: newer, in: .shared) }
+        XCTAssertNotNil(store.read(second, in: .shared), "Overwriting a slot is not extra cache growth")
+        store.write([Data(repeating: 3, count: 500)], key: third, in: .shared)
+        XCTAssertLessThanOrEqual(store.size(), 1_000)
+        XCTAssertNotNil(store.read(third, in: .shared), "Newest cache slot survives trimming")
+        store.clear()
+        XCTAssertEqual(store.size(), 0)
+    }
     func testLongVariantsDoNotCollide() {
         let prefix = String(repeating: "a", count: 1500)
         let boxed = ThumbnailStore.pack([Data([1, 2, 3])], variant: prefix + "one")

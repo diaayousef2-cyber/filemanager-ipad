@@ -73,8 +73,9 @@ struct CrossingPlan: Codable, Sendable {
         var size: Int64 = 0
         var modified: Date?
         var created: Date?
-        /// Public path of the source (into the vault).
+        /// Public path and on-volume identity of the source (into the vault).
         var source: String?
+        var publicIdentity: PublicFileIdentity?
         /// Private source item and its content (into the public area).
         var sourceID: UUID?
         var storage: UUID?
@@ -202,6 +203,7 @@ final class CrossingJournal: @unchecked Sendable {
         for (index, node) in plan.nodes.enumerated() {
             if let parent = node.parent { guard parent >= 0, parent < index, plan.nodes[parent].folder else { throw FMError.invalidData } }
             try PathPolicy.filename(node.name)
+            guard (0...(1 << 40)).contains(node.size) else { throw FMError.invalidData }
         }
         return plan
     }
@@ -352,7 +354,7 @@ extension VaultStore {
             let type = attributes[.type] as? FileAttributeType
             let modified = attributes[.modificationDate] as? Date, created = attributes[.creationDate] as? Date
             if type == .typeDirectory {
-                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: true, modified: modified, created: created, source: path, target: UUID()))
+                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: true, modified: modified, created: created, source: path, publicIdentity: PublicFileIdentity(attributes: attributes), target: UUID()))
                 let index = nodes.count - 1
                 for child in try fm.contentsOfDirectory(atPath: url.path).sorted() where !child.hasPrefix(".") && (try? PathPolicy.filename(child)) != nil {
                     let childURL = url.appendingPathComponent(child)
@@ -363,7 +365,7 @@ extension VaultStore {
             } else if type == .typeRegular {
                 let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
                 guard size <= 1 << 40 else { throw FMError.tooLarge }
-                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: false, size: size, modified: modified, created: created, source: path, target: UUID()))
+                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: false, size: size, modified: modified, created: created, source: path, publicIdentity: PublicFileIdentity(attributes: attributes), target: UUID()))
             } else {
                 throw FMError.unsupported("Only files and folders can be moved into the private library.")
             }
@@ -548,7 +550,8 @@ extension VaultStore {
         if !plan.copy {
             // Source folders are removed once they hold nothing but what a computer leaves behind.
             for node in plan.nodes.reversed() where node.folder {
-                guard let path = node.source, let url = try? PathPolicy.child(path, of: run.publicRoot) else { continue }
+                guard let path = node.source, let url = try? PathPolicy.child(path, of: run.publicRoot),
+                      node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity.read(url) else { continue }
                 if Self.removeIfEmpty(url), node.parent == nil { result.removedSources.append(path) }
             }
         }
@@ -566,6 +569,9 @@ extension VaultStore {
         let source = try PathPolicy.child(path, of: run.publicRoot)
         guard let attributes = try? fm.attributesOfItem(atPath: source.path), attributes[.type] as? FileAttributeType == .typeRegular else {
             throw CrossingItemError.sourceMissing
+        }
+        guard node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity(attributes: attributes) else {
+            throw CrossingItemError.sourceChanged
         }
         let stamp = try FileSystemSupport.Stamp(source)
         let size = Int64(stamp.length), modified = stamp.modified
@@ -623,6 +629,15 @@ extension VaultStore {
                 try CryptoReader.write(data: Data(), to: partial, master: master, id: target)
             }
             guard try FileSystemSupport.Stamp(source) == stamp else { throw CrossingItemError.sourceChanged }
+            // A copy must be internally consistent as well as authenticated.
+            // Compare the final plaintext for a copy; a move compares again
+            // immediately before retirement, after inventory publication.
+            if run.plan.copy {
+                guard try Self.matchPlaintext(source, stamp: stamp, to: partial, master: master, id: target) else {
+                    throw CrossingItemError.sourceChanged
+                }
+                return
+            }
             // Every record must open before the file may stand in for its source.
             let reader = try CryptoReader(url: partial, master: master, expectedID: target)
             defer { reader.revoke() }
@@ -698,6 +713,10 @@ extension VaultStore {
             if !plan.copy, let path = node.source {
                 let source = try PathPolicy.child(path, of: run.publicRoot)
                 if let stamp = try FileSystemSupport.Stamp.existing(source) {
+                    guard node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity.read(source) else {
+                        records.append(.init(kind: .failed, node: index, text: "A different original now occupies this path and was kept."))
+                        run.finished(index); continue
+                    }
                     let blob = Self.blob(target, in: s.directory), master = s.master
                     let blobStamp = try FileSystemSupport.Stamp(blob)
                     run.current("Verifying " + node.name)
@@ -711,6 +730,7 @@ extension VaultStore {
                     // A new item at an old path, or modified source, is never retired.
                     if let final = try FileSystemSupport.Stamp.existing(source), verified,
                        final == stamp, (try? FileSystemSupport.Stamp(blob)) == blobStamp,
+                       node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity.read(source),
                        s.inventory[target]?.storageID == target {
                         do {
                             try fm.removeItem(at: source)
@@ -814,7 +834,7 @@ extension VaultStore {
             try publishReady()
             guard !published.isEmpty else { return }
             guard session === s else { throw FMError.locked }
-            try await finishPublished(published, run: run, s: s, result: &result)
+            try await finishPublished(published, run: run, s: s)
             published.removeAll(); lastFlush = ProcessInfo.processInfo.systemUptime
         }
         for (index, node) in plan.nodes.enumerated() where !node.folder {
@@ -943,52 +963,59 @@ extension VaultStore {
         }
         try fm.moveItem(at: part, to: destination)
     }
-    /// After decrypted files have their names: a move removes their private originals (one change
-    /// for the group); then the nodes are marked done.
-    private func finishPublished(_ indices: [Int], run: CrossingRun, s: Session, result: inout CrossingResult) async throws {
+    /// Verify every published copy (including Copy, not merely Move). Journal
+    /// failures durably, so a second interruption cannot turn a failed copy
+    /// into a successful result or remove an unrelated source.
+    private func finishPublished(_ indices: [Int], run: CrossingRun, s: Session) async throws {
         let plan = run.plan
-        var verified: [(id: UUID, storage: UUID, url: URL, stamp: FileSystemSupport.Stamp, name: String)] = []
-        for index in indices where !plan.copy {
+        var verified: [(index: Int, url: URL, stamp: FileSystemSupport.Stamp)] = []
+        var failures: [Int: String] = [:]
+        for index in indices {
             let node = plan.nodes[index]
-            guard let id = node.sourceID, let item = s.inventory[id], item.storageID == node.storage, let path = run.journal.state.publishing[index] else { continue }
-            guard let url = try? PathPolicy.child(path, of: run.publicRoot),
+            guard let path = run.journal.state.publishing[index],
+                  let url = try? PathPolicy.child(path, of: run.publicRoot),
                   let stamp = try? FileSystemSupport.Stamp(url),
                   let (inode, modified) = run.journal.state.publishedIdentity[index],
-                  stamp.inode == inode, stamp.modified == modified, stamp.length == UInt64(item.size) else {
-                result.failures.append(ItemFailure(name: node.name, message: "The decrypted copy changed or was removed, so the private original was kept."))
+                  stamp.inode == inode, stamp.modified == modified, stamp.length == UInt64(node.size) else {
+                failures[index] = "The decrypted copy changed or was removed. Any private original was kept."
                 continue
             }
             run.current("Verifying " + node.name)
             let expected = run.journal.state.publishedDigest[index]
-            let source = Self.blob(item.storageID, in: s.directory), master = s.master, storage = item.storageID
-            let valid = try await BackgroundWork.run {
-                let digest: String
-                if let expected { digest = expected }
-                else {
-                    // Old interrupted journals have no digest. Verify against the
-                    // still-existing authenticated original instead of trusting size.
-                    let reader = try CryptoReader(url: source, master: master, expectedID: storage)
-                    defer { reader.revoke() }
-                    var sha = SHA256(), offset: UInt64 = 0
-                    while offset < reader.size {
-                        try Task.checkCancellation()
-                        let bytes = try reader.read(offset: offset, count: CryptoReader.chunkSize)
-                        sha.update(data: bytes); offset += UInt64(bytes.count)
-                    }
-                    digest = Checksum.hex(sha.finalize())
+            let master = s.master
+            let source = node.storage.map { Self.blob($0, in: s.directory) }
+            let valid: Bool
+            do {
+                valid = try await BackgroundWork.run {
+                    let digest: String
+                    if let expected { digest = expected }
+                    else if let source, let storage = node.storage {
+                        let reader = try CryptoReader(url: source, master: master, expectedID: storage)
+                        defer { reader.revoke() }
+                        var sha = SHA256(), offset: UInt64 = 0
+                        while offset < reader.size {
+                            try Task.checkCancellation()
+                            let bytes = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+                            guard !bytes.isEmpty else { return false }
+                            sha.update(data: bytes); offset += UInt64(bytes.count)
+                        }
+                        digest = Checksum.hex(sha.finalize())
+                    } else { return false }
+                    guard try FileSystemSupport.Stamp(url) == stamp else { return false }
+                    let actual = try Checksum.digests(of: url, kinds: [.sha256])[.sha256]
+                    let after = try FileSystemSupport.Stamp(url)
+                    return actual == digest && after == stamp
                 }
-                guard try FileSystemSupport.Stamp(url) == stamp else { return false }
-                let actual = try Checksum.digests(of: url, kinds: [.sha256])[.sha256]
-                let after = try FileSystemSupport.Stamp(url)
-                return actual == digest && after == stamp
+            } catch {
+                if Self.itemProblem(error) { valid = false } else { throw error }
             }
             guard session === s else { throw FMError.locked }
-            if valid { verified.append((id, storage, url, stamp, node.name)) }
-            else { result.failures.append(ItemFailure(name: node.name, message: "The decrypted copy did not match its authenticated source. The private original was kept.")) }
+            if valid { verified.append((index, url, stamp)) }
+            else { failures[index] = "The decrypted copy did not match its authenticated source. Any private original was kept." }
         }
         if !verified.isEmpty {
-            // Persist all new public directory entries, including newly nested
-            // folders, before committing deletion of any encrypted originals.
+            // Persist newly published directory entries for both copies and moves
+            // before claiming completion (or retiring an encrypted original).
             var directories = Set<URL>()
             let root = run.publicRoot.resolvingSymlinksInPath().standardizedFileURL
             for file in verified {
@@ -1000,19 +1027,29 @@ extension VaultStore {
                 }
             }
             for directory in directories { try FileSystemSupport.synchronizeDirectory(directory) }
-            try run.hit("removeVault")
+            if !plan.copy { try run.hit("removeVault") }
             var removals: [UUID] = []
             for file in verified {
-                guard s.inventory[file.id]?.storageID == file.storage, (try? FileSystemSupport.Stamp(file.url)) == file.stamp else {
-                    result.failures.append(ItemFailure(name: file.name, message: "The source or destination changed. The private original was kept."))
+                let node = plan.nodes[file.index]
+                guard (try? FileSystemSupport.Stamp(file.url)) == file.stamp else {
+                    failures[file.index] = "The destination changed. Any private original was kept."
                     continue
                 }
-                removals.append(file.id)
+                if !plan.copy, let id = node.sourceID, let item = s.inventory[id] {
+                    guard item.storageID == node.storage else {
+                        failures[file.index] = "The private source changed and was kept."
+                        continue
+                    }
+                    removals.append(id)
+                }
             }
             if !removals.isEmpty { try deletePermanently(removals) }
         }
         try run.hit("done")
-        try run.journal.append(indices.map { .init(kind: .done, node: $0) })
+        try run.journal.append(indices.map { index in
+            if let reason = failures[index] { return .init(kind: .failed, node: index, text: reason) }
+            return .init(kind: .done, node: index)
+        })
         for index in indices { run.finished(index) }
         run.publish(force: false)
     }

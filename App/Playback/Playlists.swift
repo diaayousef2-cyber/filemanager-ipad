@@ -6,7 +6,31 @@ struct AlbumDestinationRequest: Identifiable {
     let entries: [ExplorerEntry]
 }
 
+struct AlbumWrite {
+    let albums: [FileAlbum]
+    let privateMode: Bool
+    let session: UUID?
+    let generation: UUID
+    let epoch: UUID
+}
+
 extension AppModel {
+    /// Do not make SwiftUI compare a potentially enormous shortcut array for
+    /// each selection, scroll, or editor update. Invalidate its sources once.
+    private func recordAlbumSourceChanges(_ next: [FileAlbum], old: [UUID: FileAlbum]) {
+        var revisions: [UUID: UUID] = [:]
+        revisions.reserveCapacity(next.count)
+        for album in next {
+            let prior = old[album.id]
+            let art = album.shortcutStyles?.compactMap { $0.artwork?.source }
+            let priorArt = prior?.shortcutStyles?.compactMap { $0.artwork?.source }
+            if let prior, prior.entries == album.entries, prior.rules == album.rules,
+               priorArt == art, let revision = albumSourceRevisions[album.id] {
+                revisions[album.id] = revision
+            } else { revisions[album.id] = UUID() }
+        }
+        albumSourceRevisions = revisions
+    }
     func loadPlaylists() async {
         let token = UUID(), privateMode = inVault
         playlistGeneration = token; loadingPlaylists = true
@@ -24,6 +48,7 @@ extension AppModel {
                 guard token == playlistGeneration, !inVault else { return }
                 privateAlbumSession = nil
             }
+            recordAlbumSourceChanges(lists, old: [:])
             playlists = lists; playlistLoadFailed = false
             let known = Set(lists.map(\.id))
             albumNavigationPath = Array(albumNavigationPath.prefix { known.contains($0) })
@@ -42,29 +67,43 @@ extension AppModel {
         let privateMode = inVault, session = privateAlbumSession
         guard !privateMode || session != nil else { return }
         let before = playlists
-        playlists = next; playlistGeneration = UUID()
         let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+        recordAlbumSourceChanges(next, old: old)
+        playlistGeneration = UUID(); playlists = next
         if before.count != next.count || next.contains(where: { album in
             guard let prior = old[album.id] else { return true }
             return prior.entries != album.entries || prior.rules != album.rules || prior.mode != album.mode || prior.display.order != album.display.order || prior.display.ascending != album.display.ascending || prior.shortcutStyles != album.shortcutStyles
         }) { stage.playlistsChanged(next) }
-        let token = playlistGeneration, previous = playlistSave, epoch = self.epoch
-        playlistSave = Task {
-            await previous?.value
+        pendingAlbumWrite = AlbumWrite(albums: next, privateMode: privateMode, session: session,
+                                       generation: playlistGeneration, epoch: epoch)
+        guard playlistSave == nil else { return }
+        // No timer or artificial persistence delay: immediately write the first
+        // snapshot, then replace queued superseded snapshots with the latest.
+        playlistSave = Task { await self.drainAlbumWrites() }
+    }
+
+    private func drainAlbumWrites() async {
+        defer { playlistSave = nil }
+        while let write = pendingAlbumWrite {
+            pendingAlbumWrite = nil
             do {
-                if privateMode { try await self.vault.savePlaylists(next, session: session) }
-                else { try await self.publicPlaylists.save(next) }
-                guard token == self.playlistGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
+                if write.privateMode { try await vault.savePlaylists(write.albums, session: write.session) }
+                else { try await publicPlaylists.save(write.albums) }
             } catch {
-                guard token == self.playlistGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
-                // Read the last successful commit instead of guessing which of the
-                // preceding edits persisted. Never overwrite unreadable metadata.
+                guard write.generation == playlistGeneration, write.privateMode == inVault, write.epoch == epoch else { continue }
+                // Reconcile from the persisted state rather than overwriting an
+                // external change or presenting an unsaved optimistic snapshot.
                 let saved: [FileAlbum]?
-                if privateMode { let snapshot = try? await self.vault.albumSnapshot(); saved = snapshot?.token == session ? snapshot?.albums : nil }
-                else { saved = try? await self.publicPlaylists.load() }
-                guard token == self.playlistGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
-                if let saved { self.playlists = saved; self.stage.playlistsChanged(saved) } else { self.playlistLoadFailed = true }
-                self.notice = FileJob.message(error)
+                if write.privateMode {
+                    let snapshot = try? await vault.albumSnapshot()
+                    saved = snapshot?.token == write.session ? snapshot?.albums : nil
+                } else { saved = try? await publicPlaylists.load() }
+                guard write.generation == playlistGeneration, write.privateMode == inVault, write.epoch == epoch else { continue }
+                if let saved {
+                    recordAlbumSourceChanges(saved, old: [:])
+                    playlistGeneration = UUID(); playlists = saved; stage.playlistsChanged(saved)
+                } else { playlistLoadFailed = true }
+                notice = FileJob.message(error)
             }
         }
     }
@@ -292,10 +331,15 @@ struct AlbumToolbarButton: View {
 struct AlbumLibraryView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var albumMotion
     var body: some View {
         NavigationStack(path: $model.albumNavigationPath) {
-            AlbumBrowser(parent: nil)
-                .navigationDestination(for: UUID.self) { AlbumDetailView(id: $0) }
+            AlbumBrowser(parent: nil, albumMotion: albumMotion)
+                .navigationDestination(for: UUID.self) { id in
+                    if reduceMotion { AlbumDetailView(id: id, albumMotion: albumMotion) }
+                    else { AlbumDetailView(id: id, albumMotion: albumMotion).navigationTransition(.zoom(sourceID: id, in: albumMotion)) }
+                }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
     }
@@ -304,6 +348,7 @@ struct AlbumLibraryView: View {
 private struct AlbumBrowser: View {
     @EnvironmentObject private var model: AppModel
     let parent: UUID?
+    let albumMotion: Namespace.ID
     @State private var query = ""
     @State private var name = ""
     @State private var creating = false
@@ -315,16 +360,19 @@ private struct AlbumBrowser: View {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     var body: some View {
+        let visibleAlbums = albums
         ScrollView {
             if model.loadingPlaylists { ProgressView("Loading albums") }
             if model.playlistLoadFailed { ContentUnavailableView("Albums unavailable", systemImage: "exclamationmark.triangle", description: Text("Saved album data was not overwritten.")) }
-            if albums.isEmpty && !model.loadingPlaylists && !model.playlistLoadFailed {
-                ContentUnavailableView("No albums", systemImage: "rectangle.stack.badge.plus", description: Text("Collect shortcuts to any files or folders without taking up more storage for the originals."))
+            if visibleAlbums.isEmpty && !model.loadingPlaylists && !model.playlistLoadFailed {
+                if query.isEmpty { ContentUnavailableView("No albums", systemImage: "rectangle.stack.badge.plus", description: Text("Collect shortcuts to any files or folders without taking up more storage for the originals.")) }
+                else { ContentUnavailableView.search(text: query) }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 230), spacing: 16)], spacing: 16) {
-                ForEach(albums) { album in
-                    NavigationLink(value: album.id) { AlbumCard(album: album) }
-                        .buttonStyle(.plain)
+                ForEach(visibleAlbums) { album in
+                    NavigationLink(value: album.id) {
+                        AlbumCard(album: album).matchedTransitionSource(id: album.id, in: albumMotion)
+                    }.buttonStyle(.pressCard)
                         .contextMenu {
                             Button("Play media", systemImage: "play.fill") { model.playPlaylist(album.id) }
                             Button("Delete Album", systemImage: "trash", role: .destructive) { deleting = album; confirmDelete = true }
@@ -333,6 +381,7 @@ private struct AlbumBrowser: View {
             }.padding()
         }
         .background(Design.canvas).navigationTitle("Albums").searchable(text: $query, prompt: "Find albums")
+        .refreshable { model.albumFilesystemRevision = UUID(); await model.loadPlaylists() }
         .toolbar { ToolbarItem(placement: .primaryAction) { Menu("New", systemImage: "plus") {
             Button("New Album", systemImage: "rectangle.stack.badge.plus") { name = ""; creating = true }
             Button("Smart Album", systemImage: "sparkles") { smart = true }
@@ -365,7 +414,7 @@ private struct AlbumCard: View {
         }.padding(Design.Space.s)
             .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.panel))
             .motion(Design.Motion.quick, value: picture?.id)
-        .task(id: CoverKey(cover: album.cover, first: Array(album.entries.prefix(24)), live: album.display.liveThumbnails, session: model.presentationID)) {
+        .task(id: CoverKey(cover: album.cover, first: Array(album.entries.prefix(24)), live: album.display.liveThumbnails, session: model.presentationID, filesystem: model.albumFilesystemRevision)) {
             picture = nil
             let refs = (album.cover.map { [$0.source] } ?? []) + Array(album.entries.prefix(24))
             guard let resolved = try? await model.resolveAlbumReferences(refs), !Task.isCancelled else { return }
@@ -376,7 +425,7 @@ private struct AlbumCard: View {
             picture = candidate
         }
     }
-    private struct CoverKey: Equatable { let cover: AlbumCover?; let first: [PlaylistReference]; let live: Bool; let session: UUID }
+    private struct CoverKey: Equatable { let cover: AlbumCover?; let first: [PlaylistReference]; let live: Bool; let session: UUID; let filesystem: UUID }
 }
 
 private func stillChoice(_ choice: ThumbnailChoice?) -> ThumbnailChoice? {
@@ -439,9 +488,11 @@ private struct AlbumRow: Identifiable, Sendable {
 struct AlbumDetailView: View {
     @EnvironmentObject private var model: AppModel
     let id: UUID
+    let albumMotion: Namespace.ID
     @State private var resolved: [PlaylistReference: ExplorerEntry] = [:]
     @State private var matches: [ExplorerEntry] = []
     @State private var loading = false
+    @State private var reloadID = UUID()
     @State private var search = ""
     @State private var sheet: Sheet?
     @State private var prompt: Prompt?
@@ -455,15 +506,15 @@ struct AlbumDetailView: View {
     }
     private enum Prompt { case rename, child, alias(PlaylistReference) }
     private var album: FileAlbum? { model.playlists.first { $0.id == id } }
-    private struct LoadKey: Equatable { let entries: [PlaylistReference]; let art: [PlaylistReference]; let rules: SmartRules?; let epoch: UUID }
-    private var loadKey: LoadKey { LoadKey(entries: album?.entries ?? [], art: album?.shortcutStyles?.compactMap { $0.artwork?.source } ?? [], rules: album?.rules, epoch: model.epoch) }
+    private struct LoadKey: Equatable { let revision: UUID?; let filesystem: UUID; let epoch: UUID }
+    private var loadKey: LoadKey { LoadKey(revision: model.albumSourceRevisions[id], filesystem: model.albumFilesystemRevision, epoch: model.epoch) }
     @State private var visibleRows: [AlbumRow] = []
     @State private var resolutionRevision = UUID()
     @State private var reconnecting = false
-    private struct RowKey: Equatable { let album: FileAlbum?; let revision: UUID; let query: String }
-    private var rowKey: RowKey { RowKey(album: album, revision: resolutionRevision, query: search) }
+    private struct RowKey: Equatable { let generation: UUID; let revision: UUID; let query: String }
+    private var rowKey: RowKey { RowKey(generation: model.playlistGeneration, revision: resolutionRevision, query: search) }
     private func rebuildRows(_ key: RowKey) async {
-        guard let album = key.album else { visibleRows = []; return }
+        guard let album else { visibleRows = []; return }
         let sources = resolved, matches = matches, query = key.query
         do {
             if !query.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
@@ -486,10 +537,17 @@ struct AlbumDetailView: View {
                         let children = model.playlists.filter { $0.parentID == id && (search.isEmpty || $0.name.localizedStandardContains(search)) }
                         if !children.isEmpty {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 14)]) {
-                                ForEach(children) { child in NavigationLink(value: child.id) { AlbumCard(album: child) }.buttonStyle(.plain) }
+                                ForEach(children) { child in
+                                    NavigationLink(value: child.id) {
+                                        AlbumCard(album: child).matchedTransitionSource(id: child.id, in: albumMotion)
+                                    }.buttonStyle(.pressCard)
+                                }
                             }
                         }
-                        if visibleRows.isEmpty && !loading && children.isEmpty { ContentUnavailableView("Empty album", systemImage: "rectangle.stack", description: Text("Add shortcuts or create a nested album.")) }
+                        if visibleRows.isEmpty && !loading && children.isEmpty {
+                            if search.isEmpty { ContentUnavailableView("Empty album", systemImage: "rectangle.stack", description: Text("Add shortcuts or create a nested album.")) }
+                            else { ContentUnavailableView.search(text: search) }
+                        }
                         if album.display.layout == .grid {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: album.display.tileSize), spacing: 12)], spacing: 12) {
                                 ForEach(visibleRows) { row in cell(row, album: album, grid: true) }
@@ -499,6 +557,7 @@ struct AlbumDetailView: View {
                         }
                     }.padding()
                 }.background(Design.canvas)
+                    .refreshable { await reload(loadKey) }
                     .searchable(text: $search, prompt: "Find shortcuts")
                     .toolbar {
                         ToolbarItemGroup(placement: .primaryAction) {
@@ -572,11 +631,11 @@ struct AlbumDetailView: View {
                 }
             }.padding(6).contentShape(Rectangle())
                 .background(selected.contains(row.ref) ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.press)
+        }.buttonStyle(.pressCard)
+            .accessibilityAddTraits(selected.contains(row.ref) ? .isSelected : [])
             .overlay(alignment: .topTrailing) {
                 if selecting {
-                    Image(systemName: selected.contains(row.ref) ? "checkmark.circle.fill" : "circle")
-                        .font(.title2).foregroundStyle(selected.contains(row.ref) ? Design.accent : .secondary)
+                    SelectionMark(selected: selected.contains(row.ref))
                         .padding(Design.Space.s).background(.regularMaterial, in: Circle()).padding(Design.Space.s)
                         .transition(.scale.combined(with: .opacity))
                 }
@@ -597,8 +656,8 @@ struct AlbumDetailView: View {
                     if row.style != nil { Button("Reset Shortcut Appearance", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.setStyle(AlbumShortcutStyle(source: row.ref)) } } }
                     if row.original == nil { Button("Relink Original", systemImage: "link") { sheet = .relink(row.ref) } }
                     if album.display.order == .manual {
-                        Button("Move to Beginning", systemImage: "arrow.up.to.line") { model.changeAlbum(id) { $0.entries.removeAll { $0 == row.ref }; $0.entries.insert(row.ref, at: 0) } }
-                        Button("Move to End", systemImage: "arrow.down.to.line") { model.changeAlbum(id) { $0.entries.removeAll { $0 == row.ref }; $0.entries.append(row.ref) } }
+                        Button("Move to Beginning", systemImage: "arrow.up.to.line") { model.changeAlbum(id) { guard let index = $0.entries.firstIndex(of: row.ref), index != 0 else { return }; $0.entries.remove(at: index); $0.entries.insert(row.ref, at: 0) } }
+                        Button("Move to End", systemImage: "arrow.down.to.line") { model.changeAlbum(id) { guard let index = $0.entries.firstIndex(of: row.ref), index != $0.entries.count - 1 else { return }; $0.entries.remove(at: index); $0.entries.append(row.ref) } }
                     }
                     Button("Remove Shortcut", systemImage: "minus.circle", role: .destructive) { model.changeAlbum(id) { $0.remove([row.ref]) } }
                 }
@@ -623,13 +682,16 @@ struct AlbumDetailView: View {
     }
     private func reload(_ key: LoadKey) async {
         guard let album else { return }
-        loading = true; defer { if key == loadKey { loading = false } }
+        let request = UUID(); reloadID = request
+        loading = true; defer { if reloadID == request { loading = false } }
         do {
-            let values = try await model.resolveAlbumReferences(key.entries + key.art)
+            let references = album.entries + (album.shortcutStyles?.compactMap { $0.artwork?.source } ?? [])
+            let values = try await model.resolveAlbumReferences(references)
             let smart = album.smart ? try await model.albumEntries(album) : []
-            guard !Task.isCancelled, key == loadKey else { return }
+            guard !Task.isCancelled, key == loadKey, reloadID == request else { return }
             resolved = values; matches = smart; resolutionRevision = UUID()
-        } catch { if !Task.isCancelled { model.notice = FileJob.message(error) } }
+            if selecting { selected.formIntersection(Set(album.entries)) }
+        } catch { if !Task.isCancelled, key == loadKey, reloadID == request { model.notice = FileJob.message(error) } }
     }
     @ViewBuilder private func editor(_ value: Sheet) -> some View {
         if let album {

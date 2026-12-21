@@ -66,6 +66,7 @@ struct VaultChecks {
         await thumbnailStoreChecks(base.appendingPathComponent("thumbnails"), seed: seed &+ 7, steps: max(400, cases / 50))
         await storeFuzz(base.appendingPathComponent("fuzz"), seed: seed &+ 4, steps: max(400, cases / 100))
         do { try await CrossingFuzz.sourceIntegrity(base: base.appendingPathComponent("source-integrity")) } catch { expect(false, "public source integrity: " + String(describing: error)) }
+        do { try await CrossingFuzz.destinationIntegrity(base: base.appendingPathComponent("destination-integrity")) } catch { expect(false, "public destination integrity: " + String(describing: error)) }
         for problem in await CrossingFuzz.run(base: base.appendingPathComponent("crossings"), seed: seed &+ 6, rounds: max(24, cases / 800)) { expect(false, problem) }
         scaleChecks()
         print(String(format: "VAULT_CHECKS time %.1f s", Date().timeIntervalSince(started)))

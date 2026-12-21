@@ -121,6 +121,61 @@ enum CrossingFuzz {
         print("PUBLIC_SOURCE_INTEGRITY passed (same-size same-date resume and retirement)")
     }
 
+    /// A full-size but changed decrypted part must fail Copy as well as Move.
+    /// The failure remains recorded after the next crash, not reclassified done.
+    static func destinationIntegrity(base: URL) async throws {
+        let fm = FileManager.default
+        let root = base.appendingPathComponent("Private"), publicRoot = base.appendingPathComponent("Public")
+        let transfers = base.appendingPathComponent("Transfers")
+        try fm.createDirectory(at: publicRoot, withIntermediateDirectories: true)
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore(), transferRoot: transfers)
+        try await vault.setup(passcode: "2468")
+        let bytes = Data(repeating: 0x72, count: CryptoReader.chunkSize + 17)
+        for copy in [true, false] {
+            let name = copy ? "copy.bin" : "move.bin"
+            let item = try await vault.importData(bytes, name: name, parent: nil)
+            let crossing = try await vault.planIntoPublic([item.id], folder: "", copy: copy, destination: "Public")
+            do {
+                _ = try await vault.runCrossing(crossing, publicRoot: publicRoot, progress: { _ in }) {
+                    if $0 == "rename" { throw SimulatedCrash() }
+                }
+                throw FMError.invalidData
+            } catch is SimulatedCrash {}
+            guard let partial = fm.enumerator(at: transfers, includingPropertiesForKeys: nil)?.compactMap({ $0 as? URL }).first(where: { $0.lastPathComponent == "0.part" }) else { throw FMError.invalidData }
+            let stamp = try FileSystemSupport.Stamp(partial)
+            let handle = try FileHandle(forWritingTo: partial)
+            try handle.seek(toOffset: 0); try handle.write(contentsOf: Data([0x11])); try handle.close()
+            try fm.setAttributes([.modificationDate: stamp.modified], ofItemAtPath: partial.path)
+            do {
+                _ = try await vault.runCrossing(crossing, publicRoot: publicRoot, progress: { _ in }) {
+                    if $0 == "finish" { throw SimulatedCrash() }
+                }
+                throw FMError.invalidData
+            } catch is SimulatedCrash {}
+            let result = try await vault.runCrossing(crossing, publicRoot: publicRoot)
+            guard result.failures.count == 1, result.publicPaths.isEmpty else { throw FMError.invalidData }
+            let reader = try await vault.reader(for: item.id)
+            let original = try reader.all(); await vault.release(reader)
+            guard original == bytes else { throw FMError.invalidData }
+        }
+        // An external replacement with identical bytes is still a different
+        // original. It must not be moved simply because its path matches.
+        let file = publicRoot.appendingPathComponent("replacement.bin")
+        try bytes.write(to: file)
+        if let oldIdentity = PublicFileIdentity.read(file) {
+            let crossing = try await vault.planIntoVault(["replacement.bin"], publicRoot: publicRoot, parent: nil, copy: false, destination: "Private")
+            let saved = publicRoot.appendingPathComponent("original.bin")
+            try fm.moveItem(at: file, to: saved)
+            try bytes.write(to: file)
+            guard PublicFileIdentity.read(file) != oldIdentity else { throw FMError.invalidData }
+            let result = try await vault.runCrossing(crossing, publicRoot: publicRoot)
+            guard result.failures.count == 1, result.vaultItems.isEmpty,
+                  try Data(contentsOf: file) == bytes, try Data(contentsOf: saved) == bytes else { throw FMError.invalidData }
+        }
+        await vault.lock()
+        print("PUBLIC_DESTINATION_INTEGRITY passed (copy/move digest failure survives second crash)")
+    }
+
     private static func oneRound(_ root: URL, random: inout CrossingRandom, label: String) async throws -> (problems: [String], crashes: Int, cancelled: Bool, tampered: Int) {
         let fm = FileManager.default
         var problems: [String] = []

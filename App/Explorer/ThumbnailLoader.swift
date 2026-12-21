@@ -429,17 +429,27 @@ struct VideoSource {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         // Decode just large enough that the crop covers `side` pixels.
-        let scale = min(1, Double(side) / max(1, crop.width * upright.width))
-        generator.maximumSize = CGSize(width: ceil(upright.width * scale), height: ceil(upright.height * scale))
+        let longer = max(upright.width, upright.height)
+        guard longer.isFinite, longer > 0, side > 0 else { return [] }
+        let scale = min(1, Double(side) / max(1, crop.width * upright.width), 4096 / longer)
+        generator.maximumSize = CGSize(width: max(1, ceil(upright.width * scale)), height: max(1, ceil(upright.height * scale)))
         let tolerance = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tolerance; generator.requestedTimeToleranceAfter = tolerance
-        var frames: [CGImage?] = []
-        for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
+        // Results carry a requested timestamp, not an ordering guarantee.
+        // Deduplicate quantized times, then restore exact requested order.
+        let requested = times.map { CMTime(seconds: $0, preferredTimescale: 600) }
+        guard requested.allSatisfy({ $0.isNumeric && $0.value >= 0 }) else { return [] }
+        let ticks = requested.map(\.value)
+        let unique = Set(ticks).sorted().map { CMTime(value: $0, timescale: 600) }
+        var decoded: [Int64: CGImage] = [:]
+        for await result in generator.images(for: unique) {
             if Task.isCancelled { generator.cancelAllCGImageGeneration(); return [] }
-            frames.append((try? result.image).flatMap { SquareRenderer.render($0, crop: crop, side: side) })
+            let tick = result.requestedTime.convertScale(600, method: .default).value
+            if let frame = (try? result.image).flatMap({ SquareRenderer.render($0, crop: crop, side: side) }) { decoded[tick] = frame }
         }
         withExtendedLifetime(loader) {}
-        guard frames.count == times.count, let first = frames.first(where: { $0 != nil }) ?? nil else { return [] }
+        let frames = ticks.map { decoded[$0] }
+        guard let first = frames.first(where: { $0 != nil }) ?? nil else { return [] }
         var previous = first
         return frames.map { frame in if let frame { previous = frame }; return frame ?? previous }
     }
@@ -492,7 +502,12 @@ enum ThumbnailCodec {
         return nil
     }
     static func decode(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...1024).contains(width), (1...1024).contains(height) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 }

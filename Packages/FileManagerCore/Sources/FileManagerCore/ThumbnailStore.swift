@@ -52,18 +52,19 @@ public struct ThumbnailSlot: Hashable, Sendable {
 public final class ThumbnailStore: @unchecked Sendable {
     public let root: URL
     private let lock = NSLock()
-    private var bytesWritten: Int64 = 0
+    // A conservative RAM-only byte estimate, established lazily by the first
+    // actual publication. System purges and explicit forget/sweep can only
+    // make it an overestimate; a trim or size request reconciles it.
+    private var estimatedBytes: Int64?
     // Recency is deliberately RAM-only. Reading a thumbnail never updates its disk metadata.
     private var access: [URL: Date] = [:]
     private func touched(_ url: URL) {
         if access.count >= 32_768 { access.removeAll(keepingCapacity: true) }
         access[url] = Date()
     }
-    /// Trimmed after this much has been written since the last trim.
-    public var trimEvery: Int64 = 64 * 1_048_576
-    public var limit: Int64
+    public let limit: Int64
 
-    public init(root: URL, limit: Int64 = 1_536 * 1_048_576) { self.root = root; self.limit = limit }
+    public init(root: URL, limit: Int64 = 1_536 * 1_048_576) { self.root = root; self.limit = max(0, limit) }
 
     private static let magic: [UInt8] = Array("FMT1".utf8)
     static let maximumParts = 256
@@ -160,13 +161,17 @@ public final class ThumbnailStore: @unchecked Sendable {
                 data = sealed
             }
             guard !Task.isCancelled else { return }
+            if estimatedBytes == nil { estimatedBytes = entries().reduce(0) { $0 + $1.size } }
+            let replaced = (try? FileSystemSupport.Stamp(url)).map { Int64(clamping: $0.length) } ?? 0
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: url, options: .atomic)
             } catch { return }
             touched(url)
-            bytesWritten += Int64(data.count)
-            if bytesWritten >= trimEvery { bytesWritten = 0; trimLocked() }
+            estimatedBytes = max(0, (estimatedBytes ?? 0) - replaced) + Int64(data.count)
+            // No repeated whole-cache enumeration below capacity. At the
+            // threshold, trim once to 75% and resume incremental accounting.
+            if (estimatedBytes ?? 0) > limit { trimLocked() }
         }
     }
     /// Removes every rendered image of an item (a new choice, the file deleted).
@@ -190,7 +195,8 @@ public final class ThumbnailStore: @unchecked Sendable {
     public func clear() {
         lock.withLock {
             try? FileManager.default.removeItem(at: root)
-            bytesWritten = 0; access.removeAll()
+            estimatedBytes = FileManager.default.fileExists(atPath: root.path) ? nil : 0
+            access.removeAll()
         }
     }
 
@@ -208,17 +214,28 @@ public final class ThumbnailStore: @unchecked Sendable {
         return result
     }
     /// Bytes on disk.
-    public func size() -> Int64 { lock.withLock { entries().reduce(0) { $0 + $1.size } } }
+    public func size() -> Int64 {
+        lock.withLock {
+            let total = entries().reduce(Int64(0)) { $0 + $1.size }
+            estimatedBytes = total; return total
+        }
+    }
     /// Above the limit, removes the least recently used files. Recency is never written.
     public func trim() { lock.withLock { trimLocked() } }
     private func trimLocked() {
         let all = entries()
+        var total = all.reduce(Int64(0)) { $0 + $1.size }
+        let sizes = Dictionary(all.map { ($0.url, $0.size) }, uniquingKeysWith: { first, _ in first })
         for url in Self.trimmed(all.map { ($0.url, $0.size, access[$0.url] ?? $0.date) }, limit: limit) {
-            try? FileManager.default.removeItem(at: url)
-            access.removeValue(forKey: url)
-            let folder = url.deletingLastPathComponent()
-            if (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true { try? FileManager.default.removeItem(at: folder) }
+            do {
+                try FileManager.default.removeItem(at: url)
+                total -= sizes[url] ?? 0
+                access.removeValue(forKey: url)
+                let folder = url.deletingLastPathComponent()
+                if (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true { try? FileManager.default.removeItem(at: folder) }
+            } catch { /* conservative: failed removal still counts */ }
         }
+        estimatedBytes = max(0, total)
     }
     /// What `trim` removes: nothing within the limit, else the oldest down to three quarters.
     static func trimmed<Key>(_ files: [(Key, Int64, Date)], limit: Int64) -> [Key] {

@@ -261,8 +261,13 @@ final class AppModel: ObservableObject {
     }
     var playlistGeneration = UUID()
     var privateAlbumSession: UUID?
-    /// Playlist saves run one after another, so an older list never overwrites a newer one.
+    /// At most one in-flight write and one latest pending snapshot. The lock
+    /// barrier waits for the drain, including its final queued snapshot.
     var playlistSave: Task<Void, Never>?
+    var pendingAlbumWrite: AlbumWrite?
+    /// Source changes invalidate resolution; appearance-only changes do not.
+    var albumSourceRevisions: [UUID: UUID] = [:]
+    @Published var albumFilesystemRevision = UUID()
     @Published var obscured = false
     @Published var privacyTimeout = PrivacyTimeout.seconds30 { didSet { UserDefaults.standard.set(privacyTimeout.rawValue, forKey: "privacyTimeout") } }
     var previewWorkspace = PreviewWorkspace()

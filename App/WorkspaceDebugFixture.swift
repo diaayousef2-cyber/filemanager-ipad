@@ -29,22 +29,15 @@ enum WorkspaceDebugFixture {
         var state = PreviewWorkspace.fresh; state.wasPlaying = false
         model.stage.open(try await model.open(entry), queue: (1...3).map { ExplorerEntry(id: folder + "Clip \($0).mp4", name: "Clip \($0).mp4", kind: .video, size: 0, modified: .distantPast, publicPath: folder + "Clip \($0).mp4") }, state: state)
     }
-    /// The test server supplies small, pre-encoded H.264 fixtures. The album tests
-    /// exercise playback rather than encoding; a cold simulator need not wake its
-    /// video encoder or create thousands of frames before the UI can start.
+    /// Built into simulator Debug only: no cold encoder, socket, or network
+    /// is required before the playback test can exercise the actual app.
     static func copyPreparedVideo(_ url: URL, tint: Int = 1) async throws {
         guard (1...3).contains(tint),
-              let source = URL(string: "http://127.0.0.1:8765/WorkspaceMedia/clip-\(tint).mp4") else { throw FMError.invalidData }
-        var request = URLRequest(url: source, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        request.setValue("video/mp4", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              data.count > 1024, data.count < 128 * 1024,
-              data.dropFirst(4).prefix(4) == Data("ftyp".utf8) else {
-            throw FMError.unsupported("The prepared test video is unavailable.")
+              let source = Bundle.main.url(forResource: "clip-\(tint)", withExtension: "mp4", subdirectory: "WorkspaceMedia") else {
+            throw FMError.unsupported("The prepared simulator video is missing.")
         }
         try Task.checkCancellation()
-        try data.write(to: url, options: .atomic)
+        try FileManager.default.copyItem(at: source, to: url)
     }
 
     static func makeVideo(_ url: URL, tint: Int = 1, frames: Int = 48, loopFrames: Range<Int>? = nil) async throws {

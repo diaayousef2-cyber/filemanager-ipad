@@ -83,6 +83,14 @@ targets:
         # The Python build phase writes into the app bundle.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
     postBuildScripts:
+      - name: Install simulator workspace fixtures
+        script: |
+          if [[ "$CONFIGURATION" == Debug && "$PLATFORM_NAME" == iphonesimulator ]]; then
+            dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/WorkspaceMedia"
+            mkdir -p "$dest"
+            cp "$PROJECT_DIR"/Tests/Fixtures/WorkspaceMedia/clip-*.mp4 "$dest/"
+          fi
+        basedOnDependencyAnalysis: false
       - name: Install Python
         script: python3 "$PROJECT_DIR/Extractor/scripts/install-python.py"
         basedOnDependencyAnalysis: false

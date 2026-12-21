@@ -3,14 +3,21 @@ import XCTest
 @MainActor final class WorkspaceUITests: XCTestCase {
     private let passcode = "246813"
     /// The fixture opens Clip 1 full screen. Pausing keeps the bars on screen.
-    private func pausedPlayer(_ app: XCUIApplication) -> XCUIElement {
-        let canvas = app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch
+    private func pausedPlayer(_ app: XCUIApplication, clip: String = "Clip 1.mp4") -> XCUIElement {
+        let canvas = app.descendants(matching: .any)["player.canvas." + clip].firstMatch
         // The fixture encodes its videos first: slow on a cold simulator.
         XCTAssertTrue(canvas.waitForExistence(timeout: 90))
         let play = app.buttons["player.play"]
-        if !play.waitForExistence(timeout: 2) { canvas.tap() }
-        XCTAssertTrue(play.waitForExistence(timeout: 5))
-        if play.label == "Pause" { play.tap() }
+        // A new controller may not be ready when the canvas first appears.
+        // Use the actual transport label, never blindly toggle a keyboard key.
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if !play.exists || !play.isHittable { canvas.tap(); continue }
+            if play.label == "Pause" { play.tap() }
+            let paused = NSPredicate(format: "exists == true AND label == %@", "Play")
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: paused, object: play)], timeout: 2) == .completed { return canvas }
+        }
+        XCTFail("The player did not reach a visible paused state")
         return canvas
     }
 
@@ -33,10 +40,7 @@ import XCTest
         addPlaying()
         app.buttons["player.next"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.waitForExistence(timeout: 10))
-        // The next clip plays, so its bars fade: pause it with the keyboard instead of racing them.
-        app.typeKey("k", modifierFlags: [])
-        let more = app.buttons["player.more"]
-        if !more.waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.tap() }
+        _ = pausedPlayer(app, clip: "Clip 2.mp4")
         addPlaying()
         app.buttons["player.more"].tap(); app.buttons["Open Albums…"].tap()
         app.staticTexts[name].firstMatch.tap()

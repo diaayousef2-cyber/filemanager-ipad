@@ -140,6 +140,32 @@ import FileManagerCore
         XCTAssertEqual(try Data(contentsOf: moved), Data("first".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("replacement".utf8))
     }
+    func testRapidAlbumEditsKeepOnlyLatestSnapshotAndFlushAtLock() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); model.lock(); try? FileManager.default.removeItem(at: root) }
+        model.createAlbum("Initial", parent: nil)
+        let id = try XCTUnwrap(model.playlists.first?.id)
+        let revision = try XCTUnwrap(model.albumSourceRevisions[id])
+        for n in 0..<200 { model.changeAlbum(id) { $0.name = "Public \(n)" } }
+        XCTAssertEqual(model.pendingAlbumWrite?.albums.first?.name, "Public 199")
+        XCTAssertEqual(model.albumSourceRevisions[id], revision, "Renaming does not re-resolve shortcuts")
+        await model.playlistSave?.value
+        XCTAssertNil(model.pendingAlbumWrite); XCTAssertNil(model.playlistSave)
+        let saved = try await model.publicPlaylists.load()
+        XCTAssertEqual(saved.first?.name, "Public 199")
+        try await model.openTestVault()
+        model.createAlbum("Private", parent: nil)
+        let secret = try XCTUnwrap(model.playlists.first?.id)
+        for n in 0..<200 { model.changeAlbum(secret) { $0.name = "Private \(n)" } }
+        XCTAssertEqual(model.pendingAlbumWrite?.albums.first?.name, "Private 199")
+        model.lock(); await model.pendingLock?.value
+        try await model.openTestVault()
+        XCTAssertEqual(model.playlists.first?.name, "Private 199")
+        XCTAssertNil(model.pendingAlbumWrite); XCTAssertNil(model.playlistSave)
+        model.lock(); await model.pendingLock?.value
+    }
+
     private func settle(_ model: AppModel) async throws {
         // Let refreshes scheduled by navigation start before waiting on them.
         try await Task.sleep(for: .milliseconds(50))
