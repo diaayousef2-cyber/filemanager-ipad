@@ -1,5 +1,7 @@
 import XCTest
 import UIKit
+import ImageIO
+import UniformTypeIdentifiers
 import FileManagerCore
 @testable import FileManager
 
@@ -113,5 +115,169 @@ import FileManagerCore
         _ = try await vault.importData(Data([2]), name: "Match.mp4", parent: nil)
         let privateHits = try await vault.search("Match", limit: 1, kinds: videoOnly)
         XCTAssertEqual(privateHits.map(\.kind), [.video])
+    }
+
+    func testCopiedCustomThumbnailGetsSeparateColdSlotAndRenamedFileKeepsItsSlot() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Public"), store = PublicStore(root: root, trash: base.appendingPathComponent("Trash"))
+        try await store.prepare()
+        let path = try await store.save(Data([1]), named: "Picture.jpg", in: "")
+        let choice = ThumbnailChoice.still(at: 0, crop: .centered(aspect: 2))
+        try store.setThumbnail(path, choice: choice)
+        let copyPath = try await store.transfer(path, to: "", copy: true)
+        let listed = try await store.list()
+        func key(_ item: PublicEntry) -> ThumbnailSlot {
+            let entry = AppModel.entry(item)
+            return ThumbnailSlot(item: ThumbnailLoader.item(entry), slot: "s128", variant: ThumbnailLoader.variant(entry))
+        }
+        let original = try XCTUnwrap(listed.first { $0.path == path }), copy = try XCTUnwrap(listed.first { $0.path == copyPath })
+        XCTAssertEqual(original.thumbnail, choice); XCTAssertEqual(copy.thumbnail, choice)
+        let originalKey = key(original), copyKey = key(copy)
+        XCTAssertNotEqual(originalKey.item, copyKey.item)
+        let disk = base.appendingPathComponent("Cache"), first = ThumbnailStore(root: disk)
+        first.write([Data([1])], key: originalKey, in: .shared); first.write([Data([2])], key: copyKey, in: .shared)
+        let cold = ThumbnailStore(root: disk)
+        XCTAssertEqual(cold.read(originalKey, in: .shared), [Data([1])]); XCTAssertEqual(cold.read(copyKey, in: .shared), [Data([2])])
+        let renamedPath = try await store.rename(path, to: "Renamed.jpg")
+        let updated = try await store.list()
+        let renamed = try XCTUnwrap(updated.first { $0.path == renamedPath })
+        XCTAssertEqual(key(renamed).item, originalKey.item)
+        cold.forget(item: copyKey.item, in: .shared); XCTAssertEqual(cold.read(originalKey, in: .shared), [Data([1])])
+    }
+
+    func testScopedCancellationDiscardsLateCompletionWithoutInterruptingOtherTiles() async {
+        let jobs = SharedJobs<Int>(), started = expectation(description: "both source jobs started"); started.expectedFulfillmentCount = 2
+        let a = ThumbnailOwner(space: "public", item: "A", variant: "old")
+        let b = ThumbnailOwner(space: "public", item: "B", variant: "same")
+        let first = Task { await jobs.value("a", owner: a) {
+            started.fulfill(); try? await Task.sleep(for: .seconds(3)); return 1
+        } }
+        let second = Task { await jobs.value("b", owner: b) {
+            started.fulfill(); try? await Task.sleep(for: .milliseconds(200)); return 2
+        } }
+        await fulfillment(of: [started], timeout: 5)
+        jobs.cancel { $0 == a }
+        let old = await first.value, kept = await second.value
+        XCTAssertNil(old); XCTAssertEqual(kept, 2)
+    }
+
+    func testPublicClipProjectInsideOpenVaultRejectsPrivateAudioAndWrongKinds() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let project = ClipProject(model: model, privateLibrary: false)
+        let secret = try await model.vault.importData(Data([1]), name: "Sound.m4a", parent: nil)
+        let privateEntry = AppModel.entry(secret)
+        var item = ExplorerEntry(id: "a", name: "a.m4a", kind: .audio, size: 1, modified: .now, publicPath: "a.m4a")
+        XCTAssertTrue(project.accepts(item, kind: .audio)); XCTAssertFalse(project.accepts(privateEntry, kind: .audio))
+        await project.setSoundtrack(privateEntry)
+        XCTAssertNil(project.soundtrack); XCTAssertNil(project.problem)
+        item.kind = .image; await project.setSoundtrack(item)
+        XCTAssertNil(project.soundtrack); XCTAssertNil(project.problem)
+        project.stop(); XCTAssertFalse(project.accepts(privateEntry, kind: .audio))
+    }
+
+    func testSeekableGIFUsesPublicOrPrivateInputWithBoundedFramesAndVariableDelays() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let data = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.gif.identifier as CFString, 3, nil))
+        for (i, color) in [UIColor.red, .green, .blue].enumerated() {
+            let cg = try XCTUnwrap(image(color, width: 64, height: 32).cgImage)
+            CGImageDestinationAddImage(writer, cg, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: Double(i + 1) / 10]] as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let path = base.appendingPathComponent("public.gif"); try (data as Data).write(to: path)
+        let publicEntry = ExplorerEntry(id: "public.gif", name: "public.gif", kind: .image, size: Int64(data.length), modified: .now, publicPath: "public.gif")
+        let plain = GIFFrameSource(file: OpenFile(entry: publicEntry, url: path))
+        let vault = VaultStore(root: base.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore()); try await vault.setup(passcode: "2468")
+        let member = try await vault.importData(data as Data, name: "Private.gif", parent: nil)
+        let reader = try await vault.reader(for: member.id)
+        let sealed = GIFFrameSource(file: OpenFile(entry: AppModel.entry(member), reader: reader))
+        for source in [plain, sealed] {
+            let decoded = await source.frame(at: 2, maxSide: 16)
+            let frame = try XCTUnwrap(decoded)
+            XCTAssertEqual(frame.count, 3); XCTAssertEqual(frame.index, 2); XCTAssertEqual(frame.image.width, 16)
+            XCTAssertEqual(frame.canvasSize, CGSize(width: 64, height: 32)); XCTAssertEqual(frame.delay, 0.3, accuracy: 0.02)
+            let beyond = await source.frame(at: 3, maxSide: 16); XCTAssertNil(beyond)
+            await source.discardCachedInput()
+            let after = await source.frame(at: 0, maxSide: 8); XCTAssertEqual(after?.image.width, 8)
+        }
+        await vault.release(reader)
+        let files = try FileManager.default.contentsOfDirectory(atPath: base.path)
+        XCTAssertEqual(Set(files), ["public.gif", "Private"], "File-backed preview creates no plaintext sibling")
+    }
+
+    /// A valid one-page PDF with an optional sparse gap in front of the reference
+    /// table. PDF readers can seek straight to it without scanning the gap.
+    private func makePDF(at url: URL, xrefAt: UInt64? = nil) throws {
+        var body = Data("%PDF-1.4\n".utf8), offsets = [0]
+        let paint = "0 0 1 rg 0 0 120 200 re f\n"
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                       "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 200] /Resources << >> /Contents 4 0 R >>",
+                       "<< /Length \(paint.utf8.count) >>\nstream\n" + paint + "endstream"]
+        for (i, value) in objects.enumerated() {
+            offsets.append(body.count); body.append(Data("\(i + 1) 0 obj\n\(value)\nendobj\n".utf8))
+        }
+        let xref = max(UInt64(body.count), xrefAt ?? 0)
+        let rows = offsets.dropFirst().map { String(format: "%010d 00000 n \n", $0) }.joined()
+        let tail = "xref\n0 5\n0000000000 65535 f \n" + rows + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        try body.write(to: url)
+        let handle = try FileHandle(forWritingTo: url); defer { try? handle.close() }
+        try handle.seek(toOffset: xref); try handle.write(contentsOf: Data(tail.utf8))
+    }
+
+    func testURLBackedLargePDFAndSeekablePrivatePosterDoNotNeedPlaintextStaging() async throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let large = root.appendingPathComponent("Large.pdf")
+        try makePDF(at: large, xrefAt: 257 * 1_048_576)
+        let entry = ExplorerEntry(id: "Large.pdf", name: "Large.pdf", kind: .pdf, size: 257 * 1_048_576 + 200, modified: .now, publicPath: "Large.pdf")
+        let file = OpenFile(entry: entry, url: large)
+        let document = try await OpenedPDF.load(file)
+        XCTAssertEqual(document.document.pageCount, 1)
+        XCTAssertEqual(document.document.documentURL?.resolvingSymlinksInPath().standardizedFileURL, large.resolvingSymlinksInPath().standardizedFileURL)
+        let tiny = root.appendingPathComponent("Small.pdf"); try makePDF(at: tiny)
+        XCTAssertEqual(DocumentRendering.firstPage(OpenFile(entry: entry, url: tiny), side: 96)?.width, 96)
+        let encryptedFixture = root.appendingPathComponent("Source.pdf")
+        try makePDF(at: encryptedFixture, xrefAt: 65 * 1_048_576)
+        let vault = VaultStore(root: root.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore()); try await vault.setup(passcode: "2468")
+        let member = try await vault.importFile(encryptedFixture, parent: nil), reader = try await vault.reader(for: member.id)
+        try fm.removeItem(at: encryptedFixture)
+        let privateFile = OpenFile(entry: AppModel.entry(member), reader: reader)
+        let poster = try await BackgroundWork.run { DocumentRendering.firstPage(privateFile, side: 128) }
+        XCTAssertEqual(poster?.width, 128); XCTAssertEqual(poster?.height, 128)
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return DocumentRendering.firstPage(privateFile, side: 128)
+        }.value
+        XCTAssertNil(cancelled)
+        await vault.release(reader)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: root.path)), ["Large.pdf", "Small.pdf", "Private"])
+    }
+
+    func testQuickLookLeaseDeletesItsTemporaryDirectoryOnDiscardFailureAndCancellation() async throws {
+        let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: base) }
+        let temp = base.appendingPathComponent("Preview")
+        let vault = VaultStore(root: base.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore()); try await vault.setup(passcode: "2468")
+        let bytes = Data([7, 8, 9]), member = try await vault.importData(bytes, name: "Note.docx", parent: nil)
+        let reader = try await vault.reader(for: member.id), file = OpenFile(entry: AppModel.entry(member), reader: reader)
+        var lease: ProtectedPreviewFile? = try await ProtectedPreviewFile.make(file, root: temp)
+        let destination = try XCTUnwrap(lease?.url)
+        XCTAssertEqual(try Data(contentsOf: destination), bytes)
+        lease = nil
+        XCTAssertFalse(fm.fileExists(atPath: destination.deletingLastPathComponent().path))
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try? await ProtectedPreviewFile.make(file, root: temp)
+        }.value
+        XCTAssertNil(result)
+        await vault.release(reader)
+        do { _ = try await ProtectedPreviewFile.make(file, root: temp); XCTFail("Closed reader must fail") } catch {}
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: temp.path).isEmpty)
     }
 }

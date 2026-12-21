@@ -1,6 +1,10 @@
 #include "CGuard.h"
 #include <string.h>
 #include <limits.h>
+#include <errno.h>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/xattr.h>
+#endif
 
 int fm_safe_path(const uint8_t *p, size_t n) {
     if (!p || !n || n > 4096 || p[0] == '/' || p[n-1] == '/') return 0;
@@ -38,4 +42,73 @@ int fm_chunk_range(uint64_t size, uint32_t chunk, uint64_t index,
     uint64_t remaining = size - index * chunk;
     *plain_length = (uint32_t)(remaining < chunk ? remaining : chunk);
     return 1;
+}
+
+
+// Linux uses the user.* namespace; Apple's xattr names have no prefix.
+// The same bounded metadata code can therefore be exercised by real
+// host crossing tests instead of a stubbed or skipped implementation.
+#if defined(__linux__)
+static int fm_user_xattr(const char *name, char output[256]) {
+    const size_t n = strlen(name);
+    if (n > 250) return 0;
+    memcpy(output, "user.", 5);
+    memcpy(output + 5, name, n + 1);
+    return 1;
+}
+#endif
+
+int64_t fm_item_xattr_read(const char *path, const char *name, void *value, size_t length) {
+#if defined(__APPLE__)
+    ssize_t result = getxattr(path, name, value, length, 0, XATTR_NOFOLLOW);
+#elif defined(__linux__)
+    char qualified[256];
+    if (!fm_user_xattr(name, qualified)) return -EINVAL;
+    ssize_t result = lgetxattr(path, qualified, value, length);
+#else
+    (void)path; (void)name; (void)value; (void)length;
+    return -ENOENT; // Non-Apple/non-Linux hosts have no native metadata namespace.
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+    return result < 0 ? -errno : (int64_t)result;
+#endif
+}
+int fm_item_xattr_write(const char *path, const char *name, const void *value, size_t length) {
+#if defined(__APPLE__)
+    int result = setxattr(path, name, value, length, 0, XATTR_NOFOLLOW);
+#elif defined(__linux__)
+    char qualified[256];
+    if (!fm_user_xattr(name, qualified)) return -EINVAL;
+    int result = lsetxattr(path, qualified, value, length, 0);
+#else
+    (void)path; (void)name; (void)value; (void)length;
+    return -EINVAL;
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+    return result < 0 ? -errno : 0;
+#endif
+}
+int fm_item_xattr_remove(const char *path, const char *name) {
+#if defined(__APPLE__)
+    int result = removexattr(path, name, XATTR_NOFOLLOW);
+#elif defined(__linux__)
+    char qualified[256];
+    if (!fm_user_xattr(name, qualified)) return -EINVAL;
+    int result = lremovexattr(path, qualified);
+#else
+    (void)path; (void)name;
+    return -ENOENT;
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+    return result < 0 ? -errno : 0;
+#endif
+}
+int fm_item_xattr_missing(int64_t result) {
+#if defined(__APPLE__)
+    return result == -ENOATTR;
+#elif defined(__linux__)
+    return result == -ENODATA;
+#else
+    return result == -ENOENT;
+#endif
 }

@@ -370,6 +370,22 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(Set(report.missing), Set(["damaged.bin", "missing.txt"]))
         let files = try await restored.allFiles(); XCTAssertEqual(files.map(\.name), ["fine.txt"])
     }
+    func testStaleAccessCapabilityCannotLockNewerLibrary() async throws {
+        let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
+        let first = try await vault.setupSession(passcode: "2468")
+        try await vault.setSecondPasscode("9876")
+        let second = try await vault.unlockSession(passcode: "9876")
+        XCTAssertNotEqual(first, second)
+        await vault.lock(ifSession: first)
+        let stillOpen = await vault.matchesSession(second)
+        XCTAssertTrue(stillOpen)
+        let security = try await vault.security()
+        XCTAssertFalse(security.mainLibrary)
+        await vault.lock(ifSession: second)
+        let unlocked = await vault.unlocked
+        XCTAssertFalse(unlocked)
+    }
+
     func testQueuedPrivateMetadataCannotWriteIntoAnotherSession() async throws {
         let store = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
         try await store.setup(passcode: "2468")
@@ -456,6 +472,37 @@ final class SecurityTests: XCTestCase {
         let restored = try await vault.browserState()
         XCTAssertEqual(restored[.library], original)
         try await vault.saveBrowserState(Data("{\"updated\":true}".utf8), part: .library)
+        await vault.lock()
+    }
+
+    func testPrivateBrowserDraftReplayRequiresAuthenticatedBaselineAndMatchingVault() async throws {
+        let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        try await vault.setSecondPasscode("9876")
+        _ = try await vault.browserState()
+        let context = try await vault.browserRecoveryContext()
+        XCTAssertTrue(context.unreadable.isEmpty)
+        let before = Data("{\"bookmarks\":[\"before\"]}".utf8)
+        let draft = Data("{\"bookmarks\":[\"after\"]}".utf8)
+        let different = Data("{\"bookmarks\":[\"different\"]}".utf8)
+        try await vault.restoreBrowserDraft(before, part: .library, base: nil)
+        let sealed = try await vault.sealWorkspace(draft)
+        try await vault.restoreBrowserDraft(draft, part: .library, base: Checksum.sha256(before))
+        let file = vault.root.appendingPathComponent("browser-library.dat")
+        let stamp = try FileSystemSupport.Stamp(file)
+        try await vault.restoreBrowserDraft(draft, part: .library, base: Checksum.sha256(before))
+        XCTAssertEqual(try FileSystemSupport.Stamp(file), stamp)
+        do { try await vault.restoreBrowserDraft(different, part: .library, base: Checksum.sha256(before)); XCTFail("A stale draft replaced newer data") } catch FMError.conflict {}
+        await vault.lock(); try await vault.unlock(passcode: "9876")
+        _ = try await vault.browserState()
+        let other = try await vault.browserRecoveryContext()
+        XCTAssertNotEqual(other.vaultID, context.vaultID)
+        do { _ = try await vault.openWorkspace(sealed); XCTFail("Opened first library's draft under the second one") } catch {}
+        await vault.lock(); try await vault.unlock(passcode: "2468")
+        let opened = try await vault.openWorkspace(sealed)
+        XCTAssertEqual(opened, draft)
+        let state = try await vault.browserState()
+        XCTAssertEqual(state[.library], draft)
         await vault.lock()
     }
 
@@ -616,6 +663,56 @@ final class SecurityTests: XCTestCase {
         XCTAssertFalse(HTTPPolicy.allowed(URL(string: "file:///etc/passwd")!))
         XCTAssertFalse(HTTPPolicy.allowed(URL(string: "https://name:password@example.com/")!))
     }
+    func testRawEncryptedRecoveryCopyRequiresLockAndKeepsExactFiles() async throws {
+        let source = VaultStore(root: scratch.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+        try await source.setup(passcode: "2468")
+        let item = try await source.createText(name: "private.txt", text: "secret", parent: nil)
+        let destination = scratch.appendingPathComponent("Recovery")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        do { _ = try await source.copyEncryptedIndex(into: destination); XCTFail("Copied a live vault without locking") } catch {}
+        await source.lock()
+        let result = try await source.copyEncryptedIndex(into: destination)
+        let index = result.appendingPathComponent("Index")
+        let originalBlob = VaultStore.blob(item.storageID, in: source.root)
+        let copiedBlob = VaultStore.blob(item.storageID, in: index)
+        XCTAssertEqual(try Data(contentsOf: copiedBlob), try Data(contentsOf: originalBlob))
+        XCTAssertNil(try Data(contentsOf: copiedBlob).range(of: Data("secret".utf8)))
+        let restored = VaultStore(root: scratch.appendingPathComponent("Restore"), keys: MemoryDeviceKeyStore())
+        let report = try await restored.restore(from: result, passcode: "2468")
+        XCTAssertEqual(report.files, 1)
+        let opened = try await restored.reader(for: item.id)
+        XCTAssertEqual(try opened.all(), Data("secret".utf8))
+        await restored.release(opened); await restored.lock()
+    }
+
+    func testFreshRestoreReportsCorruptSideDocumentAndPreservesExactValidCiphertext() async throws {
+        let source = VaultStore(root: scratch.appendingPathComponent("Backup"), keys: MemoryDeviceKeyStore())
+        let active = VaultStore(root: scratch.appendingPathComponent("Existing"), keys: MemoryDeviceKeyStore())
+        try await source.setup(passcode: "2468")
+        let media = try await source.createText(name: "item.txt", text: "keep", parent: nil)
+        try await source.saveBrowserState(Data("{\"bookmarks\":[]}".utf8), part: .library)
+        try await source.saveFolderOrders(["": [media.id.uuidString]])
+        await source.lock()
+        let browser = source.root.appendingPathComponent("browser-library.dat")
+        var corrupt = try Data(contentsOf: browser); corrupt[corrupt.count - 1] ^= 1
+        try corrupt.write(to: browser, options: .atomic)
+        let order = try Data(contentsOf: source.root.appendingPathComponent("order.dat"))
+        try await active.setup(passcode: "1357")
+        let kept = try await active.createText(name: "original.txt", text: "do not replace", parent: nil)
+        do { _ = try await active.prepareReplacement(from: source.root, passcode: "2468"); XCTFail("A strict replacement accepted damaged metadata") } catch {}
+        let listed = try await active.allFiles()
+        XCTAssertEqual(listed.map(\.id), [kept.id])
+        let fresh = VaultStore(root: scratch.appendingPathComponent("Fresh"), keys: MemoryDeviceKeyStore())
+        let report = try await fresh.restore(from: source.root, passcode: "2468")
+        XCTAssertTrue(report.incomplete)
+        XCTAssertTrue(report.missing.contains("Metadata: browser-library.dat"))
+        XCTAssertEqual(try Data(contentsOf: source.root.appendingPathComponent("browser-library.dat")), corrupt)
+        XCTAssertEqual(try Data(contentsOf: fresh.root.appendingPathComponent("order.dat")), order, "Valid side documents are copied byte-for-byte")
+        let recovered = try await fresh.allFiles()
+        XCTAssertEqual(recovered.map(\.id), [media.id])
+        await active.lock(); await fresh.lock()
+    }
+
     func testFreshRestoreRecoversUnlistedBlobEvenWithHealthyJournal() async throws {
         let source = scratch.appendingPathComponent("Source")
         let target = scratch.appendingPathComponent("Target")

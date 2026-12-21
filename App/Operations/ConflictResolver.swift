@@ -33,7 +33,7 @@ extension AppModel {
     func askConflict(names: [String], folder: String, verb: String) async -> ConflictPolicy? {
         await withCheckedContinuation { continuation in
             let question = ConflictQuestion(names: names, folder: folder, verb: verb, answer: continuation)
-            if conflict == nil { conflict = question } else { conflictQueue.append(question) }
+            if conflict == nil && conflictPresentation == nil { conflict = question } else { conflictQueue.append(question) }
         }
     }
     /// Answers the question on screen and shows the next one.
@@ -41,14 +41,19 @@ extension AppModel {
         guard let question = conflict else { return }
         conflict = nil
         question.answer.resume(returning: policy)
-        if !conflictQueue.isEmpty {
-            let next = conflictQueue.removeFirst()
-            // Let the alert that just closed finish before the next one appears.
-            Task { @MainActor in try? await Task.sleep(for: .milliseconds(350)); if self.conflict == nil { self.conflict = next } else { self.conflictQueue.insert(next, at: 0) } }
+        guard !conflictQueue.isEmpty else { return }
+        // Leave the continuation in the queue until the previous alert has finished
+        // dismissing. A lock can then cancel *every* question, including this one.
+        conflictPresentation = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.conflictPresentation = nil
+            if self.conflict == nil, !self.conflictQueue.isEmpty { self.conflict = self.conflictQueue.removeFirst() }
         }
     }
     /// Lock and library changes cancel every open question.
     func dropConflicts() {
+        conflictPresentation?.cancel(); conflictPresentation = nil
         let pending = (conflict.map { [$0] } ?? []) + conflictQueue
         conflict = nil; conflictQueue = []
         for question in pending { question.answer.resume(returning: nil) }

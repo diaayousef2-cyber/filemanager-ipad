@@ -31,10 +31,12 @@ public struct PublicFileRevision: Equatable, Sendable {
     public let identity: PublicFileIdentity
     public let size: Int64
     public let modified: Date
-    public init(identity: PublicFileIdentity, size: Int64, modified: Date) {
-        self.identity = identity; self.size = size; self.modified = modified
+    public let observation: DuplicateFileStamp?
+    public init(identity: PublicFileIdentity, size: Int64, modified: Date, observation: DuplicateFileStamp? = nil) {
+        self.identity = identity; self.size = size; self.modified = modified; self.observation = observation
     }
     public func matches(_ url: URL) -> Bool {
+        if let observation { return observation.describes(identity, size: size, modified: modified) && observation.matches(url) }
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               attributes[.type] as? FileAttributeType == .typeRegular,
               PublicFileIdentity(attributes: attributes) == identity,
@@ -62,42 +64,6 @@ private struct TrashRecord: Codable { var path: String; var date: Date }
 private struct RenameIntent: Codable {
     struct Step: Codable { var interim: String; var original: String; var target: String }
     var steps: [Step]
-}
-
-/// File-system metadata kept with the item itself, so it follows moves, renames,
-/// Recently Deleted and copies without a separate index that can drift.
-enum ItemAttributes {
-    static let thumbnail = "local.personal.filemanager.thumbnail"
-    static let annotation = "local.personal.filemanager.annotation.v1"
-    static func annotation(at path: String) -> ItemAnnotation? {
-        guard let data = get(annotation, at: path) else { return nil }
-        return try? ItemAnnotation.decode(data, privateMode: false)
-    }
-    /// Older bare poster time, read when a file has no thumbnail choice yet.
-    static let poster = "local.personal.filemanager.poster"
-    static func get(_ name: String, at path: String) -> Data? {
-        let size = getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
-        guard size > 0, size <= 64 * 1024 else { return nil }
-        var data = Data(count: size)
-        let read = data.withUnsafeMutableBytes { getxattr(path, name, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }
-        guard read >= 0 else { return nil }
-        return data.prefix(read)
-    }
-    static func set(_ name: String, _ value: Data?, at path: String) throws {
-        if let value {
-            let status = value.withUnsafeBytes { setxattr(path, name, $0.baseAddress, value.count, 0, XATTR_NOFOLLOW) }
-            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        } else if removexattr(path, name, XATTR_NOFOLLOW) != 0, errno != ENOATTR {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-    }
-    /// The chosen thumbnail of a video. Other files cost no system call.
-    static func thumbnail(at path: String, video: Bool, image: Bool = false) -> ThumbnailChoice? {
-        guard video || image else { return nil }
-        if let data = get(thumbnail, at: path) { return ThumbnailChoice(encoded: data) }
-        guard video, let data = get(poster, at: path), let text = String(data: data, encoding: .utf8), let seconds = Double(text), seconds.isFinite, seconds >= 0 else { return nil }
-        return ThumbnailChoice(mode: .still, revision: ThumbnailChoice.legacy, start: seconds)
-    }
 }
 
 /// A folder for the destination picker.
@@ -253,6 +219,20 @@ public actor PublicStore {
         try ensureLibrary()
         return try walk(root: "", files: true, folders: false)
     }
+    /// One scan-only enumeration. Ordinary files do not read thumbnail/description
+    /// xattrs; only directories collect artwork links, and only true matches need
+    /// detailed file metadata before bulk selection.
+    public nonisolated func duplicateCatalog() async throws -> DuplicateCatalog<PublicEntry> {
+        try ensureLibrary()
+        var artwork: [PlaylistReference] = [], complete = true
+        let records = try walk(root: "", files: true, folders: false, scanArtwork: { source in
+            if let source { artwork.append(source) } else { complete = false }
+        })
+        let roots = Set(records.compactMap { DuplicatePackages.isManifest($0.name) ? Self.fileSystemKey(Self.parent(of: $0.path)) : nil })
+        guard !roots.isEmpty else { return DuplicateCatalog(files: records, protectedCount: 0, artworkSources: artwork, artworkComplete: complete) }
+        let files = records.filter { !DuplicatePackages.underProtectedFolder($0.path, roots: roots) }
+        return DuplicateCatalog(files: files, protectedCount: records.count - files.count, artworkSources: artwork, artworkComplete: complete)
+    }
     /// Deliberate repair only: scan names and filesystem identities, never file
     /// bytes. Stop as soon as every requested original has been found.
     public nonisolated func findAlbumOriginals(_ identities: Set<PublicFileIdentity>) throws -> [PublicFileIdentity: String] {
@@ -289,7 +269,7 @@ public actor PublicStore {
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
     private nonisolated func walk(root folder: String, files: Bool, folders: Bool, limit: Int = .max,
-                                  kinds: Set<FileKind>? = nil, annotationQuery: String? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
+                                  kinds: Set<FileKind>? = nil, annotationQuery: String? = nil, scanArtwork: ((PlaylistReference?) -> Void)? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
         let base = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
         guard let enumerator = FileManager.default.enumerator(atPath: base.path) else { throw FMError.invalidData }
         var result: [PublicEntry] = [], visited = 0
@@ -307,6 +287,10 @@ public actor PublicStore {
             guard (try? PathPolicy.validate(path)) != nil else { enumerator.skipDescendants(); continue }
             let url = base.appendingPathComponent(relative)
             let directory = type == .typeDirectory
+            if directory, let scanArtwork {
+                do { if let cover = try ItemAttributes.strictAnnotation(at: url.path, kind: .folder)?.folderArtwork { scanArtwork(cover.source) } }
+                catch { scanArtwork(nil) }
+            }
             let maybeBundle = directory && name.range(of: #"-offline(?: \(\d+\))?$"#, options: .regularExpression) != nil
             if directory {
                 // Continue enumeration into ordinary directories without
@@ -336,7 +320,7 @@ public actor PublicStore {
                           let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
                     result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
                                               modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
-                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true), identity: PublicFileIdentity.read(file), annotation: manifestAnnotation))
+                                              thumbnail: scanArtwork == nil ? ItemAttributes.thumbnail(at: file.path, video: true) : nil, identity: PublicFileIdentity.read(file), annotation: manifestAnnotation))
                     if result.count >= limit { break }
                 }
                 continue
@@ -344,7 +328,7 @@ public actor PublicStore {
             guard files, type == .typeRegular, matches else { continue }
             result.append(PublicEntry(path: path, name: name, folder: false, size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
                                       modified: attributes[.modificationDate] as? Date ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
-                                      thumbnail: ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video, image: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .image), identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
+                                      thumbnail: scanArtwork == nil ? ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video, image: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .image) : nil, identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
             if result.count >= limit { break }
         }
         return result
@@ -455,9 +439,9 @@ public actor PublicStore {
         try FileSystemSupport.publish(data, to: url, replacing: true, prepare: { staged in
             if let annotation { try ItemAttributes.set(ItemAttributes.annotation, annotation, at: staged.path) }
             if let created { try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: staged.path) }
-        }) {
+        }, validate: {
             guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
-        }
+        })
         try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent())
         return (before, PublicFileIdentity.read(url))
     }
@@ -592,6 +576,11 @@ public actor PublicStore {
             if parent == folder { return path }
             return try await publish(source, named: source.lastPathComponent, in: folder, style: .number)
         }
+        if Self.isDirectory(source) {
+            let results = try await copyWithArtwork([(path, folder)])
+            guard let result = results.first else { throw FMError.invalidData }
+            return result
+        }
         let pending = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: pending) }
         try FileManager.default.copyItem(at: source, to: pending)
@@ -601,8 +590,12 @@ public actor PublicStore {
     /// Moves or copies items; items inside another listed folder travel with it.
     @discardableResult
     public nonisolated func transfer(_ paths: [String], to folder: String, copy: Bool) async throws -> [String] {
+        let roots = Self.topLevel(paths)
+        if copy, roots.count > 1, try roots.contains(where: { Self.isDirectory(try fileURL($0)) }) {
+            return try await copyWithArtwork(roots.map { ($0, folder) })
+        }
         var results: [String] = []
-        for path in Self.topLevel(paths) {
+        for path in roots {
             try Task.checkCancellation()
             results.append(try await transfer(path, to: folder, copy: copy))
         }
@@ -610,8 +603,12 @@ public actor PublicStore {
     }
     @discardableResult
     public nonisolated func duplicate(_ paths: [String]) async throws -> [String] {
+        let roots = Self.topLevel(paths)
+        if roots.count > 1, try roots.contains(where: { Self.isDirectory(try fileURL($0)) }) {
+            return try await copyWithArtwork(roots.map { ($0, Self.parent(of: $0)) })
+        }
         var results: [String] = []
-        for path in Self.topLevel(paths) { results.append(try await transfer(path, to: Self.parent(of: path), copy: true)) }
+        for path in roots { results.append(try await transfer(path, to: Self.parent(of: path), copy: true)) }
         return results
     }
     /// Permanently removes items. The app normally uses Recently Deleted instead.

@@ -10,6 +10,14 @@ extension OpenFile {
     nonisolated func imageSource() -> CGImageSource? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         if let url { return CGImageSourceCreateWithURL(url as CFURL, options) }
+        guard let provider = seekableProvider() else { return nil }
+        return CGImageSourceCreateWithDataProvider(provider, options)
+    }
+
+    /// Native consumers can seek without loading or materializing an entire file.
+    /// Keep the underlying reader owned by the provider until the consumer releases it.
+    nonisolated func seekableProvider() -> CGDataProvider? {
+        if let url { return CGDataProvider(url: url as CFURL) }
         guard let reader, reader.size <= UInt64(Int64.max) else { return nil }
         let info = Unmanaged.passRetained(reader).toOpaque()
         var callbacks = CGDataProviderDirectCallbacks(version: 0, getBytePointer: nil, releaseBytePointer: nil,
@@ -21,8 +29,10 @@ extension OpenFile {
                 let requested = Int(min(UInt64(count), reader.size - start))
                 var written = 0
                 while written < requested {
-                    let amount = min(CryptoReader.chunkSize, requested - written)
-                    guard let bytes = try? reader.read(offset: start + UInt64(written), count: amount),
+                    guard !Task.isCancelled else { return written }
+                    let chunk = UInt64(CryptoReader.chunkSize), offset = start + UInt64(written)
+                    let amount = min(Int(chunk - offset % chunk), requested - written)
+                    guard let bytes = try? reader.read(offset: offset, count: amount),
                           bytes.count == amount else { return written }
                     bytes.withUnsafeBytes { raw in
                         if let address = raw.baseAddress { buffer.advanced(by: written).copyMemory(from: address, byteCount: amount) }
@@ -37,6 +47,6 @@ extension OpenFile {
             Unmanaged<CryptoReader>.fromOpaque(info).release()
             return nil
         }
-        return CGImageSourceCreateWithDataProvider(provider, options)
+        return provider
     }
 }

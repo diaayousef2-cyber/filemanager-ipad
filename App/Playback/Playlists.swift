@@ -468,10 +468,12 @@ private struct AlbumBrowser: View {
         }
         .background(Design.canvas).tint(.indigo).navigationTitle("Albums").searchable(text: $query, prompt: "Find albums")
         .refreshable { model.albumFilesystemRevision = UUID(); await model.loadPlaylists() }
-        .toolbar { ToolbarItem(placement: .primaryAction) { Menu("New", systemImage: "plus") {
+        .toolbar { ToolbarItemGroup(placement: .primaryAction) { Menu("New", systemImage: "plus") {
             Button("New Album", systemImage: "rectangle.stack.badge.plus") { name = ""; creating = true }
             Button("Smart Album", systemImage: "sparkles") { smart = true }
-        }.disabled(model.loadingPlaylists || model.playlistLoadFailed) } }
+        }.disabled(model.loadingPlaylists || model.playlistLoadFailed).accessibilityIdentifier("album.new")
+            if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
+        } }
         .alert("New Album", isPresented: $creating) { TextField("Name", text: $name); Button("Create") { model.createAlbum(name, parent: parent) }; Button("Cancel", role: .cancel) {} }
         .alert("Delete album and nested albums?", isPresented: $confirmDelete) {
             Button("Delete Album", role: .destructive) { if let deleting { model.removeAlbum(deleting.id) }; deleting = nil }; Button("Cancel", role: .cancel) {}
@@ -770,8 +772,9 @@ struct AlbumDetailView: View {
                                         }.disabled(reconnecting)
                                     }
                                     Button("Play Media", systemImage: "play.fill") { model.playPlaylist(id) }
-                                }
+                                }.accessibilityIdentifier("album.options")
                             }
+                            if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
                         }
                         if selecting {
                             ToolbarItemGroup(placement: .bottomBar) {
@@ -820,7 +823,6 @@ struct AlbumDetailView: View {
                     .contentTransition(.numericText())
             }
             if loading || reconnecting { ProgressView().controlSize(.small) }
-            if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
         .padding(.horizontal, Design.Space.m).frame(minHeight: 58)
         .background(album.display.resolvedTint.color.opacity(0.08))

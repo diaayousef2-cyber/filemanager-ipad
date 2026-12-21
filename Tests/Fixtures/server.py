@@ -330,7 +330,8 @@ if (mode === 'autoplay') {
             page = "<!doctype html><title>Overscroll</title><style>html,body{overscroll-behavior:none}</style><body><h1>Map</h1></body>"
         elif name == "image":
             page = """<!doctype html><title>Image page</title><body><p>Picture</p><img id="pic" src="/browser-platform/pixel.png" width="200" height="200"></body>"""
-        elif name == "pixel.png":
+        elif name in {"pixel.png", "delayed-image.png"}:
+            if name == "delayed-image.png": time.sleep(0.4)
             return self.send_fixture(bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f0777bfa1f0004dc027accce058e0000000049454e44ae426082"), "image/png", head)
         else:
             self.send_error(404)

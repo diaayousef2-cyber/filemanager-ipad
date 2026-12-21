@@ -3,6 +3,12 @@ import AVFoundation
 import Combine
 import FileManagerCore
 
+struct StageGroupPoster: Codable {
+    var group: UUID
+    var member: UUID
+    var seconds: Double
+}
+
 struct MediaItemSnapshot: Codable {
     var id: UUID
     var source: UUID
@@ -12,6 +18,7 @@ struct MediaItemSnapshot: Codable {
     var imagePaused: Bool
     var queue: [UUID]
     var playlistID: UUID?
+    var groupPoster: StageGroupPoster? = nil
 }
 /// The private library's media windows, sealed with the library when it locks and reopened with it.
 struct MediaStageSnapshot: Codable {
@@ -53,13 +60,16 @@ struct MediaStageSnapshot: Codable {
     /// Photos: the slideshow (or a GIF) is paused.
     @Published var imagePaused = false
     @Published private(set) var image: UIImage?
-    @Published private(set) var gif: Data?
+    @Published private(set) var gifSource: GIFFrameSource?
     @Published private(set) var imageSize = CGSize.zero
     @Published private(set) var error: String?
     /// A still for the shelf, made when the window is put away. Memory only.
     @Published private(set) var poster: UIImage?
     /// A saved group's durable (and private, when needed, sealed) cache slot.
-    var groupPosterEntry: ExplorerEntry?
+    var groupPoster: StageGroupPoster?
+    var groupPosterEntry: ExplorerEntry? { groupPoster.map { file.entry.savedGroupIcon(group: $0.group, memberID: $0.member, at: $0.seconds) } }
+    fileprivate var stageConnected = false
+    var displayStarted: Bool { task != nil }
     /// Was playing when the stage hid it: plays again when it is back on screen.
     var resumeWhenShown = false
     var slideElapsed = 0.0
@@ -77,7 +87,7 @@ struct MediaStageSnapshot: Codable {
         }
         playback = [.video, .audio].contains(file.entry.kind) ? PlaybackController(file: file, state: initial, vault: vault) : nil
         playback?.configurePersistentLoop(storedLoop)
-        if let saved { viewport = saved.viewport.bounded; fill = saved.fill; imagePaused = saved.imagePaused }
+        if let saved { viewport = saved.viewport.bounded; fill = saved.fill; imagePaused = saved.imagePaused; groupPoster = saved.groupPoster }
         rebuildQueue()
     }
 
@@ -100,35 +110,40 @@ struct MediaStageSnapshot: Codable {
             guard let self else { return }
             if let playback { await playback.start(); return }
             do {
-                let animated = (file.entry.name as NSString).pathExtension.lowercased() == "gif"
-                let decoded: UIImage?
-                var bytes: Data?
-                if !animated {
-                    // ImageIO seeks into either the plain or encrypted source.
-                    decoded = await ThumbnailWorker.shared.image(file: file, dimension: 4096)
-                } else {
-                    let data = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.imageBytes) }
+                if file.entry.ext.lowercased() == "gif" {
+                    let source = GIFFrameSource(file: file)
+                    guard let first = await source.frame(at: 0, maxSide: 320) else { throw FMError.invalidData }
                     try Task.checkCancellation(); guard !stopped else { return }
-                    decoded = await ThumbnailWorker.shared.image(data: data, dimension: animated ? 2048 : 4096)
-                    if animated { bytes = data }
+                    imageSize = first.canvasSize
+                    if first.count > 1 {
+                        poster = UIImage(cgImage: first.image); gifSource = source
+                        return
+                    }
+                    // A single-frame GIF is a still, not a reason to run a display clock.
                 }
+                guard let decoded = await ThumbnailWorker.shared.image(file: file, dimension: 4096) else { throw FMError.invalidData }
                 try Task.checkCancellation(); guard !stopped else { return }
-                guard let decoded else { throw FMError.invalidData }
-                imageSize = decoded.size
-                if let bytes { gif = bytes; poster = decoded } else { image = decoded }
-            } catch is CancellationError {} catch { if !stopped { self.error = error.localizedDescription } }
+                imageSize = decoded.size; image = decoded
+            } catch is CancellationError {} catch { if !Task.isCancelled && !stopped { self.error = error.localizedDescription } }
         }
+    }
+
+    /// A hidden still/GIF retains its aspect but not its full-resolution pixels,
+    /// source data or active decoder. A later reveal starts one fresh request.
+    func releaseHiddenImage() {
+        guard kind == .image else { return }
+        task?.cancel(); task = nil; image = nil; gifSource = nil; poster = nil; error = nil
     }
 
     func stop() {
         guard !stopped else { return }; stopped = true
         task?.cancel(); task = nil; posterTask?.cancel(); posterTask = nil; posterMaker?.cancel(); posterMaker = nil
-        playback?.stop(); image = nil; gif = nil; poster = nil
+        playback?.stop(); image = nil; gifSource = nil; poster = nil
     }
 
     /// Pauses; returns whether it was running.
     @discardableResult func pause() -> Bool {
-        let was = running
+        let was = playback?.stateSnapshot().wasPlaying ?? !imagePaused
         if let playback { playback.pause(user: false) } else { imagePaused = true }
         return was
     }
@@ -139,10 +154,7 @@ struct MediaStageSnapshot: Codable {
     /// The current frame, small, for the shelf: read by Apple's decoder where it can (also while
     /// VLC plays), else by VLC's thumbnailer, in memory.
     func makePoster() {
-        guard !stopped, kind == .video, let playback else {
-            if let image, poster == nil { poster = image }
-            return
-        }
+        guard !stopped, displayStarted, kind == .video, let playback else { return }
         let seconds = playback.seconds, edits = playback.edits
         posterTask?.cancel(); posterMaker?.cancel(); posterMaker = nil
         if let asset = playback.asset, !playback.usingVLC || playback.applePlayable {
@@ -171,8 +183,8 @@ struct MediaStageSnapshot: Codable {
         guard let source = file.entry.vaultID else { return nil }
         var state = playback?.stateSnapshot() ?? PreviewWorkspace()
         if resumeWhenShown { state.wasPlaying = true }
-        return MediaItemSnapshot(id: id, source: source, playback: state, viewport: viewport.bounded, fill: fill, imagePaused: imagePaused,
-                                 queue: playlistID == nil ? Array(queue.prefix(5_000)).compactMap(\.vaultID) : [], playlistID: playlistID)
+        return MediaItemSnapshot(id: id, source: source, playback: state, viewport: viewport.bounded, fill: fill, imagePaused: !resumeWhenShown && imagePaused,
+                                 queue: playlistID == nil ? Array(queue.prefix(5_000)).compactMap(\.vaultID) : [], playlistID: playlistID, groupPoster: groupPoster)
     }
 }
 
@@ -393,6 +405,7 @@ enum SleepTimer: Hashable {
     private var cover: Cover?
     private var generation = UUID()
     private var ticker: Task<Void, Never>?
+    var maintenanceClockActive: Bool { ticker != nil }
     private var replacing: Set<UUID> = []
     private var offsets: [UUID: Double] = [:]
     private var prepared: (window: UUID, entry: ExplorerEntry, item: MediaItem)?
@@ -460,8 +473,8 @@ enum SleepTimer: Hashable {
             // Keys go to the player, not to a field or list left under it.
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
-        connect(item); item.playback?.setCovered(covers(item)); item.start()
-        startTicker()
+        connect(item); activate(item, shown: visible(state).contains(item.id))
+        updateStageClock()
         return true
     }
 
@@ -498,7 +511,7 @@ enum SleepTimer: Hashable {
         var next = state
         let windows = next.take(Set(items.keys))
         // Paused and held: nothing (the Lock Screen included) plays them until this library is back.
-        for item in items.values { item.resumeWhenShown = item.pause() || item.resumeWhenShown; item.playback?.setCovered(true) }
+        for item in items.values { item.resumeWhenShown = item.pause() || item.resumeWhenShown; item.releaseHiddenImage(); item.playback?.setCovered(true) }
         away = (windows, items)
         items = [:]; preview.state = nil
         live.drag = nil; live.divider = nil; live.shelfOpen = false; revealing = false
@@ -520,12 +533,9 @@ enum SleepTimer: Hashable {
         let shown = visible(state), active = UIApplication.shared.applicationState == .active
         for id in adopted {
             guard let item = items[id] else { continue }
-            item.playback?.setCovered(covers(item))
-            // Those on the shelf keep waiting to play when brought back.
-            if !active { item.resumeWhenShown = false }
-            else if shown.contains(id), item.resumeWhenShown, !covers(item) { item.resume(); item.resumeWhenShown = false }
+            activate(item, shown: active && shown.contains(id))
         }
-        if !items.isEmpty { startTicker(); if state.covering { live.showControls() } }
+        if !items.isEmpty { if active { updateStageClock() }; if state.covering { live.showControls() } }
     }
 
     /// The private library's windows, for sealing with it.
@@ -594,12 +604,12 @@ enum SleepTimer: Hashable {
         for (id, item) in opened where !adopted.contains(id) { item.stop(); revoke(item.file) }
         for id in adopted { if let item = opened[id] { items[id] = item } }
         withAnimation(nil) { state = next }
-        let writable = writableAlbumMembers(for: Array(opened.values), in: app.playlists)
+        let writable = writableAlbumMembers(for: Array(opened.values), in: app.playlists), shown = visible(state)
         for id in adopted {
             guard let item = items[id] else { continue }
-            connect(item, albumMember: writable[id] != nil); item.playback?.setCovered(covers(item)); item.start()
+            connect(item, albumMember: writable[id] != nil); activate(item, shown: shown.contains(id))
         }
-        if !items.isEmpty { startTicker(); if state.covering { live.showControls() } }
+        if !items.isEmpty { updateStageClock(); if state.covering { live.showControls() } }
     }
 
     // MARK: Picture groups
@@ -677,7 +687,7 @@ enum SleepTimer: Hashable {
             let hidden = shelf || member.minimized
             playback.wasPlaying = member.playback.playing && !hidden
             let item = MediaItem(file: file, state: playback, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: member.playlistID)
-            item.groupPosterEntry = file.entry.savedGroupIcon(group: group.id, member: member)
+            item.groupPoster = StageGroupPoster(group: group.id, member: member.id, seconds: member.playback.seconds)
             item.viewport = member.viewport.bounded; item.fill = member.fill
             item.imagePaused = !member.playback.playing || hidden
             item.resumeWhenShown = hidden && member.playback.playing
@@ -692,10 +702,13 @@ enum SleepTimer: Hashable {
         apply { state in removed = state.openGroup(windows, docks: group.docks, replacing: replacing).removed }
         for id in removed { if let item = items.removeValue(forKey: id) { teardown(item) } }
         let writable = writableAlbumMembers(for: Array(opened.values), in: app?.playlists ?? [])
-        for item in opened.values { connect(item, albumMember: writable[item.id] != nil); item.playback?.setCovered(covers(item)); item.start() }
+        let shown = visible(state)
+        for item in opened.values {
+            connect(item, albumMember: writable[item.id] != nil); activate(item, shown: shown.contains(item.id))
+        }
         let syncedIDs = group.synced.compactMap { opened[$0]?.id }
         if syncedIDs.count > 1 { for id in syncedIDs { synced.insert(id) }; setSync(syncedIDs[0], true) }
-        startTicker()
+        updateStageClock()
     }
 
     /// Closes windows showing any of `entries` (deleted, moved or renamed files).
@@ -726,12 +739,14 @@ enum SleepTimer: Hashable {
             guard let item = items[id] else { continue }
             item.resumeWhenShown = item.pause() || item.resumeWhenShown
             // On the shelf it shows the picture it was put away at.
-            if next.window(id)?.mode.minimized == true { item.makePoster() }
+            if let window = next.window(id) {
+                if window.mode.minimized { item.makePoster() }
+                item.releaseHiddenImage()
+            } // A closing picture keeps its pixels until the native exit animation ends.
         }
         for id in after.subtracting(before) {
             guard let item = items[id] else { continue }
-            if item.resumeWhenShown, !covers(item) { item.resume() }
-            item.resumeWhenShown = false
+            activate(item, shown: true)
         }
         if after.isEmpty || next.minimized.isEmpty { live.shelfOpen = false }
         // Full screen or a picture: whether an item loops itself may have changed.
@@ -740,6 +755,20 @@ enum SleepTimer: Hashable {
         if let drag = live.drag, next.window(drag.id)?.mode.placement == nil { live.drag = nil }
         // A throw in flight ends with its window leaving the floating pictures.
         live.endGlides { next.window($0)?.mode.floating != true }
+        updateStageClock(shown: after)
+    }
+
+    /// The stage can own a checked reader, queue and cached icon without opening
+    /// AV/VLC/ImageIO. A paused window still needs its first picture on reveal.
+    private func activate(_ item: MediaItem, shown: Bool) {
+        guard item.stageConnected else { return }
+        if covers(item) { item.playback?.setCovered(true); return }
+        // Uncovering a suspended decoder can itself start playback. Hidden
+        // items stay suspended until their own window actually reappears.
+        guard shown else { return }
+        item.playback?.setCovered(false)
+        item.start()
+        if item.resumeWhenShown { item.resumeWhenShown = false; item.resume() }
     }
 
     private func visible(_ state: StageState) -> Set<UUID> {
@@ -901,8 +930,16 @@ enum SleepTimer: Hashable {
     /// Privacy cover: the private library's media (or everything) stops while the app is hidden.
     func setCovered(_ value: Bool, everything: Bool = false) {
         cover = value ? (everything ? .everything : .privateMedia) : nil
-        for item in items.values { item.playback?.setCovered(covers(item)) }
+        let shown = visible(state)
+        for item in items.values {
+            if covers(item), item.kind == .image {
+                item.resumeWhenShown = item.pause() || item.resumeWhenShown
+                item.releaseHiddenImage()
+            }
+            activate(item, shown: shown.contains(item.id))
+        }
         if value { music?.pause() }
+        updateStageClock(shown: shown)
     }
     private func covers(_ item: MediaItem) -> Bool {
         switch cover { case nil: return false; case .everything?: return true; case .privateMedia?: return item.privateMedia }
@@ -922,14 +959,24 @@ enum SleepTimer: Hashable {
 
     private func mirror(_ intent: PlaybackIntent, from source: MediaItem) {
         guard synced.count > 1, synced.contains(source.id), let base = offsets[source.id] else { return }
+        let shown = visible(state)
         for id in synced where id != source.id {
-            guard let playback = items[id]?.playback, let offset = offsets[id] else { continue }
+            guard let item = items[id], let playback = item.playback, let offset = offsets[id] else { continue }
             switch intent {
-            case .play: playback.play(user: false)
-            case .pause: playback.pause(user: false)
-            case let .seek(time): playback.go(to: time - base + offset, user: false)
+            case .play:
+                if shown.contains(id), !covers(item) { playback.play(user: false) } else { item.resumeWhenShown = true }
+            case .pause: item.resumeWhenShown = false; playback.pause(user: false)
+            case let .seek(time):
+                let target = time - base + offset
+                if !playback.setDeferredStageSeek(to: target) { playback.go(to: target, user: false) }
             case let .rate(rate): playback.setRate(rate, user: false)
-            case let .step(direction): playback.step(direction, user: false)
+            case let .step(direction):
+                if !shown.contains(id) || covers(item) {
+                    if let sourcePlayer = source.playback {
+                        let time = max(0, sourcePlayer.timelinePosition() - base + offset)
+                        if !playback.setDeferredStageSeek(to: time) { playback.go(to: time, user: false) }
+                    }
+                } else { playback.step(direction, user: false) }
             }
         }
     }
@@ -955,11 +1002,13 @@ enum SleepTimer: Hashable {
     func setSleep(_ value: SleepTimer?) {
         sleep = value
         if case let .minutes(minutes)? = value { sleepDeadline = Date().addingTimeInterval(Double(minutes) * 60) } else { sleepDeadline = nil }
+        updateStageClock()
         if let value { live.flash("Sleep timer: " + value.title) }
     }
     private func fireSleep() {
         sleep = nil; sleepDeadline = nil
         pauseAll(); music?.pause()
+        updateStageClock()
         live.flash("Sleep timer ended")
     }
 
@@ -1020,7 +1069,7 @@ enum SleepTimer: Hashable {
         let replacement = MediaItem(id: id, file: file, state: state, vault: vault, queue: queue, playlistID: item.playlistID)
         replacement.viewport = item.viewport
         replace(item, with: replacement)
-        replacement.playback?.setCovered(covers(replacement)); replacement.start()
+        activate(replacement, shown: visible(self.state).contains(replacement.id))
     }
 
     private func load(_ entry: ExplorerEntry, into item: MediaItem, mode: PlaybackRepeat, shuffle: Bool, app: AppModel) {
@@ -1034,7 +1083,7 @@ enum SleepTimer: Hashable {
                 guard self.generation == token, self.items[item.id] === item else { await self.release(file); return }
                 let replacement = MediaItem(id: item.id, file: file, state: self.nextState(after: item.playback, mode: mode, shuffle: shuffle, play: true), vault: self.vault, queue: item.queue, playlistID: item.playlistID)
                 self.replace(item, with: replacement)
-                replacement.playback?.setCovered(self.covers(replacement)); replacement.start()
+                self.activate(replacement, shown: self.visible(self.state).contains(replacement.id))
             } catch { if self.generation == token { self.live.flash(error.localizedDescription) } }
         }
     }
@@ -1207,6 +1256,7 @@ enum SleepTimer: Hashable {
     }
 
     private func connect(_ item: MediaItem, albumMember: Bool? = nil) {
+        item.stageConnected = true
         watchShape(item)
         guard let playback = item.playback else { return }
         playback.setGlobalMute(MediaSession.shared.globalMute)
@@ -1266,7 +1316,13 @@ enum SleepTimer: Hashable {
 
     // MARK: Ticker: slideshows, their music, the sleep timer, sync and preloading
 
-    private func startTicker() {
+    /// A hidden group has nothing to animate, synchronize, preload or advance.
+    /// Stop its one-second wakeups entirely, except for an explicitly armed sleep deadline.
+    private func updateStageClock(shown: Set<UUID>? = nil) {
+        let active = !items.isEmpty && (sleepDeadline != nil || (shown ?? visible(state)).contains { id in
+            guard let item = items[id] else { return false }; return !covers(item)
+        })
+        guard active else { if ticker != nil { stopTicker() }; return }
         guard ticker == nil else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {

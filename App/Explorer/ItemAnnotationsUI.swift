@@ -132,6 +132,17 @@ extension ExplorerEntry {
     }
 }
 
+struct FolderArtworkBadge: View {
+    let symbolSize: CGFloat
+    var body: some View {
+        Image(systemName: "folder.fill").font(.system(size: max(11, symbolSize * 0.48), weight: .semibold))
+            .foregroundStyle(.white).padding(symbolSize > 24 ? 8 : 4)
+            .background(Design.accent, in: RoundedRectangle(cornerRadius: 6))
+            .padding(symbolSize > 24 ? 8 : 3)
+            .accessibilityHidden(true)
+    }
+}
+
 /// A folder retains its own poster/loop choice but the chosen media is never copied.
 struct FolderArtworkTile: View {
     let entry: ExplorerEntry
@@ -158,11 +169,7 @@ struct FolderArtworkTile: View {
                loaded?.session == key.session, let visual {
                 MediaTileImage(entry: visual, style: style, model: model, symbolSize: symbolSize)
                     .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: "folder.fill").font(.system(size: max(11, symbolSize * 0.48), weight: .semibold))
-                            .foregroundStyle(.white).padding(symbolSize > 24 ? 8 : 4)
-                            .background(Design.accent, in: RoundedRectangle(cornerRadius: 6))
-                            .padding(symbolSize > 24 ? 8 : 3)
-                            .accessibilityHidden(true)
+                        FolderArtworkBadge(symbolSize: symbolSize)
                     }
             } else {
                 MediaTileImage(entry: entry, style: style, model: model, symbolSize: symbolSize)

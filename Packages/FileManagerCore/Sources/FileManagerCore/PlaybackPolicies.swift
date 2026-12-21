@@ -565,3 +565,86 @@ public enum FrameMath {
         return Array(stride(from: low, through: high, by: step).prefix(limit))
     }
 }
+
+/// Independent reasons a decoder must stay silent. A reason ending never
+/// resumes through the other; a denied interruption or explicit pause cancels
+/// the saved intent for both. Duplicate callbacks are idempotent.
+public struct PlaybackSuspension: Equatable, Sendable {
+    public private(set) var covered = false
+    public private(set) var interrupted = false
+    public private(set) var resumeWanted = false
+    public var active: Bool { covered || interrupted }
+    public init() {}
+    @discardableResult public mutating func cover(wantsPlay: Bool) -> Bool {
+        guard !covered else { return false }
+        if !active { resumeWanted = wantsPlay }
+        covered = true; return true
+    }
+    @discardableResult public mutating func beginInterruption(wantsPlay: Bool) -> Bool {
+        guard !interrupted else { return false }
+        if !active { resumeWanted = wantsPlay }
+        interrupted = true; return true
+    }
+    public mutating func uncover() -> Bool {
+        guard covered else { return false }
+        covered = false; return takeResume()
+    }
+    public mutating func endInterruption(shouldResume: Bool) -> Bool {
+        guard interrupted else { return false }
+        interrupted = false
+        if !shouldResume { cancelResume() }
+        return takeResume()
+    }
+    public mutating func cancelResume() { resumeWanted = false }
+    private mutating func takeResume() -> Bool {
+        guard !active, resumeWanted else { return false }
+        resumeWanted = false; return true
+    }
+}
+
+/// A timeout is not confirmation of a decoded frame. Superseded previews
+/// yield to a newer touch; an exact final seek receives a bounded extra wait.
+public enum PlaybackSeekDeadline: Equatable, Sendable {
+    case supersede, waitForDecoder, abandon
+    public static func action(dragging: Bool, hasNewer: Bool, extended: Bool) -> Self {
+        if dragging || hasNewer { return .supersede }
+        return extended ? .abandon : .waitForDecoder
+    }
+}
+
+/// One pass over decoded mono PCM. The old path divided by a floating-point
+/// bin width and normalized every individual sample. Walk bin boundaries once
+/// and retain integer magnitudes; normalize only the at-most-4096 final bins.
+public struct WaveformEnvelope: Sendable {
+    private let expected: Int
+    private var magnitudes: [UInt32]
+    private var bin = 0, frame = 0, boundary: Int
+
+    public init?(duration: Double, sampleRate: Int, bins: Int) {
+        let frames = duration * Double(sampleRate)
+        guard frames.isFinite, frames > 0, sampleRate > 0, (1...4096).contains(bins),
+              frames < Double(Int.max / (bins + 1)) else { return nil }
+        expected = max(1, Int(frames.rounded(.up)))
+        magnitudes = Array(repeating: 0, count: bins)
+        boundary = (expected + bins - 1) / bins
+    }
+    public mutating func append(_ samples: UnsafeBufferPointer<Int16>) {
+        var i = 0
+        let count = magnitudes.count
+        while i < samples.count {
+            while bin + 1 < count, frame >= boundary {
+                bin += 1; boundary = ((bin + 1) * expected + count - 1) / count
+            }
+            let n = bin + 1 == count ? samples.count - i : min(samples.count - i, boundary - frame)
+            var peak = magnitudes[bin]
+            for index in i..<(i + n) { peak = max(peak, Int32(samples[index]).magnitude) }
+            magnitudes[bin] = peak
+            i += n; frame += n
+        }
+    }
+    public func normalized() -> [Float] {
+        guard frame > 0 else { return [] }
+        let top = max(Float(0.05 * 32768), Float(magnitudes.max() ?? 0))
+        return magnitudes.map { min(1, Float($0) / top) }
+    }
+}

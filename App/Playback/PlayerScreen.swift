@@ -226,7 +226,7 @@ struct PlayerScreen: View {
             PlayButton(playing: playback.playing) { playback.toggle(); live.showControls() }
             BarButton(symbol: "goforward.10", label: "Forward ten seconds", id: "player.forward") { playback.jump(10) }
         } else {
-            PlayButton(playing: !item.imagePaused, disabled: item.gif == nil && item.playlistID == nil) { item.imagePaused.toggle(); live.showControls() }
+            PlayButton(playing: !item.imagePaused, disabled: item.gifSource == nil && item.playlistID == nil) { item.imagePaused.toggle(); live.showControls() }
         }
         BarButton(symbol: "forward.end.fill", label: "Next", id: "player.next", disabled: !browse) { stage.advance(item, direction: 1, automatic: false) }
     }

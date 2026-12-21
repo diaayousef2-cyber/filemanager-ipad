@@ -204,41 +204,79 @@ extension VideoRendering {
     private var rebuild: Task<Void, Never>?
     private var observer: Any?
     private var stopped = false
+    private var soundtrackRequest = UUID()
     /// The result's length: clips back to back, less the cross-fades.
     @Published private(set) var total = 0.0
 
     init(model: AppModel, privateLibrary: Bool) { self.model = model; self.privateLibrary = privateLibrary }
 
-    private func asset(for entry: ExplorerEntry) async throws -> AVURLAsset? {
-        guard let model else { return nil }
+    private struct OpenAsset {
+        let session: UUID
+        let asset: AVURLAsset
+        var reader: CryptoReader? = nil
+        var loader: EncryptedAssetLoader? = nil
+    }
+    /// The source realm is fixed by the project, not by whichever library the
+    /// browser happens to show behind it (a public folder also opens from a vault).
+    func accepts(_ entry: ExplorerEntry, kind: FileKind) -> Bool {
+        !stopped && !entry.inTrash && entry.kind == kind && (entry.vaultID != nil) == privateLibrary
+    }
+    private func release(_ reader: CryptoReader?) {
+        guard let reader else { return }
+        reader.revoke()
+        if let model { Task { await model.vault.release(reader) } }
+    }
+    private func adopt(_ source: OpenAsset) {
+        if let loader = source.loader { loaders.append(loader) }
+        if let reader = source.reader { readers.append(reader) }
+    }
+    private func asset(for entry: ExplorerEntry, kind: FileKind) async throws -> OpenAsset? {
+        guard let model, accepts(entry, kind: kind), !Task.isCancelled else { return nil }
+        let session = model.presentationID
         let file = try await model.open(entry)
-        if let url = file.url { return AVURLAsset(url: url) }
-        if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: entry.name); loaders.append(loader); readers.append(reader); return loader.asset }
-        return nil
+        guard session == model.presentationID, accepts(entry, kind: kind), !Task.isCancelled else { release(file.reader); return nil }
+        if let reader = file.reader {
+            let loader = EncryptedAssetLoader(reader: reader, name: entry.name)
+            return OpenAsset(session: session, asset: loader.asset, reader: reader, loader: loader)
+        }
+        return file.url.map { OpenAsset(session: session, asset: AVURLAsset(url: $0)) }
     }
 
     func add(_ entry: ExplorerEntry) async {
-        guard entry.kind == .video, (entry.vaultID != nil) == privateLibrary, clips.count < 100, !stopped else { return }
+        guard accepts(entry, kind: .video), clips.count < 100 else { return }
         do {
-            guard let asset = try await asset(for: entry) else { return }
+            guard let opened = try await asset(for: entry, kind: .video) else { return }
+            var adopted = false
+            defer { if !adopted { release(opened.reader) } }
+            let asset = opened.asset
             guard try await asset.load(.isPlayable), !(try await asset.loadTracks(withMediaType: .video)).isEmpty else {
                 throw FMError.unsupported("“\(entry.name)” uses a format Apple's editor cannot cut. Play it with VLC instead.")
             }
             let duration = try await asset.load(.duration).seconds
-            guard duration.isFinite, duration > 0.1, !stopped else { return }
+            guard duration.isFinite, duration > 0.1, !stopped, !Task.isCancelled, opened.session == model?.presentationID, clips.count < 100 else { return }
             var clip = Clip(entry: entry, asset: asset, duration: duration, start: 0, end: duration)
+            adopt(opened); adopted = true
             clips.append(clip); schedule()
             clip.thumbnails = await Self.thumbnails(asset, duration: duration)
             if let index = clips.firstIndex(where: { $0.id == clip.id }) { clips[index].thumbnails = clip.thumbnails }
-        } catch { problem = error.localizedDescription }
+        } catch { if !stopped, !Task.isCancelled { problem = error.localizedDescription } }
     }
 
     func setSoundtrack(_ entry: ExplorerEntry?) async {
-        guard let entry else { soundtrack = nil; schedule(); return }
+        guard !stopped, entry.map({ accepts($0, kind: .audio) }) ?? true else { return }
+        let request = UUID(); soundtrackRequest = request
+        guard let entry else { if soundtrack != nil { soundtrack = nil; schedule() }; return }
         do {
-            guard let asset = try await asset(for: entry) else { return }
-            soundtrack = (entry, asset); schedule()
-        } catch { problem = error.localizedDescription }
+            guard let opened = try await asset(for: entry, kind: .audio) else { return }
+            var adopted = false
+            defer { if !adopted { release(opened.reader) } }
+            guard !(try await opened.asset.loadTracks(withMediaType: .audio)).isEmpty else {
+                throw FMError.unsupported("This file has no usable audio track.")
+            }
+            guard !stopped, !Task.isCancelled, opened.session == model?.presentationID, request == soundtrackRequest else { return }
+            adopt(opened); adopted = true
+            soundtrack = (entry, opened.asset); schedule()
+        } catch { if !stopped, !Task.isCancelled, request == soundtrackRequest { problem = error.localizedDescription } }
     }
 
     /// The clip under the playhead and the source time there.
@@ -257,7 +295,7 @@ extension VideoRendering {
 
     /// Splits the clip under the playhead into two at the playhead.
     func splitAtPlayhead() {
-        guard let found = clipAtPlayhead() else { return }
+        guard clips.count < 100, let found = clipAtPlayhead() else { return }
         let index = found.index, at = found.at
         let clip = clips[index]
         guard at - clip.start >= 0.1, clip.end - at >= 0.1 else { return }
@@ -448,12 +486,12 @@ struct ClipEditorView: View {
                 ToolbarItem(placement: .primaryAction) { EditButton() }
             }
             .sheet(isPresented: $choosing) {
-                LibraryFilePicker(title: "Add Clips", mode: .init(allowsMultiple: true, folders: false, kinds: [.video]), identifierPrefix: "clips") { entries in
+                LibraryFilePicker(title: "Add Clips", mode: .init(allowsMultiple: true, folders: false, kinds: [.video]), identifierPrefix: "clips", privateLibrary: project.privateLibrary) { entries in
                     Task { for entry in entries { await project.add(entry) } }
                 }
             }
             .sheet(isPresented: $choosingMusic) {
-                LibraryFilePicker(title: "Choose Soundtrack", mode: .init(allowsMultiple: false, folders: false, kinds: [.audio]), identifierPrefix: "soundtrack") { entries in
+                LibraryFilePicker(title: "Choose Soundtrack", mode: .init(allowsMultiple: false, folders: false, kinds: [.audio]), identifierPrefix: "soundtrack", privateLibrary: project.privateLibrary) { entries in
                     if let entry = entries.first { Task { await project.setSoundtrack(entry) } }
                 }
             }

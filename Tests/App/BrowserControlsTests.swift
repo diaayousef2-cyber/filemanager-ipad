@@ -188,6 +188,21 @@ import XCTest
         let restoredCookie = await cookie("profile_test", in: restoredPage)
         XCTAssertEqual(restoredValue, "vault-checkpoint")
         XCTAssertEqual(restoredCookie, "vault-cookie")
+        // Clearing from *the website* must not be undone by the old restore
+        // script, even if another document/tab on the same origin loads next.
+        _ = try await restoredPage.evaluateJavaScript("localStorage.clear(); true")
+        restored.navigate(controls + "second")
+        try await waitForPage("Second browser fixture", in: restored)
+        let afterSiteClear = try await restoredPage.evaluateJavaScript("localStorage.getItem('library')") as? String
+        XCTAssertNil(afterSiteClear)
+        let firstTab = restored.selectedTab
+        restored.newTab(); restored.navigate(controls + "first")
+        try await waitForPage("First browser fixture", in: restored)
+        let inNewTab = try await restored.currentView.evaluateJavaScript("localStorage.getItem('library')") as? String
+        XCTAssertNil(inNewTab)
+        restored.closeTab(restored.selectedTab); restored.selectTab(firstTab)
+        restored.navigate(controls + "first")
+        try await waitForPage("First browser fixture", in: restored)
         await restored.clearBrowsingData(profiles: [primary], since: nil, history: false, siteData: true, cache: true)
         try await waitForPage("First browser fixture", in: restored)
         let clearedValue = try await restoredPage.evaluateJavaScript("localStorage.getItem('library')") as? String

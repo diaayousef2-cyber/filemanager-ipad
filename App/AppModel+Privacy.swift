@@ -18,31 +18,32 @@ extension AppModel {
     var biometricKind: BiometricKind { vault.keys.biometricKind() }
 
     func unlock(_ passcode: String) async throws {
-        let token = try await prepareAccess()
-        try await vault.unlock(passcode: passcode)
-        try await enterVault(token: token)
+        try await withVaultAccess {
+            let session = try await self.vault.unlockSession(passcode: passcode)
+            return (session, Void())
+        }
     }
     func unlockWithBiometrics() async throws {
-        let token = try await prepareAccess()
-        try await vault.unlockWithBiometrics(reason: "Open your private library")
-        try await enterVault(token: token)
+        try await withVaultAccess {
+            let session = try await self.vault.unlockBiometricSession(reason: "Open your private library")
+            return (session, Void())
+        }
     }
     /// Creates the library and opens it.
     func createVault(passcode: String) async throws {
-        let token = try await prepareAccess()
-        try await vault.setup(passcode: passcode)
-        hasVault = true
-        try await enterVault(token: token)
+        try await withVaultAccess {
+            let session = try await self.vault.setupSession(passcode: passcode)
+            return (session, Void())
+        }
     }
     /// Restores a backed-up Index folder chosen in Files and opens it.
     func restoreVault(from source: URL, passcode: String) async throws -> RestoreReport {
-        let token = try await prepareAccess()
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let report = try await vault.restore(from: source, passcode: passcode)
-        hasVault = true
-        try await enterVault(token: token)
-        return report
+        try await withVaultAccess {
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            let opened = try await self.vault.restoreSession(from: source, passcode: passcode)
+            return (opened.session, opened.report)
+        }
     }
     func replaceVault(from source: URL, passcode: String, progress: Progress) async throws {
         guard inVault, !operations.hasActive else { throw FMError.unsupported("Finish or pause current file operations first.") }
@@ -60,6 +61,7 @@ extension AppModel {
         do {
             let retained = try await vault.installReplacement(replacement)
             sealedWorkspaces.removeAll()
+            browserDrafts.reset()
             hasVault = true
             notice = retained == nil ? "Restore complete. Open the private library using the backup passcode." : "Restore installed. The previous encrypted library was retained at " + (retained?.lastPathComponent ?? "") + " because cleanup could not be verified."
         } catch {
@@ -67,82 +69,133 @@ extension AppModel {
         }
     }
 
-    private func prepareAccess() async throws -> UUID {
+    /// Only one access request drives the UI per epoch. A new request after a lock
+    /// is independent of an older biometric prompt that has not returned yet.
+    private func withVaultAccess<T>(_ authenticate: @MainActor () async throws -> (UUID, T)) async throws -> T {
         let token = epoch
+        guard !captured, !inVault, openingVaultEpoch != token else { throw FMError.locked }
+        openingVaultEpoch = token
+        defer { if openingVaultEpoch == token { openingVaultEpoch = nil } }
         await pendingLock?.value
         guard token == epoch, !captured else { throw FMError.locked }
-        return token
+        let (session, value) = try await authenticate()
+        try await enterVault(token: token, session: session)
+        return value
     }
 
-    /// Shows the library that the store just opened (main or second, they look the same).
-    func enterVault(token: UUID? = nil) async throws {
-        let token = token ?? epoch
-        let opened = await vault.unlocked
-        guard token == epoch, opened, !captured else { await vault.lock(); throw FMError.locked }
-        let state = try await vault.browserState()
-        guard token == epoch, !captured else { await vault.lock(); throw FMError.locked }
-        let privateBrowser = BrowserModel(vault: vault, state: state)
+    /// An obsolete completion may retire only the store session it actually opened.
+    /// Never interrupt the real lock barrier while it flushes that session's edits.
+    func enterVault(token: UUID, session: UUID) async throws {
+        do { try await finishOpeningVault(token: token, session: session) }
+        catch {
+            if token != epoch { await pendingLock?.value }
+            await vault.lock(ifSession: session)
+            throw error
+        }
+    }
+
+    private func finishOpeningVault(token: UUID, session: UUID) async throws {
+        func verify() async throws {
+            guard token == epoch, !captured else { throw FMError.locked }
+            let matches = await vault.matchesSession(session)
+            guard matches, token == epoch, !captured else { throw FMError.locked }
+        }
+        try await verify()
+        var state = try await vault.browserState()
+        let context = try await vault.browserRecoveryContext()
+        try await verify()
+        let previousBrowserDrafts = browserDrafts.items[context.vaultID]?.count ?? 0
+        if previousBrowserDrafts > 0 {
+            state = await browserDrafts.recover(owner: context.vaultID, vault: vault, state: state,
+                                                active: { self.epoch == token && !self.captured })
+            try await verify()
+        }
+        // Identify the matching sealed snapshot before exposing this realm. A lock
+        // during setup must not seal a half-restored workspace in its place.
+        var found: (sealed: Data, snapshot: VaultWorkspace)?
+        for sealed in sealedWorkspaces {
+            guard token == epoch, !captured else { throw FMError.locked }
+            guard let data = try? await vault.openWorkspace(sealed), let snapshot = try? JSONDecoder().decode(VaultWorkspace.self, from: data) else { continue }
+            found = (sealed, snapshot); break
+        }
+        try await verify()
+        if found != nil { restoringWorkspace = true }
+        defer { if epoch == token, privateAlbumSession == session { restoringWorkspace = false } }
+        let privateBrowser = BrowserModel(vault: vault, state: state, unreadable: context.unreadable)
+        privateBrowser.recoveryMemory = browserDrafts
+        privateBrowser.recoveryOwner = context.vaultID
+        if browserDrafts.items[context.vaultID] != nil || browserDrafts.failed.contains(context.vaultID) {
+            privateBrowser.error = "Some browser changes could not be safely restored. Open Browser Settings → Unsaved Browser Changes before closing the app."
+        }
         privateBrowser.downloads = downloads
         privateBrowser.setGlobalMute(muteAllMedia)
         self.privateBrowser = privateBrowser
         stepPublicAside()
+        activeExplorerDrag = nil; draggedEntries = []; dropConflicts()
         hasVault = true; inVault = true; breadcrumbs = []; destination = .files; unlockPrompt = false
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
-        _ = try? await vault.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
-        let metadata = try await vault.metadataSession()
-        guard token == epoch else { throw FMError.locked }
-        privateAlbumSession = metadata
-        folderOrder.beginPrivate(session: metadata)
+        privateAlbumSession = session
+        folderOrder.beginPrivate(session: session)
+        _ = try? await vault.purgeTrashOnOpen(olderThan: Date().addingTimeInterval(-Self.trashRetention), session: session)
+        try await verify()
         albumNavigationPath = []; await loadPlaylists()
-        guard token == epoch else { throw FMError.locked }
+        try await verify()
         forgetPictureGroups()
         await ResumeCenter.shared.openPrivate(vault: vault)
-        guard token == epoch else { throw FMError.locked }
+        try await verify()
         await downloads.openPrivate()
-        let repair = await vault.takeRepairNotice()
-        if let repair { reportRepair(repair) }
-        let failed = await vault.takeFailureNotice()
-        if let failed { reportFailedAttempts(failed) }
+        try await verify()
+        let notices = try await vault.openingNotices(session: session)
+        try await verify()
+        if let repair = notices.repair { reportRepair(repair) }
+        if let failed = notices.failures { reportFailedAttempts(failed) }
+        if previousBrowserDrafts > 0 || browserDrafts.failed.contains(context.vaultID) {
+            let message = browserDrafts.items[context.vaultID] != nil || browserDrafts.failed.contains(context.vaultID)
+                ? "Some browser changes were not saved. Review Unsaved Browser Changes in Browser Settings before quitting."
+                : "Browser changes that could not be saved before locking have been recovered."
+            notice = notice.map { $0 + "\n\n" + message } ?? message
+        }
         // The workspace this library sealed; the other library's stays for when it opens.
-        var found: VaultWorkspace?
-        for sealed in sealedWorkspaces {
-            guard let data = try? await vault.openWorkspace(sealed), let snapshot = try? JSONDecoder().decode(VaultWorkspace.self, from: data) else { continue }
-            sealedWorkspaces.removeAll { $0 == sealed }; found = snapshot; break
-        }
-        guard token == epoch else { throw FMError.locked }
-        if let snapshot = found {
-            restoringWorkspace = true
-            defer { restoringWorkspace = false }
-            do {
-                var folders: [ExplorerEntry] = []
-                for id in snapshot.folders {
-                    let visible = await vault.isVisible(id)
-                    let found = try? await vault.item(id)
-                    guard visible, let item = found, item.folder, item.parent == folders.last?.vaultID else { break }
-                    folders.append(Self.entry(item))
-                }
-                var resumed: OpenFile?
-                if let id = snapshot.opened {
-                    let visible = await vault.isVisible(id)
-                    let found = try? await vault.item(id)
-                    if visible, let item = found, !item.folder, !MediaStage.supported(Self.entry(item)) { resumed = try? await open(Self.entry(item)) }
-                }
-                guard token == epoch, inVault else { if let reader = resumed?.reader { await vault.release(reader) }; throw FMError.locked }
-                breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
-                if let resumed { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace()) }
-                if let media = snapshot.media { await stage.restore(media) { token == self.epoch && self.inVault } }
+        if let found {
+            let snapshot = found.snapshot
+            var folders: [ExplorerEntry] = []
+            for id in snapshot.folders {
+                guard token == epoch, !captured else { throw FMError.locked }
+                let visible = await vault.isVisible(id)
+                let found = try? await vault.item(id)
+                guard visible, let item = found, item.folder, item.parent == folders.last?.vaultID else { break }
+                folders.append(Self.entry(item))
             }
+            var resumed: OpenFile?
+            if let id = snapshot.opened {
+                let visible = await vault.isVisible(id)
+                let found = try? await vault.item(id)
+                if visible, let item = found, !item.folder, !MediaStage.supported(Self.entry(item)) { resumed = try? await open(Self.entry(item)) }
+            }
+            do { try await verify() }
+            catch { if let reader = resumed?.reader { await vault.release(reader) }; throw error }
+            breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
+            if let resumed { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace()) }
+            if let media = snapshot.media {
+                await stage.restore(media) { token == self.epoch && self.inVault && !self.captured && self.privateAlbumSession == session }
+            }
+            try await verify()
+            // A lock during asynchronous restore must leave the sealed original for
+            // the next unlock, not replace it with the partially restored workspace.
+            sealedWorkspaces.removeAll { $0 == found.sealed }; restoringWorkspace = false
         }
-        guard token == epoch else { throw FMError.locked }
+        try await verify()
         await refresh()
+        try await verify()
         // Transfers the app did not finish (a crash, a kill or a lock) are offered again.
         await offerInterruptedCrossings()
+        try await verify()
         // Read a few random chunks in the background to find damage early.
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, token == self.epoch, self.privateAlbumSession == session else { return }
             let sample = try? await self.vault.verifySample()
-            guard let damaged = sample, !damaged.isEmpty, token == self.epoch else { return }
+            guard let damaged = sample, !damaged.isEmpty, token == self.epoch, self.privateAlbumSession == session else { return }
             self.notice = "These files in the private library are damaged and cannot be read: " + damaged.prefix(5).joined(separator: ", ") + (damaged.count > 5 ? ", …" : "") + ". Restore them from a backup."
         }
     }
@@ -184,8 +237,10 @@ extension AppModel {
                                           preview: opened == nil ? nil : previewWorkspace, media: stage.snapshot())
             workspace = try? JSONEncoder().encode(snapshot)
         } else { workspace = nil }
+        restoringWorkspace = false
         // The private windows close with the library (sealed above, they reopen with it).
         stage.closePrivate()
+        activeExplorerDrag = nil; draggedEntries = []
         epoch = UUID(); operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true); dropConflicts(); recentDestinations.removeAll(where: \.privateLibrary); loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); loading = false; searching = false; closePreview()
         inVault = false; searchResults = nil; entries = []; breadcrumbs = []; sequence.reset(); unlockPrompt = false
         let closingBrowser = privateBrowser
@@ -200,17 +255,27 @@ extension AppModel {
         returnPublic()
         importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; DocumentPickerPresenter.shared.dismiss()
         presentationID = UUID()
-        ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; Task { await Waveform.shared.clear() }
+        ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; Waveform.shared.clear()
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
         // Closing the preview above stopped the players, which noted their positions.
         let positions = ResumeCenter.shared.takePrivate()
         let previous = pendingLock
         let downloads = downloads
+        let closingEpoch = epoch
         let barrier = Task {
             await previous?.value
             // Private downloads stop and save their sealed state before the library closes.
             await downloads.closePrivate()
-            await closingBrowser?.finishVaultLock()
+            if let closingBrowser {
+                let result = await closingBrowser.finishVaultLock()
+                if let owner = closingBrowser.recoveryOwner {
+                    await browserDrafts.remember(result, owner: owner, vault: vault)
+                    if (!result.sealed.isEmpty || !result.unsaved.isEmpty), epoch == closingEpoch, !inVault, !captured, !obscured {
+                        // No private content or library name on the locked surface.
+                        showToast("Some changes could not be saved. Keep the app open.", symbol: "exclamationmark.triangle")
+                    }
+                }
+            }
             await pendingAlbums?.value
             await pendingPictures?.value
             await pendingOrders?.value
@@ -283,12 +348,13 @@ extension AppModel {
     func sceneBackground() {
         lifecycleID = UUID()
         sequence.reset()
-        stage.enteredBackground()
-        ResumeCenter.shared.flush()
         if inVault || unlockPrompt {
             PrivacyShield.shared.show(); obscured = true
+            // Remember what was actually playing before VLC's background stop.
             stage.setCovered(true)
         }
+        stage.enteredBackground()
+        ResumeCenter.shared.flush()
         browser.suspend(); privateBrowser?.suspend()
         downloads.enteredBackground()
         downloads.askForNotifications()
@@ -338,18 +404,35 @@ extension AppModel {
     /// Downloads keep running for the time iPadOS grants, then are checkpointed so they
     /// resume where they stopped.
     private func beginBackgroundDownloads() {
-        guard backgroundTask == .invalid else { return }
+        guard backgroundTask == .invalid, downloads.hasBackgroundWork else { return }
+        let lease = UUID()
+        downloadLease = lease
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Downloads") { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.downloads.suspend()
-                self.endBackgroundDownloads()
+                guard let self, self.downloadLease == lease else { return }
+                // No waiting inside UIKit's expiration callback. Normal
+                // checkpoints and the early drain retain the last durable state.
+                self.downloads.suspend(); self.endBackgroundDownloads()
             }
+        }
+        guard backgroundTask != .invalid else { downloadLease = nil; downloads.suspend(); return }
+        downloads.onBackgroundIdle = { [weak self] in
+            guard let self, self.downloadLease == lease else { return }
+            self.endBackgroundDownloads()
+        }
+        let delay = DownloadCenter.backgroundCheckpointDelay(UIApplication.shared.backgroundTimeRemaining)
+        downloadCheckpointTimer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)); try Task.checkCancellation() } catch { return }
+            guard let self, self.downloadLease == lease else { return }
+            await self.downloads.checkpointForBackground()
+            guard !Task.isCancelled, self.downloadLease == lease, !self.downloads.hasBackgroundWork else { return }
+            self.endBackgroundDownloads()
         }
     }
     private func endBackgroundDownloads() {
+        downloadCheckpointTimer?.cancel(); downloadCheckpointTimer = nil; downloadLease = nil; downloads.onBackgroundIdle = nil
         guard backgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTask)
-        backgroundTask = .invalid
+        let finished = backgroundTask; backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(finished)
     }
 }

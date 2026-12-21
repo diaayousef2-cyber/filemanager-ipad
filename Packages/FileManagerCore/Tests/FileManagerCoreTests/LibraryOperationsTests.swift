@@ -269,6 +269,87 @@ final class LibraryOperationsTests: XCTestCase {
         XCTAssertEqual(remaining, [original.id])
     }
 
+    func testScanStampRejectsSameSizeRestoredMtimeAndMismatchedOpenDescriptor() throws {
+        let first = scratch.appendingPathComponent("first.bin"), other = scratch.appendingPathComponent("other.bin")
+        try Data([1,2,3,4]).write(to: first); try Data([1,2,3,4]).write(to: other)
+        let stamp = try DuplicateFileStamp(first), original = try first.resourceValues(forKeys: [.contentModificationDateKey])
+        let fd = try FileHandle(forReadingFrom: first), wrong = try FileHandle(forReadingFrom: other)
+        defer { try? fd.close(); try? wrong.close() }
+        XCTAssertTrue(stamp.matches(first, descriptor: fd.fileDescriptor))
+        XCTAssertFalse(stamp.matches(first, descriptor: wrong.fileDescriptor))
+        let editor = try FileHandle(forWritingTo: first); try editor.write(contentsOf: Data([4,3,2,1])); try editor.close()
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(original.contentModificationDate)], ofItemAtPath: first.path)
+        XCTAssertFalse(stamp.matches(first, descriptor: fd.fileDescriptor))
+    }
+
+    func testPrivatePackageProtectionAndLaterSameSizeKeeperEdit() async throws {
+        let store = try await vault(), bytes = Data([1,3,3,7])
+        let page = try await store.createFolder(name: "Arbitrarily renamed", parent: nil)
+        let child = try await store.createFolder(name: "pieces", parent: page.id)
+        let keeper = try await store.importData(bytes, name: "keeper.bin", parent: nil)
+        let target = try await store.importData(bytes, name: "asset.bin", parent: child.id)
+        let kr = try await store.reader(for: keeper.id), tr = try await store.reader(for: target.id)
+        let observations = [keeper.id: kr.openingRevision, target.id: tr.openingRevision]
+        await store.release(kr); await store.release(tr)
+        _ = try await store.importData(Data("#EXTM3U".utf8), name: "index.m3u8", parent: page.id)
+        let catalog = try await store.duplicateCatalog()
+        XCTAssertEqual(Set(catalog.files.map(\.id)), [keeper.id]); XCTAssertEqual(catalog.protectedCount, 2)
+        do {
+            try await store.moveToTrash([target.id], expectedStorage: [target.id: target.storageID], keeping: [target.id: (keeper.id, keeper.storageID)], scanStamps: observations)
+            XCTFail("A playlist added after the scan protects descendants at confirmation")
+        } catch { XCTAssertTrue(error.localizedDescription.localizedCaseInsensitiveContains("playlist")) }
+        let plain = try await store.importData(bytes, name: "plain.txt", parent: nil)
+        let rd = try await store.reader(for: plain.id), plainStamp = rd.openingRevision
+        await store.release(rd)
+        let blob = scratch.appendingPathComponent("Index").appendingPathComponent(keeper.storageID.uuidString.lowercased() + ".dat")
+        let before = try blob.resourceValues(forKeys: [.contentModificationDateKey])
+        let editor = try FileHandle(forUpdating: blob)
+        let end = try editor.seekToEnd(); try editor.seek(toOffset: end - 1)
+        let last = try XCTUnwrap(try editor.read(upToCount: 1)?.first)
+        try editor.seek(toOffset: end - 1); try editor.write(contentsOf: Data([last ^ 1])); try editor.close()
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(before.contentModificationDate)], ofItemAtPath: blob.path)
+        do {
+            try await store.moveToTrash([plain.id], expectedStorage: [plain.id: plain.storageID], keeping: [plain.id: (keeper.id, keeper.storageID)], scanStamps: [plain.id: plainStamp, keeper.id: observations[keeper.id]!])
+            XCTFail("An externally edited same-sized keeper must not authorize removal")
+        } catch { XCTAssertTrue(isConflict(error)) }
+        let unchanged = try await store.trashedItems(); XCTAssertTrue(unchanged.isEmpty)
+    }
+
+    func testPublicPackageAppearingAfterScanAllowsOtherSelectedFilesToFinish() async throws {
+        let store = PublicStore(root: scratch.appendingPathComponent("Library"), trash: scratch.appendingPathComponent("Trash"))
+        try await store.prepare()
+        let parent = try await store.createFolder("Renamed stream", in: "Projects")
+        let child = try await store.createFolder("nested", in: parent), bytes = Data([3,2,1])
+        let target = try await store.save(bytes, named: "media.bin", in: child)
+        let keeper = try await store.save(bytes, named: "original.bin", in: "Documents")
+        let plain = try await store.save(bytes, named: "plain.bin", in: "Pictures")
+        let catalog = try await store.duplicateCatalog()
+        let revisions = try Dictionary(uniqueKeysWithValues: catalog.files.map { entry in
+            (entry.path, PublicFileRevision(identity: try XCTUnwrap(entry.identity), size: entry.size, modified: entry.modified,
+                                            observation: try DuplicateFileStamp(store.fileURL(entry.path))))
+        })
+        _ = try await store.save(Data("<MPD/>".utf8), named: "not-Play.MPD", in: parent)
+        let revised = try await store.duplicateCatalog()
+        XCTAssertFalse(revised.files.contains { $0.path == target }); XCTAssertEqual(revised.protectedCount, 2)
+        let receipt = try await store.moveDuplicateCopies([target, plain], expected: [target: revisions[target]!, plain: revisions[plain]!],
+                                                         keeping: [target: (keeper, revisions[keeper]!), plain: (keeper, revisions[keeper]!)])
+        XCTAssertEqual(Set(receipt.moved.keys), [plain]); XCTAssertEqual(Set(receipt.failures.keys), [target])
+        XCTAssertEqual(try Data(contentsOf: store.fileURL(target)), bytes); XCTAssertEqual(try Data(contentsOf: store.fileURL(keeper)), bytes)
+        let trashed = try await store.trashedItems(); XCTAssertEqual(trashed.map(\.id), [receipt.moved[plain]!])
+    }
+
+    func testEncryptedMiddleSamplesNeverDecryptTwoChunksAndStayInsideSource() {
+        let span = UInt64(DuplicateReadPlan.sampleBytes), chunk = UInt64(CryptoReader.chunkSize)
+        XCTAssertTrue(DuplicateReadPlan.fullFirst(chunk, privateFile: true))
+        XCTAssertFalse(DuplicateReadPlan.fullFirst(chunk + 1, privateFile: true))
+        XCTAssertTrue(DuplicateReadPlan.fullFirst(3 * span, privateFile: false))
+        for i in 1...65_536 {
+            let size = chunk + UInt64(i) * 9_973
+            let offset = DuplicateReadPlan.middle(size, privateFile: true)
+            XCTAssertLessThanOrEqual(offset + span, size); XCTAssertEqual(offset / chunk, (offset + span - 1) / chunk)
+        }
+    }
+
     func testPublicTrashRoundTripKeepsMetadata() async throws {
         let store = try await publicStore()
         _ = try await store.createFolder("Trip", in: "Pictures")

@@ -1,10 +1,15 @@
 import SwiftUI
 import AVFoundation
 import ImageIO
-import PDFKit
 import QuickLookThumbnailing
 import UniformTypeIdentifiers
 import FileManagerCore
+
+struct ThumbnailOwner: Hashable, Sendable {
+    let space: String; let item: String; let variant: String
+    struct Item: Hashable { let space: String; let item: String }
+    var identity: Item { Item(space: space, item: item) }
+}
 
 /// Work shared by everyone who asks for the same key: the work starts once and is cancelled
 /// when its last requester leaves (a cell scrolled away, a prefetch cancelled). Work started for
@@ -13,16 +18,18 @@ import FileManagerCore
     private final class Job {
         var task: Task<Value?, Never>?
         var requesters: Set<UUID> = []
+        let owner: ThumbnailOwner?
         var urgent: Bool
         var promote: (@MainActor () -> Void)?
-        init(urgent: Bool, promote: (@MainActor () -> Void)?) { self.urgent = urgent; self.promote = promote }
+        init(owner: ThumbnailOwner?, urgent: Bool, promote: (@MainActor () -> Void)?) { self.owner = owner; self.urgent = urgent; self.promote = promote }
     }
     private var jobs: [String: Job] = [:]
 
     /// Joins (or starts) the job for `key` and waits for it.
-    func value(_ key: String, urgent: Bool = true, promote: (@MainActor () -> Void)? = nil, work: @escaping @MainActor () async -> Value?) async -> Value? {
+    func value(_ key: String, owner: ThumbnailOwner? = nil, urgent: Bool = true, promote: (@MainActor () -> Void)? = nil, work: @escaping @MainActor () async -> Value?) async -> Value? {
+        guard !Task.isCancelled else { return nil }
         let requester = UUID()
-        guard let task = attach(key, requester: requester, urgent: urgent, promote: promote, work: work) else { return nil }
+        guard let task = attach(key, requester: requester, owner: owner, urgent: urgent, promote: promote, work: work) else { return nil }
         let value = await withTaskCancellationHandler { await task.value } onCancel: {
             Task { @MainActor in self.detach(key, requester: requester) }
         }
@@ -30,9 +37,9 @@ import FileManagerCore
         return Task.isCancelled ? nil : value
     }
     /// Starts (or joins) the job without waiting. Pass the returned requester to `detach`.
-    func start(_ key: String, urgent: Bool = false, promote: (@MainActor () -> Void)? = nil, work: @escaping @MainActor () async -> Value?) -> UUID? {
+    func start(_ key: String, owner: ThumbnailOwner? = nil, urgent: Bool = false, promote: (@MainActor () -> Void)? = nil, work: @escaping @MainActor () async -> Value?) -> UUID? {
         let requester = UUID()
-        return attach(key, requester: requester, urgent: urgent, promote: promote, work: work) == nil ? nil : requester
+        return attach(key, requester: requester, owner: owner, urgent: urgent, promote: promote, work: work) == nil ? nil : requester
     }
     func detach(_ key: String, requester: UUID) {
         guard let job = jobs[key], job.requesters.remove(requester) != nil, job.requesters.isEmpty else { return }
@@ -43,18 +50,25 @@ import FileManagerCore
         for job in jobs.values { job.task?.cancel() }
         jobs.removeAll()
     }
-    private func attach(_ key: String, requester: UUID, urgent: Bool, promote: (@MainActor () -> Void)?, work: @escaping @MainActor () async -> Value?) -> Task<Value?, Never>? {
+    func cancel(where matches: (ThumbnailOwner) -> Bool) {
+        for (key, job) in jobs where job.owner.map(matches) == true {
+            jobs.removeValue(forKey: key); job.task?.cancel()
+        }
+    }
+    private func attach(_ key: String, requester: UUID, owner: ThumbnailOwner?, urgent: Bool, promote: (@MainActor () -> Void)?, work: @escaping @MainActor () async -> Value?) -> Task<Value?, Never>? {
         if let job = jobs[key] {
             job.requesters.insert(requester)
             if urgent, !job.urgent { job.urgent = true; job.promote?() }
             return job.task
         }
-        let job = Job(urgent: urgent, promote: promote)
+        let job = Job(owner: owner, urgent: urgent, promote: promote)
         job.requesters.insert(requester)
         jobs[key] = job
         job.task = Task { @MainActor in
             defer { if self.jobs[key] === job { self.jobs[key] = nil } }
-            return await work()
+            guard !Task.isCancelled else { return nil }
+            let result = await work()
+            return Task.isCancelled ? nil : result
         }
         return job.task
     }
@@ -88,6 +102,23 @@ struct ThumbnailSeed {
     }
 }
 
+/// A RAM cache purge alone does not free frames retained by mounted SwiftUI
+/// cells. Freeze those cells to their current poster, then restore only demand
+/// from still-visible views after a quiet interval.
+@MainActor final class ThumbnailPressure: ObservableObject {
+    static let shared = ThumbnailPressure()
+    @Published private(set) var constrained = false
+    private var cooldown: Task<Void, Never>?
+    func received() {
+        cooldown?.cancel()
+        if !constrained { constrained = true }
+        cooldown = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            self?.constrained = false
+        }
+    }
+}
+
 /// Square thumbnails: in memory (sized by cost), on disk as small HEIC files at the cell's pixel
 /// size (sealed for the private library, see `ThumbnailStore`), and made from the file only when
 /// neither has them.
@@ -115,13 +146,20 @@ struct ThumbnailSeed {
     private var sealer: (session: UUID, value: ThumbnailSealer)?
     /// Disk encoding is useful only as a bounded background job. During a fast
     /// scroll, never queue thousands of decoded images or private sealing keys.
-    private var diskJobs: [String: Task<Void, Never>] = [:]
-    private func cacheLater(_ key: ThumbnailSlot, space: ThumbnailSpace, frames: [CGImage], memoryKey: String) {
+    private struct CacheWrite { let id: UUID; let owner: ThumbnailOwner; let task: Task<Void, Never> }
+    private var diskJobs: [String: CacheWrite] = [:]
+    private let decodeGate = ThumbnailAdmission(bytes: (DeviceBudget.highMemory ? 96 : 40) * 1_048_576, jobs: DeviceBudget.thumbnailJobs)
+    private func promote(_ ticket: UUID) {
+        let gate = decodeGate
+        Task { await gate.promote(ticket); await ThumbnailGate.shared.promote(ticket) }
+    }
+    private func cacheLater(_ key: ThumbnailSlot, space: ThumbnailSpace, frames: [CGImage], memoryKey: String, owner: ThumbnailOwner) {
         guard diskJobs[memoryKey] == nil, diskJobs.count < DeviceBudget.thumbnailJobs else { return }
         let store = store
-        diskJobs[memoryKey] = Task(priority: .utility) { [weak self] in
-            defer { self?.diskJobs[memoryKey] = nil }
-            _ = try? await BackgroundWork.run {
+        let id = UUID()
+        let task = Task(priority: .utility) { [weak self] in
+            defer { if self?.diskJobs[memoryKey]?.id == id { self?.diskJobs[memoryKey] = nil } }
+            _ = try? await BackgroundWork.run(priority: .utility) {
                 try Task.checkCancellation()
                 var encoded: [Data] = []
                 for frame in frames {
@@ -133,8 +171,13 @@ struct ThumbnailSeed {
                 store.write(encoded, key: key, in: space)
             }
         }
+        diskJobs[memoryKey] = CacheWrite(id: id, owner: owner, task: task)
     }
-    private func cancelDiskJobs() { diskJobs.values.forEach { $0.cancel() } }
+    private func cancelDiskJobs(where matches: (ThumbnailOwner) -> Bool = { _ in true }) {
+        for (key, job) in diskJobs where matches(job.owner) {
+            diskJobs.removeValue(forKey: key); job.task.cancel()
+        }
+    }
 
 
     private init() {
@@ -174,12 +217,14 @@ struct ThumbnailSeed {
     private static func space(_ entry: ExplorerEntry, session: UUID) -> String {
         entry.vaultID == nil ? (entry.trashedID == nil ? "public" : "trash") : "private." + session.uuidString
     }
-    /// The item on disk: private items by their ID; public items with a choice by the choice
-    /// (it moves with the file), otherwise by their place.
+    /// A public copy inherits its source's thumbnail xattr but not its file identity.
+    /// A rename retains the slot, while independent copies never evict each other.
     static func item(_ entry: ExplorerEntry) -> String {
         if let identity = entry.thumbnailIdentity { return identity }
         if let id = entry.vaultID { return id.uuidString }
-        if let choice = entry.thumbnail, choice.revision != ThumbnailChoice.legacy { return "choice:" + choice.revision.uuidString }
+        if let id = entry.publicIdentity {
+            return "file:\(id.device):\(id.inode):\(id.created.timeIntervalSinceReferenceDate)"
+        }
         return "path:" + (entry.publicPath ?? entry.id)
     }
     /// Everything that changes the picture: the file's content, the choice and the renderer.
@@ -190,6 +235,9 @@ struct ThumbnailSeed {
             ?? (entry.thumbnailIdentity == nil ? "" : (entry.publicPath ?? entry.id))
         let content = entry.storage.map { $0.uuidString } ?? "\(entry.modified.timeIntervalSinceReferenceDate)|" + publicVersion
         return "r1|" + content + "|\(entry.size)|" + (entry.kind == .video ? entry.thumbnail?.variant ?? "auto" : (entry.kind == .image ? entry.thumbnail?.variant ?? "file" : "file"))
+    }
+    private static func owner(_ entry: ExplorerEntry, _ session: UUID) -> ThumbnailOwner {
+        ThumbnailOwner(space: space(entry, session: session), item: item(entry), variant: variant(entry))
     }
     private static func slot(live: Bool, bucket: Int) -> String { (live ? "l" : "s") + String(bucket) }
     private static func memoryKey(_ entry: ExplorerEntry, session: UUID, slot: String) -> String {
@@ -222,45 +270,45 @@ struct ThumbnailSeed {
         if let image = images.object(forKey: key as NSString) { return image }
         guard Self.supports(entry) else { return nil }
         let ticket = UUID()
-        return await imageJobs.value(key, urgent: urgent, promote: { Task { await ThumbnailGate.shared.promote(ticket) } }) { [weak self, weak model] in
+        return await imageJobs.value(key, owner: Self.owner(entry, session), urgent: urgent, promote: { self.promote(ticket) }) { [weak self, weak model] in
             guard let self, let model else { return nil }
-            return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: urgent)
+            return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: urgent)
         }
     }
     /// The live frames of `entry` (nil when it has none or they cannot be made).
     func frames(for entry: ExplorerEntry, bucket: Int, model: AppModel, urgent: Bool = true) async -> FrameSet? {
-        guard Self.live(entry) else { return nil }
+        guard Self.live(entry), !ThumbnailPressure.shared.constrained else { return nil }
         let session = model.presentationID, bucket = ThumbnailPlan.liveBucket(pixels: Double(bucket))
         let slot = Self.slot(live: true, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
         if let set = flipbooks.object(forKey: key as NSString) { return set }
         let ticket = UUID()
-        return await frameJobs.value(key, urgent: urgent, promote: { Task { await ThumbnailGate.shared.promote(ticket) } }) { [weak self, weak model] in
+        return await frameJobs.value(key, owner: Self.owner(entry, session), urgent: urgent, promote: { self.promote(ticket) }) { [weak self, weak model] in
             guard let self, let model else { return nil }
-            return await self.makeFrames(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: urgent)
+            return await self.makeFrames(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: urgent)
         }
     }
 
     struct Token { let key: String; let requester: UUID; let live: Bool }
     /// Starts work for items about to scroll into view (`pixels`: their side).
     func prefetch(_ entry: ExplorerEntry, bucket: Int, model: AppModel) -> Token? {
-        guard Self.supports(entry) else { return nil }
+        guard !ThumbnailPressure.shared.constrained, Self.supports(entry) else { return nil }
         let session = model.presentationID, ticket = UUID()
-        let promote: @MainActor () -> Void = { Task { await ThumbnailGate.shared.promote(ticket) } }
+        let promote: @MainActor () -> Void = { self.promote(ticket) }
         if Self.live(entry) {
             let bucket = ThumbnailPlan.liveBucket(pixels: Double(bucket))
             let slot = Self.slot(live: true, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
             guard flipbooks.object(forKey: key as NSString) == nil else { return nil }
-            let requester = frameJobs.start(key, promote: promote) { [weak self, weak model] in
+            let requester = frameJobs.start(key, owner: Self.owner(entry, session), promote: promote) { [weak self, weak model] in
                 guard let self, let model else { return nil }
-                return await self.makeFrames(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: false)
+                return await self.makeFrames(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: false)
             }
             return requester.map { Token(key: key, requester: $0, live: true) }
         }
         let slot = Self.slot(live: false, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
         guard images.object(forKey: key as NSString) == nil else { return nil }
-        let requester = imageJobs.start(key, promote: promote) { [weak self, weak model] in
+        let requester = imageJobs.start(key, owner: Self.owner(entry, session), promote: promote) { [weak self, weak model] in
             guard let self, let model else { return nil }
-            return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, ticket: ticket, urgent: false)
+            return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: false)
         }
         return requester.map { Token(key: key, requester: $0, live: false) }
     }
@@ -272,17 +320,27 @@ struct ThumbnailSeed {
 
     /// Memory warning or lock: drop every image in memory, stop every job and forget the
     /// private library's sealing key. The disk keeps its (sealed) files.
+    func memoryWarning() { ThumbnailPressure.shared.received(); purge() }
     func purge() {
         imageJobs.cancelAll(); frameJobs.cancelAll()
         images.removeAllObjects(); placeholders.removeAllObjects(); flipbooks.removeAllObjects()
         cancelDiskJobs(); sealer = nil
     }
-    /// Removes the rendered images of items whose choice changed or that were deleted for good.
-    /// Pass the entries as they were (their old choice names the public folder).
+    /// A slot is stable across presentation edits; its variant header makes
+    /// old results unreadable and a later cache publication replaces it. Do NOT
+    /// race the newly selected choice by deleting its entire directory.
+    func choiceChanged(_ entry: ExplorerEntry, session: UUID) {
+        let owner = Self.owner(entry, session)
+        cancelDiskJobs { $0 == owner }; imageJobs.cancel { $0 == owner }; frameJobs.cancel { $0 == owner }
+    }
+    /// A permanent deletion retires all variants of only those items.
     func forget(_ entries: [ExplorerEntry], model: AppModel) async {
         let wanted = entries.filter { Self.supports($0) }
         guard !wanted.isEmpty else { return }
-        cancelDiskJobs(); imageJobs.cancelAll(); frameJobs.cancelAll()
+        let session = model.presentationID
+        let owners = Set(wanted.map { Self.owner($0, session).identity })
+        let matches: (ThumbnailOwner) -> Bool = { owners.contains($0.identity) }
+        cancelDiskJobs(where: matches); imageJobs.cancel(where: matches); frameJobs.cancel(where: matches)
         let sealed = wanted.contains { $0.vaultID != nil } ? await space(private: true, model: model) : nil
         let store = store
         let work = wanted.compactMap { entry -> (String, ThumbnailSpace)? in
@@ -294,7 +352,6 @@ struct ThumbnailSeed {
     /// Removes the private library's images of items it no longer has. Run after unlocking and
     /// after emptying Recently Deleted.
     func sweepPrivate(model: AppModel) async {
-        cancelDiskJobs()
         let session = model.presentationID
         guard model.inVault, let snapshot = try? await model.vault.thumbnailMaintenanceSnapshot(),
               model.inVault, session == model.presentationID else { return }
@@ -329,29 +386,31 @@ struct ThumbnailSeed {
         return .sealed(made)
     }
 
-    private func makeImage(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, ticket: UUID, urgent: Bool) async -> UIImage? {
-        let session = model.presentationID
-        guard let space = await space(private: entry.vaultID != nil, model: model), !Task.isCancelled else { return nil }
+    private func makeImage(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, session: UUID, ticket: UUID, urgent: Bool) async -> UIImage? {
+        guard session == model.presentationID, let space = await space(private: entry.vaultID != nil, model: model),
+              session == model.presentationID, !Task.isCancelled else { return nil }
         let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
-        var picture = try? await BackgroundWork.run {
-            if let parts = store.read(disk, in: space), parts.count == 1,
-               let hit = ThumbnailCodec.decode(parts[0], side: bucket) { return hit }
-            // A larger cached square already contains all the detail needed for
-            // this cell. Reuse it without rendering the source or writing another slot.
-            for larger in ThumbnailPlan.buckets where larger > bucket {
-                try Task.checkCancellation()
-                var candidate = disk; candidate.slot = "s" + String(larger)
-                if let parts = store.read(candidate, in: space), parts.count == 1,
-                   let hit = ThumbnailCodec.decode(parts[0], side: larger) {
-                    return SquareRenderer.render(hit, crop: nil, side: bucket)
+        var picture = try? await decodeGate.run(ticket: ticket, bytes: ThumbnailAdmission.pixelBytes(side: ThumbnailPlan.buckets.last ?? bucket, frames: 1), urgent: urgent) {
+            try await BackgroundWork.run {
+                if let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: 1)), parts.count == 1,
+                   let hit = ThumbnailCodec.decode(parts[0], side: bucket) { return hit }
+                // A larger cached square already contains all the detail needed for
+                // this cell. Reuse it without rendering the source or writing another slot.
+                for larger in ThumbnailPlan.buckets where larger > bucket {
+                    try Task.checkCancellation()
+                    var candidate = disk; candidate.slot = "s" + String(larger)
+                    if let parts = store.read(candidate, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: larger, frames: 1)), parts.count == 1,
+                       let hit = ThumbnailCodec.decode(parts[0], side: larger) {
+                        return SquareRenderer.render(hit, crop: nil, side: bucket)
+                    }
                 }
+                return nil as CGImage?
             }
-            return nil as CGImage?
         }
-        if picture == nil, !Task.isCancelled, let made = await Self.withFile(entry, model: model, ticket: ticket, urgent: urgent, { file in await Self.renderStill(file, bucket: bucket) }) {
+        if picture == nil, !Task.isCancelled, let made = await Self.withFile(entry, model: model, session: session, ticket: ticket, urgent: urgent, { file in await Self.renderStill(file, bucket: bucket) }) {
             picture = made
             if !Task.isCancelled, session == model.presentationID {
-                cacheLater(disk, space: space, frames: [made], memoryKey: key)
+                cacheLater(disk, space: space, frames: [made], memoryKey: key, owner: Self.owner(entry, session))
             }
         }
         guard let picture, !Task.isCancelled, session == model.presentationID else { return nil }
@@ -361,28 +420,34 @@ struct ThumbnailSeed {
         return image
     }
 
-    private func makeFrames(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, ticket: UUID, urgent: Bool) async -> FrameSet? {
+    private func makeFrames(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, session: UUID, ticket: UUID, urgent: Bool) async -> FrameSet? {
         guard let choice = entry.thumbnail, choice.mode == .live else { return nil }
-        let session = model.presentationID
-        guard let space = await space(private: entry.vaultID != nil, model: model), !Task.isCancelled else { return nil }
+        guard session == model.presentationID, let space = await space(private: entry.vaultID != nil, model: model),
+              session == model.presentationID, !Task.isCancelled else { return nil }
         let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
-        var frames: [CGImage] = (try? await BackgroundWork.run {
-            guard let parts = store.read(disk, in: space), parts.count == choice.frames else { return [] as [CGImage] }
-            var result: [CGImage] = []
-            result.reserveCapacity(parts.count)
-            for part in parts {
-                try Task.checkCancellation()
-                guard let frame = ThumbnailCodec.decode(part, side: bucket) else { return [] }
-                result.append(frame)
+        let bytes = ThumbnailAdmission.pixelBytes(side: bucket, frames: choice.frames)
+        var frames: [CGImage] = (try? await decodeGate.run(ticket: ticket, bytes: bytes, urgent: urgent) {
+            try await BackgroundWork.run {
+                guard let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: choice.frames)), parts.count == choice.frames else { return [] as [CGImage] }
+                var result: [CGImage] = []
+                result.reserveCapacity(parts.count)
+                for part in parts {
+                    try Task.checkCancellation()
+                    guard let frame = ThumbnailCodec.decode(part, side: bucket) else { return [] }
+                    result.append(frame)
+                }
+                return result
             }
-            return result
         }) ?? []
         if frames.count != choice.frames, !Task.isCancelled {
-            frames = await Self.withFile(entry, model: model, ticket: ticket, urgent: urgent) { file in
-                await Self.renderFrames(file, choice: choice, bucket: bucket, session: session)
+            let gate = decodeGate
+            frames = await Self.withFile(entry, model: model, session: session, ticket: ticket, urgent: urgent) { file in
+                (try? await gate.run(ticket: ticket, bytes: bytes, urgent: urgent) {
+                    await Self.renderFrames(file, choice: choice, bucket: bucket, session: session) ?? []
+                }) ?? []
             } ?? []
             if frames.count == choice.frames, !Task.isCancelled, session == model.presentationID {
-                cacheLater(disk, space: space, frames: frames, memoryKey: key)
+                cacheLater(disk, space: space, frames: frames, memoryKey: key, owner: Self.owner(entry, session))
             }
         }
         guard frames.count >= LiveFramePlan.minimumFrames, !Task.isCancelled, session == model.presentationID else { return nil }
@@ -399,12 +464,12 @@ struct ThumbnailSeed {
     }
 
     /// Opens the file for the duration of `body`, inside the thumbnail gate.
-    private static func withFile<T>(_ entry: ExplorerEntry, model: AppModel, ticket: UUID, urgent: Bool, _ body: (OpenFile) async -> T?) async -> T? {
+    private static func withFile<T>(_ entry: ExplorerEntry, model: AppModel, session: UUID, ticket: UUID, urgent: Bool, _ body: (OpenFile) async -> T?) async -> T? {
         do { try await ThumbnailGate.shared.acquire(ticket: ticket, urgent: urgent) } catch { return nil }
         defer { Task { await ThumbnailGate.shared.release() } }
-        guard !Task.isCancelled, let file = try? await model.open(entry) else { return nil }
+        guard !Task.isCancelled, session == model.presentationID, let file = try? await model.open(entry) else { return nil }
         defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, session == model.presentationID else { return nil }
         return await body(file)
     }
 
@@ -419,12 +484,8 @@ struct ThumbnailSeed {
             let duration = await source.duration()
             let time = choice.map { ThumbnailPlan.stillTime($0.start, duration: duration) } ?? ThumbnailPlan.defaultStillTime(duration: duration)
             return await source.frames(at: [time], crop: choice?.crop, side: bucket, exact: choice != nil).first
-        case .pdf where file.url == nil:
-            guard let data = try? await BackgroundWork.run({ try file.data(limit: 64 * 1_048_576) }), !Task.isCancelled else { return nil }
-            return try? await BackgroundWork.run {
-                guard let page = PDFDocument(data: data)?.page(at: 0) else { return nil }
-                return SquareRenderer.top(page.thumbnail(of: CGSize(width: bucket * 2, height: bucket * 2), for: .cropBox).cgImage, side: bucket)
-            }
+        case .pdf:
+            return try? await BackgroundWork.run { DocumentRendering.firstPage(file, side: bucket) }
         default:
             guard let url = file.url else { return nil }
             let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: bucket, height: bucket), scale: 2, representationTypes: .thumbnail)

@@ -611,6 +611,7 @@ extension BrowserModel {
         // is the initiation URL and must get the same rule check as window.open(url).
         if state.popupWasOpened, state.popupInitial == nil, HTTPPolicy.allowed(destination) {
             state.popupInitial = destination
+            notePopupAttribution(tab, source: state.popupSource, initial: destination)
             shieldTabs[tab] = state
             if popupDecision(opener: state.popupSource, destination: destination, tab: tab) == .block {
                 state.stats.popups += 1; shieldTabs[tab] = state
@@ -738,7 +739,8 @@ extension BrowserModel {
             return nil
         case .allow(let background):
             shieldTabs[id] = state
-            let tab = BrowserTab(title: target.host ?? "New Tab", address: target.absoluteString, options: activeTab.options, group: activeTab.group, opener: id)
+            let tab = BrowserTab(title: target.host ?? "New Tab", address: target.absoluteString, options: activeTab.options, group: activeTab.group, opener: id,
+                                 popup: BrowserPopupAttribution(source: sourceURL, initial: target))
             auxiliaryTabs.insert(tab.id)
             var child = ShieldTabState()
             child.opener = id
@@ -762,8 +764,8 @@ extension BrowserModel {
     }
 
     func popupOrigin(_ tab: UUID) -> (source: URL?, initial: URL)? {
-        guard let state = shieldTabs[tab], let initial = state.popupInitial else { return nil }
-        return (state.popupSource, initial)
+        if let state = shieldTabs[tab], let initial = state.popupInitial { return (state.popupSource, initial) }
+        return self.tab(tab)?.popup.map { ($0.source, $0.initial) }
     }
 
     @discardableResult func setPopupRule(_ rule: PopupRule, temporary: Bool) -> Bool {
@@ -798,6 +800,7 @@ extension BrowserModel {
         var child = shieldTabs[selectedTab] ?? ShieldTabState()
         child.popupInitial = url
         child.popupSource = blocked.source
+        notePopupAttribution(selectedTab, source: blocked.source, initial: url)
         shieldTabs[selectedTab] = child
         shieldNotices[opener] = nil
     }

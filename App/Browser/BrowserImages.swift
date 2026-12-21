@@ -58,17 +58,11 @@ import FileManagerCore
 @MainActor final class SiteIconCache: ObservableObject {
     static let limit = 400
     @Published private(set) var icons: [String: UIImage] = [:]
-    private var loading: Set<String> = []
+    private var loading: [String: Task<Void, Never>] = [:]
     private var failed: Set<String> = []
     private var order: [String] = []
-    private let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil; configuration.urlCredentialStorage = nil; configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 15
-        configuration.httpMaximumConnectionsPerHost = 2
-        return URLSession(configuration: configuration)
-    }()
+    private var generation: UInt64 = 0
+    private var http: BoundedHTTPClient?
 
     static func key(_ host: String) -> String {
         let lower = host.lowercased()
@@ -83,21 +77,24 @@ import FileManagerCore
     /// Loads a host's icon once: the page's declared icon, else `/favicon.ico`.
     func load(host: String, icon: URL?, page: URL) {
         let key = Self.key(host)
-        guard icons[key] == nil, !loading.contains(key), !failed.contains(key), failed.count < 4_000 else { return }
+        guard icons[key] == nil, loading[key] == nil, loading.count < 16, !failed.contains(key), failed.count < 4_000 else { return }
         var candidates: [URL] = []
         if let icon { candidates.append(icon) }
         if var parts = URLComponents(url: page, resolvingAgainstBaseURL: false) {
             parts.path = "/favicon.ico"; parts.query = nil; parts.fragment = nil
             if let fallback = parts.url, fallback != icon { candidates.append(fallback) }
         }
-        loading.insert(key)
-        let session = session
-        Task {
+        let client = http ?? BoundedHTTPClient(cookies: [])
+        http = client
+        let ticket = generation
+        loading[key] = Task { [weak self] in
             var image: UIImage?
             for candidate in candidates where image == nil {
-                image = await Self.fetch(candidate, session: session)
+                guard !Task.isCancelled else { return }
+                image = await Self.fetch(candidate, client: client)
             }
-            loading.remove(key)
+            guard let self, !Task.isCancelled, self.generation == ticket else { return }
+            loading[key] = nil
             guard let image else { failed.insert(key); return }
             icons[key] = image
             order.append(key)
@@ -106,21 +103,18 @@ import FileManagerCore
     }
 
     func removeAll() {
+        generation &+= 1
+        for task in loading.values { task.cancel() }
+        loading = [:]; http?.close(); http = nil
         icons = [:]; order = []; failed = []
     }
 
-    private nonisolated static func fetch(_ url: URL, session: URLSession) async -> UIImage? {
+    private nonisolated static func fetch(_ url: URL, client: BoundedHTTPClient) async -> UIImage? {
+        guard HTTPPolicy.allowed(url) else { return nil }
         var request = URLRequest(url: url)
         request.setValue("image/*", forHTTPHeaderField: "Accept")
-        guard let (bytes, response) = try? await session.bytes(for: request), let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode), response.expectedContentLength <= 512 * 1024 else { return nil }
-        var data = Data()
-        do {
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > 512 * 1024 { return nil }
-            }
-        } catch { return nil }
+        guard let (data, response) = try? await client.fetch(request, maximum: 512 * 1024),
+              !Task.isCancelled, (200..<300).contains(response.statusCode) else { return nil }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 64,
                                         kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]

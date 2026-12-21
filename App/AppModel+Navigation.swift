@@ -65,6 +65,7 @@ extension AppModel {
     }
     func openFolder(_ entry: ExplorerEntry) {
         guard entry.folder, !unlockPrompt, ofOpenLibrary(entry), !entry.inTrash else { return }
+        let direct = destination == .files && !searchingEverywhere && Self.isDirectChild(entry, of: openFolderTarget)
         remember()
         highlighted = nil
         clearSearch(); selecting = false
@@ -74,7 +75,7 @@ extension AppModel {
             breadcrumbs = entry.id == Self.publicMirrorID ? [entry] : publicBreadcrumbs(entry.publicPath ?? entry.name)
             Task { await refresh() }; return
         }
-        if destination == .files, !searchingEverywhere, isDirectChild(entry) {
+        if direct {
             breadcrumbs.append(entry); Task { await refresh() }; return
         }
         // Opened from a collection or search: rebuild the full folder path.
@@ -106,11 +107,6 @@ extension AppModel {
         }
         destination = .files; highlighted = highlighting
         await refresh()
-    }
-    /// True when the entry lives directly in the folder being shown.
-    private func isDirectChild(_ entry: ExplorerEntry) -> Bool {
-        if let path = entry.publicPath { return PublicStore.parent(of: path) == publicFolder }
-        return entry.vaultID != nil && entry.parentID == vaultFolder
     }
     static func publicChain(_ path: String) -> [ExplorerEntry] {
         var chain: [ExplorerEntry] = [], current = ""

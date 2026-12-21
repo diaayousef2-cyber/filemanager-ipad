@@ -77,6 +77,46 @@ enum CrossingFuzz {
         return problems
     }
 
+    /// A benign display fallback must never permit retiring an item whose
+    /// only persistent metadata could not be authenticated or decoded.
+    static func metadataIntegrity(base: URL) async throws {
+        #if canImport(Darwin) || os(Linux)
+        let fm = FileManager.default
+        let publicRoot = base.appendingPathComponent("Public")
+        try fm.createDirectory(at: publicRoot, withIntermediateDirectories: true)
+        let vault = VaultStore(root: base.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        for beforePlan in [true, false] {
+            let name = beforePlan ? "malformed-before.txt" : "malformed-after.txt"
+            let source = publicRoot.appendingPathComponent(name)
+            let content = Data("keep this file".utf8)
+            try content.write(to: source)
+            if beforePlan { try ItemAttributes.set(ItemAttributes.annotation, Data([0xFF, 0xFE]), at: source.path) }
+            let id = try await vault.planIntoVault([name], publicRoot: publicRoot, parent: nil, copy: false, destination: "Private")
+            if !beforePlan { try ItemAttributes.set(ItemAttributes.annotation, Data([0xFF, 0xFE]), at: source.path) }
+            let result = try await vault.runCrossing(id, publicRoot: publicRoot)
+            guard !result.failures.isEmpty, try Data(contentsOf: source) == content,
+                  result.vaultItems.count == 1 else { throw FMError.invalidData }
+        }
+        let folder = publicRoot.appendingPathComponent("Artwork")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let old = folder.appendingPathComponent("cover.jpg"), renamed = folder.appendingPathComponent("renamed.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: old)
+        guard let identity = PublicFileIdentity.read(old) else { throw FMError.invalidData }
+        let cover = AlbumCover(source: PlaylistReference(path: "Artwork/cover.jpg", identity: identity))
+        let annotation = ItemAnnotation(note: "folder note", folderArtwork: cover)
+        try ItemAttributes.set(ItemAttributes.annotation, annotation.encoded(privateMode: false, kind: .folder), at: folder.path)
+        try fm.moveItem(at: old, to: renamed)
+        let transfer = try await vault.planIntoVault(["Artwork"], publicRoot: publicRoot, parent: nil, copy: true, destination: "Private")
+        let result = try await vault.runCrossing(transfer, publicRoot: publicRoot)
+        guard let id = result.vaultItems.first, result.failures.isEmpty,
+              let media = try await vault.list(parent: id).first else { throw FMError.invalidData }
+        let imported = try await vault.item(id)
+        guard imported.annotation?.folderArtwork?.source.item == media.id, media.name == "renamed.jpg" else { throw FMError.invalidData }
+        await vault.lock()
+        #endif
+    }
+
     /// Deterministic regressions for an external edit that preserves both length
     /// and modification date, during a resume and after the copy is committed.
     static func sourceIntegrity(base: URL) async throws {

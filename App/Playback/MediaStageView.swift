@@ -199,11 +199,15 @@ struct StageWindowView: View {
         let moving = morphTransform(to: frame)
         let closing = live.closingPicture == window.id
         ZStack {
-            MediaCanvas(item: item, stage: stage, compact: pictured && min(frame.width, frame.height) < 260)
-                .id(ObjectIdentifier(item))
-                .transition(.opacity)
-                .opacity(pictured ? window.opacity : 1)
-                .allowsHitTesting(false)
+            if !hidden || item.playback?.pictureInPictureActive == true {
+                MediaCanvas(item: item, stage: stage, compact: pictured && min(frame.width, frame.height) < 260)
+                    .id(ObjectIdentifier(item))
+                    .transition(.opacity)
+                    .opacity(pictured ? window.opacity : 1)
+                    .allowsHitTesting(false)
+            } else if let poster = item.poster {
+                Image(uiImage: poster).resizable().scaledToFit().allowsHitTesting(false)
+            }
             switch placement {
             case .full:
                 PlayerScreen(stage: stage, live: live, item: item, expanded: window.mode.expanded, frame: frame, full: full, safe: safe, insets: insets(frame))
@@ -314,7 +318,7 @@ struct MediaCanvas: View {
                     .offset(x: viewport.x * geometry.size.width + item.stretch.x, y: viewport.y * geometry.size.height + item.stretch.y)
                     .clipped()
                 if let playback = item.playback {
-                    SubtitleOverlay(playback: playback, clock: playback.clock, size: geometry.size)
+                    SubtitleOverlay(playback: playback, size: geometry.size)
                 }
             }
         }
@@ -330,7 +334,7 @@ struct MediaCanvas: View {
             else { VideoCanvas(playback: playback, item: item) }
         }
         else if let image = item.image { Image(uiImage: image).resizable().aspectRatio(contentMode: item.fill ? .fill : .fit) }
-        else if let gif = item.gif { AnimatedImage(data: gif, paused: item.imagePaused) }
+        else if let source = item.gifSource { AnimatedImage(source: source, poster: item.poster, paused: item.imagePaused) }
         else if let error = item.error { ContentUnavailableView("Cannot show this file", systemImage: "exclamationmark.triangle", description: Text(error)).foregroundStyle(.white) }
         else { ProgressView().tint(.white) }
     }
@@ -399,10 +403,15 @@ struct AudioArtwork: View {
             guard playback.duration > 0, let asset = playback.asset, !playback.streamed else { return }
             if cover == nil, let items = try? await asset.load(.commonMetadata),
                let artwork = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: .commonIdentifierArtwork).first,
-               let data = try? await artwork.load(.dataValue) { cover = await ThumbnailWorker.shared.image(data: data, dimension: 900) }
-            if !compact, peaks.isEmpty {
-                peaks = await Waveform.shared.peaks(for: playback.file.entry.id + ":" + playback.file.entry.modified.timeIntervalSince1970.description, asset: asset)
+               let data = try? await artwork.load(.dataValue) {
+                let image = await ThumbnailWorker.shared.image(data: data, dimension: 900)
+                if !Task.isCancelled { cover = image }
             }
+        }
+        .task(id: !compact && playback.duration > 0) {
+            guard !compact, playback.duration > 0, peaks.isEmpty, let asset = playback.asset, !playback.streamed else { return }
+            let result = await Waveform.shared.peaks(for: playback.file.entry.id + ":" + playback.file.entry.modified.timeIntervalSince1970.description, asset: asset)
+            if !Task.isCancelled { peaks = result }
         }
     }
 }
@@ -410,7 +419,6 @@ struct AudioArtwork: View {
 /// Subtitles drawn by the app (one style for both decoders), sized to the window.
 struct SubtitleOverlay: View {
     @ObservedObject var playback: PlaybackController
-    @ObservedObject var clock: PlaybackClock
     let size: CGSize
     @AppStorage("subtitleSize") private var subtitleSize = 1.0
     @AppStorage("subtitleBackground") private var subtitleBackground = true
@@ -540,7 +548,7 @@ struct PictureChrome: View {
                 if !compact { icon("goforward.10", "Forward ten seconds", id: "picture.forward") { playback.jump(10) } }
             } else {
                 if item.queue.count > 1 { icon("chevron.backward", "Previous", id: "picture.previous") { stage.advance(item, direction: -1, automatic: false) } }
-                if item.gif != nil || item.playlistID != nil {
+                if item.gifSource != nil || item.playlistID != nil {
                     icon(item.imagePaused ? "play.fill" : "pause.fill", item.imagePaused ? "Play" : "Pause", id: "picture.play") { item.imagePaused.toggle() }
                 }
                 if item.queue.count > 1 { icon("chevron.forward", "Next", id: "picture.next") { stage.advance(item, direction: 1, automatic: false) } }
@@ -1090,12 +1098,10 @@ private struct ShelfPoster: View {
         ZStack {
             Design.color(item.kind).opacity(0.35)
             if let poster = item.poster { Image(uiImage: poster).resizable().scaledToFill() }
-            else if let entry = item.groupPosterEntry {
-                TileImage(entry: entry, style: TileStyle(obscured: model.obscured, session: model.presentationID,
+            else if item.kind != .audio {
+                TileImage(entry: item.groupPosterEntry ?? item.file.entry, style: TileStyle(obscured: model.obscured, session: model.presentationID,
                     pictureSide: 64, allowLiveThumbnails: false), model: model, symbolSize: 15)
-            }
-            else { Image(systemName: item.kind.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
+            } else { Image(systemName: item.kind.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
         }
-        .onAppear { if item.poster == nil, item.groupPosterEntry == nil { item.makePoster() } }
     }
 }

@@ -207,6 +207,9 @@ struct BrowserSettingsPanel: View {
         NavigationStack {
             Form {
                 BrowserPanelError(model: model)
+                if let memory = model.recoveryMemory, let owner = model.recoveryOwner, let vault = model.vault {
+                    BrowserRecoverySection(memory: memory, model: model, owner: owner, vault: vault)
+                }
                 Section("Start and Search") {
                     Picker("Search engine", selection: preference(\.searchEngine)) {
                         ForEach(BrowserSearchEngine.allCases) { Text($0.rawValue).tag($0) }

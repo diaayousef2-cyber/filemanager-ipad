@@ -1,4 +1,5 @@
 import Foundation
+import CGuard
 
 public enum PlaylistMode: String, Codable, CaseIterable, Sendable {
     case once, repeatAll, repeatOne, shuffle
@@ -22,7 +23,23 @@ public struct PublicFileIdentity: Codable, Hashable, Sendable {
               let type = attributes[.type] as? FileAttributeType, type == .typeRegular || type == .typeDirectory else { return nil }
         self.device = device; self.inode = inode; self.created = created
     }
+    private init(device: UInt64, inode: UInt64, created: Date) {
+        self.device = device; self.inode = inode; self.created = created
+    }
     public static func read(_ url: URL) -> Self? {
+        #if os(Linux)
+        // Foundation on some Linux filesystems reports ctime as creationDate.
+        // statx's real birth time survives a rename, as APFS creation dates do.
+        var native = FMDownloadObject()
+        let result = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return fm_download_object(path, &native)
+        }
+        if result == 0, native.inode != 0 {
+            let created = Date(timeIntervalSince1970: Double(native.birth_seconds) + Double(native.birth_nanos) / 1_000_000_000)
+            return Self(device: native.device, inode: native.inode, created: created)
+        }
+        #endif
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         return Self(attributes: attributes)
     }

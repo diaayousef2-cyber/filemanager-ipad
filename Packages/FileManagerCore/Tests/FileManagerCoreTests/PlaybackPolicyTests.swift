@@ -2,6 +2,66 @@ import XCTest
 @testable import FileManagerCore
 
 final class PlaybackPolicyTests: XCTestCase {
+    func testSuspensionReasonsCannotResumeThroughEachOtherOrAnExplicitPause() {
+        for coverFirst in [false, true] {
+            for uncoverFirst in [false, true] {
+                for allowed in [false, true] {
+                    for pause in [false, true] {
+                        var gate = PlaybackSuspension()
+                        if coverFirst { XCTAssertTrue(gate.cover(wantsPlay: true)); XCTAssertTrue(gate.beginInterruption(wantsPlay: false)) }
+                        else { XCTAssertTrue(gate.beginInterruption(wantsPlay: true)); XCTAssertTrue(gate.cover(wantsPlay: false)) }
+                        XCTAssertFalse(gate.cover(wantsPlay: false)); XCTAssertFalse(gate.beginInterruption(wantsPlay: false))
+                        if pause { gate.cancelResume() }
+                        if uncoverFirst {
+                            XCTAssertFalse(gate.uncover()); XCTAssertTrue(gate.active)
+                            XCTAssertEqual(gate.endInterruption(shouldResume: allowed), allowed && !pause)
+                        } else {
+                            XCTAssertFalse(gate.endInterruption(shouldResume: allowed)); XCTAssertTrue(gate.active)
+                            XCTAssertEqual(gate.uncover(), allowed && !pause)
+                        }
+                        XCTAssertFalse(gate.active); XCTAssertFalse(gate.resumeWanted)
+                        XCTAssertFalse(gate.uncover()); XCTAssertFalse(gate.endInterruption(shouldResume: true))
+                    }
+                }
+            }
+        }
+        var paused = PlaybackSuspension()
+        paused.beginInterruption(wantsPlay: false)
+        XCTAssertFalse(paused.endInterruption(shouldResume: true))
+    }
+
+    func testWaveformEnvelopeMatchesScalarPeaksAcrossPacketBoundaries() throws {
+        for count in [1, 17, 480, 3073, 4096] {
+            for bins in [1, 7, 480] {
+                let samples = (0..<(count + 4)).map { i in i % 13 == 0 ? Int16.min : Int16(truncatingIfNeeded: i * 3_001) }
+                var expected = Array(repeating: UInt32(0), count: bins)
+                for (i, sample) in samples.enumerated() {
+                    let bin = min(bins - 1, i * bins / count)
+                    expected[bin] = max(expected[bin], Int32(sample).magnitude)
+                }
+                let top = max(Float(0.05 * 32768), Float(expected.max() ?? 0))
+                var envelope = try XCTUnwrap(WaveformEnvelope(duration: Double(count), sampleRate: 1, bins: bins))
+                XCTAssertEqual(envelope.normalized(), [])
+                samples.withUnsafeBufferPointer { data in
+                    for i in stride(from: 0, to: data.count, by: 31) {
+                        envelope.append(UnsafeBufferPointer(rebasing: data[i..<min(i + 31, data.count)]))
+                    }
+                }
+                XCTAssertEqual(envelope.normalized(), expected.map { Float($0) / top })
+            }
+        }
+        XCTAssertNil(WaveformEnvelope(duration: .nan, sampleRate: 4000, bins: 480))
+    }
+
+    func testSlowExactSeekCannotBeAcknowledgedByItsTimeout() {
+        XCTAssertEqual(PlaybackSeekDeadline.action(dragging: false, hasNewer: false, extended: false), .waitForDecoder)
+        XCTAssertEqual(PlaybackSeekDeadline.action(dragging: false, hasNewer: false, extended: true), .abandon)
+        for extended in [false, true] {
+            XCTAssertEqual(PlaybackSeekDeadline.action(dragging: true, hasNewer: false, extended: extended), .supersede)
+            XCTAssertEqual(PlaybackSeekDeadline.action(dragging: false, hasNewer: true, extended: extended), .supersede)
+        }
+    }
+
     func testVLCRepeatClockRejectsImpossibleInterpolationAndFalseWrap() {
         var clock = VLCRepeatClock()
         clock.reset(seconds: 0, at: 100)

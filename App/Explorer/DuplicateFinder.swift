@@ -51,6 +51,14 @@ private actor DuplicateVisualMatcher {
     @Published private(set) var skipped = 0
     @Published private(set) var limited = false
     @Published private(set) var problem: String?
+    private(set) var observations: [String: DuplicateFileStamp] = [:]
+    private var artworkSources: [PlaylistReference] = []
+    private var artworkComplete = true
+    @Published private(set) var protectedCount = 0
+    @Published private(set) var exactReady = false
+    private var skippedIDs: Set<String> = []
+    private(set) var scanID = UUID()
+    private enum DigestPass: Sendable { case middle, edges, full }
     private var task: Task<Void, Never>?
     private var request = UUID()
     private var lastUpdate = Date.distantPast
@@ -67,78 +75,104 @@ private actor DuplicateVisualMatcher {
             }
             do {
                 let files: [ExplorerEntry]
+                let protected: Int, artwork: [PlaylistReference], complete: Bool
                 if privateMode {
-                    let records = try await model.vault.allFiles()
-                    files = try await BackgroundWork.run { records.map(AppModel.entry) }
+                    let catalog = try await model.vault.duplicateCatalog()
+                    files = try await BackgroundWork.run { catalog.files.map(AppModel.entry) }
+                    protected = catalog.protectedCount; artwork = catalog.artworkSources; complete = catalog.artworkComplete
                 } else {
-                    let records = try await model.publicStore.allFiles()
+                    let catalog = try await model.publicStore.duplicateCatalog()
                     files = try await BackgroundWork.run {
-                        records.map { item in
+                        catalog.files.map { item in
                             var entry = AppModel.entry(item); entry.location = PublicStore.parent(of: item.path); return entry
                         }
                     }
+                    protected = catalog.protectedCount; artwork = catalog.artworkSources; complete = catalog.artworkComplete
                 }
                 try self.check(model, session: session, token: token)
-                // A saved adaptive stream represents an entire package, not
-                // merely its manifest. Never mistake equal manifests for equal media.
+                self.protectedCount = protected; self.artworkSources = artwork; self.artworkComplete = complete
                 let (eligible, sizes) = try await BackgroundWork.run {
-                    let eligible = files.filter { !$0.inTrash && !$0.folder && !SavedStream.isPlaylist($0.name) && $0.size >= 0 &&
+                    let eligible = files.filter { !$0.inTrash && !$0.folder && !DuplicatePackages.isManifest($0.name) && $0.size >= 0 &&
                         ($0.vaultID != nil ? $0.storage != nil : $0.publicIdentity != nil) }
-                    return (eligible, Dictionary(grouping: eligible, by: \.size).values.filter { $0.count > 1 })
+                    // Store lightweight indices; an ExplorerEntry can carry artwork, notes and names.
+                    var first: [Int64: Int] = [:], collisions: [Int64: [Int]] = [:]
+                    for (i, entry) in eligible.enumerated() {
+                        if i & 4095 == 0 { try Task.checkCancellation() }
+                        if let initial = first[entry.size] {
+                            if collisions[entry.size] == nil { collisions[entry.size] = [initial] }
+                            collisions[entry.size, default: []].append(i)
+                        } else { first[entry.size] = i }
+                    }
+                    return (eligible, Array(collisions.values))
                 }
                 try self.check(model, session: session, token: token)
                 self.skipped = files.count - eligible.count
-                var exactIDs: Set<String> = []
-                var exactMatches: [DuplicateMatch] = []
-                self.setProgress("Comparing file samples", 0, sizes.reduce(0) { $0 + $1.count }, force: true)
+                var exactIDs: Set<String> = [], exactMatches: [DuplicateMatch] = []
+                let candidateCount = sizes.reduce(0) { $0 + $1.count }
+                self.setProgress("Comparing file samples", 0, candidateCount, force: true)
                 var read = 0
-                for candidates in sizes {
-                    var sampled: [Data: [ExplorerEntry]] = [:]
-                    for entry in candidates {
+                func buckets(_ indices: [Int], _ pass: DigestPass, first: Bool = false) async throws -> [[Int]] {
+                    // Most sampled hashes are unique. Keep a scalar first slot rather
+                    // than allocating a separate Array and a scan result for each one.
+                    var firstHit: [Data: (index: Int, stamp: DuplicateFileStamp)] = [:], colliding: [Data: [Int]] = [:]
+                    for index in indices {
                         try self.check(model, session: session, token: token)
+                        let entry = eligible[index], prior = self.observations[entry.id]
                         do {
-                            let value = try await self.digest(entry, model: model, sample: true)
-                            try self.check(model, session: session, token: token)
-                            sampled[value, default: []].append(entry)
-                        } catch is CancellationError { throw CancellationError() }
-                        catch { self.skipped += 1 }
-                        read += 1; self.setProgress("Comparing file samples", read, self.total)
-                    }
-                    for (sampleHash, group) in sampled where group.count > 1 {
-                        var digests: [Data: [ExplorerEntry]] = [:]
-                        // Small files were already hashed in full. Do not read
-                        // them again merely to reach the same conclusion.
-                        if group[0].size <= 3 * 65_536 { digests[sampleHash] = group }
-                        for entry in group where group[0].size > 3 * 65_536 {
-                            try self.check(model, session: session, token: token)
-                            self.setProgress("Verifying identical data · " + entry.name, read, self.total, force: true)
-                            do {
-                                let value = try await self.digest(entry, model: model, sample: false) { [weak self] offset, length in
-                                    Task { @MainActor in
-                                        guard let self, self.request == token, self.running else { return }
-                                        let done = ByteCountFormatter.string(fromByteCount: offset, countStyle: .file)
-                                        let total = ByteCountFormatter.string(fromByteCount: length, countStyle: .file)
-                                        self.phase = "Verifying " + entry.name + " · " + done + " / " + total
-                                    }
+                            let (value, stamp) = try await self.digest(entry, model: model, pass: pass, prior: prior) { [weak self] offset, length in
+                                Task { @MainActor in
+                                    guard let self, self.request == token, self.running else { return }
+                                    let done = ByteCountFormatter.string(fromByteCount: offset, countStyle: .file)
+                                    let total = ByteCountFormatter.string(fromByteCount: length, countStyle: .file)
+                                    self.phase = "Verifying " + entry.name + " · " + done + " / " + total
                                 }
-                                try self.check(model, session: session, token: token)
-                                digests[value, default: []].append(entry)
-                            } catch is CancellationError { throw CancellationError() }
-                            catch { self.skipped += 1 }
+                            }
+                            try self.check(model, session: session, token: token)
+                            if let first = firstHit[value] {
+                                if colliding[value] == nil {
+                                    colliding[value] = [first.index]; self.observations[eligible[first.index].id] = first.stamp
+                                }
+                                colliding[value, default: []].append(index); self.observations[entry.id] = stamp
+                            } else { firstHit[value] = (index, stamp) }
+                        } catch is CancellationError { throw CancellationError() }
+                        catch { try self.check(model, session: session, token: token); self.noteSkip(entry.id) }
+                        if first { read += 1; self.setProgress("Comparing file samples", read, candidateCount) }
+                    }
+                    return Array(colliding.values)
+                }
+                for candidates in sizes {
+                    var published: Set<Int> = []
+                    let small = DuplicateReadPlan.fullFirst(UInt64(eligible[candidates[0]].size), privateFile: privateMode)
+                    let prelim = try await buckets(candidates, small ? .full : .middle, first: true)
+                    for group in prelim {
+                        let equals: [[Int]]
+                        if small { equals = [group] }
+                        else {
+                            var verified: [[Int]] = []
+                            for edge in try await buckets(group, .edges) {
+                                verified += try await buckets(edge, .full)
+                            }
+                            equals = verified
                         }
-                        for equal in digests.values where equal.count > 1 {
+                        for equal in equals {
                             let sorted = try await BackgroundWork.run {
-                                equal.sorted {
+                                equal.map { eligible[$0] }.sorted {
                                     let left = $0.created ?? $0.modified, right = $1.created ?? $1.modified
                                     return left == right ? $0.id < $1.id : left < right
                                 }
                             }
                             exactIDs.formUnion(sorted.dropFirst().map(\.id))
-                            if exactMatches.count < 5_000 { exactMatches.append(DuplicateMatch(entries: sorted, percent: 100, exact: true)) }
+                            if exactMatches.count < 5_000 {
+                                exactMatches.append(DuplicateMatch(entries: sorted, percent: 100, exact: true)); published.formUnion(equal)
+                            }
                             else { self.limited = true }
                         }
                     }
+                    for index in candidates where !published.contains(index) { self.observations.removeValue(forKey: eligible[index].id) }
                 }
+                try self.check(model, session: session, token: token)
+                self.matches = exactMatches.sorted { $0.entries[0].size > $1.entries[0].size }
+                self.exactReady = true
 
                 var near: [DuplicateMatch] = []
                 if similar {
@@ -152,15 +186,16 @@ private actor DuplicateVisualMatcher {
                         try self.check(model, session: session, token: token)
                         if near.count >= DuplicateVisualMatcher.maximumMatches { self.limited = true; break }
                         do {
-                            let signature = try await self.fingerprints(entry, model: model)
+                            let (signature, stamp) = try await self.fingerprints(entry, model: model, prior: self.observations[entry.id])
                             try self.check(model, session: session, token: token)
                             if let signature {
+                                self.observations[entry.id] = stamp
                                 let found = try await matcher.ingest(entry, signature: signature)
                                 try self.check(model, session: session, token: token)
                                 near.append(contentsOf: found)
-                            } else { self.skipped += 1 }
+                            } else { self.noteSkip(entry.id) }
                         } catch is CancellationError { throw CancellationError() }
-                        catch { self.skipped += 1 }
+                        catch { try self.check(model, session: session, token: token); self.noteSkip(entry.id) }
                         self.setProgress("Comparing visual content", index + 1, media.count)
                     }
                     let comparisonLimited = await matcher.limited
@@ -192,6 +227,7 @@ private actor DuplicateVisualMatcher {
                 }
                 try self.check(model, session: session, token: token)
                 self.matches = ordered
+                self.pruneObservations()
                 self.completed = true; self.phase = "Scan finished"
             } catch is CancellationError {} catch {
                 if token == self.request, session == model.presentationID { self.problem = FileJob.message(error) }
@@ -203,7 +239,71 @@ private actor DuplicateVisualMatcher {
 
     func cancel(clear: Bool = false) {
         request = UUID(); task?.cancel(); task = nil; running = false
-        if clear { matches = []; completed = false; skipped = 0; limited = false; problem = nil }
+        if clear {
+            scanID = UUID(); observations = [:]; artworkSources = []; artworkComplete = true; skippedIDs = []; matches = []
+            completed = false; exactReady = false; skipped = 0; protectedCount = 0; limited = false; problem = nil
+        } else if exactReady {
+            completed = true; phase = "Visual scan stopped"; pruneObservations()
+        }
+    }
+    private func noteSkip(_ id: String) {
+        if skippedIDs.insert(id).inserted { skipped += 1 }
+    }
+    private func pruneObservations() {
+        let ids = Set(matches.lazy.flatMap { $0.entries.lazy.map(\.id) })
+        observations = observations.filter { ids.contains($0.key) }; skippedIDs = []
+    }
+    func didMove(_ ids: Set<String>, from token: UUID) {
+        guard token == scanID, !ids.isEmpty else { return }
+        matches = matches.compactMap { group in
+            guard group.entries.contains(where: { ids.contains($0.id) }) else { return group }
+            let remaining = group.entries.filter { !ids.contains($0.id) }
+            guard remaining.count > 1 else { return nil }
+            var kept = group; kept.entries = remaining; return kept
+        }
+        pruneObservations()
+    }
+    /// Match complete files but never infer that file-specific records are disposable.
+    /// Read user metadata only on explicit bulk selection, only for true matches.
+    func extraPlainCopies(model: AppModel, refreshArtwork: Bool = false) async throws -> Set<String> {
+        guard completed, !running, artworkComplete else { throw FMError.unsupported("Some folder artwork could not be verified. Review the files individually.") }
+        let token = scanID, session = model.presentationID, privateMode = model.inVault
+        let exact = matches.filter(\.exact), stamps = observations, catalogArtwork = artworkSources
+        guard !exact.isEmpty else { return [] }
+        await model.playlistSave?.value; await model.pictureGroupSave?.value
+        let store = model.publicStore
+        let albums: [FileAlbum], groups: [PictureGroup], customized: Set<UUID>, artwork: [PlaylistReference]
+        if privateMode {
+            albums = try await model.vault.albumSnapshot().albums
+            groups = try await model.vault.pictureGroups()
+            let ids = try await BackgroundWork.run { Set(exact.lazy.flatMap { $0.entries.lazy.compactMap(\.vaultID) }) }
+            (customized, artwork) = try await model.vault.customDuplicateItems(ids)
+        } else {
+            albums = try await model.publicPlaylists.load(); groups = try await model.publicPictureGroups.load()
+            customized = []; artwork = refreshArtwork ? try await BackgroundWork.run { try store.liveDuplicateArtwork() } : catalogArtwork
+        }
+        let result = try await BackgroundWork.run {
+            let referenced = DuplicateReferenceProtection(albums: albums, groups: groups, artwork: artwork)
+            var extras = Set<String>()
+            for group in exact {
+                try Task.checkCancellation()
+                var plain = [String](), hasKeeper = false
+                for entry in group.entries {
+                    guard !referenced.contains(item: entry.vaultID, path: entry.publicPath, identity: entry.publicIdentity),
+                          let stamp = stamps[entry.id] else { hasKeeper = true; continue }
+                    let unmodified: Bool
+                    if let id = entry.vaultID { unmodified = !customized.contains(id) }
+                    else if let path = entry.publicPath { unmodified = store.isPlainDuplicate(path, stamp: stamp) }
+                    else { unmodified = false }
+                    if unmodified { plain.append(entry.id) } else { hasKeeper = true }
+                }
+                // An unreadable or stale keeper is never trusted by the subsequent trash action.
+                if hasKeeper { extras.formUnion(plain) } else { extras.formUnion(plain.dropFirst()) }
+            }
+            return extras
+        }
+        guard scanID == token, model.presentationID == session, !running, completed else { throw CancellationError() }
+        return result
     }
     private func check(_ model: AppModel, session: UUID, token: UUID) throws {
         try Task.checkCancellation()
@@ -214,15 +314,17 @@ private actor DuplicateVisualMatcher {
         guard force || count == total || now.timeIntervalSince(lastUpdate) >= 0.2 else { return }
         lastUpdate = now; phase = title; done = count; self.total = total
     }
-    private func digest(_ entry: ExplorerEntry, model: AppModel, sample: Bool, progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws -> Data {
+    private func digest(_ entry: ExplorerEntry, model: AppModel, pass: DigestPass, prior: DuplicateFileStamp?,
+                        progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> (Data, DuplicateFileStamp) {
         let file = try await openVerified(entry, model: model)
         defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
         return try await BackgroundWork.run {
-            try Self.validate(file)
+            let stamp = try Self.observation(file, prior: prior)
             let size = UInt64(max(0, entry.size))
             var hash = SHA256()
             let handle = try file.url.map { try FileHandle(forReadingFrom: $0) }
             defer { try? handle?.close() }
+            try Self.validate(file, against: stamp, descriptor: handle?.fileDescriptor)
             func read(_ offset: UInt64, _ amount: Int) throws -> Data {
                 try Task.checkCancellation()
                 if let reader = file.reader { return try reader.read(offset: offset, count: amount) }
@@ -231,25 +333,27 @@ private actor DuplicateVisualMatcher {
                 let bytes = try BoundedIO.readUpTo(handle, count: amount)
                 guard bytes.count == amount else { throw FMError.conflict }; return bytes
             }
-            if sample, size > 3 * 65_536 {
-                let amount = 65_536
-                for offset in [UInt64(0), (size - UInt64(amount)) / 2, size - UInt64(amount)] {
-                    hash.update(data: try read(offset, amount))
-                }
-            } else {
+            let amount = DuplicateReadPlan.sampleBytes
+            switch pass {
+            case .middle:
+                let offset = DuplicateReadPlan.middle(size, privateFile: file.reader != nil)
+                hash.update(data: try read(offset, amount))
+            case .edges:
+                hash.update(data: try read(0, amount)); hash.update(data: try read(size - UInt64(amount), amount))
+            case .full:
                 var offset: UInt64 = 0
                 var lastReport = ProcessInfo.processInfo.systemUptime
                 while offset < size {
                     let length = Int(min(UInt64(1_048_576), size - offset))
                     hash.update(data: try read(offset, length)); offset += UInt64(length)
                     let now = ProcessInfo.processInfo.systemUptime
-                    if !sample, now - lastReport >= 0.5 {
+                    if now - lastReport >= 0.5 {
                         lastReport = now; progress(Int64(offset), Int64(size))
                     }
                 }
             }
-            try Self.validate(file)
-            return Data(hash.finalize())
+            try Self.validate(file, against: stamp, descriptor: handle?.fileDescriptor)
+            return (Data(hash.finalize()), stamp)
         }
     }
 
@@ -271,30 +375,44 @@ private actor DuplicateVisualMatcher {
         return file
     }
 
-    private nonisolated static func validate(_ file: OpenFile) throws {
+    private nonisolated static func observation(_ file: OpenFile, prior: DuplicateFileStamp?) throws -> DuplicateFileStamp {
+        let captured: DuplicateFileStamp
+        if let reader = file.reader { captured = reader.openingRevision }
+        else if let url = file.url { captured = try DuplicateFileStamp(url) }
+        else { throw FMError.invalidData }
+        guard prior == nil || prior == captured else { throw FMError.conflict }
+        return captured
+    }
+
+    private nonisolated static func validate(_ file: OpenFile, against stamp: DuplicateFileStamp, descriptor: Int32? = nil) throws {
         if let reader = file.reader {
-            guard file.entry.size >= 0, reader.size == UInt64(file.entry.size) else { throw FMError.conflict }
+            guard file.entry.size >= 0, reader.size == UInt64(file.entry.size), reader.stillMatchesScan(stamp) else { throw FMError.conflict }
         } else {
-            guard let url = file.url, let identity = file.entry.publicIdentity,
-                  PublicFileRevision(identity: identity, size: file.entry.size, modified: file.entry.modified).matches(url) else { throw FMError.conflict }
+            guard let url = file.url, let identity = file.entry.publicIdentity, stamp.describes(identity, size: file.entry.size, modified: file.entry.modified),
+                  stamp.matches(url, descriptor: descriptor) else { throw FMError.conflict }
         }
     }
 
-    private func fingerprints(_ entry: ExplorerEntry, model: AppModel) async throws -> VisualMediaSignature? {
+    private func fingerprints(_ entry: ExplorerEntry, model: AppModel, prior: DuplicateFileStamp?) async throws -> (VisualMediaSignature?, DuplicateFileStamp) {
         let file = try await openVerified(entry, model: model)
         defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
-        try await BackgroundWork.run { try Self.validate(file) }
+        let stamp = try await BackgroundWork.run {
+            let stamp = try Self.observation(file, prior: prior)
+            try Self.validate(file, against: stamp); return stamp
+        }
+        let signature: VisualMediaSignature?
         if entry.kind == .image {
-            return try await BackgroundWork.run {
+            signature = try await BackgroundWork.run {
                 guard let source = file.imageSource(),
                       let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                         kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 96,
                         kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true
                       ] as CFDictionary), let fingerprint = Self.fingerprint(image) else { return nil }
-                try Self.validate(file); return VisualMediaSignature(still: fingerprint)
+                return VisualMediaSignature(still: fingerprint)
             }
-        }
-        return try await Self.videoSignature(file)
+        } else { signature = try await Self.videoSignature(file) }
+        try await BackgroundWork.run { try Self.validate(file, against: stamp) }
+        return (signature, stamp)
     }
 
     private nonisolated static func videoSignature(_ file: OpenFile) async throws -> VisualMediaSignature? {
@@ -331,7 +449,6 @@ private actor DuplicateVisualMatcher {
             }
             try Task.checkCancellation()
         } onCancel: { generator.cancelAllCGImageGeneration() }
-        try validate(file)
         return VisualMediaSignature(movie: grid, frames: frames)
     }
 
@@ -353,15 +470,8 @@ struct DuplicateFinderView: View {
     @State private var similar = true
     @State private var selected: Set<String> = []
     @State private var confirming = false
-    private var entries: [ExplorerEntry] {
-        var remaining = selected, result: [ExplorerEntry] = []
-        result.reserveCapacity(selected.count)
-        for group in scan.matches {
-            for entry in group.entries where remaining.remove(entry.id) != nil { result.append(entry) }
-            if remaining.isEmpty { break }
-        }
-        return result
-    }
+    @State private var pending = false
+    @State private var autoSelected: Set<String> = []
     /// A full exact group can never be selected for deletion accidentally.
     private var keepsCopy: Bool {
         selected.isEmpty || scan.matches.allSatisfy { group in !group.exact || group.entries.contains { !selected.contains($0.id) } }
@@ -370,29 +480,36 @@ struct DuplicateFinderView: View {
     var body: some View {
         List {
             Section {
-                Toggle("Find visually similar photos and videos", isOn: $similar).disabled(scan.running)
+                Toggle("Find visually similar photos and videos", isOn: $similar).disabled(scan.running || pending)
                 if scan.running {
                     ProgressView(value: Double(scan.done), total: Double(max(1, scan.total))) {
                         Text(scan.phase)
                     } currentValueLabel: { Text("\(scan.done) / \(scan.total)").monospacedDigit() }
-                    Button("Cancel Scan", role: .cancel) { scan.cancel(clear: true) }
+                    Button(scan.exactReady ? "Stop Visual Scan and Keep Identical Matches" : "Cancel Scan", role: .cancel) { scan.cancel(clear: !scan.exactReady) }
                 } else {
                     Button(scan.completed ? "Scan Again" : "Find Duplicates", systemImage: "doc.on.doc.magnifyingglass") {
-                        selected = []; scan.start(model: model, similar: similar)
-                    }
+                        selected = []; autoSelected = []; scan.start(model: model, similar: similar)
+                    }.disabled(pending)
                 }
                 if let problem = scan.problem { Text(problem).foregroundStyle(.red) }
+                if scan.protectedCount > 0 { Text("Kept playlist folders and their components out of this scan (\(scan.protectedCount) catalogued items).").font(.caption).foregroundStyle(.secondary) }
                 if scan.completed {
                     LabeledContent("Match groups", value: scan.matches.count.formatted())
                     if selected.isEmpty, scan.matches.contains(where: \.exact) {
                         Button("Select Extra Identical Copies", systemImage: "checklist") {
-                            var extras = Set<String>()
-                            for group in scan.matches where group.exact {
-                                extras.formUnion(group.entries.dropFirst().map(\.id))
+                            let token = scan.scanID, session = model.presentationID
+                            pending = true
+                            Task { @MainActor in
+                                defer { if token == scan.scanID { pending = false } }
+                                do {
+                                    let extras = try await scan.extraPlainCopies(model: model)
+                                    guard token == scan.scanID, session == model.presentationID else { return }
+                                    selected = extras; autoSelected = extras
+                                    if extras.isEmpty { model.showToast("Every copy is in use or has its own edits.", symbol: "checkmark.shield") }
+                                } catch { if token == scan.scanID, !(error is CancellationError) { model.notice = FileJob.message(error) } }
                             }
-                            selected = extras
-                        }
-                        Text("Keeps the earliest copy in each identical group. Similar photos and videos are never selected for you.")
+                        }.disabled(pending)
+                        Text("Keeps customized files and files used by albums, folder covers, or picture groups. Otherwise the earliest copy stays. Similar media are never selected for you.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if scan.skipped > 0 { Text("\(scan.skipped) unreadable, unsupported or changed items were skipped.").font(.caption).foregroundStyle(.secondary) }
@@ -417,11 +534,12 @@ struct DuplicateFinderView: View {
         .navigationTitle("Find Duplicates")
         .safeAreaInset(edge: .bottom) {
             if !selected.isEmpty {
-                let allowed = keepsCopy
+                let allowed = keepsCopy && !scan.running && !pending
                 VStack(spacing: 6) {
-                    if !allowed { Text("Keep at least one copy of every identical group.").font(.footnote) }
+                    if !keepsCopy { Text("Keep at least one copy of every identical group.").font(.footnote) }
+                    else if scan.running { Text("Finish or stop the visual scan before moving files.").font(.footnote) }
                     HStack {
-                        Button("Deselect All") { selected = [] }
+                        Button("Deselect All") { selected = []; autoSelected = [] }.disabled(pending)
                         Spacer()
                         Button("Move \(selected.count) to Trash", systemImage: "trash", role: .destructive) { confirming = true }
                             .buttonStyle(.borderedProminent).disabled(!allowed)
@@ -432,30 +550,65 @@ struct DuplicateFinderView: View {
         }
         .confirmationDialog("Move \(selected.count) selected files to Recently Deleted?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Move to Recently Deleted", role: .destructive) {
-                let items = entries
-                guard keepsCopy, !items.isEmpty else { return }
-                var retained: [String: ExplorerEntry] = [:]
-                for group in scan.matches where group.exact {
-                    guard let keeper = group.entries.first(where: { !selected.contains($0.id) }) else { return }
-                    for entry in group.entries where selected.contains(entry.id) { retained[entry.id] = keeper }
+                guard keepsCopy, !pending, !scan.running, !selected.isEmpty else { return }
+                let token = scan.scanID, session = model.presentationID, consented = selected, automatic = autoSelected
+                pending = true
+                Task { @MainActor in
+                    do {
+                        let allowed = automatic.isEmpty ? Set<String>() : try await scan.extraPlainCopies(model: model, refreshArtwork: true)
+                        guard scan.scanID == token, model.presentationID == session else { return }
+                        let target = consented.subtracting(automatic).union(consented.intersection(automatic).intersection(allowed))
+                        let protected = consented.subtracting(target)
+                        if !protected.isEmpty {
+                            selected.subtract(protected); autoSelected.subtract(protected)
+                            model.showToast("Kept files whose references or edits changed.", symbol: "checkmark.shield")
+                        }
+                        guard !target.isEmpty else { pending = false; return }
+                        let groups = scan.matches, witnesses = scan.observations
+                        let (items, retained, stamps) = try await BackgroundWork.run {
+                            var seen = Set<String>(), items = [ExplorerEntry]()
+                            var retained: [String: ExplorerEntry] = [:], stamps: [String: DuplicateFileStamp] = [:]
+                            for group in groups {
+                                let keeper = group.exact ? group.entries.first(where: { !target.contains($0.id) }) : nil
+                                if group.exact, keeper == nil { throw FMError.conflict }
+                                for entry in group.entries where target.contains(entry.id) {
+                                    if seen.insert(entry.id).inserted { items.append(entry); stamps[entry.id] = witnesses[entry.id] }
+                                    if let keeper { retained[entry.id] = keeper; stamps[keeper.id] = witnesses[keeper.id] }
+                                }
+                            }
+                            guard seen == target else { throw FMError.conflict }
+                            return (items, retained, stamps)
+                        }
+                        guard scan.scanID == token, model.presentationID == session else { return }
+                        model.moveToTrash(items, verifyRevision: true, retaining: retained, scanStamps: stamps) { moved in
+                            guard scan.scanID == token, model.presentationID == session else { return }
+                            scan.didMove(moved, from: token); selected.subtract(moved)
+                            // A visual pair can be dissolved by a successful move even if its
+                            // other selection failed. Never offer a destructive orphan row.
+                            let visible = Set(scan.matches.lazy.flatMap { $0.entries.lazy.map(\.id) })
+                            selected.formIntersection(visible); autoSelected.formIntersection(selected); pending = false
+                        }
+                    } catch {
+                        guard scan.scanID == token, model.presentationID == session else { return }
+                        pending = false; if !(error is CancellationError) { model.notice = FileJob.message(error) }
+                    }
                 }
-                model.moveToTrash(items, verifyRevision: true, retaining: retained)
-                selected = []; scan.cancel(clear: true)
             }
-        } message: { Text("An identical copy must still be present and unchanged when its duplicates move to Recently Deleted. Changed files are skipped. Nothing is permanently deleted.") }
-        .onChange(of: model.presentationID) { _, _ in selected = []; scan.cancel(clear: true) }
-        .onDisappear { if scan.running { scan.cancel(clear: true) } }
+        } message: { Text("An identical copy must still be present and unchanged when its duplicates move to Recently Deleted. Changed files are skipped. Manually selecting a file can affect albums or saved pictures that use it. Nothing is permanently deleted.") }
+        .onChange(of: model.presentationID) { _, _ in selected = []; autoSelected = []; pending = false; scan.cancel(clear: true) }
+        .onDisappear { if scan.running { scan.cancel(clear: !scan.exactReady) } }
     }
 
     private func row(_ entry: ExplorerEntry) -> some View {
         HStack(spacing: 12) {
             Button {
+                autoSelected.remove(entry.id)
                 if !selected.insert(entry.id).inserted { selected.remove(entry.id) }
             } label: {
                 Image(systemName: selected.contains(entry.id) ? "checkmark.circle.fill" : "circle")
                     .font(.title2).foregroundStyle(selected.contains(entry.id) ? Design.accent : Color.secondary)
                     .frame(width: 36, height: 44)
-            }.buttonStyle(.borderless)
+            }.buttonStyle(.borderless).disabled(pending)
                 .accessibilityLabel((selected.contains(entry.id) ? "Deselect " : "Select ") + entry.name + " for trash")
                 .accessibilityAddTraits(selected.contains(entry.id) ? .isSelected : [])
             Button {

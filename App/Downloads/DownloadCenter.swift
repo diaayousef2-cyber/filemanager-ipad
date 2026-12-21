@@ -50,8 +50,13 @@ import FileManagerCore
     /// Stopped to start again at once with new settings (not a pause).
     var requeue: Set<UUID> = []
     var inForeground = true
+    var hasBackgroundWork: Bool { !running.isEmpty || !externalCancels.isEmpty || !externalPublications.isEmpty }
+    var onBackgroundIdle: (@MainActor () -> Void)?
+    private var externalPublications = Set<UUID>()
+    private var idleFlush: Task<Void, Never>?
     private var receipts: [DownloadReceipt] = []
     private var receiptsLoaded = false, receiptsDirty = false
+    private var receiptWaiters: [CheckedContinuation<Void, Never>] = []
     private var ticker: Task<Void, Never>?
     private var meters: [UUID: (time: ContinuousClock.Instant, bytes: Int64)] = [:]
     private var notificationsAsked = false
@@ -227,6 +232,7 @@ import FileManagerCore
     /// Starts over from nothing (after the file changed on the server).
     func restart(_ id: UUID) {
         guard var record = records[id] else { return }
+        guard record.webKitResponse != true else { notice = "Start a new download from the original page. Its one-time request cannot be replayed."; return }
         let previous = running[id]?.task
         requeue.remove(id)
         previous?.cancel()
@@ -234,6 +240,10 @@ import FileManagerCore
         Task {
             await previous?.value
             guard records[id] != nil, running[id] == nil, !privately || vaultOpen else { return }
+            if !privately, FileManager.default.fileExists(atPath: writer.folder(id).appendingPathComponent("publish-" + id.uuidString + ".json").path) {
+                notice = "This download already started saving its output. Resume to finish it, or remove it from Downloads before starting a new copy."
+                return
+            }
             guard await writer.discard(id, privately: privately) else { notice = "The download could not be reset. Try again."; return }
             guard records[id] != nil, running[id] == nil, !privately || vaultOpen else { return }
             record.file = record.kind == .file && record.extraction == nil ? FileCheckpoint(url: record.source, name: record.name) : nil
@@ -333,15 +343,49 @@ import FileManagerCore
             item.received = received; item.total = total; item.connections = 1
         }
     }
+    /// WebKit writes public one-use responses exactly once, into recoverable
+    /// app-owned storage. Its delegate receives the path only after this record
+    /// is durable, without blocking UIKit on a filesystem synchronization.
+    func publicWebDestination(_ id: UUID, name: String, source: URL?) async throws -> URL {
+        guard items.contains(where: { $0.id == id && !$0.isPrivate }) else { throw CancellationError() }
+        var record = DownloadRecord(id: id, source: source ?? URL(fileURLWithPath: "/"), kind: .file, name: name)
+        record.webKitResponse = true
+        records[id] = record
+        writer.save(record, privately: false)
+        let unsaved = await writer.flush()
+        guard records[id] != nil else { throw CancellationError() }
+        guard !unsaved.contains(.record(id, privately: false)) else { throw FMError.unsupported("The browser download could not be prepared for safe storage.") }
+        return try PathPolicy.child("web-receiving", of: writer.folder(id))
+    }
+
     func failExternal(_ id: UUID, error: Error) {
+        defer { flushIfBackgroundIdle() }
         externalCancels[id] = nil
-        let message = error is CancellationError ? "Cancelled" : FileJob.message(error)
+        var message = error is CancellationError ? "Cancelled" : FileJob.message(error)
+        if var record = records[id], record.webKitResponse == true {
+            message += " The browser response was kept; its one-time request will not be repeated."
+            record.failure = message; records[id] = record; save(id)
+            update(id) { $0.external = false }
+        }
         update(id) { $0.state = .failed(message); $0.speed = 0; $0.finished = nil }
     }
     /// Moves a finished WebKit download into the download folder of its library.
     func finishExternal(_ id: UUID, file: URL, name: String) async {
+        externalPublications.insert(id)
+        defer { externalPublications.remove(id); flushIfBackgroundIdle() }
         externalCancels[id] = nil
         guard let item = items.first(where: { $0.id == id }) else { try? FileManager.default.removeItem(at: file); return }
+        if !item.isPrivate, let record = records[id], record.webKitResponse == true {
+            update(id) { $0.state = .finishing; $0.speed = 0 }
+            do {
+                let job = writer.folder(id)
+                guard file.standardizedFileURL == (try PathPolicy.child("web-receiving", of: job)).standardizedFileURL else { throw FMError.invalidPath }
+                try await BackgroundWork.run { try PublicStore.confirmWebDownload(in: job) }
+                guard records[id] != nil else { return }
+                update(id) { $0.state = .queued; $0.external = false }; drain()
+            } catch { failExternal(id, error: error) }
+            return
+        }
         defer { try? FileManager.default.removeItem(at: file) }
         update(id) { $0.state = .finishing; $0.speed = 0 }
         let record = DownloadRecord(id: id, source: item.source ?? URL(string: "https://localhost")!, kind: .file, name: name)
@@ -438,7 +482,7 @@ import FileManagerCore
     }
 
     private func updateTicker() {
-        if running.isEmpty { ticker?.cancel(); ticker = nil; return }
+        if running.isEmpty { ticker?.cancel(); ticker = nil; flushIfBackgroundIdle(); return }
         guard ticker == nil else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -461,7 +505,17 @@ import FileManagerCore
     // MARK: Lifecycle
 
     /// The app is leaving the screen: downloads keep going for the time iPadOS grants.
-    func enteredBackground() { inForeground = false }
+    func enteredBackground() {
+        inForeground = false
+        if !hasBackgroundWork { admissionsSuspended = true }
+    }
+
+    /// backgroundTimeRemaining can briefly report an unbounded estimate. A
+    /// real budget retains 3–8 seconds for storage, without an idle polling timer.
+    nonisolated static func backgroundCheckpointDelay(_ remaining: TimeInterval) -> TimeInterval {
+        guard remaining.isFinite, remaining >= 0, remaining <= 600 else { return 15 }
+        return max(0, remaining - min(8, max(3, remaining / 4)))
+    }
     /// Background time is over: save where everything is; it resumes on return.
     func suspend() {
         admissionsSuspended = true
@@ -470,7 +524,29 @@ import FileManagerCore
             run.task.cancel()
         }
     }
+    /// Called early while the lease still has a write budget. Waiting here
+    /// suspends Swift tasks, never blocks the main thread or expiration handler.
+    func checkpointForBackground() async {
+        let active = running.values.map(\.task)
+        suspend()
+        for task in active { if Task.isCancelled { return }; await task.value }
+        if !Task.isCancelled { _ = await writer.flush() }
+    }
+
+    private func flushIfBackgroundIdle() {
+        guard !inForeground, !hasBackgroundWork, onBackgroundIdle != nil, idleFlush == nil else { return }
+        idleFlush = Task { [weak self] in
+            guard let self else { return }
+            _ = await writer.flush()
+            if !Task.isCancelled {
+                idleFlush = nil
+                if !inForeground, !hasBackgroundWork { onBackgroundIdle?() }
+            }
+        }
+    }
+
     func becameActive() {
+        idleFlush?.cancel(); idleFlush = nil
         inForeground = true; admissionsSuspended = false
         for id in suspended {
             guard let record = records[id], !record.paused,
@@ -575,7 +651,7 @@ import FileManagerCore
     // MARK: Public records and receipts
 
     private func loadPublic() {
-        let root = transferRoot
+        let root = transferRoot, library = publicStore.root
         Task {
             let loaded: ([DownloadRecord], [DownloadReceipt], [UUID]) = await BackgroundWork.runOrEmpty {
                 var records: [DownloadRecord] = [], unreadable: [UUID] = []
@@ -594,26 +670,33 @@ import FileManagerCore
                 }
                 let receipts = (try? BoundedIO.read(root.appendingPathComponent("Receipts.json"), limit: 4 * 1_048_576))
                     .flatMap { try? JSONDecoder().decode([DownloadReceipt].self, from: $0) } ?? []
-                return (records, receipts, unreadable)
+                let verified = receipts.filter { receipt in
+                    guard let url = try? PathPolicy.child(receipt.path, of: library) else { return false }
+                    if let expected = receipt.identity { return PublishedDownload.identity(at: url) == expected }
+                    return FileManager.default.fileExists(atPath: url.path)
+                }
+                return (records, verified, unreadable)
             }
-            for id in loaded.2 where records[id] == nil && running[id] == nil && !items.contains(where: { $0.id == id }) {
+            // A verified terminal receipt was saved only after all selected
+            // outputs. It wins over stale or partially removed checkpoint files.
+            let terminal = Set(loaded.1.compactMap { $0.identity != nil ? $0.id : nil })
+            let stale = Set(loaded.0.map(\.id)).union(loaded.2).intersection(terminal)
+            for id in loaded.2 where !terminal.contains(id) && records[id] == nil && running[id] == nil && !items.contains(where: { $0.id == id }) {
                 unreadablePartials.insert(id)
                 items.append(DownloadItem(id: id, name: "Unfinished download", state: .failed("Partial files were kept because the resume record couldn’t be read. Relaunch to retry, or remove this item to discard them.")))
             }
-            for record in loaded.0 where records[record.id] == nil {
+            for record in loaded.0 where !terminal.contains(record.id) && records[record.id] == nil {
                 records[record.id] = record
                 items.append(Self.item(for: record, privately: false))
             }
-            let library = publicStore.root
             // An in-memory save can finish while startup is still reading old receipts.
             // Merge before the first write so neither side can erase the other.
             var seen = Set(receipts.map(\.id))
-            receipts += loaded.1.filter { receipt in
-                guard seen.insert(receipt.id).inserted else { return false }
-                return (try? PathPolicy.child(receipt.path, of: library)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-            }
+            receipts += loaded.1.filter { seen.insert($0.id).inserted }
             if receipts.count > 300 { receipts.removeLast(receipts.count - 300) }
             receiptsLoaded = true
+            for waiter in receiptWaiters { waiter.resume() }
+            receiptWaiters.removeAll()
             if receiptsDirty { saveReceipts() }
             for receipt in receipts where !items.contains(where: { $0.id == receipt.id }) {
                 items.append(DownloadItem(id: receipt.id, name: (receipt.path as NSString).lastPathComponent, state: .completed, received: receipt.size, total: receipt.size,
@@ -622,6 +705,19 @@ import FileManagerCore
             }
             items.sort { $0.created > $1.created }
             drain()
+            for id in stale where records[id] == nil && running[id] == nil { _ = await writer.discard(id, privately: false) }
+        }
+    }
+
+    /// Also handles an immediate small download finishing before startup has
+    /// loaded older receipts. Never replace the old list with a partial one.
+    func persistReceipt(_ receipt: DownloadReceipt) async throws {
+        if !receiptsLoaded { await withCheckedContinuation { receiptWaiters.append($0) } }
+        guard records[receipt.id] != nil else { throw CancellationError() }
+        remember(receipt)
+        let unsaved = await writer.flush()
+        guard !unsaved.contains(.receipts) else {
+            throw FMError.unsupported("The download is saved, but its completion record could not be written. Resume to finish without another download.")
         }
     }
 

@@ -19,6 +19,10 @@ import FileManagerCore
     private(set) weak var primary: PlaybackController?
     private var commandsInstalled = false
     private var mixingNow: Bool?
+    private var interrupted = false
+    private var audioEpoch: UInt64 = 0, audioSequence: UInt64 = 0
+    private var audioUpdate: Task<Void, Never>?
+    private var audioObservers: [NSObjectProtocol] = []
     private var artwork: (id: String, art: MPMediaItemArtwork?)?
     private var artworkTask: Task<Void, Never>?
     private var deactivation: Task<Void, Never>?
@@ -39,6 +43,8 @@ import FileManagerCore
         deactivation?.cancel(); deactivation = nil
         installCommands()
         observeVolume()
+        observeAudio()
+        if interrupted { controller.interruptionBegan() }
     }
 
     func unregister(_ controller: PlaybackController) {
@@ -56,9 +62,56 @@ import FileManagerCore
             deactivation = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1.5))
                 guard let self, !Task.isCancelled, self.live.isEmpty else { return }
-                await PlaybackAudioSession.shared.deactivate()
+                await self.audio(.idle).value
             }
         }
+    }
+
+    @discardableResult private func audio(_ request: PlaybackAudioSession.Request) -> Task<Void, Never> {
+        audioSequence &+= 1
+        let serial = audioSequence, epoch = audioEpoch
+        let update = Task { [weak self] in
+            do { try await PlaybackAudioSession.shared.apply(request, epoch: epoch, sequence: serial) }
+            catch { if self?.audioSequence == serial { self?.mixingNow = nil } }
+        }
+        audioUpdate = update
+        return update
+    }
+
+    /// An unplayed/preloaded item never claims the session just for opening.
+    func prepareAudio(for controller: PlaybackController) async {
+        guard !interrupted, !controller.stopped else { return }
+        let mix = mixing(starting: controller)
+        if mixingNow != mix { mixingNow = mix; await audio(.active(mixing: mix)).value }
+        else { await audioUpdate?.value }
+    }
+
+    private func observeAudio() {
+        guard audioObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        audioObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+            let flags = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    guard !self.interrupted else { return }
+                    self.interrupted = true; self.audioEpoch &+= 1; self.mixingNow = nil
+                    self.audio(.unavailable)
+                    for player in self.live { player.interruptionBegan() }
+                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                    guard self.interrupted else { return }
+                    self.interrupted = false; self.audio(.available)
+                    let resume = AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume)
+                    for player in self.live { player.interruptionEnded(shouldResume: resume) }
+                }
+            }
+        })
+        audioObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
+            guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { for player in self?.live ?? [] { player.pause(user: false) } }
+        })
     }
 
     /// Raising the volume while media plays under Mute All Media gives that media sound (this item
@@ -86,14 +139,18 @@ import FileManagerCore
     /// Re-evaluates the Lock Screen player and audio mixing after any state change.
     func changed(_ controller: PlaybackController?) {
         let players = live
-        if let controller, controller.playing, controller.audible { primary = controller }
-        if primary == nil || primary?.stopped == true || !(players.contains { $0 === primary }) {
-            primary = players.first { $0.playing && $0.audible } ?? players.first { $0.playing } ?? players.first
-        }
-        let mix = mixing()
-        if mix != mixingNow, !players.isEmpty {
+        let current = primary.flatMap { known in players.contains { $0 === known } ? known : nil }
+        let audible = players.first { $0.playing && $0.audible }
+        if let controller, controller.playing, controller.audible, players.contains(where: { $0 === controller }) { primary = controller }
+        else if let current, current.playing, current.audible { primary = current }
+        else if let audible { primary = audible }
+        else if let current, current.playing { primary = current }
+        else { primary = players.first(where: \.playing) ?? current ?? players.first }
+        let mix = audible == nil
+        if !interrupted, mix != mixingNow, !players.isEmpty,
+           mixingNow != nil || players.contains(where: \.playing) {
             mixingNow = mix
-            Task { try? await PlaybackAudioSession.shared.activate(mixing: mix) }
+            audio(.active(mixing: mix))
         }
         for player in players { player.updatePictureInPictureAutomatic(primary: player === primary) }
         publish()
@@ -116,7 +173,7 @@ import FileManagerCore
     private func publish() {
         let center = MPNowPlayingInfoCenter.default()
         guard let player = primary, !player.stopped, player.duration > 0 || player.playing else {
-            center.nowPlayingInfo = nil; return
+            center.nowPlayingInfo = nil; center.playbackState = .stopped; return
         }
         let reveal = !player.privateMedia || UserDefaults.standard.bool(forKey: Self.privateDetailsKey)
         var info: [String: Any] = [

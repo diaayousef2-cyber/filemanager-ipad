@@ -53,24 +53,24 @@ extension AppModel {
     /// which are removed after the import.
     func presentFileImporter() {
         guard canImport else { return }
-        let target = creationTarget
+        let target = creationTarget, origin = fileInteractionSession
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.shouldShowFileExtensions = true
         DocumentPickerPresenter.shared.present(picker) { [weak self] urls in
             guard let self, !urls.isEmpty else { return }
-            self.importURLs(urls, into: target, cleanup: urls)
+            self.importURLs(urls, into: target, cleanup: urls, startedIn: origin)
         }
     }
     /// Import a whole folder from Files, read in place with its security scope.
     func presentFolderImporter() {
         guard canImport else { return }
-        let target = creationTarget
+        let target = creationTarget, origin = fileInteractionSession
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
         picker.allowsMultipleSelection = true
         DocumentPickerPresenter.shared.present(picker) { [weak self] urls in
             guard let self, !urls.isEmpty else { return }
-            self.importURLs(urls, into: target)
+            self.importURLs(urls, into: target, startedIn: origin)
         }
     }
     /// Export to Files: the person chooses where copies go (a USB drive, another app's folder).

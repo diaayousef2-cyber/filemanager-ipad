@@ -1,0 +1,75 @@
+import Foundation
+import CoreGraphics
+import PDFKit
+import FileManagerCore
+
+/// PDFKit's native URL-backed document retains search, text selection and links
+/// without eagerly copying a large public PDF through a bounded Data buffer.
+final class OpenedPDF: @unchecked Sendable {
+    let document: PDFDocument
+    private init(_ document: PDFDocument) { self.document = document }
+    static func load(_ file: OpenFile) async throws -> OpenedPDF {
+        try await BackgroundWork.run {
+            try Task.checkCancellation()
+            let document: PDFDocument?
+            if let url = file.url { document = PDFDocument(url: url) }
+            else { document = PDFDocument(data: try file.data(limit: DeviceBudget.documentBytes)) }
+            guard let document else { throw FMError.unsupported("This PDF cannot be opened.") }
+            return OpenedPDF(document)
+        }
+    }
+}
+
+enum DocumentRendering {
+    /// Draw the top square directly into the bounded output. The data provider
+    /// reads only the ranges Core Graphics asks for, also for large private PDFs.
+    static func firstPage(_ file: OpenFile, side: Int) -> CGImage? {
+        guard (1...1024).contains(side), !Task.isCancelled, let provider = file.seekableProvider(),
+              let pdf = CGPDFDocument(provider), !pdf.isEncrypted || pdf.isUnlocked,
+              let page = pdf.page(at: 1) else { return nil }
+        let box = page.getBoxRect(.cropBox).standardized
+        let rotated = page.rotationAngle % 180 != 0
+        let width = rotated ? box.height : box.width, height = rotated ? box.width : box.height
+        guard width.isFinite, height.isFinite, width > 0, height > 0,
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let s = CGFloat(side), scale = s / min(width, height)
+        let w = width * scale, h = height * scale
+        guard w.isFinite, h.isFinite, !Task.isCancelled else { return nil }
+        context.setFillColor(gray: 1, alpha: 1); context.fill(CGRect(x: 0, y: 0, width: s, height: s))
+        let target = CGRect(x: (s - w) / 2, y: s - h, width: w, height: h)
+        context.concatenate(page.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
+        context.drawPDFPage(page)
+        return Task.isCancelled ? nil : context.makeImage()
+    }
+}
+
+/// Only Quick Look needs a real decrypted URL. The lease owns its unique
+/// protected directory even between an asynchronous copy and UI presentation.
+final class ProtectedPreviewFile: @unchecked Sendable {
+    let url: URL
+    private let directory: URL
+    private init(directory: URL, name: String) { self.directory = directory; url = directory.appendingPathComponent(name) }
+    deinit { try? FileManager.default.removeItem(at: directory) }
+    static func make(_ file: OpenFile, root: URL = FileManager.default.temporaryDirectory.appendingPathComponent("Preview", isDirectory: true)) async throws -> ProtectedPreviewFile {
+        guard let reader = file.reader, file.entry.kind == .document else { throw FMError.invalidData }
+        try PathPolicy.filename(file.entry.name)
+        return try await BackgroundWork.run {
+            try Task.checkCancellation()
+            let fm = FileManager.default, directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+            let result = ProtectedPreviewFile(directory: directory, name: file.entry.name)
+            guard fm.createFile(atPath: result.url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else { throw FMError.invalidData }
+            let output = try FileHandle(forWritingTo: result.url); defer { try? output.close() }
+            var offset: UInt64 = 0
+            while offset < reader.size {
+                try Task.checkCancellation()
+                let block = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+                guard !block.isEmpty else { throw FMError.invalidData }
+                try output.write(contentsOf: block); offset += UInt64(block.count)
+            }
+            try output.close(); try Task.checkCancellation()
+            return result
+        }
+    }
+}

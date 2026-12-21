@@ -41,4 +41,59 @@ import FileManagerCore
         await scan.start(model: model, similar: false).value
         XCTAssertTrue(scan.completed); XCTAssertTrue(scan.matches.allSatisfy(\.exact))
     }
+    func testAutomaticSelectionKeepsNotesReferencedCoversAlbumsAndPictureQueues() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = Data("all have exactly the same bytes".utf8)
+        let names = ["Plain", "Annotated", "Album", "Cover", "Queue", "Style artwork", "Music"]
+        var refs: [String: PlaylistReference] = [:]
+        for name in names {
+            let path = try await model.publicStore.save(data, named: name + ".jpg", in: "Pictures")
+            refs[name] = PlaylistReference(path: path, identity: PublicFileIdentity.read(try model.publicStore.fileURL(path)))
+        }
+        try await model.publicStore.setAnnotation(refs["Annotated"]!.path!, value: ItemAnnotation(note: "Keep my description"))
+        _ = try await model.publicStore.createFolder("Favorite covers", in: "Projects")
+        try await model.publicStore.setAnnotation("Projects/Favorite covers", value: ItemAnnotation(folderArtwork: AlbumCover(source: refs["Cover"]!)))
+        var album = FileAlbum(name: "Referenced", entries: [refs["Album"]!])
+        album.music = refs["Music"]
+        album.shortcutStyles = [AlbumShortcutStyle(source: refs["Album"]!, artwork: AlbumCover(source: refs["Style artwork"]!))]
+        try await model.publicPlaylists.save([album])
+        let member = PictureGroupMember(source: refs["Album"]!, name: "Image", kind: "image", queue: [refs["Queue"]!])
+        try await model.publicPictureGroups.save([PictureGroup(name: "Comparison", members: [member])])
+        let scan = DuplicateScan(); await scan.start(model: model, similar: false).value
+        XCTAssertNil(scan.problem); XCTAssertEqual(scan.matches.first?.entries.count, names.count)
+        let selected = try await scan.extraPlainCopies(model: model)
+        XCTAssertEqual(selected, [refs["Plain"]!.path!])
+        _ = try await model.publicStore.createFolder("Added after scanning", in: "Projects")
+        try await model.publicStore.setAnnotation("Projects/Added after scanning", value: ItemAnnotation(folderArtwork: AlbumCover(source: refs["Plain"]!)))
+        let checkedAgain = try await scan.extraPlainCopies(model: model, refreshArtwork: true)
+        XCTAssertTrue(checkedAgain.isEmpty)
+    }
+
+    func testRemovingExactDuplicatesPreservesOnlyVerifiedSuccessfulReceiptsWithoutRescanning() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (file, bytes) in [("KeepA", "AAA"), ("CopyA", "AAA"), ("KeepB", "BBB"), ("CopyB", "BBB")] {
+            _ = try await model.publicStore.save(Data(bytes.utf8), named: file + ".txt", in: "Documents")
+        }
+        let scan = DuplicateScan(); await scan.start(model: model, similar: false).value
+        let all = scan.matches.flatMap(\.entries)
+        let keptA = try XCTUnwrap(all.first { $0.name == "KeepA.txt" }), copyA = try XCTUnwrap(all.first { $0.name == "CopyA.txt" })
+        let keptB = try XCTUnwrap(all.first { $0.name == "KeepB.txt" }), copyB = try XCTUnwrap(all.first { $0.name == "CopyB.txt" })
+        let url = try model.publicStore.fileURL(keptA.id)
+        let edit = try FileHandle(forWritingTo: url); try edit.write(contentsOf: Data("XYZ".utf8)); try edit.close()
+        try FileManager.default.setAttributes([.modificationDate: keptA.modified], ofItemAtPath: url.path)
+        let token = scan.scanID; var succeeded = Set<String>()
+        let job = model.moveToTrash([copyA, copyB], verifyRevision: true, retaining: [copyA.id: keptA, copyB.id: keptB], scanStamps: scan.observations) { ids in
+            succeeded = ids; scan.didMove(ids, from: token)
+        }
+        try await model.settled()
+        XCTAssertEqual(succeeded, [copyB.id]); XCTAssertEqual(job.failures.map(\.name), [copyA.name])
+        XCTAssertEqual(scan.scanID, token); XCTAssertTrue(scan.completed)
+        XCTAssertEqual(Set(scan.matches.flatMap(\.entries).map(\.id)), [copyA.id, keptA.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try model.publicStore.fileURL(copyA.id).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try model.publicStore.fileURL(copyB.id).path))
+    }
 }

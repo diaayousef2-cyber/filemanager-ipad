@@ -92,6 +92,7 @@ struct MediaTileImage: View {
     let model: AppModel
     var symbolSize: CGFloat = 38
     @Environment(\.thumbnailPlaybackVisible) private var parentVisible
+    @ObservedObject private var pressure = ThumbnailPressure.shared
     @State private var image: UIImage?
     @State private var frames: FrameSet?
     /// What `image` or `frames` really show (variant and size); nil for the placeholder. A new
@@ -99,11 +100,11 @@ struct MediaTileImage: View {
     @State private var shown: String?
     @State private var representedSource: String
     private var source: String { ThumbnailLoader.sourceIdentity(entry, session: style.session) }
-    private var wantsLive: Bool { style.allowLiveThumbnails && ThumbnailLoader.live(entry) }
+    private var wantsLive: Bool { !pressure.constrained && style.allowLiveThumbnails && ThumbnailLoader.live(entry) }
     private var presentationVisible: Bool { parentVisible && style.presentationVisible }
     init(entry: ExplorerEntry, style: TileStyle, model: AppModel, symbolSize: CGFloat = 38) {
         self.entry = entry; self.style = style; self.model = model; self.symbolSize = symbolSize
-        let seed: ThumbnailSeed = style.obscured ? .empty : ThumbnailLoader.shared.seed(entry, bucket: style.bucket, session: style.session, allowLive: style.allowLiveThumbnails)
+        let seed: ThumbnailSeed = style.obscured ? .empty : ThumbnailLoader.shared.seed(entry, bucket: style.bucket, session: style.session, allowLive: style.allowLiveThumbnails && !ThumbnailPressure.shared.constrained)
         _representedSource = State(initialValue: ThumbnailLoader.sourceIdentity(entry, session: style.session))
         _shown = State(initialValue: seed.complete ? Self.shownKey(entry, style) : nil)
         _frames = State(initialValue: seed.frames)
@@ -115,7 +116,7 @@ struct MediaTileImage: View {
         Rectangle().fill(Design.color(entry.kind).opacity(0.08).gradient)
             .overlay { picture }
             .clipped()
-            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured, live: style.allowLiveThumbnails, visible: presentationVisible)) { await load() }
+            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured, live: style.allowLiveThumbnails, visible: presentationVisible, pressure: pressure.constrained)) { await load() }
     }
     @ViewBuilder private var picture: some View {
         if !style.obscured, source == representedSource, let frames {
@@ -135,12 +136,19 @@ struct MediaTileImage: View {
             .padding(6)
         }
     }
-    private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool; let live: Bool; let visible: Bool }
+    private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool; let live: Bool; let visible: Bool; let pressure: Bool }
     private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle) -> String {
         ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString + "|\(style.allowLiveThumbnails)"
     }
     private func load() async {
         guard !style.obscured, ThumbnailLoader.supports(entry) else { image = nil; frames = nil; shown = nil; return }
+        if pressure.constrained {
+            if representedSource != source { image = nil; representedSource = source }
+            else if let first = frames?.frames.first { image = UIImage(cgImage: first) }
+            frames = nil; shown = nil
+            // Do not immediately rehydrate the caches that iPadOS asked to free.
+            return
+        }
         // A full-screen movie/browser should not only pause the clock, it
         // should release this tile's interest in expensive frame extraction.
         guard presentationVisible, !Task.isCancelled else { return }
@@ -205,7 +213,7 @@ struct FileTile: View {
         .accessibilityValue(subtitleOverride ?? entry.accessibilityDetail)
     }
     private var gallery: some View {
-        TileImage(entry: artwork ?? entry, style: style, model: model)
+        ExplorerArtworkImage(entry: entry, artwork: artwork, style: style, model: model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) {
                 if !style.hideNames {
@@ -233,7 +241,7 @@ struct FileTile: View {
     }
     private var standard: some View {
         VStack(alignment: .leading, spacing: Design.Space.xs) {
-            TileImage(entry: artwork ?? entry, style: style, model: model)
+            ExplorerArtworkImage(entry: entry, artwork: artwork, style: style, model: model)
                 .frame(height: style.imageHeight)
                 .overlay(alignment: .bottomTrailing) { badge }
                 .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous))
@@ -276,58 +284,102 @@ final class EncryptedAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unch
         asset = AVURLAsset(url: URL(string: "fm-encrypted://local/asset.\(ext)")!)
         super.init(); asset.resourceLoader.setDelegate(self, queue: queue)
     }
-    /// One request AVFoundation is waiting on, served a slice at a time.
+    /// The actual requested range, not a synthetic EOF after a burst of
+    /// read-ahead. AVFoundation decides when it has enough and cancels.
+    struct Range: Equatable {
+        private(set) var offset: UInt64
+        let end: UInt64
+        init?(size: UInt64, requested: Int64, current: Int64, length: Int, toEnd: Bool) {
+            guard requested >= 0, toEnd || length >= 0 else { return nil }
+            offset = UInt64(max(requested, current))
+            let start = UInt64(requested), available = size - min(size, start)
+            end = toEnd ? size : min(size, start) + min(available, UInt64(length))
+            guard offset <= end else { return nil }
+        }
+        var complete: Bool { offset == end }
+        var nextCount: Int {
+            let chunk = UInt64(CryptoReader.chunkSize)
+            return Int(min(end - offset, chunk - offset % chunk))
+        }
+        mutating func accept(_ count: Int) throws {
+            guard count > 0, count <= nextCount else { throw FMError.invalidData }
+            offset += UInt64(count)
+        }
+    }
+
     private final class Job {
         let request: AVAssetResourceLoadingRequest
-        var offset: UInt64
-        let end: UInt64
+        var range: Range
+        let readAhead: Bool
         var served: UInt64 = 0
-        init(request: AVAssetResourceLoadingRequest, offset: UInt64, end: UInt64) { self.request = request; self.offset = offset; self.end = end }
+        var lastTurn: UInt64
+        init(_ request: AVAssetResourceLoadingRequest, _ range: Range, readAhead: Bool, turn: UInt64) {
+            self.request = request; self.range = range; self.readAhead = readAhead; lastTurn = turn
+        }
     }
-    /// Newest last. The request served least goes first: a new request (after a seek, or the copy
-    /// playing now asking for its next bytes) is answered at once, and long read-aheads (several
-    /// copies of a looping file read ahead together) share what is left instead of starving it.
     private var jobs: [Job] = []
-    private var serving = false
-    /// What one request may put into AVFoundation's buffers before it has to ask for more.
-    private static let requestLimit: UInt64 = 24 * 1_048_576
+    private var turn: UInt64 = 0
+    private var timer: DispatchSourceTimer?
+    private static let burst: UInt64 = 6 * 1_048_576
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
-        if let info = request.contentInformationRequest { info.contentType = type; info.contentLength = Int64(reader.size); info.isByteRangeAccessSupported = true }
+        guard let size = Int64(exactly: reader.size) else { request.finishLoading(with: FMError.tooLarge); return true }
+        if let info = request.contentInformationRequest { info.contentType = type; info.contentLength = size; info.isByteRangeAccessSupported = true }
         guard let data = request.dataRequest else { request.finishLoading(); return true }
-        let offset = UInt64(max(0, max(data.currentOffset, data.requestedOffset)))
-        // AVFoundation opens a movie by asking for all of it ("to the end"), however large it is.
-        let end = data.requestsAllDataToEndOfResource ? reader.size : min(reader.size, UInt64(max(0, data.requestedOffset)) + UInt64(max(0, data.requestedLength)))
-        guard offset <= end else { request.finishLoading(with: FMError.invalidData); return true }
-        jobs.append(Job(request: request, offset: offset, end: end))
-        if !serving { serving = true; queue.async { self.serve() } }
+        guard let range = Range(size: reader.size, requested: data.requestedOffset, current: data.currentOffset,
+                                length: data.requestedLength, toEnd: data.requestsAllDataToEndOfResource) else {
+            request.finishLoading(with: FMError.invalidData); return true
+        }
+        guard !range.complete else { request.finishLoading(); return true }
+        jobs.append(Job(request, range, readAhead: data.requestsAllDataToEndOfResource, turn: turn))
+        schedule(after: 0) // A new seek preempts even a pending read-ahead delay.
         return true
     }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
-        jobs.removeAll { $0.request === request }
+        jobs.removeAll { $0.request === request }; schedule(after: 0)
     }
 
-    /// Sends one slice, then gives the queue back, so a cancelled request or a seek gets in between.
+    private func schedule(after milliseconds: Int) {
+        guard !jobs.isEmpty else { timer?.schedule(deadline: .distantFuture); return }
+        if timer == nil {
+            let source = DispatchSource.makeTimerSource(queue: queue)
+            source.setEventHandler { [weak self] in self?.serve() }
+            source.activate(); timer = source
+        }
+        timer?.schedule(deadline: .now() + .milliseconds(milliseconds))
+    }
+    deinit { timer?.cancel() }
+
+    /// New seek requests get an immediate record; every fourth turn goes
+    /// to the oldest unserved range so read-ahead cannot be starved forever.
     private func serve() {
-        guard var job = jobs.last else { serving = false; return }
-        for candidate in jobs.reversed() where candidate.served < job.served { job = candidate }
-        // Read-ahead is paced: the player cancels it once it has enough, and needs a moment to say so.
-        defer { queue.asyncAfter(deadline: .now() + .milliseconds(job.served > 6 * 1_048_576 ? 6 : 0)) { self.serve() } }
+        guard var job = jobs.last else { return }
+        turn &+= 1
+        if turn % 4 == 0 {
+            for candidate in jobs where candidate.lastTurn < job.lastTurn { job = candidate }
+        } else {
+            for candidate in jobs.reversed() where candidate.served < job.served { job = candidate }
+        }
+        job.lastTurn = turn
+        defer {
+            // No unbounded intermediate buffer. Pace only speculative reads,
+            // not finite demands, and give cancellations a turn between records.
+            let urgent = jobs.contains { !$0.readAhead || $0.served < Self.burst }
+            schedule(after: urgent ? 0 : 6)
+        }
         func finish(_ error: Error?) {
             jobs.removeAll { $0 === job }
             guard !job.request.isCancelled else { return }
             if let error { job.request.finishLoading(with: error) } else { job.request.finishLoading() }
         }
-        guard !job.request.isCancelled, job.offset < job.end, let data = job.request.dataRequest else { finish(nil); return }
+        guard !job.request.isCancelled, let data = job.request.dataRequest else { finish(nil); return }
         do {
-            // Up to the next record boundary, so no record is decrypted twice.
-            let chunk = UInt64(CryptoReader.chunkSize)
-            let bytes = try reader.read(offset: job.offset, count: Int(min(chunk - job.offset % chunk, job.end - job.offset)))
-            guard !bytes.isEmpty else { throw FMError.invalidData }
-            data.respond(with: bytes)
-            job.offset += UInt64(bytes.count); job.served += UInt64(bytes.count)
-            if job.offset >= job.end || job.served >= Self.requestLimit { finish(nil) }
+            let bytes = try reader.read(offset: job.range.offset, count: job.range.nextCount)
+            try job.range.accept(bytes.count)
+            guard !job.request.isCancelled else { finish(nil); return }
+            data.respond(with: bytes); job.served += UInt64(bytes.count)
+            if job.range.complete { finish(nil) }
         } catch { finish(error) }
     }
 }
@@ -336,6 +388,7 @@ struct FilePreview: View {
     @EnvironmentObject private var model: AppModel
     let file: OpenFile
     @State private var bytes: Data?
+    @State private var pdf: OpenedPDF?
     @State private var text = ""
     @State private var original = ""
     @State private var baseline: Data?
@@ -343,7 +396,7 @@ struct FilePreview: View {
     @State private var saving = false
     @State private var error: String?
     @State private var loaded = false
-    @State private var tempURL: URL?
+    @State private var temp: ProtectedPreviewFile?
     @State private var allowTemp = false
     @State private var leaving = false
     @State private var materializeTask: Task<Void, Never>?
@@ -351,11 +404,11 @@ struct FilePreview: View {
     var body: some View {
         NavigationStack {
             Group {
-                if file.entry.kind == .pdf, let bytes { PDFViewRepresentable(data: bytes) }
+                if file.entry.kind == .pdf, let pdf { PDFViewRepresentable(document: pdf.document) }
                 else if file.entry.kind == .text, loaded { TextEditor(text: $text).font(.system(.body, design: .monospaced)).padding(8).accessibilityIdentifier("editor.text").disabled(file.entry.inTrash) }
                 else if file.entry.kind == .html, let bytes { OfflineHTML(data: bytes) }
                 else if file.entry.kind == .archive { ArchiveView(file: file) }
-                else if file.entry.kind == .document, let url = tempURL ?? file.url { QuickLookView(url: url) }
+                else if file.entry.kind == .document, let url = temp?.url ?? file.url { QuickLookView(url: url) }
                 else if let error { ContentUnavailableView("Preview unavailable", systemImage: file.entry.kind.symbol, description: Text(error)) }
                 else { ProgressView("Opening…") }
             }
@@ -364,7 +417,7 @@ struct FilePreview: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { model.closePreview() } }.disabled(saving) }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if file.entry.kind == .text { Button("Save", action: save).disabled(file.entry.inTrash || !loaded || saving || baseline == nil || text == original) }
-                    if file.reader != nil && file.entry.kind == .document && tempURL == nil { Button("System preview") { allowTemp = true }.disabled(materializing) }
+                    if file.reader != nil && file.entry.kind == .document && temp == nil { Button("System preview") { allowTemp = true }.disabled(materializing) }
                 }
             }
         }
@@ -381,13 +434,19 @@ struct FilePreview: View {
         .alert("Create a temporary decrypted copy?", isPresented: $allowTemp) {
             Button("Create protected copy") { materializeTask = Task { await materialize() } }; Button("Cancel", role: .cancel) {}
         } message: { Text("This viewer requires a file URL. A protected temporary copy will be removed when the viewer closes or the app locks.") }
-        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); bytes = nil; text = ""; original = ""; baseline = nil; baselineIdentity = nil; removeTemp() }
+        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); temp = nil; pdf = nil; bytes = nil; text = ""; original = ""; baseline = nil; baselineIdentity = nil }
     }
     @MainActor private func load() async {
         do {
             switch file.entry.kind {
-            case .pdf, .html:
-                bytes = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.documentBytes) }
+            case .pdf:
+                let document = try await OpenedPDF.load(file)
+                guard !Task.isCancelled, model.opened?.id == file.id else { return }
+                pdf = document
+            case .html:
+                let content = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.documentBytes) }
+                guard !Task.isCancelled, model.opened?.id == file.id else { return }
+                bytes = content
             case .text:
                 let loadedDocument = try await BackgroundWork.run { [file] in
                     let identity = file.url.flatMap(PublicFileIdentity.read)
@@ -406,7 +465,7 @@ struct FilePreview: View {
                 if file.url == nil { error = "Office and other system document previews require a protected temporary copy. Tap System preview to create one." }
             default: break
             }
-        } catch { self.error = error.localizedDescription }
+        } catch is CancellationError {} catch { if model.opened?.id == file.id { self.error = error.localizedDescription } }
     }
     @MainActor private func save() {
         guard !saving, !file.entry.inTrash, let expected = baseline else { return }
@@ -442,37 +501,24 @@ struct FilePreview: View {
         }
     }
     @MainActor private func materialize() async {
-        guard !materializing, tempURL == nil else { return }
+        guard !materializing, temp == nil, model.inVault, model.opened?.id == file.id else { return }
+        let session = model.presentationID
         materializing = true
         defer { materializing = false }
-        var unfinished: URL?
-        defer { if let unfinished { try? FileManager.default.removeItem(at: unfinished) } }
         do {
-            guard let reader = file.reader else { return }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Preview/" + UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
-            unfinished = directory
-            let destination = directory.appendingPathComponent(file.entry.name)
-            try await BackgroundWork.run {
-                guard FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else { throw FMError.invalidData }
-                let output = try FileHandle(forWritingTo: destination); defer { try? output.close() }
-                do {
-                    var cursor: UInt64 = 0
-                    while cursor < reader.size { try Task.checkCancellation(); let data = try reader.read(offset: cursor, count: CryptoReader.chunkSize); try output.write(contentsOf: data); cursor += UInt64(data.count) }
-                } catch { try? FileManager.default.removeItem(at: directory); throw error }
-            }
-            guard model.inVault else { try? FileManager.default.removeItem(at: directory); return }
-            tempURL = destination
-            unfinished = nil
-        } catch { self.error = error.localizedDescription }
+            let result = try await ProtectedPreviewFile.make(file)
+            // If the sheet closed, the user opened another file, or the vault
+            // re-locked during IO, releasing this lease immediately unlinks it.
+            guard !Task.isCancelled, model.inVault, session == model.presentationID, model.opened?.id == file.id else { return }
+            temp = result
+        } catch is CancellationError {} catch { if model.opened?.id == file.id { self.error = error.localizedDescription } }
     }
-    private func removeTemp() { if let tempURL { try? FileManager.default.removeItem(at: tempURL.deletingLastPathComponent()) }; tempURL = nil }
 }
 
 struct PDFViewRepresentable: UIViewRepresentable {
-    var data: Data
-    func makeUIView(context: Context) -> PDFView { let view = PDFView(); view.autoScales = true; view.displayMode = .singlePageContinuous; view.document = PDFDocument(data: data); return view }
-    func updateUIView(_ uiView: PDFView, context: Context) {}
+    let document: PDFDocument
+    func makeUIView(context: Context) -> PDFView { let view = PDFView(); view.autoScales = true; view.displayMode = .singlePageContinuous; view.document = document; return view }
+    func updateUIView(_ uiView: PDFView, context: Context) { if uiView.document !== document { uiView.document = document } }
 }
 struct QuickLookView: UIViewControllerRepresentable {
     let url: URL
@@ -504,53 +550,110 @@ struct OfflineHTML: UIViewRepresentable {
     }
 }
 struct AnimatedImage: UIViewRepresentable {
-    let data: Data
-    var paused = false
-    func makeUIView(context: Context) -> GIFSurface { let view = GIFSurface(); view.set(data); view.setPaused(paused); return view }
-    func updateUIView(_ uiView: GIFSurface, context: Context) { uiView.setPaused(paused) }
-    static func dismantleUIView(_ uiView: GIFSurface, coordinator: ()) { uiView.stop() }
-}
-@MainActor private final class GIFDisplayProxy: NSObject {
-    weak var owner: GIFSurface?
-    init(owner: GIFSurface) { self.owner = owner }
-    @objc func tick(_ link: CADisplayLink) { if let owner { owner.tick(link) } else { link.invalidate() } }
-}
-final class GIFSurface: UIView {
-    private let imageView = UIImageView()
-    private var source: CGImageSource?
-    private var link: CADisplayLink?
-    private var index = 0
-    private var nextFrame: CFTimeInterval = 0
-    private var paused = false
-    override init(frame: CGRect) { super.init(frame: frame); imageView.contentMode = .scaleAspectFit; addSubview(imageView); backgroundColor = .black }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func layoutSubviews() { super.layoutSubviews(); imageView.frame = bounds }
-    func set(_ data: Data) {
-        stop(); index = 0; nextFrame = 0
-        source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
-        if let source, CGImageSourceGetCount(source) > 0,
-           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary) { imageView.image = UIImage(cgImage: image) }
-        if window != nil { startLink() }
-    }
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil { link?.invalidate(); link = nil } else { startLink() }
-    }
-    private func startLink() {
-        guard link == nil, let source, CGImageSourceGetCount(source) > 0 else { return }
-        link = CADisplayLink(target: GIFDisplayProxy(owner: self), selector: #selector(GIFDisplayProxy.tick(_:)))
-        link?.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20); link?.add(to: .main, forMode: .common); link?.isPaused = paused
-    }
-    fileprivate func tick(_ display: CADisplayLink) {
-        guard display.timestamp >= nextFrame, let source, CGImageSourceGetCount(source) > 0 else { return }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2048]
-        if let cg = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) { imageView.image = UIImage(cgImage: cg) }
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-        let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-        let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
-        nextFrame = display.timestamp + max(0.02, delay); index = (index + 1) % CGImageSourceGetCount(source)
-    }
-    func setPaused(_ value: Bool) { paused = value; link?.isPaused = value }
-    func stop() { link?.invalidate(); link = nil; source = nil; imageView.image = nil }
+    let source: GIFFrameSource
+    let poster: UIImage?
+    let paused: Bool
+    func makeUIView(context: Context) -> GIFSurface { GIFSurface() }
+    func updateUIView(_ view: GIFSurface, context: Context) { view.set(source: source, poster: poster, paused: paused) }
+    static func dismantleUIView(_ view: GIFSurface, coordinator: ()) { view.stop() }
 }
 
+/// Decode just the next frame, off-main, while the current frame is visible.
+/// There is no polling or display link. Pausing retains the current picture and
+/// remaining duration; hidden/shelved windows issue no next-frame requests.
+final class GIFSurface: UIView {
+    private let imageView = UIImageView()
+    private var source: GIFFrameSource?
+    private var task: Task<Void, Never>?
+    private var generation = UUID()
+    private var observers: [NSObjectProtocol] = []
+    private var paused = false
+    private var active = UIApplication.shared.applicationState == .active
+    private var underPressure = false
+    private var shownIndex: Int?, frameCount = 0, shownSide = 0
+    private var remaining = 0.0
+    private var deadline: CFTimeInterval?
+    private struct Key: Equatable { let side: Int; let paused: Bool }
+    private var running: Key?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        imageView.contentMode = .scaleAspectFit; imageView.clipsToBounds = true; addSubview(imageView)
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.active = false; self?.reconcile() }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.active = true; self?.underPressure = false; self?.reconcile() }
+            },
+            center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.memoryWarning() }
+            }
+        ]
+    }
+    required init?(coder: NSCoder) { nil }
+    deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) }; task?.cancel() }
+    override func layoutSubviews() { super.layoutSubviews(); imageView.frame = bounds; reconcile() }
+    override func didMoveToWindow() { super.didMoveToWindow(); reconcile() }
+    func set(source next: GIFFrameSource, poster: UIImage?, paused: Bool) {
+        if source !== next {
+            suspend(); source = next; imageView.image = poster
+            shownIndex = nil; shownSide = 0; frameCount = 0; remaining = 0
+        } else if imageView.image == nil { imageView.image = poster }
+        self.paused = paused
+        reconcile()
+    }
+    private func suspend() {
+        if let deadline { remaining = max(0, deadline - CACurrentMediaTime()) }
+        deadline = nil; generation = UUID(); task?.cancel(); task = nil; running = nil
+    }
+    private func memoryWarning() {
+        suspend(); underPressure = true
+        if let source { Task { await source.discardCachedInput() } }
+        reconcile()
+    }
+    private func reconcile() {
+        guard let source, active, window != nil, !bounds.isEmpty else { if running != nil { suspend() }; return }
+        let pixels = max(bounds.width, bounds.height) * max(1, traitCollection.displayScale)
+        let limit = underPressure ? 768 : 3072
+        let side = min(limit, [160, 320, 512, 768, 1024, 1536, 2048, 2560, 3072].first { CGFloat($0) >= pixels } ?? 3072)
+        let key = Key(side: side, paused: paused)
+        guard running != key else { return }
+        suspend()
+        running = key
+        if (paused || frameCount == 1), shownIndex != nil, shownSide == side { return }
+        let token = generation, index = shownIndex ?? 0, count = frameCount
+        let redraw = shownIndex == nil || shownSide != side
+        let wait = remaining
+        task = Task { @MainActor [weak self] in
+            var current = index, total = count
+            var due = CACurrentMediaTime() + wait
+            if redraw {
+                guard let frame = await source.frame(at: current, maxSide: side),
+                      !Task.isCancelled, self?.generation == token else { return }
+                self?.show(frame, side: side)
+                total = frame.count; due = CACurrentMediaTime() + frame.delay
+            }
+            guard !key.paused, total > 1 else { return }
+            while !Task.isCancelled, self?.generation == token {
+                let next = (current + 1) % total
+                self?.deadline = due
+                // ImageIO completes ahead of the presentation deadline when possible.
+                // One structured child means cancellation also cancels pending pre-decode.
+                async let decoded = source.frame(at: next, maxSide: side)
+                let delay = due - CACurrentMediaTime()
+                if delay > 0 { do { try await Task.sleep(for: .seconds(delay)) } catch { return } }
+                guard let frame = await decoded, !Task.isCancelled, self?.generation == token else { return }
+                self?.show(frame, side: side); current = frame.index
+                let now = CACurrentMediaTime()
+                due = max(due + frame.delay, now + min(0.02, frame.delay))
+            }
+        }
+    }
+    private func show(_ frame: GIFDecodedFrame, side: Int) {
+        imageView.image = UIImage(cgImage: frame.image); shownIndex = frame.index
+        shownSide = side; frameCount = frame.count; remaining = frame.delay; deadline = nil
+    }
+    func stop() { suspend(); source = nil; shownIndex = nil; frameCount = 0; shownSide = 0; imageView.image = nil }
+}

@@ -32,6 +32,20 @@ final class DuplicateSimilarityTests: XCTestCase {
         }
         XCTAssertNil(VisualSimilarity.score(half(top: true), half(top: false)))
     }
+    func testEqualLuminanceAndGlobalColorCannotHideSwappedColorRegions() {
+        func image(_ inverted: Bool, tint: Int = 0) -> VisualMediaSignature {
+            let pixels = (0..<72).flatMap { i -> [UInt8] in
+                let y = (i % 9 + i / 9).isMultiple(of: 2) ? 90 : 162
+                let sign = (i / 9 < 4) != inverted ? 1 : -1
+                // 77×60 + 150×(−25) + 29×(−30) == 0, so every luma value
+                // and both gradient hashes are identical across these two images.
+                return [UInt8(y + sign * 60 + tint), UInt8(y - sign * 25), UInt8(y - sign * 30), 255]
+            }
+            return VisualMediaSignature(still: VisualFingerprint(rgba: pixels)!)
+        }
+        XCTAssertNil(VisualSimilarity.score(image(false), image(true)))
+        XCTAssertGreaterThan(VisualSimilarity.score(image(false), image(false, tint: 4)) ?? 0, 0.95)
+    }
     func testDifferentCadencesStillMatchRealTimeTrimButNotReorderedOrSparseEvidence() {
         let source = signature(24), excerpt = signature(6, offset: 6)
         XCTAssertEqual(VisualSimilarity.score(source, excerpt), 1)

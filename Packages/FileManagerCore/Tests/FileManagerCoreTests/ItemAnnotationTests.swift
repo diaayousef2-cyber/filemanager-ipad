@@ -90,6 +90,26 @@ final class ItemAnnotationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: publicStore.fileURL(duplicate)), Data("synthetic video".utf8))
     }
 
+    func testPrivateFolderCopyRebindsArtworkFromSeparatelySelectedSibling() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let folder = try await vault.createFolder(name: "Folder", parent: nil)
+        let photo = try await vault.importData(Data([0xFF, 0xD8, 0xFF, 0xD9]), name: "cover.jpg", parent: nil)
+        let token = try await vault.metadataSession()
+        let note = ItemAnnotation(note: "folder", folderArtwork: AlbumCover(source: PlaylistReference(item: photo.id)))
+        try await vault.setAnnotation(folder.id, value: note, session: token)
+        let copies = try await vault.transfer([folder.id, photo.id], to: nil, copy: true)
+        let newFolder = try XCTUnwrap(copies.first { $0.folder })
+        let newPhoto = try XCTUnwrap(copies.first { !$0.folder })
+        XCTAssertEqual(newFolder.annotation?.folderArtwork?.source.item, newPhoto.id)
+        XCTAssertNotEqual(newPhoto.id, photo.id)
+        let original = try await vault.item(folder.id)
+        XCTAssertEqual(original.annotation?.folderArtwork?.source.item, photo.id)
+        await vault.lock()
+    }
+
     func testEncryptedNotesSurviveLockAndSearch() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

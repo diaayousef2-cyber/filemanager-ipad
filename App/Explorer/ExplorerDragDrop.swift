@@ -3,6 +3,42 @@ import UIKit
 import UniformTypeIdentifiers
 import FileManagerCore
 
+/// One O(n) capture per selection change. The collection asks about the item
+/// under the finger at display rate; neither its identifier set nor its common
+/// parent should be rebuilt for each of those hover proposals.
+struct ExplorerDragIndex {
+    var ids: Set<String> = []
+    var commonParent: FolderTarget?
+    @MainActor init(_ entries: [ExplorerEntry] = []) {
+        guard let first = entries.first else { return }
+        commonParent = AppModel.directParent(of: first)
+        ids.reserveCapacity(entries.count)
+        for entry in entries {
+            ids.insert(entry.id)
+            if let commonParent, AppModel.directParent(of: entry) != commonParent { self.commonParent = nil }
+        }
+    }
+}
+
+private struct ExplorerDragContext {
+    let session: FileInteractionSession
+    let id = UUID()
+}
+
+/// Drop proposals and the final operation use the same typed folder identity. A public
+/// root is not a private root, even though both used to look like a missing parent ID.
+enum ExplorerLocalDrop: Equatable {
+    case forbidden, arrange, transfer(FolderTarget)
+    static func route(_ index: ExplorerDragIndex, pointed: FolderTarget?, open: FolderTarget?, canArrange: Bool) -> Self {
+        guard !index.ids.isEmpty, let target = pointed ?? open else { return .forbidden }
+        if index.commonParent == target { return pointed == nil && canArrange ? .arrange : .forbidden }
+        return .transfer(target)
+    }
+    @MainActor static func route(_ entries: [ExplorerEntry], pointed: FolderTarget?, open: FolderTarget?, canArrange: Bool) -> Self {
+        route(ExplorerDragIndex(entries), pointed: pointed, open: open, canArrange: canArrange)
+    }
+}
+
 /// Drag and drop for the explorer collection.
 ///
 /// - Dragging: public files carry a file representation, so other apps (Files, Mail, …) receive a
@@ -18,18 +54,23 @@ extension ExplorerCoordinator {
     func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
         guard let entry = entry(at: indexPath), !entry.anchor else { return [] }
         let entries = model.selection.contains(entry.id) ? model.selectedEntries.filter { !$0.anchor } : [entry]
+        session.localContext = ExplorerDragContext(session: model.fileInteractionSession)
         return entries.map(dragItem)
     }
     func collectionView(_ collectionView: UICollectionView, itemsForAddingTo session: UIDragSession, at indexPath: IndexPath, point: CGPoint) -> [UIDragItem] {
-        guard let entry = entry(at: indexPath), !entry.anchor, !model.dragging.contains(entry.id) else { return [] }
+        guard let origin = session.localContext as? ExplorerDragContext, origin.session == model.fileInteractionSession, model.activeExplorerDrag == origin.id,
+              let entry = entry(at: indexPath), !entry.anchor, !model.dragging.contains(entry.id) else { return [] }
         model.draggedEntries.append(entry)
         return [dragItem(entry)]
     }
     func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
+        guard let origin = session.localContext as? ExplorerDragContext, origin.session == model.fileInteractionSession else { return }
+        model.activeExplorerDrag = origin.id
         model.draggedEntries = session.items.compactMap { $0.localObject as? ExplorerEntry }
     }
     func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
-        model.draggedEntries = []
+        guard let origin = session.localContext as? ExplorerDragContext, model.activeExplorerDrag == origin.id else { return }
+        model.activeExplorerDrag = nil; model.draggedEntries = []
     }
     func collectionView(_ collectionView: UICollectionView, dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool {
         // Private items never leave the app by dragging.
@@ -66,7 +107,8 @@ extension ExplorerCoordinator {
     /// One media file of this library dragged to an edge of the app: the side it would dock on,
     /// as a picture that plays it over and over.
     private func edgeDock(_ session: UIDropSession, in collectionView: UICollectionView) -> (entry: ExplorerEntry, side: StageDockSide)? {
-        guard session.localDragSession != nil, let entry = model.dockableDrag else { return nil }
+        guard let origin = session.localDragSession?.localContext as? ExplorerDragContext, origin.session == model.fileInteractionSession, model.activeExplorerDrag == origin.id,
+              let entry = model.dockableDrag else { return nil }
         let point = session.location(in: collectionView), visible = collectionView.bounds
         guard let side = StageSnap.dockZone(x: point.x, y: point.y, bounds: StageRect(visible), edge: 56) else { return nil }
         return (entry, side)
@@ -83,45 +125,38 @@ extension ExplorerCoordinator {
         let dock = edgeDock(session, in: collectionView)
         if model.stage.preview.dropZone != dock?.side { model.stage.preview.dropZone = dock?.side }
         if dock != nil { return UICollectionViewDropProposal(operation: .copy, intent: .unspecified) }
-        let local = session.localDragSession != nil
-        if let folder = folder(at: session, in: collectionView) {
-            if local, !model.draggedEntries.isEmpty, model.draggedEntries.allSatisfy({ isInside($0, folder: folder) }) {
-                return UICollectionViewDropProposal(operation: .forbidden)
+        let pointed = folder(at: session, in: collectionView).map(Self.target(of:))
+        let open = model.browsingFolder ? model.openFolderTarget : nil
+        if let local = session.localDragSession, let origin = local.localContext as? ExplorerDragContext {
+            guard origin.session == model.fileInteractionSession, model.activeExplorerDrag == origin.id else { return UICollectionViewDropProposal(operation: .forbidden) }
+            switch ExplorerLocalDrop.route(model.dragIndex, pointed: pointed, open: open, canArrange: model.canArrange) {
+            case .forbidden: return UICollectionViewDropProposal(operation: .forbidden)
+            case .arrange: return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+            case .transfer: return UICollectionViewDropProposal(operation: .move, intent: pointed == nil ? .unspecified : .insertIntoDestinationIndexPath)
             }
-            return UICollectionViewDropProposal(operation: local ? .move : .copy, intent: .insertIntoDestinationIndexPath)
         }
-        guard model.browsingFolder else { return UICollectionViewDropProposal(operation: .forbidden) }
-        if local {
-            // Items of this folder are being arranged; items from elsewhere move here.
-            if !model.draggedEntries.isEmpty, model.draggedEntries.allSatisfy({ isInOpenFolder($0) }) {
-                return model.canArrange ? UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
-                    : UICollectionViewDropProposal(operation: .forbidden)
-            }
-            return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
-        }
-        return UICollectionViewDropProposal(operation: model.canImport ? .copy : .forbidden, intent: .unspecified)
+        guard model.canImport, pointed != nil || open != nil else { return UICollectionViewDropProposal(operation: .forbidden) }
+        return UICollectionViewDropProposal(operation: .copy, intent: pointed == nil ? .unspecified : .insertIntoDestinationIndexPath)
     }
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
         dropActive = false
         let session = coordinator.session
         model.stage.preview.dropZone = nil
-        if let dock = edgeDock(session, in: collectionView) { model.openLoopingPicture(dock.entry, dock: dock.side); return }
-        let target: FolderTarget
-        if let folder = folder(at: session, in: collectionView) { target = Self.target(of: folder) }
-        else if model.browsingFolder { target = model.openFolderTarget }
-        else { return }
-        let local = coordinator.items.compactMap { $0.dragItem.localObject as? ExplorerEntry }
-        if !local.isEmpty, folder(at: session, in: collectionView) == nil, model.browsingFolder, local.allSatisfy({ isInOpenFolder($0) }) {
-            if model.canArrange { arrange(local, at: coordinator.destinationIndexPath, in: collectionView) }
-            return
+        let pointed = folder(at: session, in: collectionView).map(Self.target(of:))
+        let open = model.browsingFolder ? model.openFolderTarget : nil
+        if let local = session.localDragSession, let origin = local.localContext as? ExplorerDragContext {
+            guard origin.session == model.fileInteractionSession, model.activeExplorerDrag == origin.id else { return }
+            if let dock = edgeDock(session, in: collectionView) { model.openLoopingPicture(dock.entry, dock: dock.side); return }
+            let entries = coordinator.items.compactMap { $0.dragItem.localObject as? ExplorerEntry }
+                .filter { !$0.anchor && !$0.inTrash && model.ofOpenLibrary($0) }
+            switch ExplorerLocalDrop.route(entries, pointed: pointed, open: open, canArrange: model.canArrange) {
+            case .forbidden: return
+            case .arrange: arrange(entries, at: coordinator.destinationIndexPath, in: collectionView)
+            case .transfer(let target): model.transfer(entries, to: target, copy: false)
+            }
+        } else if model.canImport, let target = pointed ?? open {
+            importDropped(coordinator.items.map(\.dragItem.itemProvider), into: target)
         }
-        if !local.isEmpty {
-            let moving = local.filter { !$0.anchor && model.ofOpenLibrary($0) }
-            guard !moving.isEmpty else { return }
-            model.transfer(moving, to: target, copy: false)
-            return
-        }
-        importDropped(coordinator.items.map(\.dragItem.itemProvider), into: target)
     }
     /// Places the dragged items before the item now at `indexPath` (or after the section's last
     /// item), switching the folder to Manual order with an Undo.
@@ -153,18 +188,10 @@ extension ExplorerCoordinator {
         if let id = folder.vaultID { return .vaultFolder(id) }
         return .publicFolder(folder.publicPath ?? "")
     }
-    private func isInOpenFolder(_ entry: ExplorerEntry) -> Bool {
-        if let path = entry.publicPath { return entry.vaultID == nil && PublicStore.parent(of: path) == model.publicFolder }
-        return entry.parentID == model.vaultFolder
-    }
-    private func isInside(_ entry: ExplorerEntry, folder: ExplorerEntry) -> Bool {
-        if let path = entry.publicPath, let target = folder.publicPath { return PublicStore.parent(of: path) == target }
-        return entry.vaultID != nil && entry.parentID == folder.vaultID
-    }
-
     /// Copies each dropped file into its own staging folder inside the load callback (the
     /// system deletes its copy afterwards), then imports them all and removes the staging.
     private func importDropped(_ providers: [NSItemProvider], into target: FolderTarget) {
+        let origin = model.fileInteractionSession
         let collector = DropCollector()
         let group = DispatchGroup()
         for provider in providers {
@@ -193,13 +220,14 @@ extension ExplorerCoordinator {
         }
         group.notify(queue: .main) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { collector.discard(); return }
+                guard let self, self.model.fileInteractionSession == origin else { collector.discard(); return }
                 let (urls, failure) = collector.take()
                 if urls.isEmpty {
                     if let failure { self.model.notice = failure.localizedDescription }
                     return
                 }
-                self.model.importURLs(urls, into: target, cleanup: urls.map { $0.deletingLastPathComponent() })
+                self.model.importURLs(urls, into: target, cleanup: urls.map { $0.deletingLastPathComponent() }, startedIn: origin)
+                if let failure { self.model.notice = "Some dropped items could not be read: " + failure.localizedDescription }
             }
         }
     }

@@ -159,6 +159,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var seeking = false
     private var seekToken = 0
     private var seekWatch: DispatchSourceTimer?
+    private var extendedSeekWait = false
     private var previewFrame: Int?
     /// How long seeks take on this file: pictures far from a key frame need many frames decoded.
     private var seekCost = 0.0
@@ -252,16 +253,16 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     private var clockHold: (seconds: Double, until: CFTimeInterval)?
 
     private var waitWork: DispatchWorkItem?
-    private var audioObservers: [NSObjectProtocol] = []
-    private var resumeAfterInterruption = false
+    private var suspension = PlaybackSuspension()
+    private var systemPauseAt: CFTimeInterval?
     private var filterTask: Task<Void, Never>?
     private var resumeAfterSeek = false
-    private var resumeAfterCover = false
-    private var suspended = false
+    private var suspended: Bool { suspension.active }
     private(set) var stopped = false
     private var started = false
     private var observedEnd = false
     private var restoreSeconds = 0.0
+    private var hasDeferredStageSeek = false
     private var wantsPlay = true
     /// False until a remembered position has been restored: earlier times must not overwrite it.
     private var positionTrusted = false
@@ -291,8 +292,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func start() async {
         guard !started, !stopped, !Task.isCancelled else { return }; started = true
         MediaSession.shared.register(self)
-        observeAudioSession()
-        if persistentLoop == nil, restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
+        if !hasDeferredStageSeek, persistentLoop == nil, restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
         do {
             if let (files, path) = try await SavedStream.source(for: file, vault: vault) {
                 try Task.checkCancellation(); guard !stopped else { await files.close(); return }
@@ -306,7 +306,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             else if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: file.entry.name); self.loader = loader; asset = loader.asset }
             guard asset != nil || usingVLC else { throw FMError.invalidData }
             // A host that refuses the playback session still plays (with the default session).
-            try? await PlaybackAudioSession.shared.activate(mixing: MediaSession.shared.mixing(starting: self))
+            if wantsPlay, !suspended { await MediaSession.shared.prepareAudio(for: self) }
             try Task.checkCancellation(); guard !stopped else { return }
             // Settings → Media → Always Use VLC: Apple's decoder stays one tap away when it can play the file.
             if !usingVLC, UserDefaults.standard.bool(forKey: Self.preferVLCKey) { usingVLC = true }
@@ -519,6 +519,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let end = timeline?.total ?? duration
         let atEnd = end > 0 && now.isFinite && now >= end - 0.3
         if status == .paused, playing, !seeking, pendingSeek == nil, !scrubbing, !observedEnd, !atEnd, player?.rate == 0 {
+            systemPauseAt = CACurrentMediaTime()
             playing = false; wantsPlay = false; boosted = false
             if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
             MediaSession.shared.changed(self)
@@ -729,14 +730,13 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func stop() {
         guard !stopped else { return }
         if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
-        ResumeCenter.shared.flush()
+        ResumeCenter.shared.flush(for: file.entry)
         stopped = true
         stopPictureInPicture()
         MediaSession.shared.unregister(self)
         seekWatch?.cancel(); seekWatch = nil
         filterTask?.cancel(); externalTask?.cancel(); waitWork?.cancel()
         teardownNative()
-        audioObservers.forEach { NotificationCenter.default.removeObserver($0) }; audioObservers.removeAll()
         teardownVLC()
         loader = nil; pendingSeek = nil; ended = nil; navigate = nil; intent = nil; persistLoop = nil
         server?.stop(); server = nil
@@ -818,11 +818,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         // A scrub whose end never came (its timeline went away under the finger) ends here.
         if scrubbing { scrubbing = false; scrubRate = 1; scrubTarget = nil; scrubLanded = nil; scrubInFlight = nil; if let vlc { leaveVLCScrub(vlc) } }
         resumeAfterSeek = false
-        wantsPlay = true; preparedOnly = false
+        systemPauseAt = nil; wantsPlay = true; preparedOnly = false
         if duration > 0, seconds >= duration - 0.05, loop?.complete != true { seek(0) }
         observedEnd = false; playing = true
         if user { resumedFrom = nil }
-        Task { try? await PlaybackAudioSession.shared.activate(mixing: MediaSession.shared.mixing(starting: self)) }
         if let vlc {
             frameToken &+= 1; frameBusy = false
             // Stopped at the end: VLC plays on only by opening the file again.
@@ -844,8 +843,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if user { intent?(.play) }
     }
 
-    func pause(user: Bool = true, preservingInterruption: Bool = false) {
-        if !preservingInterruption { resumeAfterInterruption = false }
+    func pause(user: Bool = true, preservingSuspension: Bool = false) {
+        systemPauseAt = nil
+        if !preservingSuspension { suspension.cancelResume() }
         let was = playing
         resumeAfterSeek = false
         if was, !usingVLC, let time = playerSeconds { report(time) }
@@ -859,7 +859,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         cancelTurn(); lastReport = nil; continuousReport = nil
         if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration) }
         // Quick pauses and plays do not each write the positions; closing and leaving the app do.
-        if was { ResumeCenter.shared.flush(ifOlderThan: 30) }
+        if was { ResumeCenter.shared.flush(for: file.entry, ifOlderThan: 30) }
         MediaSession.shared.changed(self)
         if user { intent?(.pause) }
     }
@@ -959,6 +959,14 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func jump(_ delta: Double) {
         guard duration > 0 else { return }
         go(to: seconds + delta)
+    }
+
+    /// A saved group on the shelf receives synchronized seeks without opening a
+    /// decoder just to move its future start position.
+    @discardableResult func setDeferredStageSeek(to requested: Double) -> Bool {
+        guard !started, !stopped, requested.isFinite else { return false }
+        hasDeferredStageSeek = true; restoreSeconds = max(0, requested); clock.seconds = restoreSeconds
+        return true
     }
 
     /// A playing decoder continues through ordinary seeks. Only a paused scrub
@@ -1083,7 +1091,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
         guard let time else { return }
         pendingSeek = time
-        drainSeek()
+        if seeking, extendedSeekWait { seekDeadline(seekToken) } else { drainSeek() }
     }
 
     /// Whether two times show the same picture of this video.
@@ -1165,10 +1173,25 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             timer.activate()
             seekWatch = timer
         }
+        extendedSeekWait = false
         seekWatch?.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.seekLanded(token: token, begun: nil, dragging: false) }
+            MainActor.assumeIsolated { self?.seekDeadline(token) }
         }
         seekWatch?.schedule(deadline: .now() + 1.5, leeway: .milliseconds(50))
+    }
+
+    private func seekDeadline(_ token: Int) {
+        guard !stopped, seeking, seekToken == token else { return }
+        switch PlaybackSeekDeadline.action(dragging: scrubbing, hasNewer: pendingSeek != nil, extended: extendedSeekWait) {
+        case .waitForDecoder:
+            // A slow exact seek is still in flight. Keep its thumb and
+            // resume intent; only AVPlayer's finished=true acknowledges it.
+            extendedSeekWait = true
+            seekWatch?.schedule(deadline: .now() + 10, leeway: .milliseconds(100))
+        case .supersede, .abandon:
+            currentItem?.cancelPendingSeeks()
+            seekLanded(token: token, finished: false, begun: nil, dragging: scrubbing)
+        }
     }
 
     private func invalidateSeek() {
@@ -1194,21 +1217,23 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         seekToken &+= 1
         let token = seekToken
         watchSeek(token: token)
-        player.seek(to: Self.time(target), toleranceBefore: before, toleranceAfter: after) { [weak self] _ in
+        player.seek(to: Self.time(target), toleranceBefore: before, toleranceAfter: after) { [weak self] finished in
             let owner = self
-            onMain { owner?.seekLanded(token: token, begun: begun, dragging: dragging) }
+            onMain { owner?.seekLanded(token: token, finished: finished, begun: begun, dragging: dragging) }
         }
     }
 
-    private func seekLanded(token: Int, begun: CFTimeInterval?, dragging: Bool) {
+    private func seekLanded(token: Int, finished: Bool, begun: CFTimeInterval?, dragging: Bool) {
         guard !stopped, seekToken == token, seeking else { return }
         seekWatch?.schedule(deadline: .distantFuture)
         seeking = false
         // Falls slowly, so fast key-frame seeks do not switch exactness back on at once.
-        if let begun, dragging { seekCost = max(CACurrentMediaTime() - begun, seekCost * 0.97) }
+        if finished, let begun, dragging { seekCost = max(CACurrentMediaTime() - begun, seekCost * 0.97) }
         if pendingSeek != nil { drainSeek(); return }
         if !scrubbing {
-            // There: the clock shows the player's own time again from now on.
+            if !finished { resumeAfterSeek = false }
+            // Success or a genuine cancellation: show the verified decoder
+            // time. A cancelled final scrub stays paused, never plays old audio.
             clockHold = nil
             if let time = playerSeconds { report(time) }
             finishSeek()
@@ -1222,7 +1247,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         observedEnd = false
         clock.seconds = media; hold(media); updateSubtitle()
         pendingSeek = time
-        drainSeek()
+        if seeking, extendedSeekWait { seekDeadline(seekToken) } else { drainSeek() }
         if resume, wantsPlay, !suspended, let player, player.rate == 0 { player.playImmediately(atRate: effectiveRate) }
     }
 
@@ -2451,19 +2476,29 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     func setCovered(_ covered: Bool) {
         if covered {
-            if !suspended {
-                resumeAfterCover = wantsPlay || resumeAfterSeek
-                suspended = true; pause(user: false, preservingInterruption: true)
-                dropSpare()
+            if suspension.cover(wantsPlay: wantsPlay || resumeAfterSeek) {
+                pause(user: false, preservingSuspension: true); dropSpare()
             }
+        } else if suspension.uncover() { play(user: false) }
+    }
+
+    func interruptionBegan() {
+        guard !stopped else { return }
+        // AVPlayer can send its system-pause KVO just before the audio session
+        // posts the interruption. An intervening explicit pause clears this.
+        let wasSystemPaused = systemPauseAt.map { CACurrentMediaTime() - $0 < 1 } ?? false
+        if suspension.beginInterruption(wantsPlay: wantsPlay || resumeAfterSeek || wasSystemPaused) {
+            pause(user: false, preservingSuspension: true); dropSpare()
         }
-        else if suspended { suspended = false; if resumeAfterCover { resumeAfterCover = false; play(user: false) } }
+    }
+    func interruptionEnded(shouldResume: Bool) {
+        guard !stopped else { return }
+        if suspension.endInterruption(shouldResume: shouldResume) { play(user: false) }
     }
 
     /// The app went to the background: public audio keeps playing (and video in Picture in
     /// Picture); VLC video cannot render off screen and pauses.
     func enteredBackground() {
-        ResumeCenter.shared.flush()
         guard !pictureInPictureActive else { return }
         if usingVLC && file.entry.kind == .video {
             if playing || resumeAfterSeek { pause(user: false) }
@@ -2471,32 +2506,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         }
     }
 
-    private func observeAudioSession() {
-        let center = NotificationCenter.default
-        audioObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
-            let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
-            let options = (notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
-            MainActor.assumeIsolated {
-                guard let self, !self.stopped else { return }
-                if type == AVAudioSession.InterruptionType.began.rawValue { self.resumeAfterInterruption = self.suspended ? self.resumeAfterCover : self.wantsPlay; self.pause(user: false, preservingInterruption: true) }
-                else if type == AVAudioSession.InterruptionType.ended.rawValue {
-                    guard self.resumeAfterInterruption, AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) else { self.resumeAfterInterruption = false; return }
-                    self.resumeAfterInterruption = false
-                    if self.suspended { self.resumeAfterCover = true } else { self.play(user: false) }
-                }
-            }
-        })
-        audioObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
-            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
-            guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-            MainActor.assumeIsolated { guard let self, !self.stopped else { return }; self.resumeAfterCover = false; self.resumeAfterInterruption = false; self.pause(user: false) }
-        })
-    }
-
     func stateSnapshot() -> PreviewWorkspace {
         var state = PreviewWorkspace(); state.seconds = seconds; state.rate = rate; state.edits = edits
         state.repeatMode = repeatMode; state.shuffle = shuffle; state.playNext = playNext; state.usingVLC = usingVLC; state.loop = loop
-        state.wasPlaying = suspended ? resumeAfterCover : (scrubbing ? resumeAfterSeek : wantsPlay)
+        state.wasPlaying = suspended ? suspension.resumeWanted : (scrubbing ? resumeAfterSeek : wantsPlay)
         return state
     }
 }
@@ -2659,21 +2672,40 @@ final class VLCRetirement: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable
         retiring[ObjectIdentifier(player)] = retirement
         stream?.retire()
         player.delegate = retirement
-        let state = player.state
-        if state == .stopped || state == .nothingSpecial || state == .error { retirement.finish(after: 0.5) }
-        else { player.stop(); retirement.finish(after: 8) }
+        // play() queues work on VLCKit's background queue, but stop()
+        // is submitted immediately. A cached idle state is not a fence.
+        // Queue pause behind any submitted play as well as stopping now.
+        player.audio?.isMuted = true
+        player.pause()
+        player.stop()
+        retirement.finish(after: 8, deadline: true)
     }
 
     func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
-        guard newState == .stopped || newState == .error else { return }
-        DispatchQueue.main.async { MainActor.assumeIsolated { self.finish(after: 0.5) } }
+        // Never call back into libVLC from its state callback/lock.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, Self.retiring[ObjectIdentifier(self.player)] === self else { return }
+                switch newState {
+                case .opening, .playing, .paused:
+                    self.player.audio?.isMuted = true; self.player.stop()
+                case .stopped, .error: self.finish(after: 0.5, deadline: false)
+                default: break
+                }
+            }
+        }
     }
 
-    @MainActor private func finish(after delay: Double) {
+    @MainActor private func finish(after delay: Double, deadline: Bool) {
         let id = ObjectIdentifier(player)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, VLCRetirement.retiring[id] === self else { return }
+                let state = self.player.state
+                if state != .stopped && state != .error && state != .nothingSpecial {
+                    self.player.audio?.isMuted = true; self.player.stop()
+                    guard deadline else { return }
+                }
                 self.player.delegate = nil
                 VLCRetirement.retiring[id] = nil
             }

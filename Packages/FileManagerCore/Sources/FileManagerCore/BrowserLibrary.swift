@@ -9,12 +9,15 @@ private struct BrowserRecord<Value: Decodable>: Decodable {
     init(from decoder: Decoder) { value = try? Value(from: decoder) }
 }
 
-func browserRecords<Value: Decodable>(_ type: Value.Type, from decoder: Decoder, limit: Int) throws -> [Value] {
+func browserRecords<Value: Decodable>(_ type: Value.Type, from decoder: Decoder, limit: Int, requireOneIfNonempty: Bool = false) throws -> [Value] {
     var list = try decoder.unkeyedContainer()
     var values: [Value] = []
     values.reserveCapacity(min(limit, list.count ?? 0))
     while !list.isAtEnd, list.currentIndex < limit {
         if let value = try list.decode(BrowserRecord<Value>.self).value { values.append(value) }
+    }
+    if requireOneIfNonempty, list.currentIndex > 0, values.isEmpty {
+        throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No saved records could be read."))
     }
     return values
 }
@@ -64,7 +67,11 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
 
     /// Decoding repairs: bad addresses, duplicates, missing parents and cycles are dropped or re-rooted.
     public init(from decoder: Decoder) throws {
-        self.init(repairing: try browserRecords(BrowserBookmark.self, from: decoder, limit: Self.maximumItems * 2))
+        let raw = try browserRecords(BrowserBookmark.self, from: decoder, limit: Self.maximumItems * 2, requireOneIfNonempty: true)
+        self.init(repairing: raw)
+        if items.isEmpty, raw.contains(where: { $0.id != Self.retiredFavoritesID }) {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No valid bookmarks remained."))
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -361,7 +368,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         address = try values.decode(String.self, forKey: .address)
         date = try values.decode(Date.self, forKey: .date)
         session = try values.decode(UUID.self, forKey: .session)
-        visits = max(1, (try? values.decodeIfPresent(Int.self, forKey: .visits)) ?? 1)
+        visits = min(1_000_000, max(1, (try? values.decodeIfPresent(Int.self, forKey: .visits)) ?? 1))
     }
 }
 
@@ -373,14 +380,16 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
     public init() {}
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode([HistoryEntry].self)) ?? []
+        let raw = try browserRecords(HistoryEntry.self, from: decoder, limit: Self.limit * 2, requireOneIfNonempty: true)
         var seen = Set<String>(), kept: [HistoryEntry] = []
         for var entry in raw.sorted(by: { $0.date > $1.date }) {
             guard let url = URL(string: entry.address), HTTPPolicy.allowed(url), seen.insert(entry.session.uuidString + entry.address).inserted else { continue }
             entry.title = BookmarkTree.clean(entry.title)
             kept.append(entry)
             if kept.count == Self.limit { break }
+        }
+        if !raw.isEmpty, kept.isEmpty {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No valid history entries remained."))
         }
         entries = kept
     }
@@ -395,7 +404,7 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
         guard let url = URL(string: address), HTTPPolicy.allowed(url) else { return }
         var visits = 1
         if let index = entries.firstIndex(where: { $0.session == session && $0.address == address }) {
-            visits = min(1_000_000, entries[index].visits + 1)
+            visits = min(999_999, entries[index].visits) + 1
             entries.remove(at: index)
         }
         let name = BookmarkTree.clean(title)

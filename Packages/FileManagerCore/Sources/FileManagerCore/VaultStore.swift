@@ -110,6 +110,10 @@ public actor VaultStore {
         var readFailed = false
     }
     private(set) var session: Session?
+    /// A biometric prompt suspends the actor; a later access or lock must
+    /// invalidate that prompt rather than let its old result close/reopen
+    /// whichever library is active afterwards.
+    private var accessGeneration = UUID()
     /// Writers and spools of unfinished private downloads; they lose their keys at lock.
     var transferCredentials: [TransferCredential] = []
     private var readers: [(storage: UUID, reader: CryptoReader)] = []
@@ -144,6 +148,37 @@ public actor VaultStore {
     public var unlocked: Bool { session != nil }
 
     // MARK: Setup and unlocking
+
+    /// Opening and returning its session capability in the same actor turn
+    /// avoids a second lookup accidentally identifying a newer unlock.
+    public func unlockSession(passcode: String) throws -> UUID {
+        try unlock(passcode: passcode)
+        return try current().albumSession
+    }
+    public func unlockBiometricSession(reason: String) async throws -> UUID {
+        try await openBiometricSession(reason: reason)
+    }
+    public func setupSession(passcode: String) throws -> UUID {
+        try setup(passcode: passcode)
+        return try current().albumSession
+    }
+    public func restoreSession(from source: URL, passcode: String) throws -> (report: RestoreReport, session: UUID) {
+        let report = try restore(from: source, passcode: passcode)
+        return (report, try current().albumSession)
+    }
+    public func matchesSession(_ token: UUID) -> Bool { session?.albumSession == token }
+    public func lock(ifSession token: UUID) {
+        guard session?.albumSession == token else { return }
+        lock()
+    }
+    public func purgeTrashOnOpen(olderThan date: Date, session token: UUID) throws -> Int {
+        guard try current().albumSession == token else { throw FMError.locked }
+        return try purgeTrash(olderThan: date)
+    }
+    public func openingNotices(session token: UUID) throws -> (repair: VaultRepair?, failures: UnlockAttempts?) {
+        guard try current().albumSession == token else { throw FMError.locked }
+        return (takeRepairNotice(), takeFailureNotice())
+    }
 
     /// Creates the library. The passcode is the only thing needed to open it, anywhere.
     public func setup(passcode: String) throws {
@@ -209,7 +244,11 @@ public actor VaultStore {
     /// Opens whichever library Face ID was turned on for. A lockout someone else caused
     /// does not block it.
     public func unlockWithBiometrics(reason: String) async throws {
+        _ = try await openBiometricSession(reason: reason)
+    }
+    private func openBiometricSession(reason: String) async throws -> UUID {
         lock()
+        let attempt = accessGeneration
         let catalog = try VaultCatalog.read(root)
         let spareURL = spareDirectory(catalog)
         let spareCatalog = spareURL.flatMap { try? VaultCatalog.read($0) }
@@ -218,8 +257,10 @@ public actor VaultStore {
         else if let spareCatalog, keys.hasBiometricKey(for: spareCatalog.vaultID) { target = spareCatalog }
         else { throw FMError.unsupported("Face ID is not turned on for the private library.") }
         let raw = try await keys.biometricKey(for: target.vaultID, reason: reason)
-        // Another call may have run while the prompt was showing.
-        lock()
+        try Task.checkCancellation()
+        // A new access or the Lock action can run while the prompt is
+        // visible. Never close/reopen that newer session on a late reply.
+        guard accessGeneration == attempt, session == nil else { throw FMError.locked }
         guard let master = target.openPasscode(with: SymmetricKey(data: raw)) else {
             // The passcode changed since Face ID was turned on.
             keys.deleteBiometricKey(for: target.vaultID)
@@ -231,9 +272,11 @@ public actor VaultStore {
         failuresBeforeUnlock = previous.failures > 0 ? previous : nil
         if previous.failures > 0 { try? keys.saveAttempts(UnlockAttempts(), for: catalog.vaultID) }
         uptimeLock = nil
+        return try current().albumSession
     }
 
     public func lock() {
+        accessGeneration = UUID()
         readers.forEach { $0.reader.revoke() }; readers.removeAll()
         transferCredentials.forEach { $0.revoke() }; transferCredentials.removeAll()
         crossingReaders.forEach { $0.revoke() }; crossingReaders.removeAll()
@@ -576,22 +619,31 @@ public actor VaultStore {
         return count
     }
     public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:],
-                            keeping: [UUID: (id: UUID, storage: UUID)] = [:]) throws {
+                            keeping: [UUID: (id: UUID, storage: UUID)] = [:],
+                            scanStamps: [UUID: DuplicateFileStamp] = [:]) throws {
         let state = try current(), inventory = state.inventory
         // Check retained copies in the same actor transaction as the trash mutation.
         let requested = keeping.isEmpty ? Set<UUID>() : Set(ids)
-        var checkedStorage: Set<UUID> = []
+        var checkedStorage: Set<UUID> = [], packageCache: [UUID?: Bool] = [:]
         let now = Date()
         var upserts: [LibraryItem] = []
         // A selected item inside another selected folder stays with that folder.
         for id in topLevel(ids, in: inventory) {
             guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
             if let expected = expectedStorage[id], item.storageID != expected { throw FMError.conflict }
+            if !scanStamps.isEmpty {
+                guard scanStamps[id]?.matches(blob(item.storageID, in: state.directory)) == true else { throw FMError.conflict }
+                try requireOutsideDuplicatePackage(item, inventory: inventory, cache: &packageCache)
+            }
             if let keeper = keeping[id] {
                 guard let retained = inventory[keeper.id], !retained.folder, retained.storageID == keeper.storage,
                       inventory.isVisible(keeper.id), !requested.contains(keeper.id),
                       inventory.ancestors(of: keeper.id).allSatisfy({ !requested.contains($0.id) }) else { throw FMError.conflict }
                 if checkedStorage.insert(keeper.storage).inserted {
+                    if !scanStamps.isEmpty {
+                        guard scanStamps[keeper.id]?.matches(blob(keeper.storage, in: state.directory)) == true else { throw FMError.conflict }
+                        try requireOutsideDuplicatePackage(retained, inventory: inventory, cache: &packageCache)
+                    }
                     // Documents can be edited outside the app: a surviving inventory entry
                     // is insufficient if its actual blob has vanished or been truncated.
                     // Reader initialization verifies the header and exact encrypted length;
@@ -913,9 +965,9 @@ public actor VaultStore {
         guard data.count < 32 * 1_048_576 - 28 else { throw FMError.tooLarge }
         guard try FileSystemSupport.Stamp.existing(url) == s.albumStamp else { throw FMError.conflict }
         try FileSystemSupport.publish(KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/playlists/v1".utf8)),
-                                      to: url, replacing: s.albumStamp != nil) {
+                                      to: url, replacing: s.albumStamp != nil, validate: {
             guard try FileSystemSupport.Stamp.existing(url) == s.albumStamp else { throw FMError.conflict }
-        }
+        })
         try FileSystemSupport.synchronizeDirectory(s.directory)
         s.albumStamp = try FileSystemSupport.Stamp(url); s.albumCache = lists
     }
@@ -971,9 +1023,9 @@ public actor VaultStore {
             if previous.digest == digest { return }
         }
         let sealed = try KeyDerivation.seal(data, key: s.master, aad: domain)
-        try FileSystemSupport.publish(sealed, to: url, replacing: stamp != nil, protection: protection) {
+        try FileSystemSupport.publish(sealed, to: url, replacing: stamp != nil, protection: protection, validate: {
             guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
-        }
+        })
         try FileSystemSupport.synchronizeDirectory(parent)
         s.metadataRevisions[filename] = MetadataRevision(stamp: try FileSystemSupport.Stamp(url), digest: digest)
     }
@@ -1094,13 +1146,18 @@ public actor VaultStore {
 
     // MARK: Manual folder order
 
-    static let orderLimit = 16 * 1_048_576
+    static let orderLimit = FolderOrdering.byteLimit
     /// Manual item order per folder ("" is the top level; values are item IDs), sealed with the
     /// library key. Missing or damaged data is no order: items fall back to import order.
     public func folderOrders(session token: UUID? = nil) -> [String: [String]] {
-        guard let s = session, token == nil || token == s.albumSession else { return [:] }
-        guard let data = try? readMetadata("order.dat", domain: Data("FileManager/order/v1".utf8), limit: Self.orderLimit, in: s) else { return [:] }
-        return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+        (try? checkedFolderOrders(session: token)) ?? [:]
+    }
+    /// Writers must distinguish an absent file from a malformed/unreadable one.
+    public func checkedFolderOrders(session token: UUID? = nil) throws -> FolderOrdering.Map {
+        let s = try current()
+        if let token, token != s.albumSession { throw FMError.locked }
+        guard let data = try readMetadata("order.dat", domain: Data("FileManager/order/v1".utf8), limit: Self.orderLimit, in: s) else { return [:] }
+        return try JSONDecoder().decode(FolderOrdering.Map.self, from: data)
     }
     public func saveFolderOrders(_ orders: [String: [String]], session token: UUID? = nil) throws {
         let s = try current()
@@ -1131,6 +1188,48 @@ public actor VaultStore {
     public func saveBrowserState(_ data: Data, part: VaultBrowserPart) throws {
         let s = try current()
         try writeMetadata(data, filename: part.filename, domain: part.domain, limit: Self.browserLimit, in: s)
+    }
+
+    /// Recovery envelopes are keyed to the *actual* open library, not the
+    /// main catalog ID shared by its separate secondary library. Unknown or
+    /// unreadable partitions cannot authorize an overwrite of saved data.
+    public func browserRecoveryContext() throws -> (vaultID: UUID, unreadable: Set<VaultBrowserPart>) {
+        let s = try current()
+        let unreadable = Set(VaultBrowserPart.allCases.filter { part in
+            s.metadataRevisions[part.filename]?.readFailed != false
+        })
+        return (s.catalog.vaultID, unreadable)
+    }
+
+    /// The last authenticated browser revision or a verified missing file.
+    /// Used only on a failed final save; successful saves need no second hash.
+    public func browserRecoveryBase(_ part: VaultBrowserPart) throws -> Data? {
+        let s = try current()
+        guard let known = s.metadataRevisions[part.filename], !known.readFailed else { throw FMError.conflict }
+        return known.digest
+    }
+
+    /// Replay a sealed, RAM-only recovery draft only against its last verified
+    /// baseline. Re-read the actual file rather than trusting an old stamp from
+    /// a prior unlock; idempotent replay performs no persistent write.
+    public func restoreBrowserDraft(_ data: Data, part: VaultBrowserPart, base: Data?, vaultID: UUID? = nil) throws {
+        let s = try current()
+        guard vaultID == nil || vaultID == s.catalog.vaultID else { throw FMError.locked }
+        guard data.count <= Self.browserLimit else { throw FMError.tooLarge }
+        if let base, base.count != 32 { throw FMError.invalidData }
+        let current = try readMetadata(part.filename, domain: part.domain, limit: Self.browserLimit, in: s)
+        if current == data { return }
+        guard current.map(Checksum.sha256) == base else { throw FMError.conflict }
+        try writeMetadata(data, filename: part.filename, domain: part.domain, limit: Self.browserLimit, in: s)
+    }
+
+    /// User-requested recovery of a conflicting browser draft as a separate
+    /// encrypted library file, never as an overwrite of the active profile.
+    public func keepBrowserRecoveryCopy(_ data: Data, part: VaultBrowserPart, vaultID: UUID) throws -> String {
+        let s = try current()
+        guard s.catalog.vaultID == vaultID else { throw FMError.locked }
+        guard data.count <= Self.browserLimit else { throw FMError.tooLarge }
+        return try importData(data, name: "Recovered Browser " + part.rawValue + ".json", parent: nil, uniquing: true).name
     }
 
     private static func readBrowserPart(_ part: VaultBrowserPart, at url: URL, key: SymmetricKey) throws -> Data {
@@ -1466,13 +1565,22 @@ public actor VaultStore {
         let directory = s.directory, master = s.master
         var upserts: [LibraryItem] = [], roots: [(index: Int, wanted: String, style: FileNaming.Style)] = []
         var blobs: [(from: UUID, to: UUID)] = []
-        for id in topLevel(ids, in: inventory) {
+        let selectedRoots = topLevel(ids, in: inventory)
+        // The map is shared across the whole selection. A folder can use
+        // artwork in a separately selected sibling, so a per-root map would
+        // continue referencing the original rather than the copy.
+        var mapping: [UUID: UUID] = [:]
+        for id in selectedRoots {
             try Task.checkCancellation()
-            guard let selected = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+            guard inventory[id] != nil, !inventory.isHidden(id) else { throw FMError.invalidPath }
+            mapping[id] = UUID()
+            for child in inventory.descendants(of: id, liveOnly: true) { mapping[child] = UUID() }
+        }
+        for id in selectedRoots {
+            try Task.checkCancellation()
+            guard let selected = inventory[id] else { throw FMError.invalidPath }
             let style: FileNaming.Style = selected.parent == parent ? .copy : .number
-            var mapping: [UUID: UUID] = [:]
             let members = [id] + inventory.descendants(of: id, liveOnly: true)
-            for original in members { mapping[original] = UUID() }
             for original in members {
                 guard var item = inventory[original], let newID = mapping[original] else { throw FMError.invalidData }
                 let oldStorage = item.storageID
@@ -1562,21 +1670,30 @@ public actor VaultStore {
         // This explicit plaintext export inherits the chosen destination's policy.
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
-        // Recently Deleted is not part of the exported library.
-        let visible = s.inventory.items.values.filter { !s.inventory.isHidden($0.id) }
+        // Recently Deleted is not part of the exported library. Count once
+        // instead of materializing another complete inventory, and memoize
+        // folder paths only (not one String for every media file).
+        let visibleCount = s.inventory.items.values.reduce(0) { $0 + (s.inventory.isHidden($1.id) ? 0 : 1) }
         var paths: [UUID: String] = [:]
+        var directories: Set<URL> = [staging]
+        var lastFile: URL?, completed = 0
         func path(_ item: LibraryItem) throws -> String {
             if let value = paths[item.id] { return value }
             let value: String
             if let parent = item.parent, let folder = s.inventory[parent] { value = try path(folder) + "/" + item.name } else { value = item.name }
-            try PathPolicy.validate(value); paths[item.id] = value; return value
+            try PathPolicy.validate(value)
+            if item.folder { paths[item.id] = value }
+            return value
         }
-        for (index, item) in visible.enumerated() {
+        func ensureDirectory(_ directory: URL) throws {
+            if directories.insert(directory).inserted { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
+        }
+        for item in s.inventory.items.values where !s.inventory.isHidden(item.id) {
             try Task.checkCancellation()
             let target = try PathPolicy.child(path(item), of: staging)
-            if item.folder { try fm.createDirectory(at: target, withIntermediateDirectories: true) }
+            if item.folder { try ensureDirectory(target) }
             else {
-                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try ensureDirectory(target.deletingLastPathComponent())
                 let reader = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
                 defer { reader.revoke() }
                 guard reader.size == UInt64(item.size), fm.createFile(atPath: target.path, contents: nil) else { throw FMError.invalidData }
@@ -1588,12 +1705,20 @@ public actor VaultStore {
                     try output.write(contentsOf: data); offset += UInt64(data.count)
                 }
                 try output.synchronize(); try output.close()
+                lastFile = target
             }
-            progress(index + 1, visible.count)
+            completed += 1; progress(completed, visibleCount)
         }
         try Task.checkCancellation()
+        for directory in directories { try FileSystemSupport.synchronizeDirectory(directory) }
+        if let lastFile {
+            let handle = try FileHandle(forUpdating: lastFile)
+            defer { try? handle.close() }
+            try FileSystemSupport.synchronizeCommit(handle)
+        }
         guard !fm.fileExists(atPath: destination.path) else { throw FMError.conflict }
         try fm.moveItem(at: staging, to: destination)
+        try FileSystemSupport.synchronizeDirectory(parent)
     }
 
     private static func isDamagedSource(_ error: Error) -> Bool {
@@ -1697,6 +1822,7 @@ public actor VaultStore {
     /// passcode. Omit incomplete transfers and operational markers.
     @discardableResult
     public func copyEncryptedIndex(into parent: URL) throws -> URL {
+        guard session == nil else { throw FMError.unsupported("Lock the private library before copying it for recovery.") }
         guard exists else { throw FMError.unsupported("There is no private library on this iPad.") }
         try FileSystemSupport.requireDirectory(root)
         let sourcePath = root.resolvingSymlinksInPath().standardizedFileURL.path
@@ -1709,19 +1835,45 @@ public actor VaultStore {
         defer { try? fm.removeItem(at: staging) }
         let index = staging.appendingPathComponent("Index", isDirectory: true)
         func copy(_ source: URL, to target: URL) throws {
+            let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileResourceIdentifierKey, .isDirectoryKey, .isSymbolicLinkKey]
+            let before = try source.resourceValues(forKeys: keys)
+            guard before.isDirectory == true, before.isSymbolicLink != true else { throw FMError.invalidPath }
             try fm.createDirectory(at: target, withIntermediateDirectories: true)
             for name in try fm.contentsOfDirectory(atPath: source.path) where name != Self.crossingsName && name != Self.incomingName && name != Self.sessionMarker {
                 try Task.checkCancellation()
                 let item = source.appendingPathComponent(name)
                 let flags = try item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey])
                 guard flags.isSymbolicLink != true else { throw FMError.invalidPath }
-                if flags.isDirectory == true { try copy(item, to: target.appendingPathComponent(name)) }
-                else if flags.isRegularFile == true { try fm.copyItem(at: item, to: target.appendingPathComponent(name)) }
+                let output = target.appendingPathComponent(name)
+                if flags.isDirectory == true { try copy(item, to: output) }
+                else if flags.isRegularFile == true {
+                    let stamp = try FileSystemSupport.Stamp(item)
+                    try fm.copyItem(at: item, to: output)
+                    guard try FileSystemSupport.Stamp(item) == stamp,
+                          try FileSystemSupport.Stamp(output).length == stamp.length else { throw FMError.conflict }
+                    let handle = try FileHandle(forUpdating: output)
+                    defer { try? handle.close() }
+                    try handle.synchronize()
+                }
             }
+            // ResourceValues may be cached on a URL. A fresh URL catches a
+            // directory changed by Files or a computer during the raw copy.
+            let after = try URL(fileURLWithPath: source.path).resourceValues(forKeys: keys)
+            guard before.contentModificationDate == after.contentModificationDate,
+                  (before.fileResourceIdentifier as? NSObject) == (after.fileResourceIdentifier as? NSObject) else { throw FMError.conflict }
+            try FileSystemSupport.synchronizeDirectory(target)
         }
         try copy(root, to: index)
+        try FileSystemSupport.synchronizeDirectory(staging)
+        let catalogName = fm.fileExists(atPath: index.appendingPathComponent(VaultCatalog.fileName).path) ? VaultCatalog.fileName : VaultCatalog.copyName
+        let handle = try FileHandle(forUpdating: index.appendingPathComponent(catalogName))
+        defer { try? handle.close() }
+        try FileSystemSupport.synchronizeCommit(handle)
+        try handle.close()
+        try Task.checkCancellation()
         let destination = parent.appendingPathComponent(name, isDirectory: true)
         try fm.moveItem(at: staging, to: destination)
+        try FileSystemSupport.synchronizeDirectory(parent)
         return destination
     }
 
@@ -1844,6 +1996,39 @@ public actor VaultStore {
     @discardableResult
     public func restore(from chosen: URL, passcode: String, progress: @Sendable (Int64, Int64) -> Void = { _, _ in }) throws -> RestoreReport {
         try restoreCopy(from: chosen, passcode: passcode, strict: false, progress: progress)
+    }
+
+    private static func validatedSideDocument(_ name: String, at url: URL, master: SymmetricKey) throws -> Data {
+        let domain: Data, limit: Int
+        switch name {
+        case "playlists.dat": domain = Data("FileManager/playlists/v1".utf8); limit = 32 * 1_048_576
+        case "groups.dat": domain = pictureGroupsDomain; limit = PictureGroups.storageLimit + 28
+        case annotationFile: domain = annotationDomain; limit = annotationLimit + 28
+        case "resume.dat": domain = Data("FileManager/resume/v2".utf8); limit = 4 * 1_048_576 + 28
+        case "order.dat": domain = Data("FileManager/order/v1".utf8); limit = orderLimit + 28
+        case "downloads.dat": domain = Data("FileManager/downloads/v1".utf8); limit = 1_048_576
+        default:
+            guard let part = VaultBrowserPart.allCases.first(where: { $0.filename == name }) else { throw FMError.invalidData }
+            domain = part.domain; limit = browserLimit + 28
+        }
+        let sealed = try BoundedIO.read(url, limit: limit)
+        let plain = try KeyDerivation.open(sealed, key: master, aad: domain)
+        switch name {
+        case "playlists.dat":
+            try FileAlbum.validate(JSONDecoder().decode([FileAlbum].self, from: plain), privateMode: true)
+        case "groups.dat": _ = try decodePictureGroups(plain)
+        case annotationFile:
+            let values = try JSONDecoder().decode([UUID: ItemAnnotation].self, from: plain)
+            guard values.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
+            for annotation in values.values { try annotation.validate(privateMode: true) }
+        case "resume.dat": _ = try ResumeBook.decode(plain)
+        case "order.dat":
+            let values = try JSONDecoder().decode(FolderOrdering.Map.self, from: plain)
+            guard values.count <= FolderOrdering.folderLimit else { throw FMError.tooLarge }
+            _ = try FolderOrdering.replacing(values, in: [:])
+        default: break // Browser/download codecs live in the app; bytes are authenticated.
+        }
+        return sealed
     }
 
     private func restoreCopy(from chosen: URL, passcode: String, strict: Bool, progress: @Sendable (Int64, Int64) -> Void) throws -> RestoreReport {
@@ -1994,77 +2179,35 @@ public actor VaultStore {
             // Mark every library that still has orphan ciphertext, including
             // the second one. A crash after publication cannot strand it.
             if needsRescue { try VaultLedger.markRecovery(in: target, repair: true) }
-            if strict {
-                // An existing but invalid sidecar must not silently disappear in a reset.
-                for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", Self.annotationFile] + VaultBrowserPart.allCases.map(\.filename) {
-                    let original = directory.appendingPathComponent(name)
+            // Authenticate the exact bounded ciphertext in memory and publish
+            // those same bytes. A fresh salvage may omit a corrupt sidecar
+            // with an explicit warning; a replacement rejects it entirely.
+            // Neither path writes an unverified copy or reencrypts unchanged data.
+            for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", Self.annotationFile] + VaultBrowserPart.allCases.map(\.filename) {
+                let original = directory.appendingPathComponent(name)
+                let ciphertext: Data
+                do {
                     guard let stamp = try FileSystemSupport.Stamp.existing(original) else { continue }
-                    let url = target.appendingPathComponent(name)
-                    // Validate the exact copy that will be installed, not a source
-                    // that could change between verification and copying.
-                    try fm.copyItem(at: original, to: url)
+                    ciphertext = try Self.validatedSideDocument(name, at: original, master: master)
                     guard try FileSystemSupport.Stamp(original) == stamp else { throw FMError.conflict }
-                    switch name {
-                    case "playlists.dat": _ = try Self.decodePlaylists(at: url, key: master)
-                    case "groups.dat": _ = try Self.decodePictureGroups(at: url, key: master)
-                    case Self.annotationFile: _ = try Self.decodeAnnotations(at: url, key: master)
-                    case "resume.dat":
-                        let sealed = try BoundedIO.read(url, limit: 4 * 1_048_576 + 28)
-                        _ = try ResumeBook.decode(KeyDerivation.open(sealed, key: master, aad: Data("FileManager/resume/v2".utf8)))
-                    case "order.dat": guard Self.decodeOrders(at: url, key: master) != nil else { throw FMError.invalidData }
-                    case "downloads.dat":
-                        _ = try KeyDerivation.open(BoundedIO.read(url, limit: 1_048_576), key: master, aad: Data("FileManager/downloads/v1".utf8))
-                    default:
-                        guard let part = VaultBrowserPart.allCases.first(where: { $0.filename == name }) else { throw FMError.invalidData }
-                        _ = try Self.readBrowserPart(part, at: url, key: master)
-                    }
-                    let handle = try FileHandle(forWritingTo: url)
-                    defer { try? handle.close() }
-                    try handle.synchronize()
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    let formatError = (error as? FMError).map { $0 == .invalidData || $0 == .invalidPath || $0 == .tooLarge } ?? false
+                    // A conflict, disappearance or other I/O failure means the
+                    // backup cannot be read consistently. Abort rather than
+                    // convert a transient race into permanent omission.
+                    if strict || !(formatError || error is DecodingError || error is CryptoKitError) { throw error }
+                    report.incomplete = true
+                    if counted { report.missing.append("Metadata: " + name) }
+                    continue
                 }
-                try FileSystemSupport.synchronizeDirectory(target)
-                return
+                let output = target.appendingPathComponent(name)
+                try ciphertext.write(to: output, options: [.withoutOverwriting, .completeFileProtection])
+                let handle = try FileHandle(forUpdating: output)
+                defer { try? handle.close() }
+                try handle.synchronize()
             }
-            let playlists = directory.appendingPathComponent("playlists.dat")
-            if fm.fileExists(atPath: playlists.path), let lists = try? Self.decodePlaylists(at: playlists, key: master) {
-                let sealed = try KeyDerivation.seal(JSONEncoder().encode(lists), key: master, aad: Data("FileManager/playlists/v1".utf8))
-                try sealed.write(to: target.appendingPathComponent("playlists.dat"), options: [.withoutOverwriting, .completeFileProtection])
-            }
-            // Picture groups are verified the same way; damaged ones are left out.
-            let groups = directory.appendingPathComponent("groups.dat")
-            if fm.fileExists(atPath: groups.path), (try? Self.decodePictureGroups(at: groups, key: master)) != nil {
-                try fm.copyItem(at: groups, to: target.appendingPathComponent("groups.dat"))
-            }
-            let annotationURL = directory.appendingPathComponent(Self.annotationFile)
-            if let annotations = try? Self.decodeAnnotations(at: annotationURL, key: master) {
-                let plain = try JSONEncoder().encode(annotations)
-                try KeyDerivation.seal(plain, key: master, aad: Self.annotationDomain)
-                    .write(to: target.appendingPathComponent(Self.annotationFile), options: [.withoutOverwriting, .completeFileProtection])
-            }
-            // Resume positions are verified like playlists; damaged ones are simply left out.
-            let resume = directory.appendingPathComponent("resume.dat")
-            if let flags = try? resume.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
-               let sealed = try? BoundedIO.read(resume, limit: 4 * 1_048_576 + 28),
-               let data = try? KeyDerivation.open(sealed, key: master, aad: Data("FileManager/resume/v2".utf8)), (try? ResumeBook.decode(data)) != nil {
-                try sealed.write(to: target.appendingPathComponent("resume.dat"), options: [.withoutOverwriting, .completeFileProtection])
-            }
-            for part in VaultBrowserPart.allCases {
-                let source = directory.appendingPathComponent(part.filename)
-                guard (try? Self.readBrowserPart(part, at: source, key: master)) != nil else { continue }
-                try fm.copyItem(at: source, to: target.appendingPathComponent(part.filename))
-            }
-            // Download preferences are encrypted permanent metadata as well.
-            let downloads = directory.appendingPathComponent("downloads.dat")
-            if let sealed = try? BoundedIO.read(downloads, limit: 1_048_576),
-               (try? KeyDerivation.open(sealed, key: master, aad: Data("FileManager/downloads/v1".utf8))) != nil {
-                try sealed.write(to: target.appendingPathComponent("downloads.dat"), options: [.withoutOverwriting, .completeFileProtection])
-            }
-            // Manual folder order, verified the same way.
-            let order = directory.appendingPathComponent("order.dat")
-            if let orders = Self.decodeOrders(at: order, key: master), let data = try? JSONEncoder().encode(orders) {
-                try KeyDerivation.seal(data, key: master, aad: Data("FileManager/order/v1".utf8))
-                    .write(to: target.appendingPathComponent("order.dat"), options: [.withoutOverwriting, .completeFileProtection])
-            }
+            try FileSystemSupport.synchronizeDirectory(target)
         }
         try copyLibrary(from: source, to: staged, master: master, counted: true, prechecked: checkedMain)
         var restoredCatalog = catalog

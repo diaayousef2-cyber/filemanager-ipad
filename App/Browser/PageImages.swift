@@ -69,9 +69,10 @@ enum PageImagesScript {
 
 extension BrowserModel {
     /// The pictures on the focused tab's page.
-    func pageImages() async -> [PageImage] {
-        guard let view = views[selectedTab], view.url != nil,
-              let value = try? await view.callAsyncJavaScript(PageImagesScript.source, arguments: [:], in: nil, contentWorld: ReaderScript.world) as? [[String: Any]] else { return [] }
+    func pageImages(tab id: UUID? = nil) async -> [PageImage] {
+        let tab = id ?? selectedTab
+        guard browsingAvailable, let view = views[tab], let page = view.url,
+              let value = try? await view.callAsyncJavaScript(PageImagesScript.source, arguments: [:], in: nil, contentWorld: ReaderScript.world) as? [[String: Any]], !Task.isCancelled, browsingAvailable, views[tab] === view, view.url == page else { return [] }
         return value.prefix(600).compactMap { item in
             guard let raw = item["url"] as? String, let url = URL(string: raw), Self.allowed(url) else { return nil }
             let preview = (item["preview"] as? String).flatMap(URL.init(string:)).flatMap { Self.allowed($0) ? $0 : nil } ?? url
@@ -80,12 +81,12 @@ extension BrowserModel {
     }
 
     /// Saves pictures through the download center; public ones may go into a folder named after the page.
-    func downloadImages(_ images: [PageImage], folder: Bool) {
-        guard let downloads, let url = currentPageURL else { return }
-        let tab = selectedTab
+    func downloadImages(_ images: [PageImage], folder: Bool, source: UUID? = nil, page: URL? = nil) {
+        let tab = source ?? selectedTab
+        guard browsingAvailable, let downloads, let url = pageURL(tab), page == nil || page == url, let title = self.tab(tab)?.title else { return }
         var destination: DownloadDestination?
         if folder, !privateLibrary {
-            let name = DownloadPolicy.filename(activeTab.title.isEmpty ? url.host ?? "Images" : String(activeTab.title.prefix(80)), mime: nil)
+            let name = DownloadPolicy.filename(title.isEmpty ? url.host ?? "Images" : String(title.prefix(80)), mime: nil)
             let path = downloads.settings.publicFolder + "/" + name
             if (try? PathPolicy.validate(path)) != nil { destination = .publicFolder(path) }
         }
@@ -104,6 +105,8 @@ struct PageImagesPanel: View {
     @State private var chosen: Set<URL> = []
     @State private var largeOnly = true
     @State private var folder = true
+    @State private var source: UUID?
+    @State private var page: URL?
 
     private var shown: [PageImage] { (images ?? []).filter { !largeOnly || $0.large } }
 
@@ -131,7 +134,8 @@ struct PageImagesPanel: View {
             .safeAreaInset(edge: .bottom) {
                 if !chosen.isEmpty {
                     Button {
-                        model.downloadImages(shown.filter { chosen.contains($0.url) }, folder: folder)
+                        guard let source, let page else { return }
+                        model.downloadImages(shown.filter { chosen.contains($0.url) }, folder: folder, source: source, page: page)
                         showDownloads()
                     } label: {
                         Label(count == 1 ? "Save 1 Image" : "Save \(count) Images", systemImage: "square.and.arrow.down").font(.headline)
@@ -146,7 +150,10 @@ struct PageImagesPanel: View {
             .motion(Design.Motion.quick, value: chosen)
             .motion(value: largeOnly)
         }
-        .task { images = await model.pageImages() }
+        .task {
+            source = model.selectedTab; page = model.currentPageURL
+            images = await model.pageImages(tab: source)
+        }
     }
 
     private var count: Int { shown.count { chosen.contains($0.url) } }
@@ -158,7 +165,7 @@ struct PageImagesPanel: View {
                 ForEach(shown) { image in
                     let selected = chosen.contains(image.url)
                     Button { if selected { chosen.remove(image.url) } else { chosen.insert(image.url) } } label: {
-                        PageImageCell(model: model, image: image)
+                        PageImageCell(model: model, image: image, source: source, page: page)
                             .overlay(alignment: .topTrailing) { SelectionMark(selected: selected).padding(7) }
                             .overlay { RoundedRectangle(cornerRadius: Design.Radius.tile).strokeBorder(Design.accent, lineWidth: selected ? 3 : 0) }
                             .scaleEffect(selected ? 0.95 : 1)
@@ -178,6 +185,8 @@ struct PageImagesPanel: View {
 private struct PageImageCell: View {
     let model: BrowserModel
     let image: PageImage
+    let source: UUID?
+    let page: URL?
     @State private var picture: UIImage?
     @State private var failed = false
 
@@ -197,9 +206,10 @@ private struct PageImageCell: View {
             .contentShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
             .motion(Design.Motion.fade, value: picture != nil)
             .task {
-                guard picture == nil else { return }
-                guard let data = try? await model.imageData(image.preview, tab: model.selectedTab, page: model.currentPageURL),
+                guard picture == nil, let source, let page, model.pageURL(source) == page else { return }
+                guard let data = try? await model.imageData(image.preview, tab: source, page: page, preview: true),
                       let small = await ThumbnailWorker.shared.image(data: data, dimension: 360) else { failed = !Task.isCancelled; return }
+                guard !Task.isCancelled, model.browsingAvailable, model.pageURL(source) == page else { return }
                 picture = small
             }
     }

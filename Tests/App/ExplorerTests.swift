@@ -189,6 +189,78 @@ import FileManagerCore
         XCTAssertFalse(model.holdPicks)
     }
 
+    func testTypedDropRouteCannotMistakeOneLibraryForTheOther() throws {
+        let sameRoot = UUID()
+        let pub = ExplorerEntry(id: "clip.mov", name: "clip.mov", kind: .video, size: 1, modified: .distantPast, publicPath: "clip.mov")
+        let priv = ExplorerEntry(id: sameRoot.uuidString, name: "clip.mov", kind: .video, size: 1, modified: .distantPast, vaultID: sameRoot)
+        let pubChild = ExplorerEntry(id: "Projects/x", name: "x", kind: .text, size: 1, modified: .distantPast, publicPath: "Projects/x")
+        for target in [FolderTarget.publicFolder(""), .publicFolder("Projects")] {
+            XCTAssertEqual(ExplorerLocalDrop.route([priv], pointed: target, open: .vaultFolder(nil), canArrange: true), .transfer(target))
+            XCTAssertEqual(ExplorerLocalDrop.route([priv], pointed: nil, open: target, canArrange: true), .transfer(target))
+        }
+        for target in [FolderTarget.vaultFolder(nil), .vaultFolder(UUID())] {
+            XCTAssertEqual(ExplorerLocalDrop.route([pub], pointed: target, open: .publicFolder(""), canArrange: true), .transfer(target))
+            XCTAssertEqual(ExplorerLocalDrop.route([pub], pointed: nil, open: target, canArrange: true), .transfer(target))
+        }
+        XCTAssertEqual(ExplorerLocalDrop.route([pubChild], pointed: nil, open: .publicFolder("Projects"), canArrange: true), .arrange)
+        XCTAssertEqual(ExplorerLocalDrop.route([pubChild], pointed: .publicFolder("Projects"), open: .publicFolder(""), canArrange: true), .forbidden)
+        XCTAssertEqual(ExplorerLocalDrop.route([priv], pointed: nil, open: .vaultFolder(nil), canArrange: false), .forbidden)
+    }
+
+    func testOpeningVaultAlbumFolderFromPublicMirrorBuildsPrivateBreadcrumbs() async throws {
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        defer { model.lock() }
+        model.newFolder("Private source"); try await settle(model)
+        let folder = try XCTUnwrap(model.entries.first { $0.name == "Private source" })
+        model.openFolder(model.publicMirror); try await settle(model)
+        let projects = try XCTUnwrap(model.entries.first { $0.name == "Projects" })
+        model.openFolder(projects); try await settle(model)
+        XCTAssertTrue(model.inPublicMirror)
+        model.openAlbumEntry(folder, album: FileAlbum(name: "Private album"), queue: [])
+        try await settle(model)
+        XCTAssertFalse(model.inPublicMirror)
+        XCTAssertEqual(model.breadcrumbs.map(\.id), [folder.id])
+        XCTAssertEqual(model.openFolderTarget, .vaultFolder(try XCTUnwrap(folder.vaultID)))
+        XCTAssertTrue(model.entries.isEmpty)
+    }
+
+    func testDelayedImportChecksOriginBeforeOpeningJobAndCleansOnlyOwnedCopies() async throws {
+        let model = AppModel.testing(root); await model.start()
+        let publicOrigin = model.fileInteractionSession
+        try await model.openTestVault()
+        defer { model.lock() }
+        XCTAssertNotEqual(model.fileInteractionSession, publicOrigin)
+        let scratch = root.appendingPathComponent("owned-copy.bin")
+        try Data([42]).write(to: scratch)
+        model.importURLs([scratch], into: .publicFolder("Projects"), cleanup: [scratch], startedIn: publicOrigin)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scratch.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try model.publicStore.fileURL("Projects/owned-copy.bin").path))
+        let privateOrigin = model.fileInteractionSession
+        model.lock(); try await model.openTestVault()
+        let external = root.appendingPathComponent("external-original.bin")
+        try Data([17]).write(to: external)
+        model.importURLs([external], into: .vaultFolder(nil), startedIn: privateOrigin)
+        XCTAssertEqual(try Data(contentsOf: external), Data([17]))
+        let items = try await model.vault.list(parent: nil)
+        XCTAssertFalse(items.contains { $0.name == external.lastPathComponent })
+        XCTAssertFalse(model.operations.hasActive)
+    }
+
+    func testLockCancelsConflictWaitingBetweenTwoAlerts() async throws {
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let first = Task { await model.askConflict(names: ["first"], folder: "Private Library", verb: "copy") }
+        while model.conflict == nil { await Task.yield() }
+        let second = Task { await model.askConflict(names: ["second"], folder: "Private Library", verb: "move") }
+        while model.conflictQueue.isEmpty { await Task.yield() }
+        model.answerConflict(.keepBoth)
+        XCTAssertNotNil(model.conflictPresentation)
+        model.lock()
+        let former = await first.value, pending = await second.value
+        if case .keepBoth? = former {} else { XCTFail("The first answer was lost") }
+        XCTAssertNil(pending)
+        XCTAssertNil(model.conflict); XCTAssertTrue(model.conflictQueue.isEmpty); XCTAssertNil(model.conflictPresentation)
+    }
+
     func testDroppedItemsMoveAndImportsRemoveTheirCopies() async throws {
         let model = AppModel.testing(root); await model.start()
         model.openStandardFolder("Documents"); try await settle(model)
@@ -283,6 +355,28 @@ import FileManagerCore
         try await relaunched.openTestVault(); try await settle(relaunched)
         XCTAssertEqual(files(relaunched), ["y.txt", "x.txt"])
         relaunched.lock()
+    }
+
+    func testFirstManualDragSurvivesImmediateLockAndDoesNotRaceOldRanks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("First-order-" + UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.set(SortKey.name.rawValue, forKey: "sort")
+            UserDefaults.standard.set(true, forKey: "groupByKind")
+        }
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        model.groupByKind = false; model.sort = .name
+        for name in ["A.txt", "B.txt", "C.txt"] { model.save(Data([11]), named: name); try await settle(model) }
+        let a = try XCTUnwrap(model.visible.first { $0.name == "A.txt" })
+        let c = try XCTUnwrap(model.visible.first { $0.name == "C.txt" })
+        model.reorder([c.id], before: a.id)
+        XCTAssertEqual(model.sort, .manual)
+        XCTAssertNotNil(model.folderOrder.pendingWrite)
+        model.lock() // deliberately no yield, sleep, refresh or shuffle of actor scheduling
+        await model.pendingLock?.value
+        try await model.openTestVault(); try await settle(model)
+        XCTAssertEqual(files(model), ["C.txt", "A.txt", "B.txt"])
+        model.lock(); await model.pendingLock?.value
     }
 
     /// Imports in one batch follow the originals' modification dates; batches follow arrival.

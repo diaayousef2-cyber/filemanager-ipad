@@ -399,18 +399,19 @@ import FileManagerCore
     // MARK: Link and image menu (B-54, F-72)
 
     func webView(_ webView: WKWebView, contextMenuConfigurationFor elementInfo: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
-        guard let model, model.views[tab] === webView else { return nil }
+        guard let model, model.browsingAvailable, model.views[tab] === webView else { return nil }
+        let original = webView.url
         let link = elementInfo.linkURL.flatMap { BrowserModel.allowed($0) ? $0 : nil }
         // Links to other apps keep WebKit's own menu.
         if elementInfo.linkURL != nil, link == nil { return nil }
         let image = await PageTouch.image(in: webView)
-        guard link != nil || image != nil else { return nil }
+        guard model.browsingAvailable, model.views[tab] === webView, webView.url == original, link != nil || image != nil else { return nil }
         let page = webView.url
         let tab = tab
         let incognito = model.incognitoSession(containing: tab)
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak model, weak webView] _ in
             MainActor.assumeIsolated {
-                guard let model else { return UIMenu() }
+                guard let model, model.browsingAvailable, model.views[tab] === webView else { return UIMenu() }
                 var sections: [UIMenuElement] = []
                 if let link {
                     var open: [UIMenuElement] = [
@@ -460,13 +461,15 @@ import FileManagerCore
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { model?.adoptWebDownload(download, delegate: self) }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { model?.adoptWebDownload(download, delegate: self) }
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
-        do {
-            guard let model else { completionHandler(nil); return }
-            guard response.expectedContentLength <= DownloadPolicy.maximum else { throw FMError.tooLarge }
-            let filename = DownloadPolicy.filename(suggestedFilename, mime: response.mimeType)
-            // nil: the download center took it over (WebKit's own transfer stops here).
-            completionHandler(try model.prepareWebDownload(download, response: response, filename: filename))
-        } catch { model?.error = error.localizedDescription; model?.finishWebDownload(download, error: error); completionHandler(nil) }
+        Task { @MainActor [weak self] in
+            guard let model = self?.model else { completionHandler(nil); return }
+            do {
+                guard response.expectedContentLength <= DownloadPolicy.maximum else { throw FMError.tooLarge }
+                let filename = DownloadPolicy.filename(suggestedFilename, mime: response.mimeType)
+                // nil: the download center took it over (WebKit's own transfer stops here).
+                completionHandler(try await model.prepareWebDownload(download, response: response, filename: filename))
+            } catch { model.error = error.localizedDescription; model.finishWebDownload(download, error: error); completionHandler(nil) }
+        }
     }
     func downloadDidFinish(_ download: WKDownload) { model?.finishWebDownload(download) }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) { model?.finishWebDownload(download, error: error) }

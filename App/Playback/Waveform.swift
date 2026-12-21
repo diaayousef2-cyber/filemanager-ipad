@@ -1,44 +1,65 @@
 import SwiftUI
 import AVFoundation
+import FileManagerCore
 
 /// Peak levels of an audio file, decoded once in the background at a low sample rate and
 /// kept in memory (64 files at most, released on memory pressure). Never written to disk.
-actor Waveform {
-    static let shared = Waveform()
-    static let bins = 480
+@MainActor final class Waveform {
+    static let shared = Waveform(observeMemory: true)
+    nonisolated static let bins = 480
     private var cache: [String: [Float]] = [:]
     private var order: [String] = []
-    private var running: [String: Task<[Float], Never>] = [:]
+    private var generation: UInt64 = 0
+    private let jobs = SharedJobs<[Float]>()
+    // One whole-track decoder at a time, independent of the critical video
+    // thumbnail gate. Closing a window releases only that consumer's lease.
+    private let slots = ThumbnailAdmission(bytes: 1, jobs: 1)
+    private var memoryTask: Task<Void, Never>?
 
-    init() {
-        Task { await self.observeMemory() }
-    }
-    private func observeMemory() {
-        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { [weak self] _ in
-            Task { await self?.clear() }
+    init(observeMemory: Bool = false) {
+        if observeMemory {
+            memoryTask = Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
+                    guard !Task.isCancelled, let self else { return }
+                    self.clear()
+                }
+            }
         }
     }
-    func clear() { cache = [:]; order = [] }
+    deinit { memoryTask?.cancel() }
+    func clear() {
+        generation &+= 1; jobs.cancelAll(); cache.removeAll(); order.removeAll()
+    }
 
     func peaks(for key: String, asset: AVURLAsset) async -> [Float] {
-        if let cached = cache[key] { return cached }
-        if let task = running[key] { return await task.value }
-        let task = Task.detached(priority: .utility) { await Self.read(asset) }
-        running[key] = task
-        let result = await task.value
-        running[key] = nil
-        if !result.isEmpty {
-            cache[key] = result; order.append(key)
-            if order.count > 64 { cache[order.removeFirst()] = nil }
+        await peaks(for: key) {
+            let task = Task.detached(priority: .utility) { await Self.read(asset) }
+            return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         }
-        return result
     }
 
-    private static func read(_ asset: AVURLAsset) async -> [Float] {
+    /// Separate admission from decoding so failures, shared leases and a
+    /// private purge during an in-flight read can be verified deterministically.
+    func peaks(for key: String, decode: @escaping @Sendable () async -> [Float]) async -> [Float] {
+        guard !Task.isCancelled else { return [] }
+        if let cached = cache[key] { return cached }
+        let epoch = generation
+        return await jobs.value(key, urgent: false) { [weak self] in
+            guard let self, self.generation == epoch else { return nil }
+            let result = try? await self.slots.run(ticket: UUID(), bytes: 1, urgent: false) { await decode() }
+            guard let result, !result.isEmpty, !Task.isCancelled, self.generation == epoch else { return nil }
+            self.cache[key] = result; self.order.append(key)
+            if self.order.count > 64 { self.cache[self.order.removeFirst()] = nil }
+            return result
+        } ?? []
+    }
+
+    nonisolated private static func read(_ asset: AVURLAsset) async -> [Float] {
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
               let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0, duration <= 4 * 3600,
               let reader = try? AVAssetReader(asset: asset) else { return [] }
-        let rate = 4_000.0
+        let rate = 4_000
+        guard var envelope = WaveformEnvelope(duration: duration, sampleRate: rate, bins: bins) else { return [] }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false, AVNumberOfChannelsKey: 1, AVSampleRateKey: rate,
@@ -47,9 +68,6 @@ actor Waveform {
         guard reader.canAdd(output) else { return [] }
         reader.add(output)
         guard reader.startReading() else { return [] }
-        let total = max(1, duration * rate), perBin = total / Double(bins)
-        var peaks = [Float](repeating: 0, count: bins)
-        var index = 0.0
         var samples: [Int16] = []
         while reader.status == .reading, let buffer = output.copyNextSampleBuffer() {
             if Task.isCancelled { reader.cancelReading(); return [] }
@@ -60,17 +78,13 @@ actor Waveform {
             guard length >= 2 else { continue }
             if samples.count < length / 2 { samples = [Int16](repeating: 0, count: length / 2) }
             let copied = samples.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length / 2 * 2, destination: $0.baseAddress!) }
-            guard copied == kCMBlockBufferNoErr else { continue }
-            for offset in 0..<(length / 2) {
-                let bin = min(bins - 1, Int(index / perBin))
-                let value = Float(abs(Int32(samples[offset]))) / 32768
-                if value > peaks[bin] { peaks[bin] = value }
-                index += 1
+            guard copied == kCMBlockBufferNoErr else { reader.cancelReading(); return [] }
+            samples.withUnsafeBufferPointer {
+                envelope.append(UnsafeBufferPointer(rebasing: $0.prefix(length / 2)))
             }
         }
-        guard reader.status == .completed || index > 0 else { return [] }
-        let top = max(0.05, peaks.max() ?? 1)
-        return peaks.map { min(1, $0 / top) }
+        guard !Task.isCancelled, reader.status == .completed else { return [] }
+        return envelope.normalized()
     }
 }
 

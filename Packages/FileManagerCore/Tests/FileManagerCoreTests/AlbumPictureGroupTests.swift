@@ -3,6 +3,29 @@ import XCTest
 @testable import FileManagerCore
 
 final class AlbumPictureGroupTests: XCTestCase {
+    func testPublicFolderOrderPreservesSiblingsRejectsFaultsAndSkipsUnchangedWrites() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("order.json")
+        let store = PublicFolderOrderStore(url: file, limit: 150)
+        try await store.replace(["A": ["b", "a"], "B": ["z"]])
+        try await store.replace(["A": ["x", "b", "a"]])
+        let saved = try FileSystemSupport.Stamp(file), bytes = try Data(contentsOf: file)
+        try await store.replace(["A": ["x", "b", "a"]])
+        XCTAssertEqual(try FileSystemSupport.Stamp(file), saved)
+        do { try await store.replace(["Huge": [String(repeating: "z", count: 200)]]); XCTFail("Oversized order accepted") }
+        catch FMError.tooLarge {}
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        let fresh = PublicFolderOrderStore(url: file, limit: 150)
+        let kept = try await fresh.keys(in: "B"), changed = try await fresh.keys(in: "A")
+        XCTAssertEqual(kept, ["z"]); XCTAssertEqual(changed, ["x", "b", "a"])
+        try Data([0, 1]).write(to: file, options: .atomic)
+        do { try await store.replace(["B": ["changed"]]); XCTFail("Replaced external revision") } catch FMError.conflict {}
+        let damaged = PublicFolderOrderStore(url: file)
+        do { try await damaged.replace(["A": ["changed"]]); XCTFail("Treated malformed file as absent") } catch is DecodingError {}
+        XCTAssertEqual(try Data(contentsOf: file), Data([0, 1]))
+    }
+
     private func member(_ path: String, id: UUID = UUID()) -> PictureGroupMember {
         PictureGroupMember(id: id, source: PlaylistReference(path: path), name: path, kind: "video")
     }
@@ -103,6 +126,33 @@ final class AlbumPictureGroupTests: XCTestCase {
         album.remove([legacy]); album.setStyle(AlbumShortcutStyle(source: first, alias: "Original"))
         index = AlbumStyleIndex(album)
         XCTAssertEqual(index.style(for: first)?.alias, "Original"); XCTAssertNil(index.style(for: replacement))
+    }
+
+    func testGroupVerifiedReplacementRebindsOnlyMatchingIdentitiesAcrossAllWindowsAndQueues() async throws {
+        func identity(_ number: Int) throws -> PublicFileIdentity {
+            try XCTUnwrap(PublicFileIdentity(attributes: [.systemNumber: NSNumber(value: 1), .systemFileNumber: NSNumber(value: number), .creationDate: Date(timeIntervalSince1970: 1), .type: FileAttributeType.typeRegular]))
+        }
+        let old = try identity(1), new = try identity(2), third = try identity(3), path = "Projects/clip.mp4"
+        let original = PlaylistReference(path: path, identity: old), replaced = PlaylistReference(path: path, identity: new)
+        let weak = PlaylistReference(path: path), wrong = PlaylistReference(path: path, identity: third)
+        let other = PlaylistReference(path: "Projects/other.mp4", identity: old)
+        var a = member(path), b = member(path), c = member("Projects/other.mp4")
+        a.source = original; b.source = original; c.source = other
+        a.queue = [weak, original, wrong, other]; c.queue = [original]
+        let group = PictureGroup(name: "Saved", created: Date(timeIntervalSince1970: 1_700_000_000),
+                                 members: [a, b, c], cover: .live(member: b.id), synced: [a.id, b.id])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("group.json"), store = PublicPictureGroupStore(url: url)
+        try await store.save([group])
+        let updated = try await store.rebind(path: path, from: old, to: new)
+        let saved = try XCTUnwrap(updated?.first)
+        XCTAssertEqual(saved.members.map(\.source), [replaced, replaced, other])
+        XCTAssertEqual(saved.members[0].queue, [weak, replaced, wrong, other]); XCTAssertEqual(saved.members[2].queue, [replaced])
+        XCTAssertEqual(saved.members.map(\.id), group.members.map(\.id)); XCTAssertEqual(saved.cover, group.cover); XCTAssertEqual(saved.synced, group.synced)
+        let stamp = try FileSystemSupport.Stamp(url), unchanged = try await store.rebind(path: path, from: old, to: new)
+        XCTAssertNil(unchanged); XCTAssertEqual(try FileSystemSupport.Stamp(url), stamp)
+        let cold = try await PublicPictureGroupStore(url: url).load(); XCTAssertEqual(cold, [saved])
     }
 
     func testGroupNamesHandleUtf8AndSaturatedNumericSuffix() {

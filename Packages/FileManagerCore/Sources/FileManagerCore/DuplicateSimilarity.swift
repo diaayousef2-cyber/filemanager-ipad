@@ -3,6 +3,7 @@ import Foundation
 /// Compact visual evidence, independent of the original resolution. No source pixels are retained.
 public struct VisualFingerprint: Hashable, Sendable {
     private let horizontal: UInt64, vertical: UInt64, tilesLow: UInt64, tilesHigh: UInt64
+    private let quadrantChroma: UInt64
     private let luminance: UInt8, chromaRed: UInt8, chromaBlue: UInt8
 
     /// 9×8 RGBA pixels, oriented as displayed. Flat frames are not evidence:
@@ -11,11 +12,18 @@ public struct VisualFingerprint: Hashable, Sendable {
         guard rgba.count == 9 * 8 * 4 else { return nil }
         var luma = [Int](repeating: 0, count: 72), tiles = [Int](repeating: 0, count: 16)
         var sum = 0, red = 0, blue = 0
+        var quadrant = [Int](repeating: 0, count: 8)
         for i in 0..<72 {
             let p = i * 4
             let r = Int(rgba[p]), g = Int(rgba[p + 1]), b = Int(rgba[p + 2])
             let y = (77 * r + 150 * g + 29 * b) >> 8
             luma[i] = y; sum += y; red += r - y; blue += b - y
+            // Sample the same 8×8 interior as the tile grid: each of four
+            // quadrants now has exactly 16 R−Y / B−Y observations.
+            if i % 9 < 8 {
+                let q = ((i / 9) / 4 * 2 + (i % 9) / 4) * 2
+                quadrant[q] += r - y; quadrant[q + 1] += b - y
+            }
             if i % 9 < 8 { tiles[(i / 9 / 2) * 4 + (i % 9) / 2] += y }
         }
         let mean = sum / 72
@@ -31,6 +39,9 @@ public struct VisualFingerprint: Hashable, Sendable {
         for i in 0..<8 {
             low |= UInt64(tiles[i] / 4) << (i * 8); high |= UInt64(tiles[8 + i] / 4) << (i * 8)
         }
+        var chroma: UInt64 = 0
+        for i in 0..<8 { chroma |= UInt64(UInt8(clamping: 128 + quadrant[i] / 16)) << (8 * i) }
+        quadrantChroma = chroma
         horizontal = x; vertical = y; tilesLow = low; tilesHigh = high
         luminance = UInt8(mean); chromaRed = UInt8(clamping: 128 + red / 72); chromaBlue = UInt8(clamping: 128 + blue / 72)
     }
@@ -49,7 +60,18 @@ public struct VisualFingerprint: Hashable, Sendable {
             spatial += abs(Int((tilesLow >> shift) & 255) - Int((other.tilesLow >> shift) & 255) - exposure)
             spatial += abs(Int((tilesHigh >> shift) & 255) - Int((other.tilesHigh >> shift) & 255) - exposure)
         }
-        let score = upper - Double(spatial) / (16 * 200)
+        let lumaScore = upper - Double(spatial) / (16 * 200)
+        guard lumaScore >= VisualSimilarity.frameThreshold else { return nil }
+        // Equal global colors and luminance can hide an exact top/bottom color swap.
+        // Compare localized chroma after allowing a mild whole-image tint adjustment.
+        let tintR = min(12, max(-12, Int(chromaRed) - Int(other.chromaRed)))
+        let tintB = min(12, max(-12, Int(chromaBlue) - Int(other.chromaBlue)))
+        var local = 0
+        for i in 0..<8 {
+            let shift = i * 8
+            local += abs(Int((quadrantChroma >> shift) & 255) - Int((other.quadrantChroma >> shift) & 255) - (i & 1 == 0 ? tintR : tintB))
+        }
+        let score = lumaScore - Double(local) / (8 * 210)
         return score >= VisualSimilarity.frameThreshold ? score : nil
     }
 
@@ -114,15 +136,25 @@ public enum VisualSimilarity {
         let ratio = cg.interval / fg.interval
         guard shorter / cg.interval >= 2, ratio.isFinite, ratio <= 32 else { return nil }
         let expected = max(3, min(cg.count, fg.count, Int((shorter / cg.interval).rounded())))
+        // An alignment can only cover the required fraction if the fine timeline
+        // starts between these times. Limit the inner loop before expensive spatial
+        // comparisons, not after them. One extra bin at each end handles rounding.
+        let overlapNeeded = shorter * 0.65 - fg.interval / 2
+        let origin = cg.first - fg.first
+        let lo = Int(floor((overlapNeeded - fg.duration - origin) / fg.interval)) - 1
+        let hi = Int(ceil((cg.duration - overlapNeeded - origin) / fg.interval)) + 1
         var evidence: [Int: Evidence] = [:]
         for (i, frame) in coarse.frames.enumerated() {
             guard let frame else { continue }
-            for (j, other) in fine.frames.enumerated() {
-                guard let other, let score = frame.match(to: other) else { continue }
-                let bucket = Int((Double(i) * ratio).rounded()) - j
-                let offset = cg.first - fg.first + Double(bucket) * fg.interval
+            let coarseBin = Int((Double(i) * ratio).rounded())
+            let first = max(0, coarseBin - hi), last = min(fine.frames.count - 1, coarseBin - lo)
+            guard first <= last else { continue }
+            for j in first...last {
+                let bucket = coarseBin - j
+                let offset = origin + Double(bucket) * fg.interval
                 let overlap = min(cg.duration, offset + fg.duration) - max(0, offset)
-                guard overlap + fg.interval / 2 >= shorter * 0.65 else { continue }
+                guard overlap + fg.interval / 2 >= shorter * 0.65,
+                      let other = fine.frames[j], let score = frame.match(to: other) else { continue }
                 var hit = evidence[bucket] ?? Evidence(first: i, last: i)
                 hit.count += 1; hit.weight += score; hit.last = i; evidence[bucket] = hit
             }
@@ -139,21 +171,23 @@ public enum VisualSimilarity {
 /// neighbors so a common logo or title card cannot starve stronger evidence as easily.
 public struct VisualFingerprintIndex: Sendable {
     private static let bucketLimit = 192
-    private var buckets: [UInt32: [Int]] = [:]
+    // The catalog caps at 500,000 items, so integer posting IDs don't need 64 bits.
+    // Large media libraries can accumulate millions of postings; halve their payload.
+    private var buckets: [UInt32: [UInt32]] = [:]
     public private(set) var truncated = false
     public init() {}
     public mutating func candidates(for frames: [VisualFingerprint], limit: Int = 512) -> Set<Int> {
         guard limit > 0 else { return [] }
         let exact = Set(frames.flatMap(\.bands))
         var result: Set<Int> = []
-        func add(_ keys: Set<UInt32>, from source: [UInt32: [Int]], to result: inout Set<Int>) -> Bool {
+        func add(_ keys: Set<UInt32>, from source: [UInt32: [UInt32]], to result: inout Set<Int>) -> Bool {
             let populated = keys.compactMap { key in source[key].map { (key, $0) } }.sorted {
                 $0.1.count != $1.1.count ? $0.1.count < $1.1.count : $0.0 < $1.0
             }
             for (_, members) in populated {
-                for value in members where !result.contains(value) {
+                for member in members where !result.contains(Int(member)) {
                     guard result.count < limit else { return false }
-                    result.insert(value)
+                    result.insert(Int(member))
                 }
             }
             return true
@@ -170,8 +204,9 @@ public struct VisualFingerprintIndex: Sendable {
         return result
     }
     public mutating func insert(_ id: Int, frames: [VisualFingerprint]) {
+        guard let slot = UInt32(exactly: id) else { truncated = true; return }
         for band in Set(frames.flatMap(\.bands)) {
-            if buckets[band, default: []].count < Self.bucketLimit { buckets[band, default: []].append(id) }
+            if buckets[band, default: []].count < Self.bucketLimit { buckets[band, default: []].append(slot) }
             else { truncated = true }
         }
     }

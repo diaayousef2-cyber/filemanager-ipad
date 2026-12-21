@@ -29,6 +29,76 @@ import FileManagerCore
         try await assertSeeks(OpenFile(entry: entry("reference.mp4"), url: reference), label: "reference", streamed: false, random: &random)
     }
 
+    func testEncryptedRangeNeverAcknowledgesSyntheticEOF() throws {
+        let mib = UInt64(CryptoReader.chunkSize), size = 43 * mib + 217
+        for readAhead in [false, true] {
+            let start: Int64 = 811, current: Int64 = 1_009
+            let requested = 35 * Int(mib) + 21
+            var range = try XCTUnwrap(EncryptedAssetLoader.Range(size: size, requested: start, current: current,
+                                                                  length: readAhead ? 0 : requested, toEnd: readAhead))
+            let expected = readAhead ? size : UInt64(start) + UInt64(requested)
+            var consumed = UInt64(current)
+            while !range.complete {
+                XCTAssertEqual(range.offset, consumed)
+                let slice = range.nextCount
+                XCTAssertGreaterThan(slice, 0); XCTAssertLessThanOrEqual(slice, Int(mib))
+                XCTAssertEqual(consumed / mib, (consumed + UInt64(slice) - 1) / mib)
+                try range.accept(slice); consumed += UInt64(slice)
+                if consumed >= 24 * mib && consumed < expected { XCTAssertFalse(range.complete) }
+            }
+            XCTAssertEqual(consumed, expected); XCTAssertEqual(range.nextCount, 0)
+            XCTAssertThrowsError(try range.accept(1))
+        }
+        XCTAssertNil(EncryptedAssetLoader.Range(size: 17, requested: 20, current: 20, length: 47, toEnd: true))
+    }
+
+    /// Unlike a movie with trailing padding, every byte after the old 24 MiB
+    /// ceiling is playable audio. Read through its final, distinctive PCM sample.
+    func testEntirePrivatePCMStreamDecodesBeyond24MiB() async throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("long.wav"), sealed = root.appendingPathComponent("long.dat")
+        let bytes = 26 * 1_048_576 + 2, frames = bytes / 2
+        var header = Data("RIFF".utf8)
+        func little<T: FixedWidthInteger>(_ value: T) {
+            var x = value.littleEndian; withUnsafeBytes(of: &x) { header.append(contentsOf: $0) }
+        }
+        little(UInt32(36 + bytes)); header.append(Data("WAVEfmt ".utf8)); little(UInt32(16))
+        little(UInt16(1)); little(UInt16(1)); little(UInt32(48_000)); little(UInt32(96_000))
+        little(UInt16(2)); little(UInt16(16)); header.append(Data("data".utf8)); little(UInt32(bytes))
+        try header.write(to: source)
+        let handle = try FileHandle(forWritingTo: source)
+        do {
+            try handle.seekToEnd()
+            let packet = Data((0..<65_536).map { UInt8(truncatingIfNeeded: $0 / 16) })
+            for _ in 0..<(26 * 1_048_576 / packet.count) { try handle.write(contentsOf: packet) }
+            try handle.write(contentsOf: Data([0x57, 0x13])); try handle.close()
+        } catch { try? handle.close(); throw error }
+        let key = SymmetricKey(size: .bits256), id = UUID()
+        try await BackgroundWork.run { try CryptoReader.write(from: source, to: sealed, master: key, id: id) }
+        let file = try CryptoReader(url: sealed, master: key, expectedID: id)
+        let loader = EncryptedAssetLoader(reader: file, name: "long.wav")
+        defer { withExtendedLifetime(loader) {}; file.revoke() }
+        let tracks = try await loader.asset.loadTracks(withMediaType: .audio), track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: loader.asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        XCTAssertTrue(reader.canAdd(output)); reader.add(output)
+        XCTAssertTrue(reader.startReading(), reader.error?.localizedDescription ?? "")
+        var count = 0, tail = [UInt8](repeating: 0, count: 2)
+        while let sample = output.copyNextSampleBuffer() {
+            count += CMSampleBufferGetNumSamples(sample)
+            if let block = CMSampleBufferGetDataBuffer(sample) {
+                let n = CMBlockBufferGetDataLength(block)
+                if n >= 2 {
+                    let result = tail.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: n - 2, dataLength: 2, destination: $0.baseAddress!) }
+                    XCTAssertEqual(result, kCMBlockBufferNoErr)
+                }
+            }
+        }
+        XCTAssertEqual(reader.status, .completed, reader.error?.localizedDescription ?? "")
+        XCTAssertEqual(count, frames); XCTAssertEqual(tail, [0x57, 0x13])
+    }
+
     /// AVFoundation opens a movie by asking for all of it. A private video larger than any one
     /// answer still plays with Apple's decoder, at once, and seeks.
     func testLargePrivateVideoPlaysAndSeeks() async throws {

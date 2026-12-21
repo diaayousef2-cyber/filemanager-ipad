@@ -85,6 +85,7 @@ struct CrossingPlan: Codable, Sendable {
         /// Metadata is captured in the authenticated transfer plan so paused
         /// jobs retain descriptions, loops and thumbnail choices.
         var metadataCaptured: Bool?
+        var metadataIssue: String?
         var thumbnailData: Data?
         var sourceAnnotation: ItemAnnotation?
         var annotation: ItemAnnotation?
@@ -321,13 +322,22 @@ extension VaultStore {
         guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
         var nodes = try await BackgroundWork.run { try Self.scanPublic(paths, root: publicRoot) }
         let byPath = Dictionary(nodes.enumerated().compactMap { index, node in node.source.map { ($0, index) } }, uniquingKeysWith: { first, _ in first })
+        var byIdentity: [PublicFileIdentity: Int] = [:], ambiguous = Set<PublicFileIdentity>()
+        for (index, node) in nodes.enumerated() where !node.folder {
+            if let identity = node.publicIdentity, byIdentity.updateValue(index, forKey: identity) != nil { ambiguous.insert(identity) }
+        }
         for index in nodes.indices {
             guard var annotation = nodes[index].sourceAnnotation else { continue }
             // Realm changes never keep a public pathname in an encrypted
             // folder cover. A source copied with the folder gets its new UUID.
             if var artwork = annotation.folderArtwork {
-                if let path = artwork.source.path, let targetIndex = byPath[path], let target = nodes[targetIndex].target,
-                   artwork.source.identity == nil || artwork.source.identity == nodes[targetIndex].publicIdentity {
+                let direct = artwork.source.path.flatMap { byPath[$0] }.flatMap { candidate -> Int? in
+                    guard !nodes[candidate].folder, artwork.source.identity == nil || artwork.source.identity == nodes[candidate].publicIdentity else { return nil }
+                    return candidate
+                }
+                let renamed = artwork.source.identity.flatMap { ambiguous.contains($0) ? nil : byIdentity[$0] }
+                if let targetIndex = direct ?? renamed, let target = nodes[targetIndex].target,
+                   [.image, .video].contains(FileKind(extension: (nodes[targetIndex].name as NSString).pathExtension)) {
                     artwork.source = PlaylistReference(item: target); annotation.folderArtwork = artwork
                 } else { annotation.folderArtwork = nil }
             }
@@ -379,9 +389,24 @@ extension VaultStore {
             let attributes = try fm.attributesOfItem(atPath: url.path)
             let type = attributes[.type] as? FileAttributeType
             let modified = attributes[.modificationDate] as? Date, created = attributes[.creationDate] as? Date
+            #if os(Linux)
+            let identity = PublicFileIdentity.read(url)
+            #else
+            let identity = PublicFileIdentity(attributes: attributes)
+            #endif
+            let kind = type == .typeDirectory ? FileKind.folder : FileKind(extension: url.pathExtension)
+            var annotation: ItemAnnotation?, thumbnail: Data?, metadataIssue: String?
+            do {
+                annotation = try ItemAttributes.strictAnnotation(at: url.path, kind: kind)
+                thumbnail = try ItemAttributes.strictThumbnail(at: url.path, video: kind == .video, image: kind == .image)?.encoded()
+            } catch {
+                // Display tolerates malformed metadata; transfer planning must
+                // record that it was unreadable rather than treating it as absent.
+                metadataIssue = "Item metadata could not be read. " + error.localizedDescription
+            }
             if type == .typeDirectory {
-                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: true, modified: modified, created: created, source: path, publicIdentity: PublicFileIdentity(attributes: attributes), target: UUID(),
-                                               metadataCaptured: true, sourceAnnotation: ItemAttributes.annotation(at: url.path)))
+                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: true, modified: modified, created: created, source: path, publicIdentity: identity, target: UUID(),
+                                               metadataCaptured: metadataIssue == nil, metadataIssue: metadataIssue, sourceAnnotation: annotation))
                 let index = nodes.count - 1
                 for child in try fm.contentsOfDirectory(atPath: url.path).sorted() where !child.hasPrefix(".") && (try? PathPolicy.filename(child)) != nil {
                     let childURL = url.appendingPathComponent(child)
@@ -392,9 +417,9 @@ extension VaultStore {
             } else if type == .typeRegular {
                 let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
                 guard size <= 1 << 40 else { throw FMError.tooLarge }
-                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: false, size: size, modified: modified, created: created, source: path, publicIdentity: PublicFileIdentity(attributes: attributes), target: UUID(),
-                                               metadataCaptured: true, thumbnailData: PublicStore.thumbnail(at: url)?.encoded(),
-                                               sourceAnnotation: ItemAttributes.annotation(at: url.path)))
+                nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: false, size: size, modified: modified, created: created, source: path, publicIdentity: identity, target: UUID(),
+                                               metadataCaptured: metadataIssue == nil, metadataIssue: metadataIssue, thumbnailData: thumbnail,
+                                               sourceAnnotation: annotation))
             } else {
                 throw FMError.unsupported("Only files and folders can be moved into the private library.")
             }
@@ -585,9 +610,17 @@ extension VaultStore {
             // Source folders are removed once they hold nothing but what a computer leaves behind.
             for node in plan.nodes.reversed() where node.folder {
                 guard let path = node.source, let url = try? PathPolicy.child(path, of: run.publicRoot),
-                      node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity.read(url),
-                      Self.publicMetadataMatches(node, url: url) else { continue }
+                      node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity.read(url) else { continue }
+                guard Self.publicMetadataMatches(node, url: url) else {
+                    result.failures.append(ItemFailure(name: node.name, message: "Folder metadata changed or could not be verified; the original folder was kept."))
+                    continue
+                }
                 if Self.removeIfEmpty(url), node.parent == nil { result.removedSources.append(path) }
+            }
+        }
+        if plan.copy {
+            for node in plan.nodes where node.folder && node.metadataCaptured != true {
+                result.failures.append(ItemFailure(name: node.name, message: node.metadataIssue ?? "Folder metadata could not be verified."))
             }
         }
         for node in plan.nodes where node.parent == nil {
@@ -605,7 +638,7 @@ extension VaultStore {
         guard let attributes = try? fm.attributesOfItem(atPath: source.path), attributes[.type] as? FileAttributeType == .typeRegular else {
             throw CrossingItemError.sourceMissing
         }
-        guard node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity(attributes: attributes) else {
+        guard node.publicIdentity == nil || node.publicIdentity == PublicFileIdentity.read(source) else {
             throw CrossingItemError.sourceChanged
         }
         let stamp = try FileSystemSupport.Stamp(source)
@@ -747,6 +780,10 @@ extension VaultStore {
         for index in indices {
             let node = plan.nodes[index]
             guard let target = node.target, s.inventory[target] != nil else { continue }
+            if node.metadataCaptured != true {
+                records.append(.init(kind: .failed, node: index, text: (node.metadataIssue ?? "Item metadata could not be verified.") + (plan.copy ? " Media was copied." : " Media was copied and the original was kept.")))
+                run.finished(index); continue
+            }
             if !plan.copy, let path = node.source {
                 let source = try PathPolicy.child(path, of: run.publicRoot)
                 if let stamp = try FileSystemSupport.Stamp.existing(source) {
@@ -938,6 +975,10 @@ extension VaultStore {
                 if let source = artwork.source.item, let member = originalIndices[source],
                    run.journal.state.done.contains(member), let destination = run.journal.state.publishing[member],
                    let url = try? PathPolicy.child(destination, of: run.publicRoot),
+                   let stamp = try? FileSystemSupport.Stamp(url),
+                   let (inode, modified) = run.journal.state.publishedIdentity[member],
+                   stamp.inode == inode, stamp.modified == modified, stamp.length == UInt64(plan.nodes[member].size),
+                   [.image, .video].contains(FileKind(extension: url.pathExtension)),
                    let identity = PublicFileIdentity.read(url) {
                     artwork.source = PlaylistReference(path: destination, identity: identity); annotation.folderArtwork = artwork
                 } else { annotation.folderArtwork = nil }
@@ -1159,9 +1200,13 @@ extension VaultStore {
     // MARK: Helpers
 
     static func publicMetadataMatches(_ node: CrossingPlan.Node, url: URL) -> Bool {
-        guard node.metadataCaptured == true else { return true }
-        return ItemAttributes.annotation(at: url.path) == node.sourceAnnotation &&
-            (node.folder || PublicStore.thumbnail(at: url)?.encoded() == node.thumbnailData)
+        guard node.metadataCaptured == true else { return false }
+        let kind = node.folder ? FileKind.folder : FileKind(extension: url.pathExtension)
+        do {
+            let annotation = try ItemAttributes.strictAnnotation(at: url.path, kind: kind)
+            let thumbnail = try ItemAttributes.strictThumbnail(at: url.path, video: kind == .video, image: kind == .image)?.encoded()
+            return annotation == node.sourceAnnotation && (node.folder || thumbnail == node.thumbnailData)
+        } catch { return false }
     }
     static func privateMetadataMatches(_ node: CrossingPlan.Node, item: LibraryItem) -> Bool {
         guard node.metadataCaptured == true else { return true }

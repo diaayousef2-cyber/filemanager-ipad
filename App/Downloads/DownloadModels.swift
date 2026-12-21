@@ -128,7 +128,7 @@ struct DownloadRecord: Codable, Sendable {
     var headers: [String: String]?
     /// Captions at addresses of their own, saved beside the finished file.
     var captions: [ExtractedSubtitle]?
-    /// Chosen once before publishing private outputs. A retry uses the same route
+    /// Chosen once before publishing transfer outputs. A retry uses the same route
     /// and subtitle clock even when the main item already exists.
     enum FinalForm: String, Codable, Sendable { case muxed, originals }
     var finalForm: FinalForm?
@@ -137,6 +137,9 @@ struct DownloadRecord: Codable, Sendable {
     /// temporary payload is removed. A partially failed cleanup can retry alone.
     var terminalItem: UUID?
     var terminalBytes: Int64?
+    /// A one-shot form/blob response is finished from its local WebKit payload,
+    /// never by reissuing the URL as an ordinary GET.
+    var webKitResponse: Bool?
 }
 
 /// A row of the downloads list.
@@ -188,6 +191,8 @@ struct DownloadItem: Identifiable, Equatable, Sendable {
         a.id == b.id && a.name == b.name && a.state == b.state && a.received == b.received && a.total == b.total && a.speed == b.speed
             && a.connections == b.connections && a.pieces?.done == b.pieces?.done && a.pieces?.total == b.pieces?.total && a.detail == b.detail
             && a.location == b.location && a.finished == b.finished && a.live == b.live && a.folderName == b.folderName
+            && a.external == b.external && a.stream == b.stream && a.isPrivate == b.isPrivate && a.extracted == b.extracted
+            && a.source == b.source && a.page == b.page && a.selectionKey == b.selectionKey && a.created == b.created
     }
 }
 
@@ -199,6 +204,9 @@ struct DownloadReceipt: Codable, Sendable {
     var date: Date
     var size: Int64
     var source: URL?
+    /// Only the verified output, not a replacement at its old path, can
+    /// supersede an unfinished record during recovery.
+    var identity: PublicFileIdentity?
 }
 
 /// A download to start.

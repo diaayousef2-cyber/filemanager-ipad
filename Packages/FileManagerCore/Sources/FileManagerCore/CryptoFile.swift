@@ -14,6 +14,8 @@ import CGuard
 /// accepted as an inventory.
 public final class CryptoReader: @unchecked Sendable {
     private let handle: FileHandle
+    private let sourceURL: URL
+    public let openingRevision: DuplicateFileStamp
     private let mutex = NSLock()
     private var key: SymmetricKey?
     private var cachedIndex: UInt64?
@@ -25,7 +27,7 @@ public final class CryptoReader: @unchecked Sendable {
     public static let chunkSize = 1_048_576
 
     public init(url: URL, master: SymmetricKey, expectedID: UUID? = nil, domain: String = "blob") throws {
-        _ = try FileSystemSupport.Stamp(url)
+        sourceURL = url; openingRevision = try DuplicateFileStamp(url)
         let openedHandle = try FileHandle(forReadingFrom: url); handle = openedHandle
         var accepted = false
         defer { if !accepted { try? openedHandle.close() } }
@@ -47,6 +49,11 @@ public final class CryptoReader: @unchecked Sendable {
         let expected = 64 + size + count * 28
         guard try handle.seekToEnd() == expected else { throw FMError.invalidData }
         accepted = true
+    }
+    /// Strong scan-only witness. Other reads do not incur descriptor or path-stat traffic.
+    public func stillMatchesScan(_ stamp: DuplicateFileStamp) -> Bool {
+        mutex.lock(); defer { mutex.unlock() }
+        return key != nil && stamp == openingRevision && stamp.matches(sourceURL, descriptor: handle.fileDescriptor)
     }
     deinit { try? handle.close() }
     public func revoke() { mutex.lock(); defer { mutex.unlock() }; key = nil; cachedIndex = nil; cachedPlain = nil; try? handle.close() }

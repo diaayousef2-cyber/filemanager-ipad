@@ -7,13 +7,14 @@ import Darwin
 /// Only the lock region receives touches; the diagnostics label never intercepts them.
 struct AppHUD: View {
     @EnvironmentObject private var model: AppModel
-    @ObservedObject var stage: MediaStage
+    let stage: MediaStage
     let live: StageLive
     @State private var controlsVisible = true
+    @State private var covering = false
     var body: some View {
         HUDAnchor(owner: ObjectIdentifier(model), lockVisible: model.inVault && !model.obscured,
-                  lockDrawn: !stage.state.covering || controlsVisible,
-                  lockID: stage.state.covering ? "player.lock" : (model.destination == .browser ? "browser.lock" : "library.lock"),
+                  lockDrawn: !covering || controlsVisible,
+                  lockID: covering ? "player.lock" : (model.destination == .browser ? "browser.lock" : "library.lock"),
                   monitoring: model.hardwareMonitor,
                   lock: { model.lock() })
             .equatable()
@@ -21,6 +22,7 @@ struct AppHUD: View {
             .accessibilityHidden(true)
             // A PiP drag publishes continuously. The HUD only needs the transition
             // between shown and hidden player controls, not every finger movement.
+            .onReceive(stage.$state.map(\.covering).removeDuplicates()) { if covering != $0 { covering = $0 } }
             .onReceive(live.$controlsVisible.removeDuplicates()) { if controlsVisible != $0 { controlsVisible = $0 } }
     }
 }

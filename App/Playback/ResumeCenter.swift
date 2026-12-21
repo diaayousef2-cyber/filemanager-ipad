@@ -15,20 +15,24 @@ import FileManagerCore
     private var publicURL: URL?
     private var publicBook: ResumeBook?
     private var publicDirty = false
+    private var publicChanges: Set<String> = []
     private var privateBook: ResumeBook?
     private var privateDirty = false
-    private var privateTouched = false
+    private var privateChanges: Set<String> = []
     private var privateGeneration = UUID()
     private weak var vault: VaultStore?
-    private var lastWrite = Date.distantPast
+    private var lastPublicWrite: ContinuousClock.Instant?
+    private var lastPrivateWrite: ContinuousClock.Instant?
     private var writing: Task<Void, Never>?
     /// Private saves run one after another so an older book never overwrites a newer one.
-    private var privateWriting: Task<Void, Never>?
+    private var privateWriting: Task<Bool, Never>?
+    private var publicWriteID: UInt64 = 0
+    private var privateWriteID: UInt64 = 0
 
     func configure(publicURL: URL) {
         guard self.publicURL != publicURL else { return }
-        if publicDirty { flush() }
-        self.publicURL = publicURL; publicBook = nil; publicDirty = false
+        if publicDirty { flush(publicRealm: true, privateRealm: false) }
+        self.publicURL = publicURL; lastPublicWrite = nil; publicBook = nil; publicDirty = false; publicChanges.removeAll()
     }
 
     // MARK: Private library
@@ -38,14 +42,23 @@ import FileManagerCore
         self.vault = vault
         let book = await vault.resumeBook()
         guard privateGeneration == generation else { return }
-        privateBook = book; privateDirty = false; privateTouched = false; revision += 1
+        privateBook = book; lastPrivateWrite = nil; privateDirty = false; privateChanges.removeAll(); revision += 1
     }
     /// Called while locking: the book to seal before the library closes (nil when unchanged)
     /// and the save already under way (await it first, so the final book is written last).
     /// Nothing private stays in memory.
     func takePrivate() -> (book: ResumeBook?, pending: Task<Void, Never>?) {
-        defer { privateGeneration = UUID(); privateBook = nil; privateDirty = false; privateTouched = false; privateWriting = nil; revision += 1 }
-        return (privateTouched ? privateBook : nil, privateWriting)
+        let book = privateBook, vault = vault, pending = privateWriting, dirty = privateDirty
+        privateGeneration = UUID(); privateBook = nil; privateDirty = false; privateChanges.removeAll(); privateWriting = nil; revision += 1
+        // A successful periodic write already sealed this generation. Never seal
+        // it twice on lock, but give an in-flight failure one last try before lock.
+        let barrier: Task<Void, Never>? = pending.map { write in
+            Task {
+                let saved = await write.value
+                if !saved, !dirty, let book, let vault { try? await vault.saveResumeBook(book) }
+            }
+        }
+        return (dirty ? book : nil, barrier)
     }
 
     // MARK: Positions
@@ -82,19 +95,31 @@ import FileManagerCore
         let advance = periodic ? 1.0 : 0
         if entry.vaultID != nil {
             guard privateBook != nil else { return }
-            if privateBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { privateDirty = true; privateTouched = true }
+            if privateBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { privateDirty = true; privateChanges.insert(key) }
         } else {
             if publicBook == nil { _ = loadedPublic() }
-            if publicBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { publicDirty = true }
+            if publicBook!.record(key: key, name: entry.name, position: position, duration: duration, now: now, minimumAdvance: advance) { publicDirty = true; publicChanges.insert(key) }
         }
-        if (publicDirty || privateDirty) && now.timeIntervalSince(lastWrite) >= Self.interval { flush() }
+        let isPrivate = entry.vaultID != nil
+        if (isPrivate ? privateDirty : publicDirty), ready(privateRealm: isPrivate, after: Self.interval) {
+            flush(publicRealm: !isPrivate, privateRealm: isPrivate)
+        }
     }
 
     func finished(_ entry: ExplorerEntry) {
         guard let key = Self.key(entry) else { return }
-        if entry.vaultID != nil { if privateBook?.position(for: key) != nil { privateBook?.forget(key); privateDirty = true; privateTouched = true } }
-        else { var book = loadedPublic(); if book.position(for: key) != nil { book.forget(key); publicBook = book; publicDirty = true } }
-        flush()
+        let isPrivate = entry.vaultID != nil
+        if isPrivate {
+            guard privateBook?.position(for: key) != nil || privateChanges.contains(key) else { return }
+            privateBook?.forget(key); privateDirty = true; privateChanges.insert(key)
+        } else {
+            if publicBook == nil { _ = loadedPublic() }
+            guard publicBook?.position(for: key) != nil || publicChanges.contains(key) else { return }
+            publicBook?.forget(key); publicDirty = true; publicChanges.insert(key)
+        }
+        // A two-second loop has no saved position; its turns must never
+        // force another pane's in-progress resume book to disk.
+        flush(publicRealm: !isPrivate, privateRealm: isPrivate)
     }
 
     /// The open library's positions, most recent first.
@@ -103,9 +128,9 @@ import FileManagerCore
     }
 
     func forgetAll(privateLibrary: Bool) {
-        if privateLibrary { guard privateBook != nil else { return }; privateBook = ResumeBook(); privateDirty = true; privateTouched = true }
-        else { publicBook = ResumeBook(); publicDirty = true }
-        flush()
+        if privateLibrary { guard let book = privateBook, book != ResumeBook() else { return }; privateBook = ResumeBook(); privateDirty = true }
+        else { guard loadedPublic() != ResumeBook() else { return }; publicBook = ResumeBook(); publicDirty = true }
+        flush(publicRealm: !privateLibrary, privateRealm: privateLibrary)
     }
 
     /// Public renames, moves and deletions carry positions along.
@@ -117,33 +142,76 @@ import FileManagerCore
         let before = book
         book.relocate(using: map.resolve)
         guard book != before else { return }
-        publicBook = book; publicDirty = true; flush()
+        publicBook = book; publicDirty = true; flush(publicRealm: true, privateRealm: false)
     }
 
-    /// Writes unless the positions were written less than `seconds` ago (quick pauses and plays).
-    func flush(ifOlderThan seconds: TimeInterval) {
-        if Date().timeIntervalSince(lastWrite) >= seconds { flush() }
+    /// Closing/pausing a two-second preview cannot force another window's
+    /// resume snapshot out. Lifecycle calls that cover the whole app still use flush().
+    func flush(for entry: ExplorerEntry, ifOlderThan seconds: TimeInterval = 0) {
+        guard let key = Self.key(entry) else { return }
+        let isPrivate = entry.vaultID != nil
+        guard (isPrivate ? privateChanges : publicChanges).contains(key), ready(privateRealm: isPrivate, after: seconds) else { return }
+        flush(publicRealm: !isPrivate, privateRealm: isPrivate)
     }
 
     func flush() {
-        guard publicDirty || privateDirty else { return }
-        lastWrite = Date()
-        if publicDirty, let url = publicURL, let book = publicBook {
-            publicDirty = false
-            let previous = writing
-            writing = Task.detached(priority: .utility) {
+        flush(publicRealm: true, privateRealm: true)
+    }
+
+    /// A busy public pane must not postpone a private checkpoint (or vice
+    /// versa). Wall-clock corrections cannot suppress or flood file writes.
+    private func ready(privateRealm: Bool, after seconds: TimeInterval) -> Bool {
+        guard seconds > 0, let last = privateRealm ? lastPrivateWrite : lastPublicWrite else { return true }
+        return last.duration(to: .now) >= .seconds(seconds)
+    }
+
+    /// An explicit durability barrier (also useful to verify a failed-write retry).
+    func waitForWrites() async {
+        let publicWrite = writing, privateWrite = privateWriting
+        await publicWrite?.value; _ = await privateWrite?.value
+    }
+
+    private func flush(publicRealm: Bool, privateRealm: Bool) {
+        guard (publicRealm && publicDirty) || (privateRealm && privateDirty) else { return }
+        var submitted = false
+        if publicRealm, publicDirty, let url = publicURL, let book = publicBook {
+            submitted = true; lastPublicWrite = .now; publicDirty = false
+            publicWriteID &+= 1
+            let id = publicWriteID, previous = writing, keys = publicChanges
+            publicChanges.removeAll()
+            writing = Task { [weak self] in
                 await previous?.value
-                guard let data = try? JSONEncoder().encode(book) else { return }
-                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                let saved = await Task.detached(priority: .utility) {
+                    do {
+                        let data = try JSONEncoder().encode(book)
+                        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                        return true
+                    } catch { return false }
+                }.value
+                guard let self, self.publicWriteID == id else { return }
+                self.writing = nil
+                if !saved, self.publicURL == url { self.publicDirty = true; self.publicChanges.formUnion(keys) }
             }
         }
-        if privateDirty, let vault, let book = privateBook {
-            privateDirty = false
-            let previous = privateWriting
-            privateWriting = Task { await previous?.value; try? await vault.saveResumeBook(book) }
+        if privateRealm, privateDirty, let vault, let book = privateBook {
+            submitted = true; lastPrivateWrite = .now; privateDirty = false
+            privateWriteID &+= 1
+            let id = privateWriteID, session = privateGeneration, previous = privateWriting, keys = privateChanges
+            privateChanges.removeAll()
+            privateWriting = Task { [weak self] in
+                _ = await previous?.value
+                let saved: Bool
+                do { try await vault.saveResumeBook(book); saved = true }
+                catch { saved = false }
+                if let self, self.privateGeneration == session, self.privateWriteID == id {
+                    self.privateWriting = nil
+                    if !saved { self.privateDirty = true; self.privateChanges.formUnion(keys) }
+                }
+                return saved
+            }
         }
-        revision += 1
+        if submitted { revision += 1 }
     }
 
     private func loadedPublic() -> ResumeBook {

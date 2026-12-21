@@ -402,6 +402,148 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         model.lock(); await model.pendingLock?.value
     }
 
+    /// The public payload may already have moved. A failed receipt write keeps
+    /// the only resume record; a later launch does not ask the expired source.
+    func testPublicReceiptFailureAndInterruptedCleanupNeverDuplicateOrFetchTheFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = root.appendingPathComponent("Public")
+        let store = PublicStore(root: library, trash: root.appendingPathComponent("trash"))
+        try await store.prepare()
+        let transfers = root.appendingPathComponent("System Resources/Transfers"), id = UUID()
+        let job = transfers.appendingPathComponent(id.uuidString), receiptFile = transfers.appendingPathComponent("Receipts.json")
+        try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: receiptFile, withIntermediateDirectories: false) // inject metadata-write failure
+        let bytes = Data("one use only: no source remains".utf8), expired = URL(string: "\(server)/missing/\(UUID())")!
+        let record = DownloadRecord(id: id, source: expired, kind: .file, name: "single.bin")
+        try JSONEncoder().encode(record).write(to: job.appendingPathComponent("record.json"))
+        try bytes.write(to: job.appendingPathComponent("data"))
+        let result = try await store.publishDownload(staged: "data", bytes: Int64(bytes.count), named: "single.bin", in: "Downloads", job: job, output: id)
+        let output = try store.fileURL(result.path)
+        let first = DownloadCenter.testing(root)
+        first.cookies = { _ in XCTFail("A finished item should not request network credentials"); return [] }
+        try await first.settle(timeout: 15)
+        XCTAssertTrue(first.item(id)?.state.isFailure == true); XCTAssertTrue(first.hasResumableRecord(id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: job.appendingPathComponent("record.json").path))
+        XCTAssertEqual(try Data(contentsOf: output), bytes)
+
+        try FileManager.default.removeItem(at: receiptFile)
+        let reopened = DownloadCenter.testing(root)
+        reopened.cookies = { _ in XCTFail("Retry must be network-free"); return [] }
+        try await reopened.settle(timeout: 15); reopened.resume(id); try await reopened.settle(timeout: 15)
+        XCTAssertEqual(reopened.item(id)?.state, .completed); XCTAssertEqual(reopened.item(id)?.location, .publicPath(result.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: job.path))
+        let receipt = try JSONDecoder().decode([DownloadReceipt].self, from: Data(contentsOf: receiptFile))
+        XCTAssertEqual(receipt.map(\.id), [id]); XCTAssertEqual(receipt.first?.identity, result.identity)
+
+        // Emulate a crash halfway through deleting the old transfer directory.
+        // Even an unreadable record must not take priority over a proven terminal receipt.
+        try FileManager.default.createDirectory(at: job, withIntermediateDirectories: false)
+        try Data("{".utf8).write(to: job.appendingPathComponent("record.json"))
+        let lastLaunch = DownloadCenter.testing(root)
+        lastLaunch.cookies = { _ in XCTFail("Stale work should never launch"); return [] }
+        try await lastLaunch.settle(timeout: 15)
+        XCTAssertEqual(lastLaunch.item(id)?.state, .completed); XCTAssertFalse(lastLaunch.hasResumableRecord(id))
+        let until = ContinuousClock.now + .seconds(4)
+        while FileManager.default.fileExists(atPath: job.path), ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: job.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.deletingLastPathComponent().path), ["single.bin"])
+        XCTAssertEqual(try Data(contentsOf: output), bytes)
+    }
+
+    func testPublicGroupCanFinishOnlyTheOutstandingCaptionWithoutTruncatingEditedHardLinks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = root.appendingPathComponent("Public"), store = PublicStore(root: library, trash: root.appendingPathComponent("trash"))
+        try await store.prepare()
+        let id = UUID(), job = root.appendingPathComponent("System Resources/Transfers/" + id.uuidString)
+        try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
+        let expired = URL(string: "\(server)/missing/\(UUID())")!, good = URL(string: "\(server)/Streams/a10/master/subs/s000.vtt")!
+        let piece = StreamPlanPiece(url: expired, range: nil, key: nil, sequence: 1, isInit: false, region: 0, duration: 1)
+        let tracks = [StreamTrackPlan(role: .main, pieces: [piece]), StreamTrackPlan(role: .audio, pieces: [piece])]
+        var progress = StreamProgress(tracks: 2)
+        let media = [Data("v".utf8), Data("a".utf8)]
+        for i in media.indices {
+            try media[i].write(to: job.appendingPathComponent("t\(i)"))
+            progress.tracks[i].appended = 1; progress.tracks[i].length = Int64(media[i].count); progress.tracks[i].container = .webM
+        }
+        let size = try PublicStore.stageDownloadOriginals([.init(index: 0, name: "Video.webm", bytes: 1), .init(index: 1, name: "Audio.webm", bytes: 1)], in: job)
+        let saved = try await store.publishDownload(staged: "originals", bytes: size, named: "Show", in: "Downloads", job: job, output: id)
+        let group = try store.fileURL(saved.path)
+        let video = group.appendingPathComponent("Video.webm"), edited = Data("a longer cut saved by the person".utf8)
+        let handle = try FileHandle(forWritingTo: video); try handle.write(contentsOf: edited); try handle.close()
+        func caption(_ language: String, _ url: URL) throws -> ExtractedSubtitle {
+            try JSONDecoder().decode(ExtractedSubtitle.self, from: JSONSerialization.data(withJSONObject: ["language": language, "name": language, "url": url.absoluteString]))
+        }
+        var record = DownloadRecord(id: id, source: expired, title: "Show", kind: .stream, name: "Show")
+        record.plan = StreamPlan(format: .hls, source: expired, tracks: tracks, keys: [], live: false, duration: 1, quality: nil)
+        record.stream = progress; record.finalForm = .originals
+        record.captions = [try caption("en", good), try caption("ar", expired)]
+        let file = job.appendingPathComponent("record.json")
+        try JSONEncoder().encode(record).write(to: file)
+        let first = DownloadCenter.testing(root); try await first.settle(timeout: 15)
+        XCTAssertTrue(first.item(id)?.state.isFailure == true)
+        XCTAssertTrue(first.hasResumableRecord(id)); XCTAssertEqual(try Data(contentsOf: video), edited)
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: group.path)), ["Video.webm", "Audio.webm", "Show.en.vtt"])
+        // Main and English URLs are gone. Only the second caption is still needed.
+        record.captions = [try caption("en", expired), try caption("ar", good)]; record.failure = nil
+        try JSONEncoder().encode(record).write(to: file)
+        let reopened = DownloadCenter.testing(root); try await reopened.settle(timeout: 15)
+        XCTAssertEqual(reopened.item(id)?.state, .completed); XCTAssertEqual(reopened.item(id)?.location, .publicPath(saved.path))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: group.path)), ["Video.webm", "Audio.webm", "Show.en.vtt", "Show.ar.vtt"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: job.path))
+        XCTAssertEqual(try Data(contentsOf: video), edited)
+    }
+
+    func testOneUseWebResponseCanFinishAfterRelaunchButPartialBodyNeverBecomesAFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = URL(string: "blob:https://example.test/single-use-submission")!
+        let center = DownloadCenter.testing(root)
+        let readyID = center.beginExternal(name: "Confirmed.txt", source: source, privately: false)
+        let ready = try await center.publicWebDestination(readyID, name: "Confirmed.txt", source: source)
+        let body = Data("unrepeatable POST download".utf8)
+        try body.write(to: ready)
+        // WebKit confirms completion; simulate a kill before download center publishes it.
+        try PublicStore.confirmWebDownload(in: ready.deletingLastPathComponent())
+        let partialID = center.beginExternal(name: "Partial.txt", source: source, privately: false)
+        let partial = try await center.publicWebDestination(partialID, name: "Partial.txt", source: source)
+        let incomplete = Data("unfinished".utf8); try incomplete.write(to: partial)
+        let reopened = DownloadCenter.testing(root)
+        reopened.cookies = { _ in XCTFail("A one-use browser response must never be reissued as a GET"); return [] }
+        try await reopened.settle(timeout: 15)
+        XCTAssertEqual(reopened.item(readyID)?.state, .completed)
+        XCTAssertTrue(reopened.item(partialID)?.state.isFailure == true)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/Confirmed.txt")), body)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Public/Downloads/Partial.txt").path))
+        XCTAssertEqual(try Data(contentsOf: partial), incomplete)
+        XCTAssertTrue(reopened.hasResumableRecord(partialID))
+        reopened.remove(partialID)
+        await reopened.writer.flush()
+    }
+
+    func testBackgroundCheckpointBudgetReservesTimeAndIdleWorkRequestsNoLease() async throws {
+        XCTAssertEqual(DownloadCenter.backgroundCheckpointDelay(0), 0)
+        XCTAssertEqual(DownloadCenter.backgroundCheckpointDelay(2), 0)
+        XCTAssertEqual(DownloadCenter.backgroundCheckpointDelay(10), 7)
+        XCTAssertEqual(DownloadCenter.backgroundCheckpointDelay(30), 22.5)
+        XCTAssertEqual(DownloadCenter.backgroundCheckpointDelay(Double.greatestFiniteMagnitude), 15)
+        XCTAssertEqual(DownloadCenter.backgroundCheckpointDelay(.infinity), 15)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let empty = DownloadCenter.testing(root)
+        XCTAssertFalse(empty.hasBackgroundWork)
+        empty.enteredBackground()
+        // New work cannot start opportunistically in the background with no lease.
+        var requested = false
+        empty.cookies = { _ in requested = true; return [] }
+        let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=19&seed=89&name=background.bin")!
+        let id = try XCTUnwrap(empty.enqueue(.init(url: url)))
+        XCTAssertEqual(empty.item(id)?.state, .queued); XCTAssertFalse(empty.hasBackgroundWork); XCTAssertFalse(requested)
+        empty.becameActive(); try await empty.settle(timeout: 15)
+        XCTAssertEqual(empty.item(id)?.state, .completed); XCTAssertTrue(requested); XCTAssertFalse(empty.hasBackgroundWork)
+    }
+
     /// Many connections through a server that cuts connections and is sometimes busy; the file
     /// lands in Downloads/Videos when sorting by kind is on, and nothing is left in Transfers.
     func testFileSurvivesCutConnectionsAndIsSortedByKind() async throws {

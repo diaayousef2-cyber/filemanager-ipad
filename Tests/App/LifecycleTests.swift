@@ -3,6 +3,33 @@ import XCTest
 import FileManagerCore
 
 @MainActor final class LifecycleTests: XCTestCase {
+    func testObsoleteOpenCannotRevealOrLockTheNewVaultSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await model.openTestVault()
+        let original = try XCTUnwrap(model.privateAlbumSession), oldEpoch = model.epoch
+        try await model.vault.setSecondPasscode("1357")
+        model.lock(); await model.pendingLock?.value
+        try await model.unlock("1357")
+        let active = try XCTUnwrap(model.privateAlbumSession), browser = try XCTUnwrap(model.privateBrowser)
+        XCTAssertNotEqual(active, original)
+        // Both the app epoch and the store's opening token are independently checked.
+        for epoch in [oldEpoch, model.epoch] {
+            do { try await model.enterVault(token: epoch, session: original); XCTFail("Obsolete opening was accepted") }
+            catch FMError.locked {}
+            let stillOpen = await model.vault.matchesSession(active)
+            XCTAssertTrue(stillOpen); XCTAssertTrue(model.inVault); XCTAssertTrue(model.privateBrowser === browser)
+            XCTAssertEqual(model.privateAlbumSession, active)
+        }
+        model.lock(); await model.pendingLock?.value
+        // With no newer owner, the exact orphaned store session is closed.
+        let orphan = try await model.vault.unlockSession(passcode: "2468")
+        do { try await model.enterVault(token: oldEpoch, session: orphan); XCTFail("Stale epoch was accepted") }
+        catch FMError.locked {}
+        let orphanOpen = await model.vault.matchesSession(orphan); XCTAssertFalse(orphanOpen); XCTAssertFalse(model.inVault)
+    }
+
     private var root: URL!
     override func setUp() async throws { root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
     override func tearDown() async throws { PrivacyShield.shared.hide(); try? FileManager.default.removeItem(at: root) }

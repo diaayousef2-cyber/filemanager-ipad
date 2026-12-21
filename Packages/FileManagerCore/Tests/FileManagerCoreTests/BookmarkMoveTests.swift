@@ -59,6 +59,21 @@ final class BookmarkMoveTests: XCTestCase {
         }
     }
 
+    func testHistorySalvagesIndividualRecordsAndSaturatesExtremeVisitCounts() throws {
+        let profile = UUID(), entry = HistoryEntry(title: "Keep", address: "https://example.org/item", date: Date(), session: profile, visits: Int.max)
+        let record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry))
+        let bytes = try JSONSerialization.data(withJSONObject: [NSNull(), record, ["id": 0]])
+        var history = try JSONDecoder().decode(BrowsingHistory.self, from: bytes)
+        XCTAssertEqual(history.entries.map(\.address), [entry.address])
+        XCTAssertEqual(history.entries.first?.visits, 1_000_000)
+        history.record(title: "Visited", address: entry.address, session: profile)
+        XCTAssertEqual(history.entries.first?.visits, 1_000_000)
+        XCTAssertThrowsError(try JSONDecoder().decode(BrowsingHistory.self, from: Data("{}".utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(BrowsingHistory.self, from: Data("[null,{}]".utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(BookmarkTree.self, from: Data("[null,{}]".utf8)))
+        XCTAssertTrue(try JSONDecoder().decode(BrowsingHistory.self, from: Data("[]".utf8)).entries.isEmpty)
+    }
+
     func testInvalidEditCannotRenameAndBatchDropIsAtomic() throws {
         var tree = BookmarkTree()
         let a = try tree.add(title: "A", address: "https://a.example/", in: nil)

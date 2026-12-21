@@ -204,6 +204,28 @@ extension AppModel {
         savePictureGroups(next)
     }
 
+    /// Preserve group references after a verified atomic edit by the app. An open
+    /// manager merges into its current optimistic snapshot, never an older disk read.
+    func rebindPublicGroupOriginal(path: String, from old: PublicFileIdentity, to new: PublicFileIdentity) async throws {
+        guard old != new else { return }
+        if !inVault, pictureGroupsState == .loaded {
+            guard let next = PictureGroups.rebind(pictureGroups, path: path, from: old, to: new) else { return }
+            savePictureGroups(next); await pictureGroupSave?.value
+            // A failed optimistic save may have rolled back. Validate the actual
+            // store, and repair it if still bound to the old identity.
+        } else { await pictureGroupSave?.value }
+        // Invalidate a load started before the replacement: its old snapshot
+        // cannot later overwrite the repaired one.
+        let loading = !inVault && pictureGroupsState == .loading
+        if loading { pictureGroupGeneration = UUID(); pictureGroupsState = .unread }
+        let token = pictureGroupGeneration
+        let fixed = try await publicPictureGroups.rebind(path: path, from: old, to: new)
+        if !inVault, token == pictureGroupGeneration {
+            if let fixed, pictureGroupsState == .loaded || loading { pictureGroups = fixed; pictureGroupsState = .loaded }
+            else if loading { await loadPictureGroups(force: true) }
+        }
+    }
+
     /// A public move, rename or deletion: groups follow (written only when one referred to it).
     func relocatePictureGroups(from source: String, to destination: String?) async {
         await relocatePictureGroups(using: PublicPathMap([(source, destination)]))

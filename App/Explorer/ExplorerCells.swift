@@ -15,6 +15,20 @@ struct ExplorerCellState {
 }
 
 /// An icon-view cell.
+struct ExplorerArtworkImage: View {
+    let entry: ExplorerEntry
+    let artwork: ExplorerEntry?
+    let style: TileStyle
+    let model: AppModel
+    var symbolSize: CGFloat = 38
+    var body: some View {
+        TileImage(entry: artwork ?? entry, style: style, model: model, symbolSize: symbolSize)
+            .overlay(alignment: .bottomTrailing) {
+                if entry.folder, let artwork, !artwork.folder { FolderArtworkBadge(symbolSize: symbolSize) }
+            }
+    }
+}
+
 struct ExplorerGridCell: View {
     let state: ExplorerCellState
     let model: AppModel
@@ -46,7 +60,7 @@ struct ExplorerListRow: View {
         let entry = state.entry
         HStack(spacing: 14) {
             if state.style.selecting { SelectionMark(selected: state.selected) }
-            TileImage(entry: state.artwork ?? entry, style: state.style, model: model, symbolSize: 20).id(entry.id)
+            ExplorerArtworkImage(entry: entry, artwork: state.artwork, style: state.style, model: model, symbolSize: 20).id(entry.id)
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: Design.Radius.control, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {

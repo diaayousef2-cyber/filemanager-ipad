@@ -67,33 +67,44 @@ enum FileSystemSupport {
         let inode: UInt64
         let length: UInt64
         let modified: Date
-        #if canImport(Darwin)
-        // Data writes and metadata changes update ctime even if a program
-        // restores the old mtime. Keep nanosecond precision for final guards.
+        #if canImport(Darwin) || canImport(Glibc)
         let changeSeconds: Int64
         let changeNanos: Int64
+        private init(_ info: stat) throws {
+            guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), info.st_size >= 0 else { throw FMError.invalidPath }
+            #if canImport(Darwin)
+            device = UInt64(UInt32(bitPattern: info.st_dev))
+            let mt = info.st_mtimespec, ct = info.st_ctimespec
+            #else
+            device = UInt64(info.st_dev)
+            let mt = info.st_mtim, ct = info.st_ctim
+            #endif
+            inode = UInt64(info.st_ino); length = UInt64(info.st_size)
+            modified = Date(timeIntervalSince1970: Double(mt.tv_sec) + Double(mt.tv_nsec) / 1_000_000_000)
+            changeSeconds = Int64(ct.tv_sec); changeNanos = Int64(ct.tv_nsec)
+        }
+        init(descriptor: Int32) throws {
+            var info = stat()
+            guard descriptor >= 0, fstat(descriptor, &info) == 0 else { throw FMError.conflict }
+            try self.init(info)
+        }
         #endif
         init(_ url: URL) throws {
-            #if canImport(Darwin)
+            #if canImport(Darwin) || canImport(Glibc)
             var info = stat()
             let status = url.withUnsafeFileSystemRepresentation { path -> Int32 in
                 guard let path else { return -1 }
                 return lstat(path, &info)
             }
             guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), info.st_size >= 0 else { throw FMError.invalidPath }
-            device = UInt64(UInt32(bitPattern: info.st_dev)); inode = UInt64(info.st_ino)
-            length = UInt64(info.st_size)
-            modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000)
-            changeSeconds = Int64(info.st_ctimespec.tv_sec); changeNanos = Int64(info.st_ctimespec.tv_nsec)
+            try self.init(info)
             #else
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             guard attrs[.type] as? FileAttributeType == .typeRegular,
                   let size = attrs[.size] as? NSNumber, let date = attrs[.modificationDate] as? Date else { throw FMError.invalidPath }
             device = (attrs[.systemNumber] as? NSNumber)?.uint64Value ?? 0
             inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-            length = size.uint64Value
-            modified = date
+            length = size.uint64Value; modified = date
             #endif
         }
         static func existing(_ url: URL) throws -> Stamp? {
@@ -246,9 +257,9 @@ public enum DurableMetadata {
         let parent = url.deletingLastPathComponent()
         try FileSystemSupport.requireDirectory(parent)
         let previous = try FileSystemSupport.Stamp.existing(url)
-        try FileSystemSupport.publish(data, to: url, replacing: previous != nil, protection: .completeFileProtectionUntilFirstUserAuthentication) {
+        try FileSystemSupport.publish(data, to: url, replacing: previous != nil, protection: .completeFileProtectionUntilFirstUserAuthentication, validate: {
             guard try FileSystemSupport.Stamp.existing(url) == previous else { throw FMError.conflict }
-        }
+        })
         try FileSystemSupport.synchronizeDirectory(parent)
     }
 }

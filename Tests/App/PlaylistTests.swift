@@ -5,6 +5,54 @@ import FileManagerCore
 
 @MainActor final class PlaylistTests: XCTestCase {
 
+    func testShelvedGroupOpensNoFullMediaUntilRevealAndKeepsPosterAndResumeIntentAcrossLock() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let stage = model.stage
+        defer { stage.closeAll(); model.lock(); try? FileManager.default.removeItem(at: root) }
+        let imageURL = root.appendingPathComponent("shelf.png"), clipURL = root.appendingPathComponent("shelf.mp4")
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 96)).pngData { context in
+            UIColor.red.setFill(); context.fill(CGRect(x: 0, y: 0, width: 128, height: 96))
+        }
+        try data.write(to: imageURL); try Data([1, 2, 3]).write(to: clipURL)
+        let photo = AppModel.entry(try await model.vault.importFile(imageURL, name: "shelf.png", parent: nil))
+        let clip = AppModel.entry(try await model.vault.importFile(clipURL, name: "shelf.mp4", parent: nil))
+        let left = PictureGroupMember(source: PlaylistReference(item: try XCTUnwrap(photo.vaultID)), name: photo.name, kind: "image")
+        let right = PictureGroupMember(source: PlaylistReference(item: try XCTUnwrap(clip.vaultID)), name: clip.name, kind: "video")
+        let group = PictureGroup(name: "Shelf", members: [left, right])
+        let leftFile = try await model.open(photo), rightFile = try await model.open(clip)
+        stage.openGroup(group, files: [left.id: (leftFile, [photo]), right.id: (rightFile, [clip])], replacing: false, shelf: true)
+        let leftItem = try XCTUnwrap(stage.items.values.first(where: { $0.kind == .image }))
+        let rightItem = try XCTUnwrap(stage.items.values.first(where: { $0.kind == .video }))
+        let savedIcon = try XCTUnwrap(leftItem.groupPosterEntry?.thumbnailIdentity)
+        XCTAssertFalse(leftItem.displayStarted); XCTAssertFalse(rightItem.displayStarted)
+        XCTAssertFalse(stage.maintenanceClockActive, "A shelf-only group must not wake the app every second")
+        stage.setSleep(.minutes(5)); XCTAssertTrue(stage.maintenanceClockActive)
+        stage.setSleep(nil); XCTAssertFalse(stage.maintenanceClockActive)
+        XCTAssertNil(rightItem.playback?.asset); XCTAssertNil(leftItem.image); XCTAssertNil(leftItem.poster)
+        XCTAssertTrue(leftItem.resumeWhenShown)
+        // Restoring under the privacy curtain must not consume the original play intent.
+        stage.setCovered(true, everything: true); stage.restore(leftItem.id)
+        XCTAssertFalse(leftItem.displayStarted); XCTAssertTrue(leftItem.resumeWhenShown)
+        stage.setCovered(false)
+        let deadline = Date().addingTimeInterval(8)
+        while leftItem.image == nil, leftItem.error == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(leftItem.image); XCTAssertFalse(leftItem.imagePaused); XCTAssertTrue(stage.maintenanceClockActive)
+        XCTAssertFalse(rightItem.displayStarted); XCTAssertNil(rightItem.playback?.asset)
+        stage.minimize(leftItem.id)
+        XCTAssertFalse(stage.maintenanceClockActive); XCTAssertNil(leftItem.image); XCTAssertNil(leftItem.poster, "A shelf poster must not alias the full bitmap")
+        let snapshot = try XCTUnwrap(stage.snapshot())
+        stage.closeAll()
+        await stage.restore(snapshot) { true }
+        let restored = try XCTUnwrap(stage.item(leftItem.id))
+        XCTAssertFalse(restored.displayStarted); XCTAssertTrue(restored.resumeWhenShown)
+        XCTAssertEqual(restored.groupPosterEntry?.thumbnailIdentity, savedIcon)
+        XCTAssertFalse(try XCTUnwrap(stage.item(rightItem.id)).displayStarted)
+        stage.pauseAll()
+        stage.restore(restored.id)
+        XCTAssertTrue(restored.displayStarted); XCTAssertTrue(restored.imagePaused, "A paused photo still renders without auto-playing")
+    }
+
     func testAlwaysLoopSnapshotsIntoAlbumAndStartsAtA() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
@@ -393,6 +441,29 @@ import FileManagerCore
         model.removePictureGroupMembers([members[0].id], from: original.id); await model.pictureGroupSave?.value
         let final = try await model.publicPictureGroups.load()
         XCTAssertTrue(final.isEmpty)
+    }
+
+    func testVerifiedPublicEditPreservesSavedGroupQueueWithManagerOpenOrUnopened() async throws {
+        for openManager in [true, false] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let model = AppModel.testing(root); await model.start()
+            defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
+            let path = try await model.publicStore.save(Data("first".utf8), named: "notes.txt", in: "Projects")
+            let url = try model.publicStore.fileURL(path), old = try XCTUnwrap(PublicFileIdentity.read(url))
+            var member = PictureGroupMember(source: PlaylistReference(path: "Projects/video.mp4"), name: "video", kind: "video")
+            member.queue = [PlaylistReference(path: path, identity: old)]
+            let group = PictureGroup(name: "Active", members: [member])
+            try await model.publicPictureGroups.save([group])
+            if openManager { await model.loadPictureGroups() }
+            let identities = try await model.publicStore.writeText("second", path: path, expectedIdentity: old)
+            let prior = try XCTUnwrap(identities.0), after = try XCTUnwrap(identities.1)
+            XCTAssertNotEqual(prior, after)
+            try await model.rebindPublicAlbumOriginal(path: path, from: prior, to: after)
+            let persisted = try await model.publicPictureGroups.load()
+            XCTAssertEqual(persisted.first?.members.first?.queue, [PlaylistReference(path: path, identity: after)])
+            if !openManager { await model.loadPictureGroups() }
+            XCTAssertEqual(model.pictureGroups, persisted)
+        }
     }
 
     func testPrivateGroupLatestEditFlushesBeforeLockWithoutDependingOnAlbums() async throws {

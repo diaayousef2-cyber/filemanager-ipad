@@ -17,6 +17,13 @@ extension DownloadCenter {
         var folder: String
         var size: Int64
         var note: String?
+        var directory = false
+        var publicIdentity: PublicFileIdentity?
+    }
+
+    private func saved(_ published: PublishedDownload) -> Saved {
+        Saved(location: .publicPath(published.path), name: (published.path as NSString).lastPathComponent,
+              folder: PublicStore.parent(of: published.path), size: published.bytes, directory: published.directory, publicIdentity: published.identity)
     }
 
     // MARK: Running
@@ -24,8 +31,24 @@ extension DownloadCenter {
     func execute(_ id: UUID, token: UUID) async {
         guard var record = records[id], let privately = items.first(where: { $0.id == id })?.isPrivate else { running[id] = nil; return }
         do {
-            if !privately, record.kind == .file, let file = record.file, file.done > 0 || file.publicPayloadID != nil {
-                try file.requirePublicPayload(at: writer.folder(id).appendingPathComponent("data"))
+            // A crash may have moved the only staged file into Documents. Resolve
+            // the published identity before asking for cookies or trusting a block map.
+            var publishedFile: Saved?
+            if !privately, record.kind == .file {
+                if let main = try await publicStore.recoverDownload(in: writer.folder(id), output: id) {
+                    publishedFile = self.saved(main)
+                } else if let file = record.file, file.done > 0 || file.publicPayloadID != nil {
+                    try file.requirePublicPayload(at: writer.folder(id).appendingPathComponent("data"))
+                }
+            }
+            if !privately, record.webKitResponse == true, publishedFile == nil {
+                let job = writer.folder(id)
+                guard let bytes = try PublicStore.readyWebDownloadBytes(in: job) else {
+                    throw FMError.unsupported("WebKit did not confirm a complete response. Any partial bytes were kept. Start a new download from the original page; the one-time request was not repeated.")
+                }
+                let target = try await publicFolder(for: record, name: record.name)
+                publishedFile = self.saved(try await publicStore.publishDownload(staged: "web-ready", bytes: bytes, named: record.name,
+                                                                                in: target, job: job, output: id))
             }
             if privately, let terminal = record.terminalItem {
                 let item = try await vault.item(terminal)
@@ -34,13 +57,12 @@ extension DownloadCenter {
                 try await complete(id, record: &record, saved: saved, privately: true)
                 running[id] = nil; drain(); return
             }
-            var publishedFile: Saved?
             if privately, record.kind == .file, let item = try await vault.completedTransferItem(id) {
                 publishedFile = Saved(location: .vaultItem(id), name: item.name, folder: await vaultFolderName(item.parent), size: item.size)
-                if record.captions?.isEmpty != false, let publishedFile {
-                    try await complete(id, record: &record, saved: publishedFile, privately: true)
-                    running[id] = nil; drain(); return
-                }
+            }
+            if record.captions?.isEmpty != false, let publishedFile {
+                try await complete(id, record: &record, saved: publishedFile, privately: privately)
+                running[id] = nil; drain(); return
             }
             let cookies: [HTTPCookie]
             if let initial = initialCookies[id] { cookies = initial } else { cookies = await self.cookies(record.session) }
@@ -159,12 +181,12 @@ extension DownloadCenter {
 
     /// A durable transition is only needed at publication boundaries, never
     /// per network chunk or progress tick. A failed checkpoint keeps the spools.
-    private func sealBoundary(_ record: DownloadRecord) async throws {
-        guard let current = records[record.id], vaultOpen else { throw CancellationError() }
+    private func sealBoundary(_ record: DownloadRecord, privately: Bool = true) async throws {
+        guard let current = records[record.id], !privately || vaultOpen else { throw CancellationError() }
         let latest = merge(record, into: current)
-        records[record.id] = latest; writer.save(latest, privately: true)
+        records[record.id] = latest; writer.save(latest, privately: privately)
         let failed = await writer.flush()
-        guard !failed.contains(.record(record.id, privately: true)) else {
+        guard !failed.contains(.record(record.id, privately: privately)) else {
             throw FMError.unsupported("The download checkpoint could not be saved. Its partial data was kept; resume to retry.")
         }
         try Task.checkCancellation()
@@ -175,6 +197,15 @@ extension DownloadCenter {
             record.terminalItem = output; record.terminalBytes = saved.size
             try await sealBoundary(record)
         }
+        if !privately, case .publicPath(let path) = saved.location {
+            // No temporary payload or publication intent is discarded until the
+            // terminal receipt recording ALL selected outputs is on stable storage.
+            guard let identity = saved.publicIdentity, PublishedDownload.identity(at: try publicStore.fileURL(path)) == identity else {
+                throw FMError.unsupported("The saved output was moved or replaced before its download receipt could be recorded. Its remaining data was kept.")
+            }
+            try await persistReceipt(DownloadReceipt(id: id, name: saved.name, path: path, date: Date(), size: saved.size,
+                                                     source: record.source, identity: identity))
+        }
         records[id] = nil
         requeue.remove(id)
         initialCookies[id] = nil; forgetFound(id)
@@ -184,9 +215,6 @@ extension DownloadCenter {
         update(id) { item in
             item.state = .completed; item.name = saved.name; item.location = saved.location; item.folderName = saved.folder
             item.received = saved.size; item.total = saved.size; item.speed = 0; item.finished = Date(); item.detail = saved.note ?? record.plan?.quality
-        }
-        if !privately, case .publicPath(let path) = saved.location {
-            remember(DownloadReceipt(id: id, name: saved.name, path: path, date: Date(), size: saved.size, source: record.source))
         }
         if let item = items.first(where: { $0.id == id }) { notifyFinished(item) }
     }
@@ -274,8 +302,9 @@ extension DownloadCenter {
                 try handle.close()
             } catch { try? handle.close(); throw error }
             let target = try await publicFolder(for: record, name: name)
-            let path = try await publicStore.adopt(dataURL, named: name, in: target)
-            return .saved(Saved(location: .publicPath(path), name: (path as NSString).lastPathComponent, folder: target, size: length))
+            try await sealBoundary(record, privately: false)
+            let output = try await publicStore.publishDownload(staged: "data", bytes: length, named: name, in: target, job: folder, output: id)
+            return .saved(saved(output))
         }
     }
 
@@ -316,17 +345,27 @@ extension DownloadCenter {
         guard let plan = record.plan, let progress = record.stream else { throw FMError.invalidData }
         let quality = plan.quality
         update(id) { $0.detail = quality; $0.live = plan.live; $0.stream = true }
-        let spools = try await makeSpools(id, count: plan.tracks.count, privately: privately)
-        defer { spools.forEach { $0.close() } }
         guard progress.tracks.count == plan.tracks.count,
               zip(progress.tracks, plan.tracks).allSatisfy({ (0...$1.pieces.count).contains($0.appended) && $0.length >= 0 })
         else { throw FMError.invalidData }
-        let finished = zip(progress.tracks, plan.tracks).allSatisfy { $0.appended == $1.pieces.count } && !plan.live
+        if !privately, let committed = try await publicStore.recoverDownload(in: writer.folder(id), output: id) {
+            // The public originals may have been edited after publication. Their
+            // retained hard-link spools must NEVER be opened for rollback, even
+            // if a selected caption is still pending.
+            let result = saved(committed)
+            try await writeStreamSubtitles(plan: plan, progress: progress, spools: nil, id: id, privately: false,
+                                           shifts: record.finalShifts ?? [:], beside: result)
+            return result
+        }
+        let spools = try await makeSpools(id, count: plan.tracks.count, privately: privately)
+        defer { spools.forEach { $0.close() } }
+        let finished = record.finalForm != nil || (zip(progress.tracks, plan.tracks).allSatisfy { $0.appended == $1.pieces.count } && !plan.live)
         if finished {
             // A crash can leave extra bytes after a committed checkpoint. The
             // already-downloaded fast path must use the same bounds as resume.
             for (spool, track) in zip(spools, progress.tracks) where spool.length != track.length {
                 try spool.truncate(to: track.length)
+                _ = try spool.commit()
             }
         } else {
             let base = record, writer = writer
@@ -439,9 +478,9 @@ extension DownloadCenter {
             catch let reason as CannotMux where record.finalForm == nil { note = "Saved as the original stream: " + reason.message }
         } else if saved == nil { note = "Saved as the original stream: this format cannot be joined into an MP4." }
         if saved == nil {
-            if privately, record.finalForm != .originals {
+            if record.finalForm != .originals {
                 record.finalForm = .originals; record.finalShifts = nil
-                try await sealBoundary(record)
+                try await sealBoundary(record, privately: privately)
             }
             saved = try await writeOriginal(spools: media.map { (spools[$0], progress.tracks[$0].container) }, trackIndices: media, stem: stem, record: record, privately: privately)
         }
@@ -451,24 +490,37 @@ extension DownloadCenter {
             note = note.map { $0 + " " + gaps + "." } ?? gaps + "."
         }
         result.note = note
-        // Subtitles beside the video, named like it, so the player finds them.
+        try await writeStreamSubtitles(plan: plan, progress: progress, spools: spools, id: id, privately: privately, shifts: shifts, beside: result)
+        return result
+    }
+
+    /// Local caption recovery never needs a reader or writer for published media.
+    private func writeStreamSubtitles(plan: StreamPlan, progress: StreamProgress, spools: [TransferSpool]?, id: UUID,
+                                      privately: Bool, shifts: [Int: Double], beside result: Saved) async throws {
         for index in plan.tracks.indices where plan.tracks[index].role == .subtitle && progress.tracks[index].appended > 0 {
             try Task.checkCancellation()
             let output = VaultStore.transferOutputID(id, role: "stream-subtitle", index: index)
-            if privately, try await vault.completedTransferItem(output) != nil { continue }
-            let text: String?
-            if privately { text = try await subtitles(spools[index], format: plan.format, shifts: shifts) }
-            else { text = try? await subtitles(spools[index], format: plan.format, shifts: shifts) }
-            guard let text else {
-                if privately { throw FMError.unsupported("The media was saved, but a selected subtitle track has no readable cues. Its downloaded bytes were kept.") }
-                continue
-            }
             let language = plan.tracks[index].language.map { MediaLanguage.code($0) == "und" ? $0 : String($0.prefix(2)) } ?? plan.tracks[index].name ?? "subtitles"
             let base = (result.name as NSString).deletingPathExtension
             let name = DownloadPolicy.filename("\(base).\(language).vtt", mime: nil)
-            try await saveSidecar(Data(text.utf8), name: name, beside: result, privately: privately, output: output)
+            if try await restoreSidecar(name: name, beside: result, privately: privately, transfer: id, output: output) { continue }
+            let spool: TransferSpool
+            if let spools { spool = spools[index] }
+            else {
+                let url = try PathPolicy.child("t\(index)", of: writer.folder(id))
+                guard FileManager.default.fileExists(atPath: url.path) else { throw FMError.invalidData }
+                spool = try PlainSpool(url: url)
+            }
+            defer { if spools == nil { spool.close() } }
+            guard spool.length >= progress.tracks[index].length else { throw FMError.invalidData }
+            if spool.length > progress.tracks[index].length {
+                try spool.truncate(to: progress.tracks[index].length); _ = try spool.commit()
+            }
+            guard let text = try await subtitles(spool, format: plan.format, shifts: shifts) else {
+                throw FMError.unsupported("The media was saved, but a selected subtitle track has no readable cues. Its downloaded bytes were kept.")
+            }
+            try await saveSidecar(Data(text.utf8), name: name, beside: result, privately: privately, transfer: id, output: output)
         }
-        return result
     }
 
     /// Writes the joined MP4; returns where it went and the shift of each discontinuity region (for subtitles).
@@ -479,11 +531,11 @@ extension DownloadCenter {
         do { summary = try await BackgroundWork.run { try muxer.value.prepare() } }
         catch is CancellationError { throw CancellationError() }
         catch { throw CannotMux(message: FileJob.message(error)) }
+        if record.finalForm != .muxed || record.finalShifts != summary.regionShifts {
+            record.finalForm = .muxed; record.finalShifts = summary.regionShifts
+            try await sealBoundary(record, privately: privately)
+        }
         if privately {
-            if record.finalForm != .muxed || record.finalShifts != summary.regionShifts {
-                record.finalForm = .muxed; record.finalShifts = summary.regionShifts
-                try await sealBoundary(record)
-            }
             let parent = try await vaultParent(for: record, name: name)
             try Self.requireSpace(summary.length, near: vault.root.appendingPathComponent("x"))
             let item = try await vault.importStream(length: summary.length, name: name, parent: parent, source: try muxer.value.reader(), itemID: id)
@@ -509,8 +561,8 @@ extension DownloadCenter {
             try handle.synchronize()
         }
         let target = try await publicFolder(for: record, name: name)
-        let path = try await publicStore.adopt(output, named: name, in: target)
-        return (Saved(location: .publicPath(path), name: (path as NSString).lastPathComponent, folder: target, size: summary.length), summary.regionShifts)
+        let publication = try await publicStore.publishDownload(staged: "output", bytes: summary.length, named: name, in: target, job: writer.folder(id), output: id)
+        return (saved(publication), summary.regionShifts)
     }
 
     /// The downloaded tracks as files: one file, or a folder of them.
@@ -547,34 +599,13 @@ extension DownloadCenter {
             if let group { folder = await vaultFolderName(group.parent) } else { folder = await vaultFolderName(first.parent) }
             return Saved(location: .vaultItem(group?.id ?? first.id), name: group?.name ?? first.name, folder: folder, size: total)
         }
-        var target = try await publicFolder(for: record, name: names[0])
-        if spools.count > 1 { target = try await publicStore.createFolder(stem, in: target, uniquing: true) }
-        var total: Int64 = 0, firstPath = ""
-        for (index, entry) in spools.enumerated() {
-            let staged = try StagingArea.freshURL()
-            defer { try? FileManager.default.removeItem(at: staged) }
-            let spool = Owned(entry.0)
-            try await BackgroundWork.run {
-                FileManager.default.createFile(atPath: staged.path, contents: nil)
-                let handle = try FileHandle(forWritingTo: staged)
-                defer { try? handle.close() }
-                let source = try spool.value.reader()
-                var count: Int64 = 0
-                while true {
-                    try Task.checkCancellation()
-                    let piece = try source.read(4 * 1_048_576)
-                    if piece.isEmpty { break }
-                    try handle.write(contentsOf: piece); count += Int64(piece.count)
-                }
-                guard count == spool.value.length else { throw FMError.invalidData }
-                try handle.synchronize()
-            }
-            let path = try await publicStore.adopt(staged, named: names[index], in: target)
-            if firstPath.isEmpty { firstPath = path }
-            total += entry.0.length
-        }
-        let location = spools.count > 1 ? target : firstPath
-        return Saved(location: .publicPath(location), name: (location as NSString).lastPathComponent, folder: (location as NSString).deletingLastPathComponent, size: total)
+        let tracks = spools.indices.map { OriginalDownloadTrack(index: trackIndices[$0], name: names[$0], bytes: spools[$0].0.length) }
+        let job = writer.folder(record.id)
+        let total = try await BackgroundWork.run { try PublicStore.stageDownloadOriginals(tracks, in: job) }
+        let target = try await publicFolder(for: record, name: names[0])
+        let publication = try await publicStore.publishDownload(staged: "originals", bytes: total, named: tracks.count > 1 ? stem : names[0],
+                                                               in: target, job: job, output: record.id)
+        return saved(publication)
     }
 
     private func subtitles(_ spool: TransferSpool, format: StreamFormat, shifts: [Int: Double]) async throws -> String? {
@@ -585,7 +616,8 @@ extension DownloadCenter {
             var cues: [SubtitleMerge.Cue] = []
             while true {
                 let head = try source.read(8)
-                guard head.count == 8 else { break }
+                if head.isEmpty { break }
+                guard head.count == 8 else { throw FMError.invalidData }
                 let length = Int(head[head.startIndex]) << 24 | Int(head[head.startIndex + 1]) << 16 | Int(head[head.startIndex + 2]) << 8 | Int(head[head.startIndex + 3])
                 let region = Int(head[head.startIndex + 4]) << 24 | Int(head[head.startIndex + 5]) << 16 | Int(head[head.startIndex + 6]) << 8 | Int(head[head.startIndex + 7])
                 guard length <= 64 * 1_048_576 else { throw FMError.invalidData }
@@ -612,13 +644,36 @@ extension DownloadCenter {
         }
     }
 
-    func saveSidecar(_ data: Data, name: String, beside saved: Saved, privately: Bool, output: UUID) async throws {
+    private func publicSidecarFolder(_ saved: Saved) throws -> String {
+        guard case .publicPath(let path) = saved.location else { throw FMError.invalidData }
+        return saved.directory ? path : saved.folder
+    }
+
+    /// A selected caption may already be published, or atomically staged just
+    /// before a crash. Neither case needs the original (possibly expired) URL.
+    func restoreSidecar(name: String, beside saved: Saved, privately: Bool, transfer: UUID, output: UUID) async throws -> Bool {
+        if privately { return try await vault.completedTransferItem(output) != nil }
+        let job = writer.folder(transfer)
+        if try await publicStore.recoverDownload(in: job, output: output) != nil { return true }
+        let staged = "caption-" + output.uuidString
+        let file = try PathPolicy.child(staged, of: job)
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true, let bytes = values.fileSize else { throw FMError.invalidData }
+        _ = try await publicStore.publishDownload(staged: staged, bytes: Int64(bytes), named: name, in: publicSidecarFolder(saved), job: job, output: output)
+        return true
+    }
+
+    func saveSidecar(_ data: Data, name: String, beside saved: Saved, privately: Bool, transfer: UUID, output: UUID) async throws {
         if privately {
             guard case .vaultItem(let id) = saved.location else { throw FMError.invalidData }
             let item = try await vault.item(id)
             _ = try await vault.importData(data, name: name, parent: item.folder ? item.id : item.parent, uniquing: true, itemID: output)
         } else {
-            _ = try? await publicStore.save(data, named: name, in: saved.folder)
+            let job = writer.folder(transfer), staged = "caption-" + output.uuidString
+            let file = try PathPolicy.child(staged, of: job)
+            try await BackgroundWork.run { try DurableMetadata.write(data, to: file) }
+            _ = try await publicStore.publishDownload(staged: staged, bytes: Int64(data.count), named: name, in: publicSidecarFolder(saved), job: job, output: output)
         }
     }
 

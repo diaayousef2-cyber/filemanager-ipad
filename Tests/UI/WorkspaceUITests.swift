@@ -27,7 +27,7 @@ import XCTest
         _ = pausedPlayer(app)
         app.buttons["player.more"].tap(); app.buttons["Open Albums…"].tap()
         let name = "Mixed " + UUID().uuidString.prefix(6)
-        app.buttons["New"].tap(); app.buttons["New Album"].tap()
+        app.buttons["album.new"].tap(); app.buttons["New Album"].tap()
         let field = app.alerts.textFields["Name"]
         XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
         app.alerts.buttons["Create"].tap()
@@ -48,14 +48,14 @@ import XCTest
         XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 2.mp4"].firstMatch.exists)
         attach("Album from the player", app)
-        app.buttons["Album options"].tap()
+        app.buttons["album.options"].tap()
         app.buttons["Appearance & Playback"].tap()
         XCTAssertTrue(app.navigationBars["Album Settings"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.switches["Allow live thumbnails"].exists)
         app.switches["Allow live thumbnails"].tap()
         app.buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
-        app.buttons["Album options"].tap()
+        app.buttons["album.options"].tap()
         let playList = app.buttons["Play Media"]
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: playList)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed); playList.tap()
@@ -77,7 +77,7 @@ import XCTest
         app.buttons["player.close"].tap()
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
         app.buttons["playlists.open"].tap()
-        app.buttons["New"].tap(); app.buttons["New Album"].tap()
+        app.buttons["album.new"].tap(); app.buttons["New Album"].tap()
         let name = "Folder style " + UUID().uuidString.prefix(5)
         let field = app.alerts.textFields["Name"]
         XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
@@ -208,6 +208,30 @@ import XCTest
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
         XCTAssertFalse(canvas.exists)
     }
+    func testPrivateAlbumsToolbarActionsAndSceneLockHaveSeparateHitTargets() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launch()
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 15)); unlock(app)
+        let lock = app.buttons["library.lock"]; XCTAssertTrue(lock.waitForExistence(timeout: 15))
+        app.buttons["playlists.open"].tap()
+        func tapAction(_ id: String) {
+            let action = app.buttons[id]; XCTAssertTrue(action.waitForExistence(timeout: 8))
+            XCTAssertFalse(lock.frame.contains(CGPoint(x: action.frame.midX, y: action.frame.midY)), "The scene lock must not intercept " + id)
+            action.tap()
+        }
+        tapAction("album.new"); app.buttons["New Album"].tap()
+        let name = "Private " + UUID().uuidString.prefix(6), field = app.alerts.textFields["Name"]
+        field.tap(); field.typeText(name); app.alerts.buttons["Create"].tap()
+        let card = app.staticTexts[name].firstMatch; XCTAssertTrue(card.waitForExistence(timeout: 10)); card.tap()
+        tapAction("album.options"); app.buttons["Appearance & Playback"].tap()
+        XCTAssertTrue(app.navigationBars["Album Settings"].waitForExistence(timeout: 8))
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8))
+        lock.tap()
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 20))
+        XCTAssertFalse(app.navigationBars[name].exists)
+    }
+
     func testConcealedEntryAndUnsavedDraftSurviveBackgroundLock() {
         let app = XCUIApplication(); app.launchArguments = ["-privacyTimeout", "0"]; app.launch()
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 15))

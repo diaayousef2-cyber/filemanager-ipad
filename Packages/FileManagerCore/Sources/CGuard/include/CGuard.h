@@ -7,4 +7,20 @@ int fm_safe_path(const uint8_t *bytes, size_t length);
 int fm_parse_header(const uint8_t *bytes, size_t length, uint32_t *chunk, uint64_t *size);
 int fm_chunk_range(uint64_t size, uint32_t chunk, uint64_t index,
                    uint64_t *offset, uint32_t *plain_length);
+// Bounded extended attribute operations; negative return values are -errno.
+int64_t fm_item_xattr_read(const char *path, const char *name, void *value, size_t length);
+int fm_item_xattr_write(const char *path, const char *name, const void *value, size_t length);
+int fm_item_xattr_remove(const char *path, const char *name);
+int fm_item_xattr_missing(int64_t result);
+// Exclusive same-volume publication of a file or directory. Returns 0 or errno.
+int fm_download_rename_exclusive(const char *from, const char *to);
+typedef struct {
+    uint64_t device, inode;
+    int64_t birth_seconds, bytes;
+    uint32_t birth_nanos;
+    int directory;
+} FMDownloadObject;
+int fm_download_object(const char *path, FMDownloadObject *out);
+int fm_download_publish_in(const char *from, const char *directory, const char *name,
+                           uint64_t device, uint64_t inode);
 #endif

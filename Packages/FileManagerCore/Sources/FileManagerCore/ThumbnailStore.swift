@@ -131,16 +131,16 @@ public final class ThumbnailStore: @unchecked Sendable {
     }
 
     /// The stored frames of `key`, or nil when missing, of another variant, or damaged.
-    public func read(_ key: ThumbnailSlot, in space: ThumbnailSpace) -> [Data]? {
+    public func read(_ key: ThumbnailSlot, in space: ThumbnailSpace, byteLimit: Int = 64 * 1_048_576 + 64) -> [Data]? {
         let url = file(space, key)
-        guard let result = readSlot(key, in: space, at: url) else { return nil }
+        guard let result = readSlot(key, in: space, at: url, byteLimit: byteLimit) else { return nil }
         touched(url)
         return result
     }
-    private func readSlot(_ key: ThumbnailSlot, in space: ThumbnailSpace, at url: URL) -> [Data]? {
+    private func readSlot(_ key: ThumbnailSlot, in space: ThumbnailSpace, at url: URL, byteLimit: Int = maximumBytes + 64) -> [Data]? {
         // BoundedIO already requires a regular, non-symlink file within the
         // size limit and detects short/growing reads. No duplicate stat here.
-        guard let stored = try? BoundedIO.read(url, limit: Self.maximumBytes + 64) else { return nil }
+        guard byteLimit > 0, let stored = try? BoundedIO.read(url, limit: min(byteLimit, Self.maximumBytes + 64)) else { return nil }
         let plain: Data
         switch space {
         case .shared: plain = stored

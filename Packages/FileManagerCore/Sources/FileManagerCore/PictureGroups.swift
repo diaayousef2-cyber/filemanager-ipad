@@ -251,6 +251,28 @@ public enum PictureGroups {
         return changed ? result : nil
     }
 
+    /// Only the exact original replaced by the app may transfer its binding.
+    /// Unrelated paths, a different inode at the same path, and legacy path-only
+    /// references are never silently rebound. Queue order and duplicate windows survive.
+    public static func rebind(_ groups: [PictureGroup], path: String, from old: PublicFileIdentity, to new: PublicFileIdentity) -> [PictureGroup]? {
+        guard old != new, !path.isEmpty else { return nil }
+        var result = groups, changed = false
+        func matches(_ ref: PlaylistReference) -> Bool { ref.item == nil && ref.path == path && ref.identity == old }
+        for g in groups.indices {
+            for m in groups[g].members.indices {
+                let member = groups[g].members[m]
+                if matches(member.source) { result[g].members[m].source.identity = new; changed = true }
+                if member.queue.contains(where: matches) {
+                    result[g].members[m].queue = member.queue.map { ref in
+                        guard matches(ref) else { return ref }; var next = ref; next.identity = new; return next
+                    }
+                    changed = true
+                }
+            }
+        }
+        return changed ? result : nil
+    }
+
     /// The group with only the members in `kept`: its cover and syncs follow; nil when none is left.
     public static func pruned(_ group: PictureGroup, keeping kept: Set<UUID>) -> PictureGroup? {
         var result = group

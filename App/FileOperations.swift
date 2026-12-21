@@ -2,8 +2,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 import FileManagerCore
 
+/// An import or drag belongs to the library in which it began. Entering the private
+/// library changes mode without changing epoch; locking changes epoch even if the
+/// same passcode is used again. Ordinary navigation within a library changes neither.
+struct FileInteractionSession: Equatable, Sendable {
+    let epoch: UUID
+    let privateMode: Bool
+}
+
 /// File operations as jobs: importing, creating, renaming, Recently Deleted, moving and copying.
 extension AppModel {
+    var fileInteractionSession: FileInteractionSession { .init(epoch: epoch, privateMode: inVault) }
+
     /// Where new items go when search results rather than a folder are shown.
     var creationTarget: FolderTarget {
         if listsVault { return .vaultFolder(browsingFolder ? vaultFolder : nil) }
@@ -61,25 +71,28 @@ extension AppModel {
     /// Imports files and folders, asking once about names already in the folder. `cleanup`
     /// lists temporary copies (from the picker or a drop) that are removed afterwards, whatever
     /// the outcome.
-    func importURLs(_ urls: [URL], into target: FolderTarget? = nil, cleanup: [URL] = []) {
+    func importURLs(_ urls: [URL], into target: FolderTarget? = nil, cleanup: [URL] = [], startedIn: FileInteractionSession? = nil) {
         let discard: @MainActor () -> Void = { for url in cleanup { try? FileManager.default.removeItem(at: url) } }
-        guard !urls.isEmpty else { discard(); return }
-        let target = target ?? creationTarget, privateMode = inVault, token = epoch
+        let origin = startedIn ?? fileInteractionSession
+        guard !urls.isEmpty, origin == fileInteractionSession else { discard(); return }
+        let target = target ?? creationTarget, privateMode = inVault
         Task {
             var sources = urls, replaced: [String] = []
             do {
                 let conflicts = try await conflictingNames(urls.map(\.lastPathComponent), in: target)
                 if !conflicts.isEmpty {
-                    let policy = await askConflict(names: conflicts, folder: await folderName(target), verb: "import")
-                    guard let policy, token == epoch, privateMode == inVault else { discard(); return }
+                    let folder = await folderName(target)
+                    guard origin == fileInteractionSession else { discard(); return }
+                    let policy = await askConflict(names: conflicts, folder: folder, verb: "import")
+                    guard let policy, origin == fileInteractionSession else { discard(); return }
                     switch policy {
                     case .keepBoth: break
                     case .replace: replaced = conflicts
                     case .skip: let skipped = Set(conflicts); sources = urls.filter { !skipped.contains($0.lastPathComponent) }
                     }
                 }
-            } catch { discard(); if token == epoch { notice = FileJob.message(error) }; return }
-            guard !sources.isEmpty else { discard(); return }
+            } catch { discard(); if origin == fileInteractionSession { notice = FileJob.message(error) }; return }
+            guard !sources.isEmpty, origin == fileInteractionSession else { discard(); return }
             startJob("Importing " + Self.count(sources.count, "item"), symbol: "square.and.arrow.down", cleanup: discard) { job in
                 var changes: [ReversibleChange] = []
                 if !replaced.isEmpty { changes.append(try await self.trashExisting(replaced, in: target)) }
@@ -339,6 +352,7 @@ extension AppModel {
             _ = try await publicPlaylists.rebind(path: path, from: old, to: new)
             if !inVault { await loadPlaylists() }
         }
+        try await rebindPublicGroupOriginal(path: path, from: old, to: new)
     }
 
     /// Deleting a trash entry must not remove metadata for a different file
@@ -364,59 +378,83 @@ extension AppModel {
         if confirmDeletion { confirmation = .trash(items); return }
         moveToTrash(items)
     }
-    func moveToTrash(_ items: [ExplorerEntry], verifyRevision: Bool = false, retaining: [String: ExplorerEntry] = [:]) {
-        let privateMode = inVault
-        startJob("Moving " + Self.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light) { job in
-            let change: ReversibleChange
+    @discardableResult
+    func moveToTrash(_ items: [ExplorerEntry], verifyRevision: Bool = false, retaining: [String: ExplorerEntry] = [:],
+                     scanStamps: [String: DuplicateFileStamp] = [:], completed: (@MainActor (Set<String>) -> Void)? = nil) -> FileJob {
+        let privateMode = inVault, origin = fileInteractionSession
+        var moved: Set<String> = []
+        return startJob("Moving " + Self.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light,
+                        cleanup: { completed?(moved) }) { job in
+            var trashIDs: [UUID] = [], finished = false
+            let useVault = items.contains { $0.vaultID != nil }
+            defer {
+                let current = self.fileInteractionSession == origin
+                if !moved.isEmpty, current {
+                    if let opened = self.opened, moved.contains(opened.entry.id) { self.closePreview() }
+                    self.stage.close(showing: moved)
+                    self.selecting = false
+                }
+                let change: ReversibleChange = useVault ? .vaultTrashed(trashIDs) : .publicTrashed(trashIDs)
+                // Lock may already have cleared this vault's in-memory history while
+                // a durable move was finishing. Never reinsert private IDs afterwards.
+                let undo = trashIDs.isEmpty || (privateMode && !current) ? nil : self.recordUndo("Delete", privateLibrary: privateMode, [change])
+                if finished, current {
+                    let text = moved.isEmpty ? "No items were moved" :
+                        (items.count == 1 ? "“" + items[0].name + "”" : Self.count(moved.count, "item")) + " moved to Recently Deleted"
+                    self.announce(job, text, symbol: "trash.fill", undo: undo)
+                }
+            }
             func revisionMessage(_ error: Error) -> Error {
                 guard verifyRevision, let reason = error as? FMError, reason == .conflict || reason == .invalidPath else { return error }
                 return FMError.unsupported("This file or the identical copy you kept moved or changed. Scan again before removing it.")
             }
-            if !retaining.isEmpty {
+            if verifyRevision {
                 let selected = Set(items.map(\.id))
-                guard verifyRevision, retaining.keys.allSatisfy(selected.contains),
-                      retaining.values.allSatisfy({ !selected.contains($0.id) }) else { throw FMError.conflict }
+                guard !items.isEmpty, selected.count == items.count,
+                      selected.allSatisfy({ scanStamps[$0] != nil }), retaining.keys.allSatisfy(selected.contains),
+                      retaining.values.allSatisfy({ !selected.contains($0.id) && scanStamps[$0.id] != nil }) else { throw FMError.conflict }
             }
-            if items.contains(where: { $0.vaultID != nil }) {
+            if useVault {
                 let expected = verifyRevision ? Dictionary(uniqueKeysWithValues: items.compactMap { entry -> (UUID, UUID)? in
                     guard let id = entry.vaultID, let storage = entry.storage else { return nil }; return (id, storage)
                 }) : [:]
                 if verifyRevision, expected.count != items.count { throw FMError.conflict }
-                var keeping: [UUID: (id: UUID, storage: UUID)] = [:]
+                var keeping: [UUID: (id: UUID, storage: UUID)] = [:], stamps: [UUID: DuplicateFileStamp] = [:]
                 for (key, entry) in retaining {
                     guard let target = UUID(uuidString: key), let id = entry.vaultID, let storage = entry.storage else { throw FMError.conflict }
-                    keeping[target] = (id, storage)
+                    keeping[target] = (id, storage); stamps[id] = scanStamps[entry.id]
                 }
-                let guards = keeping
-                let ids = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) {
-                    do { try await self.vault.moveToTrash($0, expectedStorage: expected, keeping: guards); return $0 }
-                    catch { throw revisionMessage(error) }
+                if verifyRevision { for item in items { if let id = item.vaultID { stamps[id] = scanStamps[item.id] } } }
+                let guards = keeping, observations = stamps
+                let _: [UUID] = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { chunk in
+                    do {
+                        try await self.vault.moveToTrash(chunk, expectedStorage: expected, keeping: guards, scanStamps: observations)
+                        moved.formUnion(chunk.map(\.uuidString)); trashIDs.append(contentsOf: chunk)
+                        return []
+                    } catch { throw revisionMessage(error) }
                 }
-                change = .vaultTrashed(ids)
+            } else if verifyRevision {
+                func revision(_ entry: ExplorerEntry) throws -> (path: String, revision: PublicFileRevision) {
+                    guard let path = entry.publicPath, let identity = entry.publicIdentity, let stamp = scanStamps[entry.id] else { throw FMError.conflict }
+                    return (path, PublicFileRevision(identity: identity, size: entry.size, modified: entry.modified, observation: stamp))
+                }
+                let expected = try Dictionary(uniqueKeysWithValues: items.map(revision))
+                let guards = try retaining.mapValues(revision)
+                let receipt = try await self.publicStore.moveDuplicateCopies(items.compactMap(\.publicPath), expected: expected, keeping: guards) {
+                    job.report($0, $1)
+                }
+                for (path, id) in receipt.moved { moved.insert(path); trashIDs.append(id) }
+                for (path, reason) in receipt.failures { job.fail(ItemFailure(name: (path as NSString).lastPathComponent, message: reason)) }
             } else {
-                var ids: [UUID] = []
-                let expected = verifyRevision ? Dictionary(uniqueKeysWithValues: items.compactMap { entry -> (String, PublicFileRevision)? in
-                    guard let path = entry.publicPath, let identity = entry.publicIdentity else { return nil }
-                    return (path, PublicFileRevision(identity: identity, size: entry.size, modified: entry.modified))
-                }) : [:]
-                if verifyRevision, expected.count != items.count { throw FMError.conflict }
-                let guards = try retaining.mapValues { entry -> (path: String, revision: PublicFileRevision) in
-                    guard let path = entry.publicPath, let identity = entry.publicIdentity else { throw FMError.conflict }
-                    return (path, PublicFileRevision(identity: identity, size: entry.size, modified: entry.modified))
-                }
                 for path in PublicStore.topLevel(items.compactMap(\.publicPath)) {
-                    do { ids += try await self.publicStore.moveToTrash([path], expected: expected, keeping: guards) }
-                    catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, revisionMessage(error)) }
+                    try Task.checkCancellation()
+                    do {
+                        let ids = try await self.publicStore.moveToTrash([path])
+                        if !ids.isEmpty { moved.insert(path); trashIDs.append(contentsOf: ids) }
+                    } catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, error) }
                 }
-                change = .publicTrashed(ids)
             }
-            if let opened = self.opened, items.contains(where: { $0.id == opened.entry.id }) { self.closePreview() }
-            self.stage.close(showing: Set(items.map(\.id)))
-            if job.privateLibrary == self.inVault { self.selecting = false }
-            let undo = self.recordUndo("Delete", privateLibrary: privateMode, [change])
-            let moved = items.count - job.failures.count
-            let subject = items.count == 1 ? "“" + items[0].name + "”" : Self.count(moved, "item")
-            self.announce(job, subject + " moved to Recently Deleted", symbol: "trash.fill", undo: undo)
+            finished = true
         }
     }
     func restore(_ entries: [ExplorerEntry]) {
@@ -512,7 +550,7 @@ extension AppModel {
         if case .vaultFolder = target { privateTarget = true } else { privateTarget = false }
         let items = entries.filter { !$0.inTrash && $0.id != Self.publicMirrorID && (copy || !$0.anchor) && ofOpenLibrary($0) }
         guard !items.isEmpty, !privateTarget || inVault else { return }
-        let privateMode = inVault, token = epoch
+        let origin = fileInteractionSession
         Task {
             var plan = items, replaced: [String] = []
             // Items already in the destination are not moved and are copied as "Name copy".
@@ -520,8 +558,10 @@ extension AppModel {
             do {
                 let conflicts = arriving.isEmpty ? [] : try await conflictingNames(arriving.map(\.name), in: target, moving: Set(items.map(\.id)))
                 if !conflicts.isEmpty {
-                    let policy = await askConflict(names: conflicts, folder: await folderName(target), verb: copy ? "copy" : "move")
-                    guard let policy, token == epoch, privateMode == inVault else { return }
+                    let folder = await folderName(target)
+                    guard origin == fileInteractionSession else { return }
+                    let policy = await askConflict(names: conflicts, folder: folder, verb: copy ? "copy" : "move")
+                    guard let policy, origin == fileInteractionSession else { return }
                     switch policy {
                     case .keepBoth: break
                     case .replace: replaced = conflicts
@@ -530,9 +570,10 @@ extension AppModel {
                         plan = items.filter { Self.isDirectChild($0, of: target) || !skipped.contains($0.name) }
                     }
                 }
-            } catch { if token == epoch { notice = FileJob.message(error) }; return }
-            guard !plan.isEmpty, token == epoch else { return }
+            } catch { if origin == fileInteractionSession { notice = FileJob.message(error) }; return }
+            guard !plan.isEmpty, origin == fileInteractionSession else { return }
             let destination = await folderName(target)
+            guard origin == fileInteractionSession else { return }
             let same = plan.filter { ($0.vaultID != nil) == privateTarget }, crossing = plan.filter { ($0.vaultID != nil) != privateTarget }
             let crossingNames = Set(crossing.map(\.name))
             if !same.isEmpty { startTransfer(same, to: target, copy: copy, replacing: replaced.filter { !crossingNames.contains($0) }, destination: destination) }
@@ -587,13 +628,12 @@ extension AppModel {
             if !failed.isEmpty { job.retry = { [weak self] in self?.transfer(failed, to: target, copy: copy) } }
         }
     }
-    /// True when the entry already lives directly in the target folder.
-    static func isDirectChild(_ entry: ExplorerEntry, of target: FolderTarget) -> Bool {
-        switch target {
-        case .publicFolder(let folder): return entry.publicPath.map { PublicStore.parent(of: $0) == folder } ?? false
-        case .vaultFolder(let parent): return entry.vaultID != nil && entry.parentID == parent
-        }
+    static func directParent(of entry: ExplorerEntry) -> FolderTarget? {
+        if entry.vaultID != nil { return .vaultFolder(entry.parentID) }
+        return entry.publicPath.map { .publicFolder(PublicStore.parent(of: $0)) }
     }
+    /// True when the entry already lives directly in the target folder.
+    static func isDirectChild(_ entry: ExplorerEntry, of target: FolderTarget) -> Bool { directParent(of: entry) == target }
     func duplicate(_ entries: [ExplorerEntry]) {
         let items = entries.filter { !$0.inTrash }
         guard !items.isEmpty else { return }
@@ -645,7 +685,7 @@ extension AppModel {
             let name = (path as NSString).lastPathComponent
             var entry = ExplorerEntry(id: path, name: name, kind: FileKind(extension: (name as NSString).pathExtension), size: 0, modified: .distantPast, publicPath: path)
             guard ThumbnailLoader.supports(entry) else { return nil }
-            if entry.kind == .video { entry.thumbnail = (try? publicStore.trashedURL(id)).flatMap { PublicStore.thumbnail(at: $0) } }
+            if let payload = try? publicStore.trashedURL(id) { entry.publicIdentity = PublicFileIdentity.read(payload) }
             return entry
         }
     }
@@ -658,7 +698,7 @@ extension AppModel {
             if let id = entry.vaultID { try await self.vault.setThumbnail(id, choice: choice) }
             else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice, expectedIdentity: entry.publicIdentity) }
             else { return }
-            await ThumbnailLoader.shared.forget([entry], model: self)
+            ThumbnailLoader.shared.choiceChanged(entry, session: self.presentationID)
         }
     }
 }

@@ -295,7 +295,7 @@ extension BrowserModel {
 
     /// Where WebKit writes a page download. Plain GET downloads go to the download center instead
     /// (several connections, resumable); WebKit keeps the rest (forms, blobs, refused requests).
-    func prepareWebDownload(_ download: WKDownload, response: URLResponse, filename: String) throws -> URL? {
+    func prepareWebDownload(_ download: WKDownload, response: URLResponse, filename: String) async throws -> URL? {
         let key = ObjectIdentifier(download)
         guard var active = webTransfers[key] else { throw CancellationError() }
         let original = download.originalRequest
@@ -318,9 +318,14 @@ extension BrowserModel {
             return nil
         }
         guard let downloads else { throw CancellationError() }
-        let staging = try StagingArea.freshURL()
         let id = downloads.beginExternal(name: filename, source: original?.url, privately: privateLibrary) { [weak download] in download?.cancel(nil) }
-        active.item = id; active.staging = staging; active.filename = filename
+        active.item = id; active.filename = filename
+        webTransfers[key] = active
+        let staging: URL
+        if privateLibrary { staging = try StagingArea.freshURL() }
+        else { staging = try await downloads.publicWebDestination(id, name: filename, source: original?.url) }
+        guard webTransfers[key]?.item == id else { throw CancellationError() }
+        active.staging = staging
         active.meter = Task { [weak self, weak download] in
             while !Task.isCancelled {
                 guard let progress = download?.progress, let self else { return }
@@ -338,11 +343,13 @@ extension BrowserModel {
         active.meter?.cancel()
         if let address = download.originalRequest?.url { webKitOnly.remove(address); webKitMedia.remove(address) }
         guard let id = active.item, let downloads else {
-            if let staging = active.staging { try? FileManager.default.removeItem(at: staging) }
+            if privateLibrary, let staging = active.staging { try? FileManager.default.removeItem(at: staging) }
             return
         }
         guard error == nil, let staging = active.staging else {
-            if let staging = active.staging { try? FileManager.default.removeItem(at: staging) }
+            // A failed POST/blob cannot be downloaded again as a GET. Public
+            // partial responses remain with the job until the person removes it.
+            if privateLibrary, let staging = active.staging { try? FileManager.default.removeItem(at: staging) }
             downloads.failExternal(id, error: error ?? FMError.invalidData)
             return
         }

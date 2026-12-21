@@ -89,6 +89,12 @@ final class CrossingTests: XCTestCase {
         await vault.lock()
     }
 
+    func testCrossingRequiresObservedMetadataAndFollowsRenamedArtwork() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("CrossingMetadata-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try await CrossingFuzz.metadataIntegrity(base: base)
+    }
+
     func testPublicMoveDoesNotRetireChangedSameStampSource() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("CrossingPublic-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

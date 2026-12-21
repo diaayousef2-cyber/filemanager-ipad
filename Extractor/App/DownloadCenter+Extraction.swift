@@ -91,25 +91,24 @@ extension DownloadCenter {
         return StreamRefreshResult(pieces: renewed.tracks[track].pieces, keys: renewed.keys, live: renewed.live)
     }
 
-    /// Private selected captions are outputs of this transfer. An interrupted
+    /// Selected captions are outputs of this transfer. An interrupted
     /// run keeps the main media and only retries outputs it has not published.
     func saveCaptions(_ captions: [ExtractedSubtitle], beside saved: Saved, transfer: UUID, http: TransferHTTP, privately: Bool) async throws {
-        for (index, caption) in captions.prefix(40).enumerated() {
+        guard captions.count <= 2_000 else { throw FMError.unsupported("Too many subtitle tracks were selected. The saved media and its pending download were kept.") }
+        for (index, caption) in captions.enumerated() {
             try Task.checkCancellation()
             let output = VaultStore.transferOutputID(transfer, role: "external-caption", index: index)
-            if privately, try await vault.completedTransferItem(output) != nil { continue }
+            let base = (saved.name as NSString).deletingPathExtension
+            let name = DownloadPolicy.filename("\(base).\(caption.language.replacingOccurrences(of: "-orig", with: "")).vtt", mime: nil)
+            if try await restoreSidecar(name: name, beside: saved, privately: privately, transfer: transfer, output: output) { continue }
             do {
                 let (data, _) = try await http.fetch(URLRequest(url: caption.url), limit: 16 * 1_048_576)
                 let text = try await BackgroundWork.run { SubtitleMerge.standalone(data, automatic: caption.automatic) }
                 guard let text else { throw FMError.invalidData }
-                let base = (saved.name as NSString).deletingPathExtension
-                let name = DownloadPolicy.filename("\(base).\(caption.language.replacingOccurrences(of: "-orig", with: "")).vtt", mime: nil)
-                try await saveSidecar(Data(text.utf8), name: name, beside: saved, privately: privately, output: output)
+                try await saveSidecar(Data(text.utf8), name: name, beside: saved, privately: privately, transfer: transfer, output: output)
             } catch {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
-                if privately {
-                    throw FMError.unsupported("The media was saved, but its \(caption.language) captions could not be saved. Resume to retry the captions without duplicating the media.")
-                }
+                throw FMError.unsupported("The media was saved, but its \(caption.language) captions could not be saved. Resume to retry the captions without duplicating the media.")
             }
         }
     }

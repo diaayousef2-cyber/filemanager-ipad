@@ -238,6 +238,7 @@ final class AppModel: ObservableObject {
     /// The name-conflict question on screen, and the ones waiting behind it.
     @Published var conflict: ConflictQuestion?
     var conflictQueue: [ConflictQuestion] = []
+    var conflictPresentation: Task<Void, Never>?
     @Published var loading = false
     @Published private(set) var filtering = false
     @Published var unlockPrompt = false
@@ -287,6 +288,7 @@ final class AppModel: ObservableObject {
     /// Each library's sealed workspace (the main and the second library keep their own); only the
     /// library that sealed one can open it.
     var sealedWorkspaces: [Data] = []
+    let browserDrafts = BrowserDraftMemory()
     /// My Files as it was when a private library opened: it comes back when that library locks.
     var publicPlace: PublicPlace?
     var restoringWorkspace = false
@@ -294,6 +296,8 @@ final class AppModel: ObservableObject {
     var lifecycleID = UUID()
     var privacyTimer: Task<Void, Never>?
     var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    var downloadLease: UUID?
+    var downloadCheckpointTimer: Task<Void, Never>?
     var faceDownMonitor: FaceDownMonitor?
     @Published var lockFaceDown = false { didSet { if oldValue != lockFaceDown { UserDefaults.standard.set(lockFaceDown, forKey: "lockFaceDown"); updateFaceDownLock() } } }
     @Published var search = "" { didSet { if search.utf8.count > 4096 { search = String(search.prefix(1024)) }; if oldValue != search { searchChanged() } } }
@@ -309,14 +313,23 @@ final class AppModel: ObservableObject {
         didSet {
             guard oldValue != sort else { return }
             UserDefaults.standard.set(sort.rawValue, forKey: "sort")
+            manualRankRequest = UUID()
             if sort == .manual {
-                let listed = entries, token = epoch
-                Task { let ranks = await loadManualOrder(for: listed); guard token == epoch else { return }; manualOrder = ranks; updateVisible() }
+                // A drag supplies its own ranks; never let an old async read replace them.
+                guard !supplyingManualOrder else { return }
+                let listed = entries, origin = fileInteractionSession, target = openFolderTarget, request = manualRankRequest
+                Task {
+                    let ranks = await loadManualOrder(for: listed)
+                    guard request == manualRankRequest, origin == fileInteractionSession, target == openFolderTarget, sort == .manual else { return }
+                    manualOrder = ranks; updateVisible()
+                }
             } else { updateVisible() }
         }
     }
     /// Places of the open folder's items in the Manual order.
     var manualOrder: [String: Int] = [:]
+    var manualRankRequest = UUID()
+    var supplyingManualOrder = false
     let folderOrder: FolderOrderStore
     private var durationTask: Task<Void, Never>?
     @Published var layout = ExplorerLayout.grid { didSet { if oldValue != layout { UserDefaults.standard.set(layout.rawValue, forKey: "layout") } } }
@@ -358,14 +371,17 @@ final class AppModel: ObservableObject {
     /// Folders recently chosen in Move To… and Copy To…, memory only.
     @Published var recentDestinations: [RecentDestination] = []
     /// Items being dragged from the explorer, for drop targets outside the collection.
-    var draggedEntries: [ExplorerEntry] = []
-    var dragging: Set<String> { Set(draggedEntries.map(\.id)) }
+    var activeExplorerDrag: UUID?
+    var draggedEntries: [ExplorerEntry] = [] { didSet { dragIndex = ExplorerDragIndex(draggedEntries) } }
+    private(set) var dragIndex = ExplorerDragIndex()
+    var dragging: Set<String> { dragIndex.ids }
     /// Item to scroll to and highlight after "Show in Folder".
     @Published var highlighted: String?
     private var toastTask: Task<Void, Never>?
 
     var sequence = FolderSequence()
     var epoch = UUID()
+    var openingVaultEpoch: UUID?
     private var refreshAfterJobs: Task<Void, Never>?
     var pendingLock: Task<Void, Never>?
     private var started = false
@@ -437,12 +453,17 @@ final class AppModel: ObservableObject {
         if defaults.object(forKey: "privacyTimeout") != nil { privacyTimeout = PrivacyTimeout(rawValue: defaults.integer(forKey: "privacyTimeout")) ?? .seconds30 }
         observeSystemConditions()
         configureDownloads()
+        folderOrder.reportFailure = { [weak self] error in
+            guard let self else { return }
+            self.notice = "Folder order was not saved: " + FileJob.message(error)
+            Task { await self.refresh() }
+        }
     }
     /// Memory pressure drops the pictures in memory (power and heat are the live tiles' clock's).
     private func observeSystemConditions() {
         systemObservers = [
             NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
-                Task { @MainActor in ThumbnailLoader.shared.purge() }
+                Task { @MainActor in ThumbnailLoader.shared.memoryWarning() }
             }
         ]
     }
@@ -668,9 +689,10 @@ final class AppModel: ObservableObject {
             guard token == epoch, requestID == refreshID else { return }
             // Manual places arrive with the listing, so the folder never shows another order first.
             if sort == .manual, browsingFolder {
+                let rankRequest = manualRankRequest
                 let ranks = await loadManualOrder(for: loaded)
                 guard token == epoch, requestID == refreshID else { return }
-                manualOrder = ranks
+                if sort == .manual, manualRankRequest == rankRequest { manualOrder = ranks }
             }
             entries = loaded
             if searchingEverywhere { searchChanged() }
