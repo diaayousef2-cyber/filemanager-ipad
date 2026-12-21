@@ -124,7 +124,7 @@ extension AppModel {
     func up() {
         guard destination == .files, !breadcrumbs.isEmpty else { return }
         remember()
-        let left = breadcrumbs.removeLast(); highlighted = left.id
+        breadcrumbs.removeLast(); highlighted = nil
         Task { await refresh() }
     }
     /// Jumps to a breadcrumb; `index` -1 is the library root.

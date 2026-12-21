@@ -570,8 +570,13 @@ private struct BrowserAddressDrag: ViewModifier {
             }
         } else {
             content.contextMenu {
-                if let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.utf8.count <= 2048 {
-                    Button(BrowserInput.address(text) != nil ? "Paste and Go" : "Paste and Search", systemImage: "doc.on.clipboard") {
+                // SwiftUI can build context-menu content before it is opened.
+                // Reading the string here causes a privacy prompt just by launching.
+                if UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
+                    Button("Paste and Go", systemImage: "doc.on.clipboard") {
+                        let board = UIPasteboard.general
+                        guard let text = (board.url?.absoluteString ?? board.string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !text.isEmpty, text.utf8.count <= 2048 else { return }
                         model.navigate(text, in: tab)
                     }
                 }

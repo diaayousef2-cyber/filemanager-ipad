@@ -441,7 +441,7 @@ final class AppModel: ObservableObject {
     }
     func contentCovered(_ value: Bool) {
         guard contentHidden != value else { return }
-        contentHidden = value; FlipbookClock.shared.covered = value
+        contentHidden = value; FlipbookClock.shared.visibilityChanged()
         if value { browser.suspend(); privateBrowser?.suspend() }
     }
     var publicFolder: String { breadcrumbs.last?.publicPath ?? "" }

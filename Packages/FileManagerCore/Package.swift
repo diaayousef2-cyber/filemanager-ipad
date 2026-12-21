@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "FileManagerCore",
-    platforms: [.iOS("26.0"), .macOS(.v15)],
+    platforms: [.iOS("27.0"), .macOS(.v15)],
     products: [.library(name: "FileManagerCore", targets: ["FileManagerCore"])],
     targets: [
         .target(name: "CGuard", publicHeadersPath: "include"),

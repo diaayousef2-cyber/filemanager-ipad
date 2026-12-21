@@ -37,6 +37,7 @@ struct StageHost<Content: View, Preview: View>: View {
             ZStack {
                 // Covered, the app takes no touches, keys or VoiceOver focus.
                 content
+                    .environment(\.thumbnailPlaybackVisible, !covering && !previewing)
                     .disabled(covering || previewing)
                     .accessibilityHidden(covering || previewing)
                 preview

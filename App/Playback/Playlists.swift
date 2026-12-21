@@ -1424,50 +1424,33 @@ private struct AlbumSettingsEditor: View {
     }
 }
 
-private struct AlbumImageEditor: View {
+struct AlbumImageEditor: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let entry: ExplorerEntry
     let save: (ThumbnailChoice?) -> Void
     @State private var image: UIImage?
     @State private var placement = CropPlacement()
-    @GestureState private var drag = CGSize.zero
-    @GestureState private var magnification = 1.0
     @State private var failure = false
     private var aspect: Double { image.map { Double($0.size.width / max(1, $0.size.height)) } ?? 1 }
     var body: some View {
         NavigationStack {
+            ScrollView {
             VStack(spacing: 20) {
                 if let image {
-                    GeometryReader { geometry in
-                        let side = min(geometry.size.width, geometry.size.height)
-                        let base = max(1, side)
-                        let p = CropPlacement(zoom: placement.zoom * magnification,
-                                              offsetX: placement.offsetX + Double(drag.width / base),
-                                              offsetY: placement.offsetY + Double(drag.height / base)).clamped(aspect: aspect)
-                        let size = CropPlacement.size(aspect: aspect, zoom: p.zoom)
-                        Image(uiImage: image).resizable().frame(width: side * size.width, height: side * size.height)
-                            .offset(x: side * p.offsetX, y: side * p.offsetY)
-                            .frame(width: side, height: side).clipped().clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel))
-                            .contentShape(Rectangle())
-                            .gesture(DragGesture().updating($drag) { value, state, _ in state = value.translation }
-                                .onEnded { value in placement = CropPlacement(zoom: placement.zoom, offsetX: placement.offsetX + Double(value.translation.width / base), offsetY: placement.offsetY + Double(value.translation.height / base)).clamped(aspect: aspect) })
-                            .simultaneousGesture(MagnifyGesture().updating($magnification) { value, state, _ in state = Double(value.magnification) }
-                                .onEnded { value in placement.zoom *= Double(value.magnification); placement = placement.clamped(aspect: aspect) })
-                            .onTapGesture(count: 2) { Design.Motion.run(Design.Motion.move) { placement = CropPlacement() } }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }.aspectRatio(1, contentMode: .fit).frame(maxWidth: 480)
-                    Slider(value: $placement.zoom, in: 1...CropPlacement.maximumZoom) { Text("Zoom") }
-                    Slider(value: $placement.offsetX, in: -4...4) { Text("Horizontal") }
-                    Slider(value: $placement.offsetY, in: -4...4) { Text("Vertical") }
-                    Text("Drag to position, pinch to zoom, or double-tap to reset.").font(.caption).foregroundStyle(.secondary)
+                    CropStage(image: image, aspect: aspect, placement: $placement, interactive: true)
+                        .aspectRatio(1, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel))
+                        .frame(maxWidth: 576)
+                    Text("Use two fingers to move or zoom. One finger scrolls.").font(.caption).foregroundStyle(.secondary)
                     Button("Reset Crop", systemImage: "arrow.counterclockwise") { Design.Motion.run(Design.Motion.move) { placement = CropPlacement() } }
                 } else if failure { ContentUnavailableView("Cannot open photo", systemImage: "photo.badge.exclamationmark") } else { ProgressView("Loading photo") }
-            }.padding().navigationTitle("Picture Crop").toolbar {
+            }.padding()
+            }.background(Design.canvas).navigationTitle("Picture Crop").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { save(.still(at: 0, crop: placement.crop(aspect: aspect))); dismiss() }.disabled(image == nil) }
             }
-        }.task {
+        }.presentationDetents([.large]).presentationSizing(.page).task {
             let session = model.presentationID
             guard let file = try? await model.open(entry) else { failure = true; return }
             defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }

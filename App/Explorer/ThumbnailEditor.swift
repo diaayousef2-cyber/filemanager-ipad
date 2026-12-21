@@ -52,7 +52,7 @@ struct ThumbnailEditor: View {
                 }
                 .motion(Design.Motion.move, value: mode)
                 .padding(Design.Space.xl)
-                .frame(maxWidth: 640)
+                .frame(maxWidth: 768)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -65,6 +65,8 @@ struct ThumbnailEditor: View {
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { countFocused = false } }
             }
         }
+        .presentationDetents([.large])
+        .presentationSizing(.page)
         .interactiveDismissDisabled(playback.ready && mode != .automatic)
         .task { await open() }
         .task(id: StripKey(mode: mode, start: start, end: end, count: count, placement: placement, ready: playback.ready, editing: editingRange, valid: canSave)) { await makeStrip() }
@@ -90,7 +92,7 @@ struct ThumbnailEditor: View {
         .clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Thumbnail preview")
-        .accessibilityHint(mode == .automatic ? "" : "Pinch to zoom and drag to choose the square the thumbnail shows. Double-tap to fit.")
+        .accessibilityHint(mode == .automatic ? "" : "Use two fingers to zoom or move. One finger scrolls. Two-finger double-tap resets the crop.")
     }
 
     private var automaticNote: some View {
@@ -371,7 +373,8 @@ struct ThumbnailEditor: View {
 
 /// The video under a square box. The frame always covers the box (`CropPlacement`).
 struct CropStage: UIViewRepresentable {
-    let player: AVPlayer
+    var player: AVPlayer? = nil
+    var image: UIImage? = nil
     let aspect: Double
     @Binding var placement: CropPlacement
     let interactive: Bool
@@ -382,12 +385,15 @@ struct CropStage: UIViewRepresentable {
     }
     func updateUIView(_ view: CropStageView, context: Context) {
         view.changed = { placement = $0 }
-        view.configure(player: player, aspect: aspect, placement: placement, interactive: interactive)
+        view.configure(player: player, image: image, aspect: aspect, placement: placement, interactive: interactive)
     }
 }
 
 final class CropStageView: UIView, UIGestureRecognizerDelegate {
     private let playerLayer = AVPlayerLayer()
+    private let photoLayer = CALayer()
+    private weak var scrollHost: UIScrollView?
+    private var previousTouchLimit = 0
     private let shade = CAShapeLayer()
     private let frameLine = CAShapeLayer()
     private let grid = CAShapeLayer()
@@ -402,6 +408,8 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
         clipsToBounds = true
         playerLayer.videoGravity = .resize
         layer.addSublayer(playerLayer)
+        photoLayer.contentsGravity = .resize
+        layer.addSublayer(photoLayer)
         shade.fillRule = .evenOdd
         shade.fillColor = UIColor.black.withAlphaComponent(0.6).cgColor
         layer.addSublayer(shade)
@@ -416,15 +424,51 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
         layer.addSublayer(frameLine)
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.minimumNumberOfTouches = 2
         pan.maximumNumberOfTouches = 2
         let reset = UITapGestureRecognizer(target: self, action: #selector(fit))
         reset.numberOfTapsRequired = 2
+        reset.numberOfTouchesRequired = 2
         for recognizer in [pinch, pan, reset] as [UIGestureRecognizer] { recognizer.delegate = self; addGestureRecognizer(recognizer) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(player: AVPlayer, aspect: Double, placement: CropPlacement, interactive: Bool) {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { restoreScrollHost() } else { configureScrollHost() }
+    }
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if superview == nil { restoreScrollHost() } else if window != nil { configureScrollHost() }
+    }
+    private func configureScrollHost() {
+        var ancestor = superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView {
+                if scrollHost !== scroll {
+                    restoreScrollHost()
+                    scrollHost = scroll
+                    previousTouchLimit = scroll.panGestureRecognizer.maximumNumberOfTouches
+                    scroll.panGestureRecognizer.maximumNumberOfTouches = 1
+                }
+                return
+            }
+            ancestor = view.superview
+        }
+        restoreScrollHost()
+    }
+    private func restoreScrollHost() {
+        if let scroll = scrollHost, scroll.panGestureRecognizer.maximumNumberOfTouches == 1 {
+            scroll.panGestureRecognizer.maximumNumberOfTouches = previousTouchLimit
+        }
+        scrollHost = nil
+    }
+
+    func configure(player: AVPlayer?, image: UIImage?, aspect: Double, placement: CropPlacement, interactive: Bool) {
         if playerLayer.player !== player { playerLayer.player = player }
+        if let image { photoLayer.contents = image.cgImage } else { photoLayer.contents = nil }
+        playerLayer.isHidden = image != nil
+        photoLayer.isHidden = image == nil
         isUserInteractionEnabled = interactive
         let aspectChanged = self.aspect != aspect
         self.aspect = aspect
@@ -446,7 +490,9 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let box = box, size = CropPlacement.size(aspect: aspect, zoom: placement.zoom)
         let width = size.width * box.width, height = size.height * box.width
-        playerLayer.frame = CGRect(x: box.midX + placement.offsetX * box.width - width / 2, y: box.midY + placement.offsetY * box.width - height / 2, width: width, height: height)
+        let mediaFrame = CGRect(x: box.midX + placement.offsetX * box.width - width / 2, y: box.midY + placement.offsetY * box.width - height / 2, width: width, height: height)
+        playerLayer.frame = mediaFrame
+        photoLayer.frame = mediaFrame
         let corner = Design.Radius.small
         let outline = UIBezierPath(roundedRect: box, cornerRadius: corner)
         let shadePath = UIBezierPath(rect: bounds); shadePath.append(outline)
@@ -509,7 +555,10 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
     @objc private func fit() {
         UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0) { self.apply(CropPlacement()) }
     }
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // Pinch and two-finger translation compose; the scroll view may not join.
+        gestureRecognizer.view === self && other.view === self
+    }
 }
 
 // MARK: Range slider

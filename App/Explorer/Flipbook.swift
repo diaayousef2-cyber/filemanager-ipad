@@ -1,20 +1,31 @@
 import SwiftUI
 import UIKit
 
-/// One display link for every live tile on screen. It runs only while a live tile is in a
-/// window, and rests while the list scrolls fast, a player or document covers the app, Low Power
-/// Mode is on, the device is hot, or Reduce Motion is on. A tick costs one division per tile;
-/// a tile's picture changes only when its frame does.
+// Coverage is a property of a presentation, not of the entire application:
+// a thumbnail editor or album presented over a player may itself be visible.
+private struct ThumbnailPlaybackVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+extension EnvironmentValues {
+    var thumbnailPlaybackVisible: Bool {
+        get { self[ThumbnailPlaybackVisibleKey.self] }
+        set { self[ThumbnailPlaybackVisibleKey.self] = newValue }
+    }
+}
+
+/// One shared display link. Only surfaces inside their clipped viewport (with
+/// a small scroll prefetch margin) advance. Visibility checks are throttled,
+/// and a cheap, infrequent wake is used when all mounted tiles are offscreen.
 @MainActor final class FlipbookClock {
     static let shared = FlipbookClock()
     private let surfaces = NSHashTable<FlipbookSurface>.weakObjects()
+    private var active: [FlipbookSurface] = []
     private var link: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
     private var slowTimer: Timer?
-    /// Fast scrolling: frames would only blur and cost work the list needs.
+    private var wakeTimer: Timer?
+    private var lastVisibilityCheck: CFTimeInterval = 0
     var scrollingFast = false { didSet { if oldValue != scrollingFast { update() } } }
-    /// A full-screen player or a document covers the app.
-    var covered = false { didSet { if oldValue != covered { update() } } }
 
     private init() {
         let center = NotificationCenter.default
@@ -23,59 +34,89 @@ import UIKit
             center.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main, using: refresh)
         ]
     }
-    /// Reduce Motion also turns the tiles to their first frame.
     var still: Bool { UIAccessibility.isReduceMotionEnabled }
     private var allowed: Bool {
         let info = ProcessInfo.processInfo
-        return !scrollingFast && !covered && !still && !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        return UIApplication.shared.applicationState == .active && !scrollingFast && !still &&
+            !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
     private func conditionsChanged() {
-        for surface in surfaces.allObjects { surface.resetToFirstIfStill() }
+        if still { for surface in surfaces.allObjects { surface.resetToFirst() } }
         update()
     }
 
-    /// The list reports its scrolling speed (points a second); fast scrolling pauses the tiles
-    /// until it slows down or stops.
     func scrolled(speed: Double) {
         if speed > 2_500 { scrollingFast = true }
         slowTimer?.invalidate()
-        slowTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { _ in Task { @MainActor in FlipbookClock.shared.scrollingFast = false } }
+        slowTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { _ in
+            Task { @MainActor in FlipbookClock.shared.scrollingFast = false; FlipbookClock.shared.visibilityChanged() }
+        }
         if speed < 1_200 { scrollingFast = false }
+        if CACurrentMediaTime() - lastVisibilityCheck >= 0.10 { update() }
     }
 
     func add(_ surface: FlipbookSurface) { surfaces.add(surface); update() }
-    func remove(_ surface: FlipbookSurface) { surfaces.remove(surface); update() }
+    func remove(_ surface: FlipbookSurface) {
+        surfaces.remove(surface); surface.pauseClock(); active.removeAll { $0 === surface }; update()
+    }
+    func visibilityChanged() { update() }
 
     private func update() {
-        let run = surfaces.count > 0 && allowed
-        if run, link == nil {
-            let link = CADisplayLink(target: FlipbookTarget(), selector: #selector(FlipbookTarget.tick(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 30)
-            link.add(to: .main, forMode: .common)
-            self.link = link
-        } else if !run, let link {
-            link.invalidate(); self.link = nil
+        let now = CACurrentMediaTime()
+        lastVisibilityCheck = now
+        let mounted = surfaces.allObjects.filter { $0.presentationVisible && $0.window != nil }
+        let next = allowed ? mounted.filter { $0.nearViewport } : []
+        let keys = Set(next.map(ObjectIdentifier.init))
+        for surface in active where !keys.contains(ObjectIdentifier(surface)) { surface.pauseClock() }
+        active = next
+        if !active.isEmpty {
+            wakeTimer?.invalidate(); wakeTimer = nil
+            if link == nil {
+                let displayLink = CADisplayLink(target: FlipbookTarget(), selector: #selector(FlipbookTarget.tick(_:)))
+                displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 30)
+                displayLink.add(to: .main, forMode: .common)
+                link = displayLink
+            }
+        } else {
+            link?.invalidate(); link = nil
+            // SwiftUI lazy containers may leave a small number of mounted views
+            // clipped. Detect their re-entry without a per-frame display link.
+            if allowed && !mounted.isEmpty {
+                if wakeTimer == nil {
+                    wakeTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { _ in
+                        Task { @MainActor in FlipbookClock.shared.update() }
+                    }
+                }
+            } else { wakeTimer?.invalidate(); wakeTimer = nil }
         }
     }
     fileprivate func tick(_ link: CADisplayLink) {
         let now = link.targetTimestamp
-        for surface in surfaces.allObjects { surface.show(at: now) }
+        if now - lastVisibilityCheck >= 0.10 { update() }
+        for surface in active { surface.advance(at: now) }
     }
 }
 
-/// Keeps the display link from retaining the clock (it never goes away, but the pattern is the
-/// same everywhere in the app).
 @MainActor private final class FlipbookTarget: NSObject {
     @objc func tick(_ link: CADisplayLink) { FlipbookClock.shared.tick(link) }
 }
 
-/// A tile's live frames: the backing layer's contents swapped in place, no SwiftUI update.
 final class FlipbookSurface: UIView {
     private var frames: FrameSet?
-    private var epoch: CFTimeInterval = 0
+    private var elapsed: CFTimeInterval = 0
+    private var previousTick: CFTimeInterval?
     private var index = -1
+    var presentationVisible = true {
+        didSet {
+            guard presentationVisible != oldValue else { return }
+            if !presentationVisible { pauseClock() }
+            FlipbookClock.shared.visibilityChanged()
+        }
+    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
@@ -84,35 +125,67 @@ final class FlipbookSurface: UIView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Respect every clipped ancestor, hidden navigation content, and window.
+    /// Grace is confined to scroll view bounds; a hidden window is never eligible.
+    var nearViewport: Bool {
+        guard presentationVisible, let window, !window.isHidden, window.alpha > 0.01, !bounds.isEmpty else { return false }
+        let rect = convert(bounds, to: window)
+        guard !rect.isNull, !rect.isEmpty, rect.intersects(window.bounds.insetBy(dx: -100, dy: -100)) else { return false }
+        var region = window.bounds.insetBy(dx: -100, dy: -100)
+        var ancestor: UIView? = self
+        var opacity: CGFloat = 1
+        while let view = ancestor {
+            opacity *= view.alpha
+            guard !view.isHidden, opacity > 0.01 else { return false }
+            if view !== self && view.clipsToBounds {
+                var clip = view.convert(view.bounds, to: window)
+                if view is UIScrollView { clip = clip.insetBy(dx: -100, dy: -100) }
+                region = region.intersection(clip)
+                if region.isNull || !region.intersects(rect) { return false }
+            }
+            if view === window { break }
+            ancestor = view.superview
+        }
+        return region.intersects(rect)
+    }
+
     func set(_ frames: FrameSet) {
         guard frames !== self.frames else { return }
         self.frames = frames
-        index = -1
-        epoch = CACurrentMediaTime()
-        show(at: epoch)
+        resetToFirst()
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { FlipbookClock.shared.remove(self) }
-        else {
-            // The loop starts at its first frame each time the tile appears.
-            epoch = CACurrentMediaTime(); index = -1; show(at: epoch)
-            FlipbookClock.shared.add(self)
-        }
+        else { FlipbookClock.shared.add(self) }
     }
-    func resetToFirstIfStill() { if FlipbookClock.shared.still { index = -1; show(at: epoch) } }
-    func show(at time: CFTimeInterval) {
-        guard let frames, !frames.frames.isEmpty else { return }
-        let next = FlipbookClock.shared.still ? 0 : Int(max(0, time - epoch) / frames.interval) % frames.frames.count
-        guard next != index else { return }
-        index = next
-        layer.contents = frames.frames[next]
+    func pauseClock() { previousTick = nil }
+    func resetToFirst() {
+        elapsed = 0; previousTick = nil; index = -1
+        show(index: 0)
+    }
+    func advance(at time: CFTimeInterval) {
+        guard let frames, frames.interval.isFinite, frames.interval > 0, !frames.frames.isEmpty else { return }
+        if let previousTick { elapsed += max(0, min(time - previousTick, 0.25)) }
+        previousTick = time
+        let period = frames.interval * Double(frames.frames.count)
+        if elapsed >= period { elapsed.formTruncatingRemainder(dividingBy: period) }
+        show(index: min(frames.frames.count - 1, Int(elapsed / frames.interval)))
+    }
+    private func show(index next: Int) {
+        guard let frames, frames.frames.indices.contains(next), index != next else { return }
+        index = next; layer.contents = frames.frames[next]
     }
 }
 
 struct FlipbookView: UIViewRepresentable {
     let frames: FrameSet
-    func makeUIView(context: Context) -> FlipbookSurface { let view = FlipbookSurface(); view.set(frames); return view }
-    func updateUIView(_ view: FlipbookSurface, context: Context) { view.set(frames) }
+    @Environment(\.thumbnailPlaybackVisible) private var visible
+    func makeUIView(context: Context) -> FlipbookSurface {
+        let view = FlipbookSurface(); view.presentationVisible = visible; view.set(frames); return view
+    }
+    func updateUIView(_ view: FlipbookSurface, context: Context) {
+        view.presentationVisible = visible; view.set(frames)
+    }
     static func dismantleUIView(_ view: FlipbookSurface, coordinator: ()) { FlipbookClock.shared.remove(view) }
 }
