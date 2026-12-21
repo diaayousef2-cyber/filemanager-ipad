@@ -545,6 +545,7 @@ struct AlbumDetailView: View {
         .task(id: loadKey) { await reload(loadKey) }
         .task(id: rowKey) { await rebuildRows(rowKey) }
         .motion(Design.Motion.quick, value: selecting)
+        .sensoryFeedback(.selection, trigger: selected.count)
         .sheet(item: $sheet) { value in editor(value) }
         .alert("Name", isPresented: $promptShown) {
             TextField("Name", text: $name); Button("Save") { applyPrompt() }; Button("Cancel", role: .cancel) {}
@@ -873,6 +874,8 @@ struct AlbumDestinationPicker: View {
     var body: some View {
         NavigationStack {
             List {
+                if model.loadingPlaylists { ProgressView("Loading albums") }
+                if model.playlistLoadFailed { Text("Albums could not be read. Existing metadata is unchanged.").foregroundStyle(.secondary) }
                 Section { Text("\(request.entries.count) shortcuts · originals stay in the library").foregroundStyle(.secondary) }
                 Button("New Album and Add", systemImage: "plus") { creating = true }
                 let index = Dictionary(uniqueKeysWithValues: model.playlists.map { ($0.id, $0) })
@@ -886,7 +889,7 @@ struct AlbumDestinationPicker: View {
                         }
                     }
                 }
-            }.navigationTitle("Add to Album").searchable(text: $query).toolbar { Button("Cancel") { dismiss() } }
+            }.disabled(model.loadingPlaylists || model.playlistLoadFailed).navigationTitle("Add to Album").searchable(text: $query).toolbar { Button("Cancel") { dismiss() } }
                 .alert("New Album", isPresented: $creating) {
                     TextField("Name", text: $name); Button("Create & Add") { model.createAlbum(name, parent: nil, adding: request.entries); dismiss() }; Button("Cancel", role: .cancel) {}
                 }
@@ -963,7 +966,7 @@ private struct AlbumImageEditor: View {
                             .onTapGesture(count: 2) { Design.Motion.run(Design.Motion.move) { placement = CropPlacement() } }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }.aspectRatio(1, contentMode: .fit).frame(maxWidth: 480)
-                    Slider(value: $placement.zoom, in: 1...8) { Text("Zoom") }
+                    Slider(value: $placement.zoom, in: 1...CropPlacement.maximumZoom) { Text("Zoom") }
                     Slider(value: $placement.offsetX, in: -4...4) { Text("Horizontal") }
                     Slider(value: $placement.offsetY, in: -4...4) { Text("Vertical") }
                     Text("Drag to position, pinch to zoom, or double-tap to reset.").font(.caption).foregroundStyle(.secondary)

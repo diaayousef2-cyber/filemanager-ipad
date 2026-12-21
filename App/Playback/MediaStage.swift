@@ -27,7 +27,22 @@ struct MediaStageSnapshot: Codable {
     let file: OpenFile
     let playback: PlaybackController?
     /// What Previous and Next move through, and the playlist it came from.
-    var queue: [ExplorerEntry] { didSet { playback?.syncLoop() } }
+    var queue: [ExplorerEntry] { didSet { rebuildQueue(); playback?.syncLoop() } }
+    // Player controls are redrawn frequently. Filter and index the queue only when
+    // membership changes, rather than allocating/scanning an entire album per redraw.
+    private var realmQueue: [ExplorerEntry] = []
+    private var kindQueue: [ExplorerEntry] = []
+    private var realmPositions: [String: Int] = [:]
+    private var kindPositions: [String: Int] = [:]
+    private func rebuildQueue() {
+        let privateMode = privateMedia, mediaKind = kind
+        realmQueue = queue.allSatisfy { ($0.vaultID != nil) == privateMode } ? queue : queue.filter { ($0.vaultID != nil) == privateMode }
+        kindQueue = realmQueue.allSatisfy { $0.kind == mediaKind } ? realmQueue : realmQueue.filter { $0.kind == mediaKind }
+        realmPositions = Dictionary(realmQueue.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        kindPositions = kindQueue.count == realmQueue.count ? realmPositions : Dictionary(kindQueue.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    }
+    func eligibleQueue(album: Bool) -> [ExplorerEntry] { album ? realmQueue : kindQueue }
+    func queuePosition(album: Bool) -> Int? { (album ? realmPositions : kindPositions)[file.entry.id] }
     var playlistID: UUID? { didSet { playback?.syncLoop() } }
     @Published var viewport = MediaViewport()
     /// Resistance shown while fingers pull past the zoom and pan limits; springs back to none.
@@ -54,6 +69,7 @@ struct MediaStageSnapshot: Codable {
         self.id = id; self.file = file; self.queue = queue; self.playlistID = playlistID
         playback = [.video, .audio].contains(file.entry.kind) ? PlaybackController(file: file, state: state, vault: vault) : nil
         if let saved { viewport = saved.viewport.bounded; fill = saved.fill; imagePaused = saved.imagePaused }
+        rebuildQueue()
     }
 
     var kind: FileKind { file.entry.kind }
@@ -75,14 +91,22 @@ struct MediaStageSnapshot: Codable {
             guard let self else { return }
             if let playback { await playback.start(); return }
             do {
-                let data = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.imageBytes) }
-                try Task.checkCancellation(); guard !stopped else { return }
                 let animated = (file.entry.name as NSString).pathExtension.lowercased() == "gif"
-                let decoded = await ThumbnailWorker.shared.image(data: data, dimension: animated ? 2048 : 4096)
+                let decoded: UIImage?
+                var bytes: Data?
+                if let url = file.url, !animated {
+                    // ImageIO decodes from the original URL without allocating the entire file.
+                    decoded = await ThumbnailWorker.shared.image(url: url, dimension: 4096)
+                } else {
+                    let data = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.imageBytes) }
+                    try Task.checkCancellation(); guard !stopped else { return }
+                    decoded = await ThumbnailWorker.shared.image(data: data, dimension: animated ? 2048 : 4096)
+                    if animated { bytes = data }
+                }
                 try Task.checkCancellation(); guard !stopped else { return }
                 guard let decoded else { throw FMError.invalidData }
                 imageSize = decoded.size
-                if animated { gif = data; poster = decoded } else { image = decoded }
+                if let bytes { gif = bytes; poster = decoded } else { image = decoded }
             } catch is CancellationError {} catch { if !stopped { self.error = error.localizedDescription } }
         }
     }
@@ -891,7 +915,7 @@ enum SleepTimer: Hashable {
         guard items[item.id] === item, !replacing.contains(item.id), let app else { return }
         if automatic, sleep == .endOfItem, item.id == fullItem?.id { fireSleep(); return }
         let (queue, mode, shuffle) = queueContext(for: item)
-        guard let index = queue.firstIndex(where: { $0.id == item.file.entry.id }) else {
+        guard let index = queuePosition(for: item) else {
             // The current shortcut may have been removed while it was playing.
             if let next = direction >= 0 ? queue.first : queue.last { load(next, into: item, mode: mode, shuffle: shuffle, app: app) }
             else { item.imagePaused = true; if automatic, item.playback != nil { close(item.id) } }
@@ -971,13 +995,7 @@ enum SleepTimer: Hashable {
         let full = item.id == fullItem?.id
         if list == nil, item.playback?.playNext == false { return mode != .off || !full }
         guard !full else { return false }
-        // A second eligible item is all we need. Avoid allocating a filtered queue.
-        var found = false
-        for entry in item.queue where (list != nil || entry.kind == item.kind) && (entry.vaultID != nil) == item.privateMedia {
-            if found { return false }
-            found = true
-        }
-        return true
+        return item.eligibleQueue(album: list != nil).count <= 1
     }
 
     private func repeatMode(for item: MediaItem, list: FileAlbum?) -> PlaybackRepeat {
@@ -989,9 +1007,11 @@ enum SleepTimer: Hashable {
         let list = app?.playlists.first { $0.id == item.playlistID }
         let mode = repeatMode(for: item, list: list)
         let shuffle = list.map { $0.mode == .shuffle } ?? item.playback?.shuffle ?? false
-        let queue = item.queue.filter { (list != nil || $0.kind == item.kind) && ($0.vaultID != nil) == item.privateMedia }
+        let queue = item.eligibleQueue(album: list != nil)
         return (queue, mode, shuffle)
     }
+
+    func queuePosition(for item: MediaItem) -> Int? { item.queuePosition(album: playlist(of: item) != nil) }
 
     func playlist(of item: MediaItem) -> FileAlbum? { app?.playlists.first { $0.id == item.playlistID } }
 
@@ -1047,7 +1067,7 @@ enum SleepTimer: Hashable {
               playback.loop?.complete != true, playback.playNext || playlist(of: item) != nil,
               playback.duration > 8, playback.duration - playback.seconds < 6, !(sleep == .endOfItem && item.id == fullItem?.id) else { return }
         let (queue, mode, shuffle) = queueContext(for: item)
-        guard mode != .one, let index = queue.firstIndex(where: { $0.id == item.file.entry.id }),
+        guard mode != .one, let index = queuePosition(for: item),
               let next = PlaybackNavigator.next(current: index, count: queue.count, direction: 1, automatic: true, repeatMode: mode, shuffle: shuffle, entropy: UInt64.random(in: .min ... .max)),
               next != index, queue[next].kind == .audio else { return }
         preparing = true

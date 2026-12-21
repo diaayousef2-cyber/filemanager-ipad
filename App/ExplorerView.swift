@@ -403,6 +403,9 @@ private struct SelectionActions: View {
             Spacer()
             Menu {
                 Button("Get Info", systemImage: "info.circle") { model.sheet = .info(items) }
+                if !none, items.allSatisfy({ model.albumReference($0) != nil }) {
+                    Button("Add to Album", systemImage: "rectangle.stack.badge.plus") { model.playlistCandidate = AlbumDestinationRequest(entries: items) }
+                }
                 if movable { Button("Move To…", systemImage: "folder") { model.sheet = .destination(DestinationRequest(items: items, mode: .move)) } }
                 Button("Copy To…", systemImage: "doc.on.doc") { model.sheet = .destination(DestinationRequest(items: items, mode: .copy)) }
                 Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(items) }

@@ -337,6 +337,19 @@ extension AppModel {
         }
     }
 
+    /// Deleting a trash entry must not remove metadata for a different file
+    /// subsequently created at the same public path. Batch the remaining paths.
+    private func retirePublicReferences(for paths: [String]) async throws {
+        let store = publicStore
+        let missing = try await BackgroundWork.run {
+            paths.filter { path in
+                guard let url = try? store.fileURL(path) else { return false }
+                return !FileManager.default.fileExists(atPath: url.path)
+            }
+        }
+        try await relocatePublicReferences(missing.map { ($0, nil) })
+    }
+
     // MARK: Recently Deleted
 
     /// Moves items to Recently Deleted, with Undo. Standard folders are skipped.
@@ -406,7 +419,7 @@ extension AppModel {
                 let rendered = self.renderedThumbnails(items.compactMap { item in item.trashedID.map { ($0, PublicStore.join(item.location ?? "", item.name)) } })
                 try await self.publicStore.deletePermanently(trashed: items.compactMap(\.trashedID))
                 await ThumbnailLoader.shared.forget(rendered, model: self)
-                for item in items { try await self.relocatePublicReferences(from: PublicStore.join(item.location ?? "", item.name), to: nil) }
+                try await self.retirePublicReferences(for: items.map { PublicStore.join($0.location ?? "", $0.name) })
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
             self.announce(job, "Deleted " + Self.count(items.count, "item") + " permanently", symbol: "trash.slash.fill", undo: nil)
@@ -423,7 +436,7 @@ extension AppModel {
                 let rendered = self.renderedThumbnails(removed.map { ($0.id, $0.originalPath) })
                 try await self.publicStore.emptyTrash()
                 await ThumbnailLoader.shared.forget(rendered, model: self)
-                for item in removed { try await self.relocatePublicReferences(from: item.originalPath, to: nil) }
+                try await self.retirePublicReferences(for: removed.map(\.originalPath))
             }
             if job.privateLibrary == self.inVault { self.selecting = false; self.trashCount = 0 }
             self.announce(job, "Recently Deleted is empty", symbol: "trash.slash.fill", undo: nil)

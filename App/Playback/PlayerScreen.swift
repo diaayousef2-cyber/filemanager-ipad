@@ -171,7 +171,7 @@ struct PlayerScreen: View {
         var parts: [String] = []
         if let list = stage.playlist(of: item) { parts.append(list.name) }
         let queue = stage.queueContext(for: item).0
-        if queue.count > 1, let index = queue.firstIndex(where: { $0.id == item.file.entry.id }) { parts.append("\(index + 1) of \(queue.count)") }
+        if queue.count > 1, let index = stage.queuePosition(for: item) { parts.append("\(index + 1) of \(queue.count)") }
         if item.privateMedia { parts.append("Private") }
         if let sleep = stage.sleep { parts.append(sleep == .endOfItem ? "Stops after this" : "Sleep " + (stage.sleepDeadline.map { PlayerTime.text(max(0, $0.timeIntervalSinceNow)) } ?? sleep.title)) }
         if stage.synced.contains(item.id) { parts.append("Synced") }

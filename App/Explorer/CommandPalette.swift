@@ -50,9 +50,14 @@ struct CommandPalette: View {
         .presentationDetents([.medium, .large])
     }
     private func perform(_ command: Command) {
+        let token = model.epoch
         dismiss()
-        // Run after the sheet starts closing, so actions that present something can.
-        Task { @MainActor in try? await Task.sleep(for: .milliseconds(350)); command.run() }
+        // Run after the sheet starts closing, but never across a lock or library switch.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, token == model.epoch else { return }
+            command.run()
+        }
     }
     private var matches: [Command] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -118,6 +123,9 @@ struct CommandPalette: View {
                 Command(id: "duplicate", title: "Duplicate Selection", symbol: "plus.square.on.square", detail: count) { m.duplicate(selected) },
                 Command(id: "delete", title: "Move Selection to Recently Deleted", symbol: "trash", detail: count) { m.delete(selected) },
             ]
+            if selected.allSatisfy({ m.albumReference($0) != nil }) {
+                list.append(Command(id: "addToAlbum", title: "Add Selection to Album", symbol: "rectangle.stack.badge.plus", detail: count) { m.playlistCandidate = AlbumDestinationRequest(entries: selected) })
+            }
             if selected.contains(where: \.photosCompatible) {
                 list.append(Command(id: "photos", title: "Save Selection to Photos", symbol: "photo.badge.arrow.down", detail: count) { m.saveToPhotos(selected) })
             }

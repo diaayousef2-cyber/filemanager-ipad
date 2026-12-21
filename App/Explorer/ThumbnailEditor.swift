@@ -280,21 +280,33 @@ struct ThumbnailEditor: View {
     private var looper: AVPlayerLooper?
     private var seeking = false
     private var pendingSeek: Double?
+    private var openToken = UUID()
 
     init() { player.isMuted = true; player.preventsDisplaySleepDuringVideoPlayback = false }
 
     func open(_ entry: ExplorerEntry, model: AppModel) async {
+        let token = UUID(), session = model.presentationID
+        openToken = token
         do {
             let opened = try await model.open(entry)
+            guard token == openToken, session == model.presentationID, !Task.isCancelled else {
+                if let reader = opened.reader { await model.vault.release(reader) }
+                return
+            }
             file = opened
             guard let made = VideoSource(opened) else { throw FMError.invalidData }
             source = made
             guard let length = await made.duration() else { throw FMError.unsupported("This video does not report its length.") }
+            let size = await made.size()
+            let track = try? await made.asset.loadTracks(withMediaType: .video).first
+            let rate: Float?
+            if let track { rate = try? await track.load(.nominalFrameRate) } else { rate = nil }
+            guard token == openToken, session == model.presentationID, !Task.isCancelled else { return }
             duration = length
-            if let size = await made.size() { aspect = size.width / size.height }
-            if let track = try? await made.asset.loadTracks(withMediaType: .video).first, let rate = try? await track.load(.nominalFrameRate), rate > 0 { fps = Double(rate) }
+            if let size { aspect = size.width / size.height }
+            if let rate, rate > 0 { fps = Double(rate) }
             ready = true
-        } catch { failure = error.localizedDescription }
+        } catch { if token == openToken, session == model.presentationID, !Task.isCancelled { failure = error.localizedDescription } }
     }
     private func item() -> AVPlayerItem? { source.map { AVPlayerItem(asset: $0.asset) } }
 
@@ -335,6 +347,7 @@ struct ThumbnailEditor: View {
         await source?.frames(at: times, crop: crop, side: side, exact: true) ?? []
     }
     func close(model: AppModel) {
+        openToken = UUID(); pendingSeek = nil
         looper?.disableLooping(); looper = nil
         player.pause(); player.removeAllItems()
         if let reader = file?.reader { reader.revoke(); Task { await model.vault.release(reader) } }
