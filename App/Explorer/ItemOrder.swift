@@ -54,6 +54,9 @@ import FileManagerCore
     private let publicURL: URL
     private var publicOrders: [String: [String]]?
     private var privateOrders: [String: [String]]?
+    private var privateSession: UUID?
+    var pendingWrite: Task<Void, Never>? { writing }
+    func beginPrivate(session: UUID?) { privateOrders = nil; privateSession = session }
     /// The newest write wins; writes run one after another.
     private var writing: Task<Void, Never>?
     static let folderLimit = 20_000, itemLimit = 200_000
@@ -66,10 +69,13 @@ import FileManagerCore
     /// Identifier stored for an entry: its name in public folders, its ID in the private library.
     static func storedKey(_ entry: ExplorerEntry) -> String { entry.vaultID?.uuidString ?? entry.name }
 
-    func orders(vault: VaultStore?) async -> [String: [String]] {
+    func orders(vault: VaultStore?, session: UUID? = nil) async -> [String: [String]] {
         if let vault {
+            guard let session, session == privateSession else { return [:] }
             if let privateOrders { return privateOrders }
-            let loaded = await vault.folderOrders()
+            let loaded = await vault.folderOrders(session: session)
+            guard session == privateSession else { return [:] }
+            if let privateOrders { return privateOrders }
             privateOrders = loaded; return loaded
         }
         if let publicOrders { return publicOrders }
@@ -78,11 +84,12 @@ import FileManagerCore
             guard let data = try? BoundedIO.read(url, limit: 16 * 1_048_576) else { return [:] }
             return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
         }) ?? [:]
+        if let publicOrders { return publicOrders }
         publicOrders = loaded; return loaded
     }
     /// Places for the entries of one folder, by entry ID.
-    func ranks(folder: String, entries: [ExplorerEntry], vault: VaultStore?) async -> [String: Int] {
-        let stored = await orders(vault: vault)[folder] ?? []
+    func ranks(folder: String, entries: [ExplorerEntry], vault: VaultStore?, session: UUID? = nil) async -> [String: Int] {
+        let stored = await orders(vault: vault, session: session)[folder] ?? []
         guard !stored.isEmpty else { return [:] }
         var position: [String: Int] = [:]
         for (index, key) in stored.enumerated() where position[key] == nil { position[key] = index }
@@ -92,19 +99,21 @@ import FileManagerCore
     }
     /// Saves one folder's order. The stored orders are read first, so the other folders'
     /// arrangements are never lost to a write made before they were loaded.
-    func save(folder: String, keys: [String], vault: VaultStore?) async {
-        var orders = await self.orders(vault: vault)
+    func save(folder: String, keys: [String], vault: VaultStore?, session: UUID? = nil) async {
+        var orders = await self.orders(vault: vault, session: session)
+        guard vault == nil || (session != nil && session == privateSession) else { return }
+        let prior = orders
         if keys.isEmpty { orders[folder] = nil } else { orders[folder] = Array(keys.prefix(Self.itemLimit)) }
         if orders.count > Self.folderLimit, let drop = orders.keys.first(where: { $0 != folder }) { orders[drop] = nil }
-        write(orders, vault: vault)
+        if orders != prior { write(orders, vault: vault, session: session) }
     }
     /// Keeps the orders in memory and writes them, one write after another (the newest wins).
-    private func write(_ orders: [String: [String]], vault: VaultStore?) {
+    private func write(_ orders: [String: [String]], vault: VaultStore?, session: UUID? = nil) {
         if vault == nil { publicOrders = orders } else { privateOrders = orders }
         let previous = writing, url = publicURL
         writing = Task {
             await previous?.value
-            if let vault { try? await vault.saveFolderOrders(orders); return }
+            if let vault { try? await vault.saveFolderOrders(orders, session: session); return }
             _ = try? await BackgroundWork.run {
                 let data = try JSONEncoder().encode(orders)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -134,7 +143,7 @@ import FileManagerCore
         if next != original { write(next, vault: nil) }
     }
     /// Lock: the private order leaves memory (it stays sealed on disk).
-    func forgetPrivate() { privateOrders = nil }
+    func forgetPrivate() { privateOrders = nil; privateSession = nil }
 }
 
 extension AppModel {
@@ -147,7 +156,7 @@ extension AppModel {
     /// Loads the open folder's manual places (when sorting manually) before arranging.
     func loadManualOrder(for entries: [ExplorerEntry]) async -> [String: Int] {
         guard sort == .manual, browsingFolder else { return [:] }
-        return await folderOrder.ranks(folder: FolderOrderStore.folderKey(self), entries: entries, vault: listsVault ? vault : nil)
+        return await folderOrder.ranks(folder: FolderOrderStore.folderKey(self), entries: entries, vault: listsVault ? vault : nil, session: listsVault ? privateAlbumSession : nil)
     }
     /// Drag to reorder: `moving` items are placed before `target` (or at the end), the folder's
     /// whole order is saved, and the listing rearranges at once.
@@ -167,7 +176,8 @@ extension AppModel {
         manualOrder = ranks
         let keys = ids.compactMap { listing.entry($0).map(FolderOrderStore.storedKey) }
         let store = folderOrder, folder = FolderOrderStore.folderKey(self), library = listsVault ? vault : nil
-        Task { await store.save(folder: folder, keys: keys, vault: library) }
+        let session = listsVault ? privateAlbumSession : nil
+        Task { await store.save(folder: folder, keys: keys, vault: library, session: session) }
         rearrange()
     }
 }

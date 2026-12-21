@@ -20,6 +20,8 @@ extension AppModel {
         guard force || pictureGroupsState == .unread || pictureGroupsState == .failed else { return }
         let token = pictureGroupGeneration, privateMode = inVault
         pictureGroupsState = .loading
+        await pictureGroupSave?.value
+        guard token == pictureGroupGeneration, privateMode == inVault else { return }
         do {
             let groups = privateMode ? try await vault.pictureGroups() : try await publicPictureGroups.load()
             guard token == pictureGroupGeneration, privateMode == inVault else { return }
@@ -38,12 +40,14 @@ extension AppModel {
             return
         }
         let privateMode = inVault, token = pictureGroupGeneration, previous = pictureGroupSave, epoch = self.epoch
+        let session = privateAlbumSession
+        guard next != pictureGroups, !privateMode || session != nil else { return }
         let before = pictureGroups
         pictureGroups = next
         pictureGroupSave = Task {
             await previous?.value
             do {
-                if privateMode { try await self.vault.savePictureGroups(next) } else { try await self.publicPictureGroups.save(next) }
+                if privateMode { try await self.vault.savePictureGroups(next, session: session) } else { try await self.publicPictureGroups.save(next) }
             } catch is CancellationError {} catch {
                 guard token == self.pictureGroupGeneration, privateMode == self.inVault, epoch == self.epoch else { return }
                 if self.pictureGroups == next { self.pictureGroups = before }
@@ -85,18 +89,21 @@ extension AppModel {
 
     /// The file a member refers to, if it is still in the open library (and not deleted).
     func pictureGroupEntry(_ reference: PlaylistReference) async -> ExplorerEntry? {
+        let token = epoch
         if let id = reference.item {
-            guard inVault, await vault.isVisible(id), let item = try? await vault.item(id), !item.folder else { return nil }
+            guard inVault, await vault.isVisible(id), let item = try? await vault.item(id), !item.folder,
+                  token == epoch, inVault else { return nil }
             let entry = Self.entry(item); pictureGroupEntries[reference] = entry; return entry
         }
         guard !inVault, let path = reference.path, let url = try? publicStore.fileURL(path) else { return nil }
-        let values = await BackgroundWork.optional { () -> (regular: Bool, size: Int, modified: Date?) in
+        let values = await BackgroundWork.optional { () -> (regular: Bool, size: Int, modified: Date?, identity: PublicFileIdentity?) in
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
-            return (values.isRegularFile == true, values.fileSize ?? 0, values.contentModificationDate)
+            return (values.isRegularFile == true, values.fileSize ?? 0, values.contentModificationDate, PublicFileIdentity.read(url))
         }
-        guard let values, values.regular else { return nil }
+        guard let values, values.regular, token == epoch, !inVault,
+              reference.identity == nil || reference.identity == values.identity else { return nil }
         let entry = ExplorerEntry(id: path, name: url.lastPathComponent, kind: FileKind(extension: url.pathExtension), size: Int64(values.size),
-                                  modified: values.modified ?? .distantPast, publicPath: path, location: PublicStore.parent(of: path))
+                                  modified: values.modified ?? .distantPast, publicPath: path, publicIdentity: values.identity, location: PublicStore.parent(of: path))
         pictureGroupEntries[reference] = entry
         return entry
     }
@@ -124,17 +131,11 @@ extension AppModel {
                 files[member.id] = (file, queue)
             }
             guard token == self.epoch else { await releaseAll(); throw FMError.locked }
-            if !missing.isEmpty {
-                // Their files are gone: they leave the group for good.
-                if let index = self.pictureGroups.firstIndex(where: { $0.id == id }) {
-                    var next = self.pictureGroups
-                    if let kept = PictureGroups.pruned(next[index], keeping: Set(group.members.map(\.id)).subtracting(missing)) { next[index] = kept } else { next.remove(at: index) }
-                    self.savePictureGroups(next)
-                }
-            }
-            guard !files.isEmpty else { throw FMError.unsupported("The files of “\(group.name)” are no longer in this library, so the group was removed.") }
+            // A temporary decode/permission/identity failure is not a request
+            // to delete a saved group or its member. Keep the group intact.
+            guard !files.isEmpty else { throw FMError.unsupported("None of the saved pictures are available right now. The group was kept.") }
             self.stage.openGroup(group, files: files, replacing: replacing, shelf: shelf)
-            if !missing.isEmpty { self.showToast(Self.count(missing.count, "picture") + " removed from “\(group.name)”: the file is gone", symbol: "exclamationmark.triangle") }
+            if !missing.isEmpty { self.showToast(Self.count(missing.count, "picture") + " unavailable. Their saved shortcuts were kept.", symbol: "exclamationmark.triangle") }
         }
     }
 

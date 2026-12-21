@@ -90,7 +90,12 @@ extension AppModel {
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
         _ = try? await vault.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
+        let metadata = try await vault.metadataSession()
+        guard token == epoch else { throw FMError.locked }
+        privateAlbumSession = metadata
+        folderOrder.beginPrivate(session: metadata)
         albumNavigationPath = []; await loadPlaylists()
+        guard token == epoch else { throw FMError.locked }
         forgetPictureGroups()
         await ResumeCenter.shared.openPrivate(vault: vault)
         guard token == epoch else { throw FMError.locked }
@@ -186,7 +191,7 @@ extension AppModel {
         let closingBrowser = privateBrowser
         closingBrowser?.beginVaultLock()
         privateBrowser = nil
-        let pendingAlbums = playlistSave
+        let pendingAlbums = playlistSave, pendingPictures = pictureGroupSave, pendingOrders = folderOrder.pendingWrite
         playlistGeneration = UUID(); privateAlbumSession = nil; albumSourceRevisions = [:]; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false; albumNavigationPath = []
         forgetPictureGroups()
         destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
@@ -207,6 +212,8 @@ extension AppModel {
             await downloads.closePrivate()
             await closingBrowser?.finishVaultLock()
             await pendingAlbums?.value
+            await pendingPictures?.value
+            await pendingOrders?.value
             await positions.pending?.value
             if let book = positions.book { try? await vault.saveResumeBook(book) }
             if let workspace, let sealed = try? await vault.sealWorkspace(workspace) {

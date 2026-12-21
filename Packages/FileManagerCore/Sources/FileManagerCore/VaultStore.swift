@@ -813,6 +813,8 @@ public actor VaultStore {
         s.albumStamp = actual; s.albumCache = lists
         return lists
     }
+    /// A capability for metadata queued by the currently open session.
+    public func metadataSession() throws -> UUID { try current().albumSession }
     public func albumSnapshot() throws -> (albums: [FileAlbum], token: UUID) {
         let s = try current()
         return (try playlists(), s.albumSession)
@@ -858,8 +860,10 @@ public actor VaultStore {
         guard fm.fileExists(atPath: url.path) else { return [] }
         return try Self.decodePictureGroups(at: url, key: s.master)
     }
-    public func savePictureGroups(_ groups: [PictureGroup]) throws {
+    public func savePictureGroups(_ groups: [PictureGroup], session token: UUID? = nil) throws {
         let s = try current()
+        if let token, token != s.albumSession { throw FMError.locked }
+        if try pictureGroups() == groups { return }
         try PictureGroups.validate(groups, privateMode: true)
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .secondsSince1970
         let data = try encoder.encode(groups)
@@ -903,12 +907,13 @@ public actor VaultStore {
     static let orderLimit = 16 * 1_048_576
     /// Manual item order per folder ("" is the top level; values are item IDs), sealed with the
     /// library key. Missing or damaged data is no order: items fall back to import order.
-    public func folderOrders() -> [String: [String]] {
-        guard let s = session else { return [:] }
+    public func folderOrders(session token: UUID? = nil) -> [String: [String]] {
+        guard let s = session, token == nil || token == s.albumSession else { return [:] }
         return Self.decodeOrders(at: s.directory.appendingPathComponent("order.dat"), key: s.master) ?? [:]
     }
-    public func saveFolderOrders(_ orders: [String: [String]]) throws {
+    public func saveFolderOrders(_ orders: [String: [String]], session token: UUID? = nil) throws {
         let s = try current()
+        if let token, token != s.albumSession { throw FMError.locked }
         let data = try JSONEncoder().encode(orders)
         guard data.count <= Self.orderLimit else { throw FMError.tooLarge }
         try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/order/v1".utf8))

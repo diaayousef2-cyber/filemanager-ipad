@@ -347,6 +347,23 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(Set(report.missing), Set(["damaged.bin", "missing.txt"]))
         let files = try await restored.allFiles(); XCTAssertEqual(files.map(\.name), ["fine.txt"])
     }
+    func testQueuedPrivateMetadataCannotWriteIntoAnotherSession() async throws {
+        let store = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
+        try await store.setup(passcode: "2468")
+        let old = try await store.metadataSession()
+        try await store.setSecondPasscode("9876")
+        await store.lock(); try await store.unlock(passcode: "9876")
+        let fresh = try await store.metadataSession()
+        XCTAssertNotEqual(old, fresh)
+        let group = PictureGroup(name: "old group", members: [PictureGroupMember(source: PlaylistReference(item: UUID()), name: "old", kind: "image")])
+        do { try await store.savePictureGroups([group], session: old); XCTFail("Old groups reached the other library") } catch FMError.locked {}
+        do { try await store.saveFolderOrders(["": ["old"]], session: old); XCTFail("Old order reached the other library") } catch FMError.locked {}
+        let groups = try await store.pictureGroups(), orders = await store.folderOrders()
+        XCTAssertTrue(groups.isEmpty); XCTAssertTrue(orders.isEmpty)
+        try await store.savePictureGroups([group], session: fresh)
+        try await store.saveFolderOrders(["": ["new"]], session: fresh)
+    }
+
     func testStaleDocumentEditsNeverOverwriteNewerContent() async throws {
         let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
         try await vault.setup(passcode: "2468")

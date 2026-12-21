@@ -237,6 +237,12 @@ enum SleepTimer: Hashable {
     func showControls() {
         if !controlsVisible { Design.Motion.run(Design.Motion.quick) { controlsVisible = true } }
         hideTask?.cancel()
+        #if DEBUG
+        // Album UI checks exercise real menu actions, not transport auto-hide.
+        // Slow hosted accessibility snapshots can otherwise outlast three
+        // seconds between finding a visible control and tapping it.
+        if ProcessInfo.processInfo.arguments.contains("--album-ui-fixture") { return }
+        #endif
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard let self, !Task.isCancelled, !self.modalOpen, self.canHide() else { return }
@@ -604,7 +610,7 @@ enum SleepTimer: Hashable {
 
     static func reference(_ entry: ExplorerEntry) -> PlaylistReference? {
         if let id = entry.vaultID { return PlaylistReference(item: id) }
-        return entry.publicPath.map { PlaylistReference(path: $0) }
+        return entry.publicPath.map { PlaylistReference(path: $0, identity: entry.publicIdentity) }
     }
 
     /// Opens a group's pictures, each where it was and playing as it was. `files` holds the

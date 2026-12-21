@@ -102,7 +102,7 @@ public enum PictureGroups {
     public static func validate(_ groups: [PictureGroup], privateMode: Bool) throws {
         guard groups.count <= groupLimit, Set(groups.map(\.id)).count == groups.count else { throw FMError.tooLarge }
         func reference(_ value: PlaylistReference) throws {
-            if privateMode { guard value.item != nil, value.path == nil else { throw FMError.invalidData } }
+            if privateMode { guard value.item != nil, value.path == nil, value.identity == nil else { throw FMError.invalidData } }
             else { guard value.item == nil, let path = value.path else { throw FMError.invalidData }; try PathPolicy.validate(path) }
         }
         for group in groups {

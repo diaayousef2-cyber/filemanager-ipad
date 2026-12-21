@@ -18,6 +18,7 @@ import FileManagerCore
     private var privateBook: ResumeBook?
     private var privateDirty = false
     private var privateTouched = false
+    private var privateGeneration = UUID()
     private weak var vault: VaultStore?
     private var lastWrite = Date.distantPast
     private var writing: Task<Void, Never>?
@@ -33,15 +34,17 @@ import FileManagerCore
     // MARK: Private library
 
     func openPrivate(vault: VaultStore) async {
+        let generation = UUID(); privateGeneration = generation
         self.vault = vault
         let book = await vault.resumeBook()
+        guard privateGeneration == generation else { return }
         privateBook = book; privateDirty = false; privateTouched = false; revision += 1
     }
     /// Called while locking: the book to seal before the library closes (nil when unchanged)
     /// and the save already under way (await it first, so the final book is written last).
     /// Nothing private stays in memory.
     func takePrivate() -> (book: ResumeBook?, pending: Task<Void, Never>?) {
-        defer { privateBook = nil; privateDirty = false; privateTouched = false; privateWriting = nil; revision += 1 }
+        defer { privateGeneration = UUID(); privateBook = nil; privateDirty = false; privateTouched = false; privateWriting = nil; revision += 1 }
         return (privateTouched ? privateBook : nil, privateWriting)
     }
 

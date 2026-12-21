@@ -23,7 +23,7 @@ import XCTest
 
     func testPlayerMenuAddsToPlaylistAndPlaylistPlays() {
         continueAfterFailure = false
-        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
+        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture", "--album-ui-fixture"]; app.launch()
         _ = pausedPlayer(app)
         app.buttons["player.more"].tap(); app.buttons["Open Albums…"].tap()
         let name = "Mixed " + UUID().uuidString.prefix(6)
