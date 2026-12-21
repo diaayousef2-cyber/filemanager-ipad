@@ -100,6 +100,16 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
+			<string>File Manager album item</string>
+			<key>UTTypeIdentifier</key>
+			<string>local.personal.filemanager.album-item</string>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
 			<string>File Manager tab order</string>
 			<key>UTTypeIdentifier</key>
 			<string>local.personal.filemanager.browser-tab</string>

@@ -62,6 +62,9 @@ targets:
           - UTTypeIdentifier: local.personal.filemanager.item
             UTTypeDescription: File Manager item
             UTTypeConformsTo: [public.data]
+          - UTTypeIdentifier: local.personal.filemanager.album-item
+            UTTypeDescription: File Manager album item
+            UTTypeConformsTo: [public.data]
           - UTTypeIdentifier: local.personal.filemanager.browser-tab
             UTTypeDescription: File Manager tab order
             UTTypeConformsTo: [public.data]

@@ -151,13 +151,13 @@ public final class MP4Muxer {
             for (position, slot) in track.samples.enumerated() {
                 let record = records[slot.input][slot.record]
                 let region = Int(record.region)
-                let presentation = Double(record.dts + Int64(record.cts)) / scale
+                let presentation = Double(try Self.ticks(record.dts, Int64(record.cts))) / scale
                 starts[region] = min(starts[region] ?? .infinity, presentation)
                 var duration = Int64(record.duration)
                 if duration == 0 {
                     if position + 1 < track.samples.count {
                         let next = records[track.samples[position + 1].input][track.samples[position + 1].record]
-                        if next.region == record.region, next.dts > record.dts { duration = min(next.dts - record.dts, Int64(track.timescale) * 10); typical = duration }
+                        if next.region == record.region, next.dts > record.dts { duration = min(try Self.ticks(next.dts) - (try Self.ticks(record.dts)), Int64(track.timescale) * 10); typical = duration }
                         else { duration = typical }
                     } else { duration = typical }
                 }
@@ -210,35 +210,56 @@ public final class MP4Muxer {
             var durations: [UInt32] = []
             durations.reserveCapacity(decode.count)
             for position in decode.indices {
-                if position + 1 < decode.count { durations.append(UInt32(clamping: decode[position + 1] - decode[position])) }
+                if position + 1 < decode.count {
+                    guard let duration = UInt32(exactly: decode[position + 1] - decode[position]), duration > 0 else { throw FMError.invalidData }
+                    durations.append(duration)
+                }
                 else {
                     let record = records[outputs[index].samples[position].input][outputs[index].samples[position].record]
                     durations.append(record.duration > 0 ? record.duration : UInt32(clamping: max(1, delta)))
                 }
             }
-            var offsets = zip(presentation, decode).map { $0 - $1 }
-            let lowest = offsets.min() ?? 0
-            let correction = max(0, -lowest)
-            if correction > 0 { offsets = offsets.map { $0 + correction } }
+            let offsets = zip(presentation, decode).map { $0 - $1 }
+            let correction = max(0, -(offsets.min() ?? 0))
+            // The table stores bounded offsets and durations. Never calculate an
+            // edit from wider values than those actually serialized: clamping a
+            // malformed timestamp makes playback and seeking disagree.
+            var encoded: [Int32] = []
+            encoded.reserveCapacity(offsets.count)
+            for offset in offsets {
+                let (corrected, overflow) = offset.addingReportingOverflow(correction)
+                guard !overflow, let value = Int32(exactly: corrected), value >= 0 else { throw FMError.invalidData }
+                encoded.append(value)
+            }
             outputs[index].decode = decode
-            outputs[index].offsets = offsets.map { Int32(clamping: $0) }
-            var end: Int64 = 0
+            outputs[index].offsets = encoded
+            var end: Int64 = 0, firstShown = Int64.max
             let first = decode.first ?? 0
-            for position in decode.indices { end = max(end, decode[position] - first + offsets[position] + Int64(durations[position])) }
+            for position in decode.indices {
+                let shown = try Self.ticks(decode[position] - first, Int64(encoded[position]))
+                firstShown = min(firstShown, shown)
+                end = max(end, try Self.ticks(shown, Int64(durations[position])))
+            }
             outputs[index].presentationEnd = end
             // The media lasts until its last picture ends: players refuse or clip an edit that
-            // runs past the declared length.
+            // runs past the declared length. Reject an unrepresentable duration instead of
+            // writing a conflicting sample table.
             var total = durations.reduce(Int64(0)) { $0 + Int64($1) }
             if end > total, let last = durations.indices.last {
-                durations[last] = UInt32(clamping: Int64(durations[last]) + end - total)
-                total = durations.reduce(Int64(0)) { $0 + Int64($1) }
+                guard let value = UInt32(exactly: Int64(durations[last]) + end - total) else { throw FMError.invalidData }
+                durations[last] = value
+                total = end
             }
             outputs[index].durations = durations
             outputs[index].mediaDuration = total
-            // The edit starts exactly on the first frame shown, never before it.
-            let shown = presentation.min() ?? 0
-            outputs[index].leadIn = max(0, shown)
-            outputs[index].mediaStart = max(0, max(0, shown) - first + correction)
+            let shown = presentation.min() ?? 0, leadIn = max(0, shown)
+            let mediaStart = firstShown == Int64.max ? 0 : firstShown
+            // Movie edits are expressed at 1,000 ticks/second. Bound their
+            // converted values before the nonthrowing box writer uses Int64.
+            let movieTicks = (Double(leadIn) + Double(max(0, end - mediaStart))) / Double(scale) * 1000
+            guard movieTicks.isFinite, movieTicks <= Double(Self.tickLimit) else { throw FMError.invalidData }
+            outputs[index].leadIn = leadIn
+            outputs[index].mediaStart = mediaStart
         }
         return shifts
     }

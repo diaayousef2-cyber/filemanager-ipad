@@ -28,6 +28,7 @@ import Foundation
         let cases = arguments.count > 2 ? Int(arguments[2]) ?? 5_000 : 5_000
         let streams = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FM_STREAMS"] ?? "Tests/Fixtures/Streams")
         try recorded(streams)
+        timelineBounds()
         try fuzz(streams, seed: seed, cases: max(200, cases / 10))
         playlists(streams, seed: seed, cases: cases)
         try extracted(seed: seed, cases: cases)
@@ -60,6 +61,26 @@ import Foundation
         var output = Data()
         while true { let piece = try reader.read(65_536); if piece.isEmpty { break }; output.append(piece) }
         return (output, summary)
+    }
+
+    private final class TimestampSource: MediaSampleSource {
+        let tracks = [MediaTrack(kind: .video, timescale: 90_000, descriptions: [Data([0, 0, 0, 8, 97, 118, 99, 49])])]
+        let samples: [MediaSample]
+        var index = 0
+        init(_ values: [(Int64, Int32)]) {
+            samples = values.map { MediaSample(track: 0, dts: $0.0, cts: $0.1, duration: 3000, sync: true, description: 0, region: 0, data: Data([1])) }
+        }
+        func next() throws -> MediaSample? {
+            guard index < samples.count else { return nil }; defer { index += 1 }; return samples[index]
+        }
+    }
+    static func timelineBounds() {
+        let cases: [(String, [(Int64, Int32)])] = [("overflowing composition", [(0, .min), (3000, .max)]), ("overflowing duration", [(0, 0), (Int64(UInt32.max) + 1, 0)]), ("unbounded source clock", [(.max, .max)])]
+        for (label, values) in cases {
+            let muxer = MP4Muxer(inputs: [MP4Muxer.Input { TimestampSource(values) }])
+            do { _ = try muxer.prepare(); check(false, "\(label) must be rejected") }
+            catch { check(error as? FMError == .invalidData, "\(label) produces a controlled error") }
+        }
     }
 
     // MARK: Recorded streams
