@@ -102,9 +102,9 @@ struct MediaStageSnapshot: Codable {
                 let animated = (file.entry.name as NSString).pathExtension.lowercased() == "gif"
                 let decoded: UIImage?
                 var bytes: Data?
-                if let url = file.url, !animated {
-                    // ImageIO decodes from the original URL without allocating the entire file.
-                    decoded = await ThumbnailWorker.shared.image(url: url, dimension: 4096)
+                if !animated {
+                    // ImageIO seeks into either the plain or encrypted source.
+                    decoded = await ThumbnailWorker.shared.image(file: file, dimension: 4096)
                 } else {
                     let data = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.imageBytes) }
                     try Task.checkCancellation(); guard !stopped else { return }

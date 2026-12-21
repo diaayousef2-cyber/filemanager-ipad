@@ -159,7 +159,7 @@ struct PlayerScreen: View {
             moreMenu
             // As in the browser and the explorer: closes every window and locks the library.
             if model.inVault {
-                BarButton(symbol: "lock.fill", label: "Lock library", id: "player.lock") { model.lock() }
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
             }
         }
         .foregroundStyle(.white)

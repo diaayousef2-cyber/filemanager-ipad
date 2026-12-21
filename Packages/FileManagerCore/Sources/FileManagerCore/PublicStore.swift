@@ -26,6 +26,24 @@ public struct PublicEntry: Identifiable, Sendable {
     public var kind: FileKind { folder ? .folder : FileKind(extension: (name as NSString).pathExtension) }
 }
 
+/// A file revision for destructive actions based on an earlier scan.
+public struct PublicFileRevision: Equatable, Sendable {
+    public let identity: PublicFileIdentity
+    public let size: Int64
+    public let modified: Date
+    public init(identity: PublicFileIdentity, size: Int64, modified: Date) {
+        self.identity = identity; self.size = size; self.modified = modified
+    }
+    public func matches(_ url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              PublicFileIdentity(attributes: attributes) == identity,
+              (attributes[.size] as? NSNumber)?.int64Value == size,
+              attributes[.modificationDate] as? Date == modified else { return false }
+        return true
+    }
+}
+
 /// An item waiting in the public Recently Deleted folder.
 public struct TrashedEntry: Identifiable, Sendable {
     public let id: UUID
@@ -654,7 +672,7 @@ public actor PublicStore {
     /// Moves items into Recently Deleted. Each one keeps its name, metadata and origin.
     /// Returns the Recently Deleted identifiers, for Undo.
     @discardableResult
-    public func moveToTrash(_ paths: [String]) throws -> [UUID] {
+    public func moveToTrash(_ paths: [String], expected: [String: PublicFileRevision] = [:]) throws -> [UUID] {
         let fm = FileManager.default
         try prepareTrash()
         var ids: [UUID] = []
@@ -663,11 +681,13 @@ public actor PublicStore {
             try mutable(path)
             let source = try PathPolicy.child(path, of: root)
             guard fm.fileExists(atPath: source.path) else { throw FMError.invalidPath }
+            if let revision = expected[path], !revision.matches(source) { throw FMError.conflict }
             let id = UUID()
             let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
             try fm.createDirectory(at: container, withIntermediateDirectories: false)
             do {
                 try JSONEncoder().encode(TrashRecord(path: path, date: Date())).write(to: container.appendingPathComponent(".record"), options: [.withoutOverwriting, .completeFileProtection])
+                if let revision = expected[path], !revision.matches(source) { throw FMError.conflict }
                 try fm.moveItem(at: source, to: container.appendingPathComponent(source.lastPathComponent))
             } catch { try? fm.removeItem(at: container); throw error }
             ids.append(id)

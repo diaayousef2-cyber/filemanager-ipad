@@ -55,10 +55,7 @@ struct BrowserTabStrip: View {
             }
             HoldButton(label: "New tab", hint: "Show all tabs", tap: { model.newTab() }, hold: context.showOverview) { BrowserIcon(symbol: "plus", accented: true) }
                 .accessibilityValue("\(model.tabs.count) open").accessibilityIdentifier("browser.newTab")
-            if let lock {
-                Button(action: lock) { BrowserIcon(symbol: "lock.fill") }
-                    .accessibilityLabel("Lock library").accessibilityIdentifier("browser.lock")
-            }
+            if lock != nil { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
         .buttonStyle(.press)
         .padding(.horizontal, 6)

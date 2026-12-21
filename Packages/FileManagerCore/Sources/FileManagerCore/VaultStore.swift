@@ -563,13 +563,14 @@ public actor VaultStore {
         for item in try inventory.items.values where item.trashed != nil { count += 1 }
         return count
     }
-    public func moveToTrash(_ ids: [UUID]) throws {
+    public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:]) throws {
         let inventory = try inventory
         let now = Date()
         var upserts: [LibraryItem] = []
         // A selected item inside another selected folder stays with that folder.
         for id in topLevel(ids, in: inventory) {
             guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
+            if let expected = expectedStorage[id], item.storageID != expected { throw FMError.conflict }
             item.trashed = now; upserts.append(item)
         }
         try commit(InventoryChange(upserts: upserts))

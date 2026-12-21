@@ -825,7 +825,7 @@ struct AlbumDetailView: View {
                     .contentTransition(.numericText())
             }
             if loading || reconnecting { ProgressView().controlSize(.small) }
-            if model.inVault { Button(action: model.lock) { Image(systemName: "lock.fill") }.accessibilityLabel("Lock library") }
+            if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
         .padding(.horizontal, Design.Space.m).frame(minHeight: 58)
         .background(album.display.resolvedTint.color.opacity(0.08))
@@ -1316,9 +1316,7 @@ struct ImageThumbnailEditor: View {
             guard let file = try? await model.open(entry) else { failure = true; return }
             defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
             let result: UIImage?
-            if let url = file.url { result = await ThumbnailWorker.shared.image(url: url, dimension: 1024) }
-            else if let data = try? await BackgroundWork.run({ try file.data(limit: DeviceBudget.imageBytes) }) { result = await ThumbnailWorker.shared.image(data: data, dimension: 1024) }
-            else { result = nil }
+            result = await ThumbnailWorker.shared.image(file: file, dimension: 1024)
             guard !Task.isCancelled, session == model.presentationID else { return }
             image = result; failure = result == nil; placement = CropPlacement(crop: entry.thumbnail?.crop, aspect: aspect)
         }

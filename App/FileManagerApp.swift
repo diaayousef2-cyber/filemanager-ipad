@@ -278,6 +278,9 @@ final class AppModel: ObservableObject {
     var albumSourceRevisions: [UUID: UUID] = [:]
     @Published var albumFilesystemRevision = UUID()
     @Published var obscured = false
+    @Published var hardwareMonitor = UserDefaults.standard.bool(forKey: "hardwareMonitor") {
+        didSet { if hardwareMonitor != oldValue { UserDefaults.standard.set(hardwareMonitor, forKey: "hardwareMonitor") } }
+    }
     @Published var privacyTimeout = PrivacyTimeout.seconds30 { didSet { UserDefaults.standard.set(privacyTimeout.rawValue, forKey: "privacyTimeout") } }
     var previewWorkspace = PreviewWorkspace()
     // Lifecycle state shared with AppModel+Privacy.swift.

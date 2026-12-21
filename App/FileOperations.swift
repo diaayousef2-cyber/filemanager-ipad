@@ -364,17 +364,28 @@ extension AppModel {
         if confirmDeletion { confirmation = .trash(items); return }
         moveToTrash(items)
     }
-    func moveToTrash(_ items: [ExplorerEntry]) {
+    func moveToTrash(_ items: [ExplorerEntry], verifyRevision: Bool = false) {
         let privateMode = inVault
         startJob("Moving " + Self.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light) { job in
             let change: ReversibleChange
             if items.contains(where: { $0.vaultID != nil }) {
-                let ids = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.moveToTrash($0); return $0 }
+                let expected = verifyRevision ? Dictionary(uniqueKeysWithValues: items.compactMap { entry -> (UUID, UUID)? in
+                    guard let id = entry.vaultID, let storage = entry.storage else { return nil }; return (id, storage)
+                }) : [:]
+                if verifyRevision, expected.count != items.count { throw FMError.conflict }
+                let ids = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) {
+                    try await self.vault.moveToTrash($0, expectedStorage: expected); return $0
+                }
                 change = .vaultTrashed(ids)
             } else {
                 var ids: [UUID] = []
+                let expected = verifyRevision ? Dictionary(uniqueKeysWithValues: items.compactMap { entry -> (String, PublicFileRevision)? in
+                    guard let path = entry.publicPath, let identity = entry.publicIdentity else { return nil }
+                    return (path, PublicFileRevision(identity: identity, size: entry.size, modified: entry.modified))
+                }) : [:]
+                if verifyRevision, expected.count != items.count { throw FMError.conflict }
                 for path in PublicStore.topLevel(items.compactMap(\.publicPath)) {
-                    do { ids += try await self.publicStore.moveToTrash([path]) }
+                    do { ids += try await self.publicStore.moveToTrash([path], expected: expected) }
                     catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, error) }
                 }
                 change = .publicTrashed(ids)

@@ -34,6 +34,9 @@ struct SettingsView: View {
             }
             ThumbnailCacheSection()
             MediaSettingsSection()
+            Section("Library Tools") {
+                NavigationLink { DuplicateFinderView() } label: { Label("Find Duplicates", systemImage: "doc.on.doc.magnifyingglass") }
+            }
             if model.inVault {
                 Section {
                     NavigationLink { SecuritySettingsView() } label: { Label("Passcode & Security", systemImage: "lock.shield") }
@@ -57,12 +60,9 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section("Storage & privacy") {
-                LabeledContent("Transient data", value: "Memory first")
-                LabeledContent("Browser website data", value: "Memory only")
-                Text("Imported files, downloads, notes, browser sessions/history/bookmarks, and preferences persist. Browser website data is cleared on restart.").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Diagnostics") {
+            Section("Performance") {
+                Toggle("Show Hardware Monitor", isOn: $model.hardwareMonitor)
+                Text("Shows the app’s CPU usage (100% per core), physical memory footprint and iPad thermal state. It updates every two seconds, only while enabled.").font(.caption).foregroundStyle(.secondary)
                 NavigationLink { DiagnosticsView() } label: { Label("Device Capabilities", systemImage: "stethoscope") }
                     .accessibilityIdentifier("settings.diagnostics")
             }
@@ -154,7 +154,6 @@ private struct ThumbnailCacheSection: View {
             LabeledContent("Thumbnail cache") {
                 if let size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).monospacedDigit() } else { ProgressView().controlSize(.small) }
             }
-            LabeledContent("Memory budget", value: "\(DeviceBudget.thumbnailBytes / 1_048_576) MB")
             Button("Clear Thumbnail Cache", systemImage: "photo.stack", role: .destructive) { confirm = true }
                 .disabled(clearing || size == 0)
                 .confirmationDialog("Clear the thumbnail cache?", isPresented: $confirm, titleVisibility: .visible) {

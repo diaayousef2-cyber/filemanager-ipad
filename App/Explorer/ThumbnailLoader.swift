@@ -373,9 +373,7 @@ final class FrameSet: NSObject, @unchecked Sendable {
         let entry = file.entry
         switch entry.kind {
         case .image:
-            if let url = file.url { return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithURL(url as CFURL, nil), side: bucket, crop: entry.thumbnail?.crop) } }
-            guard let data = try? await BackgroundWork.run({ try file.data(limit: DeviceBudget.imageBytes) }), !Task.isCancelled else { return nil }
-            return try? await BackgroundWork.run { SquareRenderer.image(CGImageSourceCreateWithData(data as CFData, nil), side: bucket, crop: entry.thumbnail?.crop) }
+            return try? await BackgroundWork.run { SquareRenderer.image(file.imageSource(), side: bucket, crop: entry.thumbnail?.crop) }
         case .video:
             guard let source = VideoSource(file) else { return nil }
             let choice = entry.thumbnail

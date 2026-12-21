@@ -44,10 +44,7 @@ enum MetadataReader {
 
     private static func image(_ file: OpenFile) async throws -> [InfoGroup] {
         try await BackgroundWork.run {
-            let source: CGImageSource?
-            if let url = file.url { source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) }
-            else { source = CGImageSourceCreateWithData(try file.data(limit: DeviceBudget.imageBytes) as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) }
-            guard let source, CGImageSourceGetCount(source) > 0 else { return [] }
+            guard let source = file.imageSource(), CGImageSourceGetCount(source) > 0 else { return [] }
             var properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] ?? [:]
             properties["FrameCount"] = CGImageSourceGetCount(source)
             return imageGroups(properties)

@@ -19,6 +19,7 @@ struct RootView: View {
                     .transition(.move(edge: .bottom))
             }
         }
+        .background { AppHUD(stage: model.stage, live: model.stage.live) }
         .animation(Design.Motion.resolved(Design.Motion.move), value: model.opened?.id)
         .alert("File Manager", isPresented: noticeShown) {
             Button("OK", role: .cancel) { model.notice = nil }

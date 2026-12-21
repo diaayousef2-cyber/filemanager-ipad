@@ -157,6 +157,27 @@ final class LibraryOperationsTests: XCTestCase {
         do { _ = try await store.rename("Documents", to: "Docs"); XCTFail("Standard folders must stay") } catch {}
     }
 
+    func testDuplicateDeletionRefusesChangedRevisions() async throws {
+        let store = PublicStore(root: scratch.appendingPathComponent("Library"), trash: scratch.appendingPathComponent("Trash"))
+        let path = try await store.save(Data("old".utf8), named: "file.txt", in: "")
+        let items = try await store.list()
+        let item = try XCTUnwrap(items.first { $0.path == path })
+        let identity = try XCTUnwrap(item.identity)
+        let revision = PublicFileRevision(identity: identity, size: item.size, modified: item.modified)
+        let url = try store.fileURL(path)
+        XCTAssertTrue(revision.matches(url))
+        try Data("changed".utf8).write(to: url)
+        do { _ = try await store.moveToTrash([path], expected: [path: revision]); XCTFail("Moved a changed file") }
+        catch { XCTAssertTrue(isConflict(error)) }
+        XCTAssertEqual(try Data(contentsOf: url), Data("changed".utf8))
+        let privateStore = try await vault()
+        let privateItem = try await privateStore.createText(name: "private.txt", text: "keep", parent: nil)
+        do { try await privateStore.moveToTrash([privateItem.id], expectedStorage: [privateItem.id: UUID()]); XCTFail("Moved the wrong storage revision") }
+        catch { XCTAssertTrue(isConflict(error)) }
+        let visible = try await privateStore.isVisible(privateItem.id)
+        XCTAssertTrue(visible)
+    }
+
     func testPublicTrashRoundTripKeepsMetadata() async throws {
         let store = try await publicStore()
         _ = try await store.createFolder("Trip", in: "Pictures")

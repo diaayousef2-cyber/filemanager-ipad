@@ -102,6 +102,7 @@ struct ExplorerView: View {
                 let all = !model.visible.isEmpty && model.selection.count == model.visible.count
                 Button(all ? "Deselect All" : "Select All") { if all { model.selection = [] } else { model.selectAll() } }
                 Button("Done") { model.selecting = false }.fontWeight(.semibold).accessibilityIdentifier("explorer.done")
+                if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
             }
             ToolbarItemGroup(placement: .bottomBar) { SelectionActions() }
         } else {
@@ -117,9 +118,7 @@ struct ExplorerView: View {
                 Button("Select") { model.selecting = true }.disabled(model.visible.isEmpty).accessibilityIdentifier("explorer.select")
                 AlbumToolbarButton()
                 PictureGroupsToolbarButton()
-                if model.inVault {
-                    Button(action: model.lock) { Image(systemName: "lock.fill") }.accessibilityLabel("Lock library").accessibilityIdentifier("library.lock")
-                }
+                if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
             }
         }
     }
