@@ -166,6 +166,47 @@ import FileManagerCore
         model.lock(); await model.pendingLock?.value
     }
 
+    func testThumbnailIdentityAndBoundedCacheDecoding() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "Projects/clip.mp4", url = try model.publicStore.fileURL(path)
+        try Data([1, 2, 3]).write(to: url)
+        let firstValues = try await model.publicStore.list("Projects")
+        let first = AppModel.entry(try XCTUnwrap(firstValues.first { $0.path == path }))
+        let previous = try model.publicStore.fileURL("Projects/old.mp4")
+        try FileManager.default.moveItem(at: url, to: previous)
+        try Data([4, 5, 6]).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: first.modified], ofItemAtPath: url.path)
+        let secondValues = try await model.publicStore.list("Projects")
+        let second = AppModel.entry(try XCTUnwrap(secondValues.first { $0.path == path }))
+        XCTAssertNotEqual(ThumbnailLoader.sourceIdentity(first, session: model.presentationID), ThumbnailLoader.sourceIdentity(second, session: model.presentationID))
+        XCTAssertNotEqual(ThumbnailLoader.key(first, session: model.presentationID), ThumbnailLoader.key(second, session: model.presentationID))
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 1025, height: 1025), format: format).pngData { c in UIColor.red.setFill(); c.fill(CGRect(x: 0, y: 0, width: 1025, height: 1025)) }
+        XCTAssertNil(ThumbnailCodec.decode(large), "A corrupt cache must not decode an oversized surface")
+        let small = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128), format: format).pngData { c in UIColor.blue.setFill(); c.fill(CGRect(x: 0, y: 0, width: 128, height: 128)) }
+        XCTAssertEqual(ThumbnailCodec.decode(small)?.width, 128)
+    }
+
+    func testVideoThumbnailFramesFollowRequestedOrderAndDuplicateTimes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "Projects/sequence.mp4", url = try model.publicStore.fileURL(path)
+        try await WorkspaceDebugFixture.copyPreparedVideo(url)
+        let values = try await model.publicStore.list("Projects")
+        let entry = AppModel.entry(try XCTUnwrap(values.first { $0.path == path }))
+        let file = try await model.open(entry)
+        let video = try XCTUnwrap(VideoSource(file))
+        let frames = await video.frames(at: [90, 0, 90, 60], crop: nil, side: 64, exact: true)
+        XCTAssertEqual(frames.count, 4)
+        guard frames.count == 4 else { return }
+        let a = try XCTUnwrap(frames[0].dataProvider?.data), b = try XCTUnwrap(frames[1].dataProvider?.data), c = try XCTUnwrap(frames[2].dataProvider?.data)
+        XCTAssertEqual(a as Data, c as Data, "duplicate requested times use the exact same frame")
+        XCTAssertNotEqual(a as Data, b as Data, "the first requested time is late, not the earliest generated frame")
+    }
+
     private func settle(_ model: AppModel) async throws {
         // Let refreshes scheduled by navigation start before waiting on them.
         try await Task.sleep(for: .milliseconds(50))

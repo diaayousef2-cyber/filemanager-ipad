@@ -141,7 +141,15 @@ final class FrameSet: NSObject, @unchecked Sendable {
     static func live(_ entry: ExplorerEntry) -> Bool { entry.kind == .video && entry.thumbnail?.mode == .live }
     /// The item in memory: library, item and version. Lengths share it (`DurationStore`).
     static func key(_ entry: ExplorerEntry, session: UUID) -> String {
-        space(entry, session: session) + "|" + entry.id + "|\(entry.modified.timeIntervalSinceReferenceDate)"
+        sourceIdentity(entry, session: session) + "|\(entry.modified.timeIntervalSinceReferenceDate)|\(entry.size)"
+    }
+    /// The actual source, not an album's reusable artwork slot. A new file
+    /// at an old path must not inherit its previous image or duration.
+    static func sourceIdentity(_ entry: ExplorerEntry, session: UUID) -> String {
+        let identity = entry.storage?.uuidString ?? entry.publicIdentity.map {
+            "\($0.device):\($0.inode):\($0.created.timeIntervalSinceReferenceDate)"
+        } ?? (entry.publicPath ?? entry.id)
+        return space(entry, session: session) + "|" + identity
     }
     private static func space(_ entry: ExplorerEntry, session: UUID) -> String {
         entry.vaultID == nil ? (entry.trashedID == nil ? "public" : "trash") : "private." + session.uuidString

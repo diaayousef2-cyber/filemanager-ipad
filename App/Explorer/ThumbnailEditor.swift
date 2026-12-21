@@ -21,7 +21,13 @@ struct ThumbnailEditor: View {
     @State private var editingRange = false
     @State private var strip: [CGImage] = []
     @State private var stripMaking = false
+    @State private var stripRequest = UUID()
     @State private var configured = false
+    private var canSave: Bool {
+        if mode == .automatic { return true }
+        guard playback.ready else { return false }
+        return mode != .live || (end - start >= LiveFramePlan.minimumLength - 1e-9 && end <= playback.duration + 1e-9 && !countProblem)
+    }
     @FocusState private var countFocused: Bool
 
     enum Mode: String, CaseIterable, Identifiable {
@@ -55,13 +61,13 @@ struct ThumbnailEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).fontWeight(.semibold).disabled(!playback.ready && mode != .automatic) }
+                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).fontWeight(.semibold).disabled(!canSave) }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { countFocused = false } }
             }
         }
         .interactiveDismissDisabled(playback.ready && mode != .automatic)
         .task { await open() }
-        .task(id: StripKey(mode: mode, start: start, end: end, count: count, placement: placement, ready: playback.ready, editing: editingRange)) { await makeStrip() }
+        .task(id: StripKey(mode: mode, start: start, end: end, count: count, placement: placement, ready: playback.ready, editing: editingRange, valid: canSave)) { await makeStrip() }
         .onChange(of: mode) { _, _ in applyMode() }
         .onChange(of: countFocused) { _, focused in if !focused { countText = String(count) } }
         .onDisappear { playback.close(model: model) }
@@ -140,7 +146,10 @@ struct ThumbnailEditor: View {
                 Spacer()
                 Text(PlayerTime.text(end - start) + " segment").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            RangeSlider(lower: $start, upper: $end, bounds: 0...max(LiveFramePlan.minimumLength, playback.duration), minimumGap: min(LiveFramePlan.minimumLength, playback.duration),
+            if playback.ready && playback.duration < LiveFramePlan.minimumLength {
+                Text("This clip is too short for a live thumbnail. Choose Still instead.").font(.caption).foregroundStyle(.secondary)
+            }
+            RangeSlider(lower: $start, upper: $end, bounds: 0...max(0.001, playback.duration), minimumGap: min(LiveFramePlan.minimumLength, playback.duration),
                         marks: times) { edge in
                 editingRange = edge != nil
                 switch edge {
@@ -203,16 +212,17 @@ struct ThumbnailEditor: View {
         }
         .frame(height: 88)
     }
-    private struct StripKey: Equatable { let mode: Mode; let start: Double; let end: Double; let count: Int; let placement: CropPlacement; let ready: Bool; let editing: Bool }
+    private struct StripKey: Equatable { let mode: Mode; let start: Double; let end: Double; let count: Int; let placement: CropPlacement; let ready: Bool; let editing: Bool; let valid: Bool }
     /// The frames for the current choice, a moment after the fingers rest.
     private func makeStrip() async {
-        guard mode == .live, playback.ready, !editingRange else { return }
+        let request = UUID(); stripRequest = request
+        guard mode == .live, playback.ready, !editingRange, canSave else { stripMaking = false; return }
         try? await Task.sleep(for: .milliseconds(350))
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, stripRequest == request else { return }
         stripMaking = true
-        defer { stripMaking = false }
+        defer { if stripRequest == request { stripMaking = false } }
         let made = await playback.frames(at: times, crop: placement.crop(aspect: playback.aspect), side: 168)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, stripRequest == request else { return }
         strip = made
     }
 
@@ -250,6 +260,7 @@ struct ThumbnailEditor: View {
         }
     }
     private func save() {
+        guard canSave else { return }
         countFocused = false
         let crop: ThumbnailCrop? = placement.clamped(aspect: playback.aspect) == CropPlacement() ? nil : placement.crop(aspect: playback.aspect)
         let choice: ThumbnailChoice?
@@ -335,9 +346,10 @@ struct ThumbnailEditor: View {
         pendingSeek = seconds
         guard !seeking else { return }
         seeking = true
+        let token = openToken
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.openToken == token else { return }
                 self.seeking = false
                 if let next = self.pendingSeek, next != seconds { self.seek(to: next) } else { self.pendingSeek = nil }
             }
@@ -347,7 +359,7 @@ struct ThumbnailEditor: View {
         await source?.frames(at: times, crop: crop, side: side, exact: true) ?? []
     }
     func close(model: AppModel) {
-        openToken = UUID(); pendingSeek = nil
+        openToken = UUID(); pendingSeek = nil; seeking = false
         looper?.disableLooping(); looper = nil
         player.pause(); player.removeAllItems()
         if let reader = file?.reader { reader.revoke(); Task { await model.vault.release(reader) } }
@@ -414,11 +426,12 @@ final class CropStageView: UIView, UIGestureRecognizerDelegate {
     func configure(player: AVPlayer, aspect: Double, placement: CropPlacement, interactive: Bool) {
         if playerLayer.player !== player { playerLayer.player = player }
         isUserInteractionEnabled = interactive
+        let aspectChanged = self.aspect != aspect
         self.aspect = aspect
         // A gesture in progress owns the placement; SwiftUI's echo of it is ignored.
         guard gesturing == 0 else { return }
         let clamped = placement.clamped(aspect: aspect)
-        guard clamped != self.placement else { return }
+        guard aspectChanged || clamped != self.placement else { return }
         self.placement = clamped
         setNeedsLayout()
     }

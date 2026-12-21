@@ -66,6 +66,8 @@ struct TileImage: View {
     /// What `image` or `frames` really show (variant and size); nil for the placeholder. A new
     /// choice for the same file keeps the old picture on screen until the new one is ready.
     @State private var shown: String?
+    @State private var representedSource: String
+    private var source: String { ThumbnailLoader.sourceIdentity(entry, session: style.session) }
     init(entry: ExplorerEntry, style: TileStyle, model: AppModel, symbolSize: CGFloat = 38) {
         self.entry = entry; self.style = style; self.model = model; self.symbolSize = symbolSize
         let loader = ThumbnailLoader.shared
@@ -74,6 +76,7 @@ struct TileImage: View {
             if ThumbnailLoader.live(entry) { frames = loader.cachedFrames(entry, bucket: style.bucket, session: style.session) }
             image = frames == nil ? loader.cached(entry, bucket: style.bucket, session: style.session) : nil
         }
+        _representedSource = State(initialValue: ThumbnailLoader.sourceIdentity(entry, session: style.session))
         _shown = State(initialValue: image != nil || frames != nil ? Self.shownKey(entry, style) : nil)
         _frames = State(initialValue: frames)
         _image = State(initialValue: image ?? (style.obscured || frames != nil ? nil : loader.placeholder(entry, session: style.session)))
@@ -87,9 +90,10 @@ struct TileImage: View {
             .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured)) { await load() }
     }
     @ViewBuilder private var picture: some View {
-        if let frames {
-            FlipbookView(frames: frames)
-        } else if let image {
+        if !style.obscured, source == representedSource, let frames {
+            if ThumbnailLoader.live(entry) { FlipbookView(frames: frames) }
+            else if let first = frames.frames.first { Image(decorative: first, scale: 1).resizable().scaledToFill() }
+        } else if !style.obscured, source == representedSource, let image {
             Image(uiImage: image).resizable().scaledToFill()
         } else {
             VStack(spacing: 8) {
@@ -108,16 +112,22 @@ struct TileImage: View {
         ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString
     }
     private func load() async {
-        guard !style.obscured else { image = nil; frames = nil; shown = nil; return }
-        let wanted = Self.shownKey(entry, style)
-        guard shown != wanted, ThumbnailLoader.supports(entry) else { return }
+        guard !style.obscured, ThumbnailLoader.supports(entry) else { image = nil; frames = nil; shown = nil; return }
+        let wanted = Self.shownKey(entry, style), requestedSource = source
         let loader = ThumbnailLoader.shared
+        if representedSource != requestedSource {
+            representedSource = requestedSource
+            shown = nil; frames = nil
+            image = loader.placeholder(entry, session: style.session)
+        }
+        guard shown != wanted else { return }
         if ThumbnailLoader.live(entry), let set = await loader.frames(for: entry, bucket: style.bucket, model: model) {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
             frames = set; image = nil; shown = wanted
             return
         }
-        guard !Task.isCancelled, let made = await loader.image(for: entry, bucket: style.bucket, model: model), !Task.isCancelled else { return }
+        guard !Task.isCancelled, let made = await loader.image(for: entry, bucket: style.bucket, model: model),
+              !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
         image = made; frames = nil; shown = wanted
     }
 }
@@ -132,7 +142,10 @@ struct LengthLabel: View {
         Group { if let seconds { Text(PlayerTime.text(seconds)).monospacedDigit() } }
             .task(id: ThumbnailLoader.key(entry, session: session)) {
                 seconds = entry.duration ?? DurationStore.shared.cached(entry, session: session)
-                if seconds == nil { seconds = await DurationStore.shared.duration(for: entry, model: model) }
+                if seconds == nil {
+                    let duration = await DurationStore.shared.duration(for: entry, model: model)
+                    if !Task.isCancelled, session == model.presentationID { seconds = duration }
+                }
             }
     }
 }
