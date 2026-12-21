@@ -80,10 +80,20 @@ struct VaultChecks {
         for i in 0..<steps {
             state = state &* 6364136223846793005 &+ 1
             let ref = refs[Int((state >> 32) % UInt64(refs.count))]
-            switch state % 4 {
+            switch state % 6 {
             case 0: album.add([ref, ref]); if !expected.contains(ref) { expected.append(ref) }
             case 1: album.remove([ref]); expected.removeAll { $0 == ref }
             case 2: if expected.contains(ref) { album.setStyle(AlbumShortcutStyle(source: ref, alias: "Item \(i)")) }
+            case 3:
+                if let target = expected.last, target != ref, expected.contains(ref) {
+                    album.reorder([ref], before: target)
+                    expected.removeAll { $0 == ref }
+                    expected.insert(ref, at: expected.firstIndex(of: target)!)
+                }
+            case 4:
+                let moving = Set(expected.enumerated().filter { $0.offset % 7 == 1 }.map { $0.element })
+                album.reorder(moving, before: nil)
+                expected = expected.filter { !moving.contains($0) } + expected.filter { moving.contains($0) }
             default: if let old = expected.first {
                 album.relink(old, to: ref)
                 if old != ref { if expected.contains(ref) { expected.removeFirst() } else { expected[0] = ref } }

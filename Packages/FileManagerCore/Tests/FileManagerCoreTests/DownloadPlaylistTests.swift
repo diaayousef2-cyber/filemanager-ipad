@@ -2,6 +2,32 @@ import XCTest
 @testable import FileManagerCore
 
 final class DownloadPlaylistTests: XCTestCase {
+    func testAlbumReorderAndIndependentAutomaticThumbnail() throws {
+        let refs = (0..<6).map { PlaylistReference(path: "item-\($0).mp4") }
+        var album = FileAlbum(name: "Collection", entries: refs)
+        let original = ThumbnailChoice.still(at: 3)
+        XCTAssertEqual(album.effectiveThumbnail(for: refs[0], original: original), original)
+        var style = AlbumShortcutStyle(source: refs[0], alias: "Independent", thumbnail: .still(at: 7))
+        album.setStyle(style)
+        XCTAssertEqual(album.effectiveThumbnail(for: refs[0], original: original)?.start, 7)
+        style.thumbnailData = nil; style.automaticThumbnail = true; album.setStyle(style)
+        XCTAssertNil(album.effectiveThumbnail(for: refs[0], original: original))
+        XCTAssertTrue(album.reorder([refs[1], refs[3]], before: refs[5]))
+        XCTAssertEqual(album.entries, [refs[0], refs[2], refs[4], refs[1], refs[3], refs[5]])
+        XCTAssertEqual(album.style(for: refs[0])?.alias, "Independent")
+        let before = album
+        XCTAssertFalse(album.reorder([refs[1]], before: refs[1]))
+        XCTAssertEqual(album, before)
+        var appearance = album.display; appearance.order = .name; appearance.tint = .teal; album.appearance = appearance
+        let sorted = Array(album.entries.reversed())
+        XCTAssertTrue(album.reorder([refs[0]], before: sorted.first, basis: sorted))
+        XCTAssertEqual(album.display.order, .manual)
+        XCTAssertEqual(album.display.resolvedTint, .teal)
+        XCTAssertEqual(album.entries.first, refs[0])
+        try FileAlbum.validate([album], privateMode: false)
+        XCTAssertEqual(try JSONDecoder().decode(FileAlbum.self, from: JSONEncoder().encode(album)), album)
+    }
+
     func testPublicPlaylistReferencesFollowFolderMovesAndDeletes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -4,6 +4,60 @@ import UIKit
 import FileManagerCore
 
 @MainActor final class PlaylistTests: XCTestCase {
+
+    func testAlbumFolderNavigationThumbnailInheritanceAndDragOrder() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { model.closePreview(); model.stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        let path = "Projects/Movie.mp4", url = try model.publicStore.fileURL(path)
+        try await WorkspaceDebugFixture.copyPreparedVideo(url)
+        let other = try model.publicStore.fileURL("Projects/Notes.txt")
+        try Data("original notes".utf8).write(to: other)
+        let choice = ThumbnailChoice.still(at: 3)
+        try model.publicStore.setThumbnail(path, choice: choice)
+        let originals = try await model.publicStore.list("Projects").map(AppModel.entry)
+        let movie = try XCTUnwrap(originals.first { $0.publicPath == path })
+        let text = try XCTUnwrap(originals.first { $0.name == "Notes.txt" })
+        let movieRef = try XCTUnwrap(model.albumReference(movie)), textRef = try XCTUnwrap(model.albumReference(text))
+        model.createAlbum("My collection", parent: nil, adding: [movie, text])
+        let id = try XCTUnwrap(model.playlists.first?.id)
+        model.showAlbums(); model.navigateToAlbum(id)
+        XCTAssertTrue(model.playlistLibrary); XCTAssertEqual(model.albumNavigationPath, [id])
+        let sources = try await model.resolveAlbumReferences([movieRef, textRef])
+        let album = try XCTUnwrap(model.playlists.first)
+        let initial = try AlbumRow.build(album: album, sources: sources, matches: [], query: "")
+        XCTAssertEqual(initial.first?.title, movie.name)
+        XCTAssertEqual(initial.first?.image?.thumbnail, choice, "public library poster must be inherited")
+        model.renameAlbumItem(movieRef, in: id, to: "My movie")
+        let editedChoice = ThumbnailChoice.still(at: 8)
+        model.changeAlbum(id) { $0.setStyle(AlbumShortcutStyle(source: movieRef, alias: "My movie", thumbnail: editedChoice)) }
+        model.reorderAlbumItems([textRef], in: id, before: movieRef, basis: [movieRef, textRef])
+        await model.playlistSave?.value
+        let updated = try XCTUnwrap(model.playlists.first)
+        XCTAssertEqual(updated.entries, [textRef, movieRef])
+        let rows = try AlbumRow.build(album: updated, sources: sources, matches: [], query: "")
+        XCTAssertEqual(rows.last?.title, "My movie")
+        XCTAssertEqual(rows.last?.image?.thumbnail, editedChoice)
+        XCTAssertNotEqual(rows.last?.image?.thumbnailIdentity, sources[movieRef]?.thumbnailIdentity)
+        XCTAssertEqual(PublicStore.thumbnail(at: url), choice, "album edit never writes the original xattr")
+        let queue = try await model.playlistEntries(updated)
+        XCTAssertEqual(queue.first?.displayedName, "My movie")
+        model.openAlbumEntry(try XCTUnwrap(rows.last?.playableEntry), album: updated, queue: rows.compactMap(\.playableEntry))
+        try await settle(model)
+        XCTAssertEqual(model.stage.mainItem?.name, "My movie")
+        model.stage.closeAll()
+        XCTAssertTrue(model.playlistLibrary); XCTAssertEqual(model.albumNavigationPath, [id], "closing a player returns to the same album")
+        model.removeAlbumItems([movieRef], from: id); await model.playlistSave?.value
+        XCTAssertEqual(model.playlists.first?.entries, [textRef])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(PublicStore.thumbnail(at: url), choice)
+        let undo = try XCTUnwrap(model.toast?.action); undo(); await model.playlistSave?.value
+        XCTAssertEqual(model.playlists.first?.entries, [textRef, movieRef])
+        XCTAssertEqual(model.playlists.first?.style(for: movieRef)?.thumbnail, editedChoice)
+        model.closeAlbums()
+        XCTAssertFalse(model.playlistLibrary); XCTAssertTrue(model.albumNavigationPath.isEmpty)
+    }
+
     func testMixedPlaylistNavigationPersistenceAndRename() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()

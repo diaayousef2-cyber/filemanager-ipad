@@ -29,14 +29,16 @@ struct RootView: View {
         .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .sheet(item: $model.thumbnailCandidate) { entry in ThumbnailEditor(entry: entry) }
         .sheet(isPresented: $model.paletteShown) { CommandPalette() }
-        .sheet(isPresented: $model.playlistLibrary) { AlbumLibraryView() }
+        .fullScreenCover(isPresented: $model.albumBrowserModal) { AlbumLibraryView(modal: true) }
         .sheet(item: $model.playlistCandidate) { request in AlbumDestinationPicker(request: request) }
         .fullScreenCover(isPresented: $unlocking, onDismiss: unlockDismissed) { VaultAccessView().modifier(StatusBarClearance()) }
         .onAppear { generation = model.presentationID; reconcile() }
         .onChange(of: model.unlockPrompt) { _, _ in reconcile() }
     }
     @ViewBuilder private var content: some View {
-        if model.destination == .browser {
+        if model.playlistLibrary {
+            AlbumLibraryView()
+        } else if model.destination == .browser {
             NavigationStack {
                 let lockAction: (() -> Void)? = model.inVault ? { model.lock() } : nil
                 BrowserView(model: model.activeBrowser, showFiles: { model.show(.files) }, lock: lockAction)

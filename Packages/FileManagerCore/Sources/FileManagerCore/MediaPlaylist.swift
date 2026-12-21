@@ -72,6 +72,12 @@ public struct AlbumAppearance: Codable, Equatable, Sendable {
     public var hideNames = false
     public var showExtensions = true
     public var liveThumbnails = true
+    public enum Tint: String, Codable, CaseIterable, Sendable {
+        case indigo, teal, purple, orange, pink, blue, green
+        public var title: String { rawValue.capitalized }
+    }
+    public var tint: Tint?
+    public var resolvedTint: Tint { tint ?? .indigo }
     public init() {}
     public var valid: Bool { tileSize.isFinite && (100...320).contains(tileSize) }
 }
@@ -82,16 +88,23 @@ public struct AlbumShortcutStyle: Codable, Equatable, Sendable {
     public var source: PlaylistReference
     public var alias: String?
     public var thumbnailData: Data?
+    /// Nil/inherited uses the library's current thumbnail. An explicit
+    /// automatic choice is independent even if the library later has a poster.
+    public var automaticThumbnail: Bool?
     public var artwork: AlbumCover?
     public var cacheID: UUID?
     public var thumbnail: ThumbnailChoice? { thumbnailData.flatMap(ThumbnailChoice.init(encoded:)) }
+    public func effectiveThumbnail(original: ThumbnailChoice?) -> ThumbnailChoice? {
+        automaticThumbnail == true ? nil : thumbnail ?? original
+    }
     public init(source: PlaylistReference, alias: String? = nil, thumbnail: ThumbnailChoice? = nil, artwork: AlbumCover? = nil) {
         self.source = source; self.alias = alias; self.thumbnailData = thumbnail?.encoded(); self.artwork = artwork; self.cacheID = UUID()
     }
-    public var isEmpty: Bool { alias == nil && thumbnailData == nil && artwork == nil }
+    public var isEmpty: Bool { alias == nil && thumbnailData == nil && automaticThumbnail != true && artwork == nil }
     public var valid: Bool {
-        (alias.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 255 } ?? true)
+        (alias.map { (try? PathPolicy.filename($0)) != nil } ?? true)
             && (thumbnailData == nil || thumbnail != nil) && (artwork?.valid ?? true)
+            && (automaticThumbnail != true || thumbnailData == nil)
     }
 }
 
@@ -99,11 +112,15 @@ public struct AlbumShortcutStyle: Codable, Equatable, Sendable {
 public struct AlbumCover: Codable, Equatable, Sendable {
     public var source: PlaylistReference
     public var thumbnailData: Data?
+    public var automaticThumbnail: Bool?
     public var thumbnail: ThumbnailChoice? { thumbnailData.flatMap(ThumbnailChoice.init(encoded:)) }
+    public func effectiveThumbnail(original: ThumbnailChoice?) -> ThumbnailChoice? {
+        automaticThumbnail == true ? nil : thumbnail ?? original
+    }
     public init(source: PlaylistReference, thumbnail: ThumbnailChoice? = nil) {
         self.source = source; self.thumbnailData = thumbnail?.encoded()
     }
-    public var valid: Bool { thumbnailData == nil || thumbnail != nil }
+    public var valid: Bool { (thumbnailData == nil || thumbnail != nil) && (automaticThumbnail != true || thumbnailData == nil) }
 }
 
 /// Virtual folders with ordered references only. Playback is optional, not the organizing model.
@@ -133,6 +150,10 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
     public func style(for source: PlaylistReference) -> AlbumShortcutStyle? {
         shortcutStyles?.first { $0.source == source }
     }
+    public func effectiveThumbnail(for source: PlaylistReference, original: ThumbnailChoice?) -> ThumbnailChoice? {
+        guard let style = style(for: source) else { return original }
+        return style.effectiveThumbnail(original: original)
+    }
     public mutating func setStyle(_ style: AlbumShortcutStyle) {
         guard entries.contains(style.source) else { return }
         var updated = style
@@ -149,7 +170,24 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
         let added = references.filter { seen.insert($0).inserted }
         entries.append(contentsOf: added); return added.count
     }
-    /// Removing shortcuts never touches a file or the independent album cover.
+    /// Arranges album items without touching the originals. The optional
+    /// basis is the fully resolved visible sort order, not a partial search.
+    /// Repeated/no-op drops do not modify the album or journal.
+    @discardableResult public mutating func reorder(_ moving: Set<PlaylistReference>, before target: PlaylistReference?, basis: [PlaylistReference]? = nil) -> Bool {
+        guard !smart, !moving.isEmpty, target.map({ !moving.contains($0) && entries.contains($0) }) ?? true else { return false }
+        let membership = Set(entries)
+        let source = basis.flatMap { $0.count == entries.count && Set($0) == membership ? $0 : nil } ?? entries
+        let block = source.filter(moving.contains)
+        guard !block.isEmpty else { return false }
+        var next = source.filter { !moving.contains($0) }
+        let position = target.flatMap { next.firstIndex(of: $0) } ?? next.count
+        next.insert(contentsOf: block, at: position)
+        guard next != entries || display.order != .manual else { return false }
+        entries = next
+        var options = display; options.order = .manual; appearance = options
+        return true
+    }
+    /// Removing album items never touches a file or the independent album cover.
     public mutating func remove(_ references: Set<PlaylistReference>) {
         entries.removeAll { references.contains($0) }
         shortcutStyles?.removeAll { references.contains($0.source) }
@@ -249,7 +287,8 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
         let existing = Set(entries)
         add(references)
         let wanted = Set(references).subtracting(existing)
-        let additions = styles.filter { wanted.contains($0.source) && !$0.isEmpty }
+        var addedStyles = Set<PlaylistReference>()
+        let additions = styles.filter { wanted.contains($0.source) && !$0.isEmpty && addedStyles.insert($0.source).inserted }
         if !additions.isEmpty { shortcutStyles = (shortcutStyles ?? []) + additions }
     }
     /// Repair only identity-proven references after a deliberate filesystem search.

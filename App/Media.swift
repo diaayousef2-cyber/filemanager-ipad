@@ -38,6 +38,9 @@ struct TileStyle: Equatable {
     var selecting = false
     /// The picture's side in points (pictures are square), set per cell by the list.
     var pictureSide: CGFloat = 0
+    /// A presentation can freeze a live thumbnail without changing its
+    /// stored choice or forcing a different on-disk cache variant.
+    var allowLiveThumbnails = true
     /// Height of the (square) image area of a standard grid tile.
     var imageHeight: CGFloat { (tileSize - 12).rounded() }
     /// The rendered size, in pixels, of this cell's picture.
@@ -68,6 +71,7 @@ struct TileImage: View {
     @State private var shown: String?
     @State private var representedSource: String
     private var source: String { ThumbnailLoader.sourceIdentity(entry, session: style.session) }
+    private var wantsLive: Bool { style.allowLiveThumbnails && ThumbnailLoader.live(entry) }
     init(entry: ExplorerEntry, style: TileStyle, model: AppModel, symbolSize: CGFloat = 38) {
         self.entry = entry; self.style = style; self.model = model; self.symbolSize = symbolSize
         let loader = ThumbnailLoader.shared
@@ -87,11 +91,11 @@ struct TileImage: View {
         Rectangle().fill(Design.color(entry.kind).opacity(0.08).gradient)
             .overlay { picture }
             .clipped()
-            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured)) { await load() }
+            .task(id: TaskKey(item: ThumbnailLoader.item(entry), variant: ThumbnailLoader.variant(entry), bucket: style.bucket, session: style.session, obscured: style.obscured, live: style.allowLiveThumbnails)) { await load() }
     }
     @ViewBuilder private var picture: some View {
         if !style.obscured, source == representedSource, let frames {
-            if ThumbnailLoader.live(entry) { FlipbookView(frames: frames) }
+            if wantsLive { FlipbookView(frames: frames) }
             else if let first = frames.frames.first { Image(decorative: first, scale: 1).resizable().scaledToFill() }
         } else if !style.obscured, source == representedSource, let image {
             Image(uiImage: image).resizable().scaledToFill()
@@ -107,9 +111,9 @@ struct TileImage: View {
             .padding(6)
         }
     }
-    private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool }
+    private struct TaskKey: Equatable { let item: String; let variant: String; let bucket: Int; let session: UUID; let obscured: Bool; let live: Bool }
     private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle) -> String {
-        ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString
+        ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString + "|\(style.allowLiveThumbnails)"
     }
     private func load() async {
         guard !style.obscured, ThumbnailLoader.supports(entry) else { image = nil; frames = nil; shown = nil; return }
@@ -121,7 +125,11 @@ struct TileImage: View {
             image = loader.placeholder(entry, session: style.session)
         }
         guard shown != wanted else { return }
-        if ThumbnailLoader.live(entry), let set = await loader.frames(for: entry, bucket: style.bucket, model: model) {
+        if !wantsLive, ThumbnailLoader.live(entry),
+           let cached = loader.cachedFrames(entry, bucket: style.bucket, session: style.session) {
+            frames = cached; image = nil; shown = wanted; return
+        }
+        if wantsLive, let set = await loader.frames(for: entry, bucket: style.bucket, model: model) {
             guard !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
             frames = set; image = nil; shown = wanted
             return

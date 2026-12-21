@@ -212,6 +212,7 @@ extension AppModel {
     /// Switches between My Files, Recently Deleted and the browser. Leaving for the browser and
     /// coming back keeps the open folder; showing the current place again goes to the top.
     func show(_ value: Destination) {
+        if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         selecting = false; settingsShown = false
         guard value != destination else { if value == .files { goRoot() }; return }
         if value.explorer, destination.explorer { remember(); entries = [] }
@@ -221,6 +222,7 @@ extension AppModel {
     /// Settings, pushed over the explorer from anywhere.
     func openSettings() {
         guard !unlockPrompt else { return }
+        if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         selecting = false
         if destination == .browser { destination = .files; Task { await refresh() } }
         settingsShown = true
@@ -233,7 +235,7 @@ extension AppModel {
         if let identity = entry.publicIdentity {
             let actual = try await BackgroundWork.run { PublicFileIdentity.read(url) }
             guard actual == identity else {
-                throw FMError.unsupported(entry.albumBound ? "The original has moved or been replaced. Relink this shortcut." : "The file has moved or been replaced. Refresh the folder before opening it.")
+                throw FMError.unsupported(entry.albumBound ? "The original has moved or been replaced. Relink this album item." : "The file has moved or been replaced. Refresh the folder before opening it.")
             }
         }
         return OpenFile(entry: entry, url: url)

@@ -104,7 +104,7 @@ struct CommandPalette: View {
             Command(id: "group", title: m.groupByKind ? "Stop Grouping by Kind" : "Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2") { m.groupByKind.toggle() },
             Command(id: "extensions", title: m.showExtensions ? "Hide File Extensions" : "Show File Extensions", symbol: "textformat") { m.showExtensions.toggle() },
             Command(id: "select", title: "Select Items", symbol: "checkmark.circle") { m.selecting = true },
-            Command(id: "playlists", title: "Albums", symbol: "rectangle.stack") { m.playlistLibrary = true },
+            Command(id: "playlists", title: "Albums", symbol: "rectangle.stack") { m.showAlbums() },
             Command(id: "pictureGroups", title: "Picture Groups", symbol: "rectangle.on.rectangle.angled") { m.pictureGroupsShown = true },
             Command(id: "refresh", title: "Refresh", symbol: "arrow.clockwise") { Task { await m.refresh() } },
         ]

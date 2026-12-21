@@ -73,7 +73,7 @@ struct MediaStageSnapshot: Codable {
     }
 
     var kind: FileKind { file.entry.kind }
-    var name: String { file.entry.name }
+    var name: String { file.entry.displayedName }
     var privateMedia: Bool { file.entry.vaultID != nil }
     /// Width ÷ height of what is shown, once known. Audio windows are wide enough for their controls.
     var aspect: Double? {

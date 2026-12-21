@@ -990,8 +990,8 @@ public actor VaultStore {
         let s = try current()
         var items = Set(s.inventory.items.keys.map(\.uuidString))
         for album in try playlists() {
-            if album.cover?.thumbnail != nil { items.insert(album.coverCacheIdentity) }
-            for style in album.shortcutStyles ?? [] where style.artwork != nil || style.thumbnail != nil {
+            if album.cover?.thumbnail != nil || album.cover?.automaticThumbnail == true { items.insert(album.coverCacheIdentity) }
+            for style in album.shortcutStyles ?? [] where style.artwork != nil || style.thumbnail != nil || style.automaticThumbnail == true {
                 items.insert(album.shortcutCacheIdentity(style))
             }
         }

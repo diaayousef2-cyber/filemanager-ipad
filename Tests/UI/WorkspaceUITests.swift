@@ -62,7 +62,64 @@ import XCTest
         XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))
         if !app.buttons["player.close"].waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch.tap() }
         app.buttons["player.close"].tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10), "Closing playback returns to the album")
+        XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch.exists)
+        app.navigationBars[name].buttons["Albums"].tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10))
+        app.navigationBars["Albums"].buttons["Done"].tap()
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
+    }
+
+    func testAlbumFolderAddGridRenameReorderAndRemove() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture", "--album-ui-fixture"]; app.launch()
+        _ = pausedPlayer(app)
+        app.buttons["player.close"].tap()
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
+        app.buttons["playlists.open"].tap()
+        app.buttons["New"].tap(); app.buttons["New Album"].tap()
+        let name = "Folder style " + UUID().uuidString.prefix(5)
+        let field = app.alerts.textFields["Name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
+        app.alerts.buttons["Create"].tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10)); app.staticTexts[name].tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+        app.buttons["album.add"].tap()
+        XCTAssertTrue(app.buttons["album.files.layout"].waitForExistence(timeout: 10))
+        app.buttons["album.files.layout"].tap(); app.buttons["List"].tap()
+        app.buttons["album.files.layout"].tap(); app.buttons["Grid"].tap()
+        let projects = app.buttons["album.file.Projects"]
+        XCTAssertTrue(projects.waitForExistence(timeout: 10)); projects.tap()
+        let folder = app.buttons["album.file.Workspace fixtures"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 10)); folder.tap()
+        for clip in ["Clip 1.mp4", "Clip 2.mp4", "Clip 3.mp4"] {
+            let button = app.buttons["album.file." + clip]; XCTAssertTrue(button.waitForExistence(timeout: 10)); button.tap()
+        }
+        app.buttons["album.files.confirm"].tap()
+        let first = app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch
+        let third = app.descendants(matching: .any)["playlist.item.Clip 3.mp4"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(third.waitForExistence(timeout: 10))
+        app.buttons["View Options"].tap(); app.buttons["List"].tap()
+        XCTAssertTrue(third.waitForExistence(timeout: 10))
+        third.press(forDuration: 0.7, thenDragTo: first)
+        let reordered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in third.exists && first.exists && third.frame.minY < first.frame.minY }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reordered], timeout: 12), .completed)
+        first.press(forDuration: 1.0)
+        app.buttons["Rename"].tap()
+        let rename = app.alerts.textFields["Name"]
+        XCTAssertTrue(rename.waitForExistence(timeout: 7))
+        rename.tap(); rename.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Clip 1.mp4".count)); rename.typeText("Album title")
+        app.alerts.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Album title"].waitForExistence(timeout: 8))
+        attach("Album grid list and reordered independent name", app)
+        third.press(forDuration: 1.0); app.buttons["Remove from Album"].tap()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: third)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
+        app.navigationBars[name].buttons["Albums"].tap()
+        app.navigationBars["Albums"].buttons["Done"].tap()
+        tile("Projects", app).tap(); tile("Workspace fixtures", app).tap()
+        XCTAssertTrue(tile("Clip 1.mp4", app).waitForExistence(timeout: 10), "original name remains unchanged")
+        XCTAssertTrue(tile("Clip 3.mp4", app).exists, "removed album item did not delete the original")
     }
 
     /// Picture, a second picture from the explorer, docking (the explorer moves aside), the

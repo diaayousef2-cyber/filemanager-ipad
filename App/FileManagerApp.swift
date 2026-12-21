@@ -112,6 +112,10 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var publicPath: String?
     var publicIdentity: PublicFileIdentity?
     var albumBound = false
+    /// Presentation only; the name/path used to open, export and edit
+    /// the actual file stay unchanged.
+    var albumTitle: String?
+    var displayedName: String { albumTitle ?? name }
     var vaultID: UUID?
     /// A video's chosen thumbnail (still or live, with its crop); nil is automatic.
     var thumbnail: ThumbnailChoice?
@@ -245,6 +249,8 @@ final class AppModel: ObservableObject {
     @Published var playlistLoadFailed = false
     @Published var loadingPlaylists = true
     @Published var playlistLibrary = false
+    @Published var albumBrowserModal = false
+    var albumBrowserVisible: Bool { playlistLibrary || albumBrowserModal }
     @Published var albumNavigationPath: [UUID] = []
     @Published var playlistCandidate: AlbumDestinationRequest?
     /// Saved picture groups of the open library, read the first time they are needed.

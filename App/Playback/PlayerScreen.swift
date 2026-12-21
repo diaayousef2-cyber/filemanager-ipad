@@ -86,7 +86,7 @@ struct PlayerScreen: View {
         .persistentSystemOverlays(live.controlsVisible ? .automatic : .hidden)
         .background(VolumeHost())
         .background {
-            if !live.modalOpen, model.playlistCandidate == nil, !model.playlistLibrary {
+            if !live.modalOpen, model.playlistCandidate == nil, !model.albumBrowserModal {
                 PlayerShortcuts(stage: stage, live: live, item: item, expanded: expanded, close: close).id(ObjectIdentifier(item))
             }
         }
@@ -372,7 +372,7 @@ struct PlayerScreen: View {
             }
             Section {
                 Button("Add to Album…", systemImage: "text.badge.plus") { model.playlistCandidate = AlbumDestinationRequest(entries: [item.file.entry]) }
-                Button("Open Albums…", systemImage: "rectangle.stack") { model.playlistLibrary = true }
+                Button("Open Albums…", systemImage: "rectangle.stack") { model.showAlbums(fromPlayer: true) }
                 if let playback {
                     Button(item.kind == .audio ? "Audio Tools…" : "Edit Video…", systemImage: "slider.horizontal.3") { playback.pause(); tools = true }
                     if item.kind == .video, !playback.usingVLC, !playback.streamed {
@@ -382,7 +382,7 @@ struct PlayerScreen: View {
                     if !playback.usingVLC, !playback.editedRecording { Button("Play with VLC (More Formats)", systemImage: "arrow.triangle.2.circlepath", action: playback.switchDecoder) }
                     else if playback.applePlayable { Button("Play with Apple Decoder", systemImage: "arrow.triangle.2.circlepath", action: playback.switchToApple) }
                 }
-                Button("Show in Folder", systemImage: "folder") { let entry = item.file.entry; stage.close(item.id); model.show(.files); model.reveal(entry) }
+                Button("Show in Folder", systemImage: "folder") { let entry = item.file.entry; stage.close(item.id); model.closeAlbums(); model.show(.files); model.reveal(entry) }
                     .disabled(item.privateMedia != model.inVault)
             }
             Button(expanded ? "Close" : "Close Player", systemImage: "xmark", role: .destructive) { stage.close(item.id) }
@@ -910,7 +910,7 @@ private struct UpNextList: View {
                             HStack(spacing: 12) {
                                 Image(systemName: entry.id == item.file.entry.id ? "speaker.wave.2.fill" : entry.kind.symbol)
                                     .foregroundStyle(entry.id == item.file.entry.id ? Design.accent : .secondary).frame(width: 24)
-                                Text(entry.name).lineLimit(1).foregroundStyle(.primary)
+                                Text(entry.displayedName).lineLimit(1).foregroundStyle(.primary)
                             }.frame(minHeight: 44)
                         }
                         .id(entry.id)
