@@ -49,7 +49,11 @@ extension AppModel {
     }
     /// Only a lock stops a whole job; other errors belong to one item.
     static func stopsJob(_ error: Error) -> Bool {
-        error is CancellationError || (error as? FMError) == .locked
+        if error is CancellationError || (error as? FMError) == .locked { return true }
+        if let error = error as? CocoaError, error.code == .fileWriteOutOfSpace { return true }
+        if let error = error as? POSIXError, error.code == .ENOSPC { return true }
+        let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+        return underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(ENOSPC)
     }
 
     // MARK: Creating and importing
@@ -620,7 +624,7 @@ extension AppModel {
         guard entry.kind == .video, !entry.inTrash, choice?.valid ?? true else { return }
         startJob("Setting thumbnail", symbol: "photo", weight: .light) { _ in
             if let id = entry.vaultID { try await self.vault.setThumbnail(id, choice: choice) }
-            else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice) }
+            else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice, expectedIdentity: entry.publicIdentity) }
             else { return }
             await ThumbnailLoader.shared.forget([entry], model: self)
         }

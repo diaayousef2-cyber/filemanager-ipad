@@ -230,8 +230,11 @@ extension AppModel {
         if let id = entry.trashedID, entry.vaultID == nil { return OpenFile(entry: entry, url: try publicStore.trashedURL(id)) }
         guard let path = entry.publicPath else { throw FMError.invalidData }
         let url = try publicStore.fileURL(path)
-        if entry.albumBound, let identity = entry.publicIdentity, PublicFileIdentity.read(url) != identity {
-            throw FMError.unsupported("The original has moved or been replaced. Relink this shortcut.")
+        if let identity = entry.publicIdentity {
+            let actual = try await BackgroundWork.run { PublicFileIdentity.read(url) }
+            guard actual == identity else {
+                throw FMError.unsupported(entry.albumBound ? "The original has moved or been replaced. Relink this shortcut." : "The file has moved or been replaced. Refresh the folder before opening it.")
+            }
         }
         return OpenFile(entry: entry, url: url)
     }

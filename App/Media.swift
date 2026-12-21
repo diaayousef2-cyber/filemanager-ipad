@@ -298,6 +298,9 @@ struct FilePreview: View {
     @State private var bytes: Data?
     @State private var text = ""
     @State private var original = ""
+    @State private var baseline: Data?
+    @State private var baselineIdentity: PublicFileIdentity?
+    @State private var saving = false
     @State private var error: String?
     @State private var loaded = false
     @State private var tempURL: URL?
@@ -309,7 +312,7 @@ struct FilePreview: View {
         NavigationStack {
             Group {
                 if file.entry.kind == .pdf, let bytes { PDFViewRepresentable(data: bytes) }
-                else if file.entry.kind == .text, loaded { TextEditor(text: $text).font(.system(.body, design: .monospaced)).padding(8).accessibilityIdentifier("editor.text") }
+                else if file.entry.kind == .text, loaded { TextEditor(text: $text).font(.system(.body, design: .monospaced)).padding(8).accessibilityIdentifier("editor.text").disabled(file.entry.inTrash) }
                 else if file.entry.kind == .html, let bytes { OfflineHTML(data: bytes) }
                 else if file.entry.kind == .archive { ArchiveView(file: file) }
                 else if file.entry.kind == .document, let url = tempURL ?? file.url { QuickLookView(url: url) }
@@ -318,23 +321,27 @@ struct FilePreview: View {
             }
             .navigationTitle(file.entry.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { model.closePreview() } } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { model.closePreview() } }.disabled(saving) }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if file.entry.kind == .text { Button("Save", action: save).disabled(text == original) }
+                    if file.entry.kind == .text { Button("Save", action: save).disabled(file.entry.inTrash || !loaded || saving || baseline == nil || text == original) }
                     if file.reader != nil && file.entry.kind == .document && tempURL == nil { Button("System preview") { allowTemp = true }.disabled(materializing) }
                 }
             }
         }
         .task { await load() }
         .onChange(of: text) { _, value in
-            if loaded, model.opened?.id == file.id { model.previewWorkspace.note = value == original ? nil : value }
+            if loaded, model.opened?.id == file.id {
+                model.previewWorkspace.note = value == original ? nil : value
+                model.previewWorkspace.noteBaseline = value == original ? nil : baseline
+                model.previewWorkspace.noteIdentity = value == original ? nil : baselineIdentity
+            }
         }
         .confirmationDialog("Discard unsaved changes?", isPresented: $leaving) { Button("Discard", role: .destructive) { model.closePreview() }; Button("Keep editing", role: .cancel) {} }
         .alert("Document", isPresented: Binding(get: { loaded && error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         .alert("Create a temporary decrypted copy?", isPresented: $allowTemp) {
             Button("Create protected copy") { materializeTask = Task { await materialize() } }; Button("Cancel", role: .cancel) {}
         } message: { Text("This viewer requires a file URL. A protected temporary copy will be removed when the viewer closes or the app locks.") }
-        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); bytes = nil; text = ""; original = ""; removeTemp() }
+        .onDisappear { model.previewDisappeared(file); materializeTask?.cancel(); bytes = nil; text = ""; original = ""; baseline = nil; baselineIdentity = nil; removeTemp() }
     }
     @MainActor private func load() async {
         do {
@@ -342,10 +349,19 @@ struct FilePreview: View {
             case .pdf, .html:
                 bytes = try await BackgroundWork.run { [file] in try file.data(limit: DeviceBudget.documentBytes) }
             case .text:
-                let data = try await BackgroundWork.run { [file] in try file.data(limit: 8 * 1_048_576) }
-                guard let decoded = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw FMError.unsupported("The text encoding is not UTF-8 or UTF-16. Export to open in another editor.") }
+                let loadedDocument = try await BackgroundWork.run { [file] in
+                    let identity = file.url.flatMap(PublicFileIdentity.read)
+                    let data = try file.data(limit: 8 * 1_048_576)
+                    guard file.url.flatMap(PublicFileIdentity.read) == identity else { throw FMError.conflict }
+                    return (data, Checksum.sha256(data), identity)
+                }
+                guard let decoded = String(data: loadedDocument.0, encoding: .utf8) ?? String(data: loadedDocument.0, encoding: .utf16) else { throw FMError.unsupported("The text encoding is not UTF-8 or UTF-16. Export to open in another editor.") }
                 try Task.checkCancellation()
-                original = decoded; text = model.previewWorkspace.note ?? decoded; loaded = true
+                guard model.opened?.id == file.id else { return }
+                let workspace = model.previewWorkspace
+                baseline = workspace.note != nil ? workspace.noteBaseline ?? loadedDocument.1 : loadedDocument.1
+                baselineIdentity = workspace.note != nil ? workspace.noteIdentity ?? loadedDocument.2 : loadedDocument.2
+                original = decoded; text = workspace.note ?? decoded; loaded = true
             case .document:
                 if file.url == nil { error = "Office and other system document previews require a protected temporary copy. Tap System preview to create one." }
             default: break
@@ -353,15 +369,36 @@ struct FilePreview: View {
         } catch { self.error = error.localizedDescription }
     }
     @MainActor private func save() {
-        let content = text
-        model.run("Saving “" + file.entry.name + "”", symbol: "square.and.arrow.down", weight: .light, onError: { error = $0.localizedDescription }) {
-            if let id = file.entry.vaultID { try await model.vault.saveText(id, text: content) }
+        guard !saving, !file.entry.inTrash, let expected = baseline else { return }
+        let content = text, identity = baselineIdentity, token = model.epoch
+        saving = true
+        model.startJob("Saving " + file.entry.name, symbol: "square.and.arrow.down", weight: .light,
+                       onError: { failure in
+            error = (failure as? FMError) == .conflict
+                ? "The original changed while you were editing. Your draft is still here; copy it or reopen the original before replacing it."
+                : failure.localizedDescription
+        }, cleanup: { saving = false }) { _ in
+            var rebound: (PublicFileIdentity, PublicFileIdentity)?
+            if let id = file.entry.vaultID { try await model.vault.saveText(id, text: content, expectedDigest: expected) }
             else if let path = file.entry.publicPath {
-                let (old, new) = try await model.publicStore.writeText(content, path: path)
-                if let old, let new, old != new { try await model.rebindPublicAlbumOriginal(path: path, from: old, to: new) }
+                let (old, new) = try await model.publicStore.writeText(content, path: path, expectedDigest: expected, expectedIdentity: identity)
+                baselineIdentity = new
+                if let old, let new, old != new { rebound = (old, new) }
             }
-            original = content
-            if model.opened?.id == file.id { model.previewWorkspace.note = text == content ? nil : text }
+            let digest = Checksum.sha256(Data(content.utf8))
+            if token == model.epoch, model.opened?.id == file.id {
+                original = content; baseline = digest
+                if let new = baselineIdentity { model.opened?.entry.publicIdentity = new }
+                model.previewWorkspace.note = text == content ? nil : text
+                model.previewWorkspace.noteBaseline = text == content ? nil : digest
+                model.previewWorkspace.noteIdentity = text == content ? nil : baselineIdentity
+            }
+            // The bytes already committed; a metadata conflict must not report
+            // that the document itself failed to save.
+            if let path = file.entry.publicPath, let (old, new) = rebound {
+                do { try await model.rebindPublicAlbumOriginal(path: path, from: old, to: new) }
+                catch { if token == model.epoch { model.notice = "Saved the document, but an album shortcut needs relinking." } }
+            }
         }
     }
     @MainActor private func materialize() async {

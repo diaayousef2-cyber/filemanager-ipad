@@ -15,6 +15,8 @@ public enum ChecksumKind: String, CaseIterable, Sendable, Identifiable {
 /// file of any size needs only one chunk of memory. Cancellation is checked per chunk.
 public enum Checksum {
     public static let chunkSize = 1_048_576
+    /// Compact optimistic-concurrency baseline for small in-memory documents.
+    public static func sha256(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
 
     /// `read(offset, count)` returns up to `count` bytes at `offset`; an empty result ends the data
     /// early (which is an error when `length` promised more). `progress` receives bytes done.

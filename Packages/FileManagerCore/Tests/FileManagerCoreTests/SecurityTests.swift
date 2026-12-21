@@ -347,6 +347,34 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(Set(report.missing), Set(["damaged.bin", "missing.txt"]))
         let files = try await restored.allFiles(); XCTAssertEqual(files.map(\.name), ["fine.txt"])
     }
+    func testStaleDocumentEditsNeverOverwriteNewerContent() async throws {
+        let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let note = try await vault.createText(name: "note.txt", text: "original", parent: nil)
+        let oldDigest = Checksum.sha256(Data("original".utf8))
+        try await vault.saveText(note.id, text: "newer")
+        do { try await vault.saveText(note.id, text: "stale draft", expectedDigest: oldDigest); XCTFail("Overwrote newer private note") } catch FMError.conflict {}
+        let current = try await vault.reader(for: note.id)
+        XCTAssertEqual(try current.all(), Data("newer".utf8)); await vault.release(current)
+        try await vault.saveText(note.id, text: "fresh draft", expectedDigest: Checksum.sha256(Data("newer".utf8)))
+        let publicStore = PublicStore(root: scratch.appendingPathComponent("public"), trash: scratch.appendingPathComponent("trash"))
+        try await publicStore.prepare()
+        let path = try await publicStore.save(Data("original".utf8), named: "note.txt", in: "Projects")
+        let url = try publicStore.fileURL(path), identity = PublicFileIdentity.read(url)
+        try Data("different".utf8).write(to: url)
+        do { _ = try await publicStore.writeText("stale draft", path: path, expectedDigest: oldDigest, expectedIdentity: identity); XCTFail("Overwrote newer public note") } catch FMError.conflict {}
+        XCTAssertEqual(try Data(contentsOf: url), Data("different".utf8))
+        let previous = try publicStore.fileURL("Projects/old.txt")
+        try FileManager.default.moveItem(at: url, to: previous)
+        try Data("different".utf8).write(to: url)
+        if let identity {
+            do { _ = try await publicStore.writeText("stale draft", path: path, expectedDigest: Checksum.sha256(Data("different".utf8)), expectedIdentity: identity); XCTFail("Overwrote a replacement original") } catch FMError.conflict {}
+        }
+        XCTAssertEqual(try Data(contentsOf: previous), Data("different".utf8))
+        _ = try await publicStore.writeText("fresh draft", path: path, expectedDigest: Checksum.sha256(Data("different".utf8)), expectedIdentity: PublicFileIdentity.read(url))
+        XCTAssertEqual(try Data(contentsOf: url), Data("fresh draft".utf8))
+    }
+
     func testSetupAndRestoreNeverReplaceRecoverableData() async throws {
         let target = scratch.appendingPathComponent("damaged"), sourceRoot = scratch.appendingPathComponent("source-vault")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)

@@ -148,7 +148,11 @@ public actor PublicStore {
                         try fm.moveItem(at: interim, to: folder.appendingPathComponent(free))
                     }
                 }
+                for directory in Set(try intent.steps.map { try PathPolicy.child($0.original, of: root).deletingLastPathComponent() }) {
+                    try FileSystemSupport.synchronizeDirectory(directory)
+                }
                 try fm.removeItem(at: file)
+                try FileSystemSupport.synchronizeDirectory(renamesRoot)
             } catch { completed = false }
         }
         return completed
@@ -381,13 +385,22 @@ public actor PublicStore {
         return Self.join(folder, unique)
     }
     @discardableResult
-    public func writeText(_ text: String, path: String) throws -> (PublicFileIdentity?, PublicFileIdentity?) {
+    public func writeText(_ text: String, path: String, expectedDigest: Data? = nil, expectedIdentity: PublicFileIdentity? = nil) throws -> (PublicFileIdentity?, PublicFileIdentity?) {
         try mutable(path)
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
         let url = try PathPolicy.child(path, of: root), data = Data(text.utf8)
-        let before = PublicFileIdentity.read(url)
-        if (try? BoundedIO.read(url, limit: 8 * 1_048_576)) == data { return (before, before) }
-        try data.write(to: url, options: .atomic)
+        let stamp = try FileSystemSupport.Stamp(url), before = PublicFileIdentity.read(url)
+        guard expectedIdentity == nil || expectedIdentity == before else { throw FMError.conflict }
+        let current = try BoundedIO.read(url, limit: 8 * 1_048_576)
+        if let expectedDigest, Checksum.sha256(current) != expectedDigest { throw FMError.conflict }
+        guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
+        if current == data { return (before, before) }
+        // Small documents are staged and flushed exactly once, then published
+        // only if the original has not changed while the staging write ran.
+        try FileSystemSupport.publish(data, to: url, replacing: true) {
+            guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
+        }
+        try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent())
         return (before, PublicFileIdentity.read(url))
     }
     public func createText(_ text: String, path: String) throws {
@@ -454,10 +467,16 @@ public actor PublicStore {
         let encoded = try JSONEncoder().encode(intent)
         guard encoded.count <= 16 * 1_048_576 else { throw FMError.tooLarge }
         try FileSystemSupport.publish(encoded, to: intentFile, replacing: false)
+        // The plan must survive a power loss before any original name moves.
+        try FileSystemSupport.synchronizeDirectory(renamesRoot)
+        let affected = Set(try intent.steps.map { try PathPolicy.child($0.original, of: root).deletingLastPathComponent() })
         var keepIntent = false
         defer {
             if keepIntent { checkedRenames = false }
-            else { try? fm.removeItem(at: intentFile) }
+            else {
+                try? fm.removeItem(at: intentFile)
+                try? FileSystemSupport.synchronizeDirectory(renamesRoot)
+            }
         }
         var stepIndex = 0
         do {
@@ -483,8 +502,14 @@ public actor PublicStore {
                 do { try fm.moveItem(at: step.from, to: step.original) }
                 catch { keepIntent = true }
             }
+            // Do not retire the durable rename plan until rollback itself is
+            // durable. A later prepare can finish any remaining interim name.
+            do { for directory in affected { try FileSystemSupport.synchronizeDirectory(directory) } }
+            catch { keepIntent = true }
             throw error
         }
+        do { for directory in affected { try FileSystemSupport.synchronizeDirectory(directory) } }
+        catch { keepIntent = true; throw error }
         return changes.map { Self.join(($0.path as NSString).deletingLastPathComponent, $0.name) }
     }
     /// Moves or copies one item into `folder`, keeping both when a name is taken. Copying into
@@ -579,11 +604,16 @@ public actor PublicStore {
         ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: url.pathExtension) == .video)
     }
     /// Stores the video's thumbnail choice with the file (nil: automatic).
-    public nonisolated func setThumbnail(_ path: String, choice: ThumbnailChoice?) throws {
+    public nonisolated func setThumbnail(_ path: String, choice: ThumbnailChoice?, expectedIdentity: PublicFileIdentity? = nil) throws {
         let url = try PathPolicy.child(path, of: root)
         if let choice { guard choice.valid else { throw FMError.invalidData } }
+        guard expectedIdentity == nil || expectedIdentity == PublicFileIdentity.read(url) else { throw FMError.conflict }
+        let existing = ItemAttributes.get(ItemAttributes.thumbnail, at: url.path)
+        let legacy = ItemAttributes.get(ItemAttributes.poster, at: url.path)
+        if let choice, let existing, let old = ThumbnailChoice(encoded: existing), old.samePresentation(as: choice), legacy == nil { return }
+        if existing == choice?.encoded(), legacy == nil { return }
         try ItemAttributes.set(ItemAttributes.thumbnail, choice?.encoded(), at: url.path)
-        try ItemAttributes.set(ItemAttributes.poster, nil, at: url.path)
+        if legacy != nil { try ItemAttributes.set(ItemAttributes.poster, nil, at: url.path) }
     }
 
     // MARK: Recently Deleted

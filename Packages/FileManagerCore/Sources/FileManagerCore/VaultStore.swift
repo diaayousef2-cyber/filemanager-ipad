@@ -972,6 +972,7 @@ public actor VaultStore {
     public func setThumbnail(_ id: UUID, choice: ThumbnailChoice?) throws {
         guard choice?.valid ?? true, var item = try inventory[id], !item.folder else { throw FMError.invalidData }
         guard item.thumbnail != choice else { return }
+        if let old = item.thumbnail, let choice, old.samePresentation(as: choice) { return }
         item.thumbnail = choice
         try commit(InventoryChange(upserts: [item]))
     }
@@ -1181,12 +1182,21 @@ public actor VaultStore {
         }
         try commit(InventoryChange(upserts: upserts))
     }
-    public func saveText(_ id: UUID, text: String) throws {
+    public func saveText(_ id: UUID, text: String, expectedDigest: Data? = nil) throws {
         let s = try current()
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
         guard var item = s.inventory[id], !item.folder, item.kind == .text else { throw FMError.invalidPath }
         let data = Data(text.utf8), contentID = UUID(), old = item.storageID
-        if item.size == Int64(data.count), let reader = try? CryptoReader(url: blob(old, in: s.directory), master: s.master, expectedID: old) {
+        let original = blob(old, in: s.directory)
+        let baselineStamp = try expectedDigest.map { _ in try FileSystemSupport.Stamp(original) }
+        if let expectedDigest {
+            let reader = try CryptoReader(url: blob(old, in: s.directory), master: s.master, expectedID: old)
+            defer { reader.revoke() }
+            guard reader.size == UInt64(item.size) else { throw FMError.invalidData }
+            let current = try reader.all(limit: 8 * 1_048_576)
+            guard Checksum.sha256(current) == expectedDigest else { throw FMError.conflict }
+            if current == data { return }
+        } else if item.size == Int64(data.count), let reader = try? CryptoReader(url: blob(old, in: s.directory), master: s.master, expectedID: old) {
             defer { reader.revoke() }
             if try reader.read(offset: 0, count: data.count) == data { return }
         }
@@ -1195,7 +1205,10 @@ public actor VaultStore {
         try CryptoReader.write(data: data, to: target, master: s.master, id: contentID)
         item.contentID = contentID; item.size = Int64(data.count); item.modified = Date()
         // Existing preview leases may finish reading their immutable old inode.
-        do { try commit(InventoryChange(upserts: [item]), discarding: [old], in: s.directory) }
+        do {
+            if let baselineStamp, try FileSystemSupport.Stamp(original) != baselineStamp { throw FMError.conflict }
+            try commit(InventoryChange(upserts: [item]), discarding: [old], in: s.directory)
+        }
         catch {
             if !s.ledger.uncertainAppend {
                 do { try fm.removeItem(at: target) } catch { s.needsRecovery = true }

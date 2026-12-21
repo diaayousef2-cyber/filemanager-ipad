@@ -3,6 +3,10 @@ import FileManagerCore
 
 struct PreviewWorkspace: Codable {
     var note: String?
+    /// The exact bytes and original identity that the in-memory draft began
+    /// from. Preserve them across lock/background, never silently rebase.
+    var noteBaseline: Data?
+    var noteIdentity: PublicFileIdentity?
     var seconds = 0.0
     var rate: Float = 1
     var edits = VideoEdits()
