@@ -93,6 +93,9 @@ public actor VaultStore {
         var albumCache: [FileAlbum]?
         var albumStamp: FileSystemSupport.Stamp?
         var annotationMigrationChecked = false
+        /// Only a digest and filesystem revision, never another plaintext
+        /// copy of a potentially large browser or presentation document.
+        var metadataRevisions: [String: MetadataRevision] = [:]
         var spare: SpareLibrary?
         var marked = false
         var needsRecovery = false
@@ -100,6 +103,10 @@ public actor VaultStore {
             self.directory = directory; self.master = master; self.catalog = catalog; self.main = main; self.mainID = mainID
             self.ledger = ledger; self.inventory = inventory
         }
+    }
+    struct MetadataRevision {
+        let stamp: FileSystemSupport.Stamp?
+        let digest: Data?
     }
     private(set) var session: Session?
     /// Writers and spools of unfinished private downloads; they lose their keys at lock.
@@ -524,7 +531,7 @@ public actor VaultStore {
         var stats = FolderStatistics()
         func add(_ item: LibraryItem) { if item.folder { stats.folders += 1 } else { stats.files += 1; stats.bytes += item.size } }
         guard let id else {
-            for item in inventory.items.values where !inventory.isHidden(item.id) { add(item) }
+            for item in inventory.items.values where includingDeleted || !inventory.isHidden(item.id) { add(item) }
             return stats
         }
         guard let item = inventory[id] else { throw FMError.invalidPath }
@@ -614,7 +621,7 @@ public actor VaultStore {
     public func deletePermanently(_ ids: [UUID]) throws {
         let s = try current(), inventory = s.inventory
         var doomed = Set<UUID>(), order: [UUID] = []
-        for id in ids where inventory[id] != nil {
+        for id in topLevel(ids, in: inventory) where inventory[id] != nil {
             for member in [id] + inventory.descendants(of: id, liveOnly: false) where doomed.insert(member).inserted { order.append(member) }
         }
         guard !order.isEmpty else { return }
@@ -884,7 +891,9 @@ public actor VaultStore {
         guard data.count < 32 * 1_048_576 - 28 else { throw FMError.tooLarge }
         guard try FileSystemSupport.Stamp.existing(url) == s.albumStamp else { throw FMError.conflict }
         try FileSystemSupport.publish(KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/playlists/v1".utf8)),
-                                      to: url, replacing: s.albumStamp != nil)
+                                      to: url, replacing: s.albumStamp != nil) {
+            guard try FileSystemSupport.Stamp.existing(url) == s.albumStamp else { throw FMError.conflict }
+        }
         try FileSystemSupport.synchronizeDirectory(s.directory)
         s.albumStamp = try FileSystemSupport.Stamp(url); s.albumCache = lists
     }
@@ -897,6 +906,39 @@ public actor VaultStore {
         try FileAlbum.validate(lists, privateMode: true); return lists
     }
 
+    /// The small persistent side documents are independent from file data.
+    /// Authenticate and remember their revisions on read; identical writes
+    /// then skip encryption and disk entirely. An externally changed document
+    /// is never overwritten by an old in-memory copy.
+    private func readMetadata(_ filename: String, domain: Data, limit: Int, in s: Session) throws -> Data? {
+        let url = s.directory.appendingPathComponent(filename)
+        guard let stamp = try FileSystemSupport.Stamp.existing(url) else {
+            s.metadataRevisions[filename] = MetadataRevision(stamp: nil, digest: nil)
+            return nil
+        }
+        let data = try KeyDerivation.open(BoundedIO.read(url, limit: limit + 28), key: s.master, aad: domain)
+        guard data.count <= limit, try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
+        s.metadataRevisions[filename] = MetadataRevision(stamp: stamp, digest: Checksum.sha256(data))
+        return data
+    }
+
+    private func writeMetadata(_ data: Data, filename: String, domain: Data, limit: Int, in s: Session) throws {
+        guard data.count <= limit else { throw FMError.tooLarge }
+        let url = s.directory.appendingPathComponent(filename)
+        let stamp = try FileSystemSupport.Stamp.existing(url)
+        let digest = Checksum.sha256(data)
+        if let previous = s.metadataRevisions[filename] {
+            guard stamp == previous.stamp else { throw FMError.conflict }
+            if previous.digest == digest { return }
+        }
+        let sealed = try KeyDerivation.seal(data, key: s.master, aad: domain)
+        try FileSystemSupport.publish(sealed, to: url, replacing: stamp != nil) {
+            guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
+        }
+        try FileSystemSupport.synchronizeDirectory(s.directory)
+        s.metadataRevisions[filename] = MetadataRevision(stamp: try FileSystemSupport.Stamp(url), digest: digest)
+    }
+
     // MARK: Picture groups
 
     static let pictureGroupsDomain = Data("FileManager/picture-groups/v1".utf8)
@@ -904,26 +946,25 @@ public actor VaultStore {
     /// they follow moves; items gone from the library are left out when a group opens.
     public func pictureGroups() throws -> [PictureGroup] {
         let s = try current()
-        let url = s.directory.appendingPathComponent("groups.dat")
-        guard fm.fileExists(atPath: url.path) else { return [] }
-        return try Self.decodePictureGroups(at: url, key: s.master)
+        guard let data = try readMetadata("groups.dat", domain: Self.pictureGroupsDomain, limit: PictureGroups.storageLimit, in: s) else { return [] }
+        return try Self.decodePictureGroups(data)
     }
     public func savePictureGroups(_ groups: [PictureGroup], session token: UUID? = nil) throws {
         let s = try current()
         if let token, token != s.albumSession { throw FMError.locked }
-        if try pictureGroups() == groups { return }
+        if s.metadataRevisions["groups.dat"] == nil, try pictureGroups() == groups { return }
         try PictureGroups.validate(groups, privateMode: true)
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .secondsSince1970
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .secondsSince1970; encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(groups)
-        guard data.count <= PictureGroups.storageLimit else { throw FMError.tooLarge }
-        try KeyDerivation.seal(data, key: s.master, aad: Self.pictureGroupsDomain)
-            .write(to: s.directory.appendingPathComponent("groups.dat"), options: [.atomic, .completeFileProtection])
+        try writeMetadata(data, filename: "groups.dat", domain: Self.pictureGroupsDomain, limit: PictureGroups.storageLimit, in: s)
     }
     static func decodePictureGroups(at url: URL, key: SymmetricKey) throws -> [PictureGroup] {
         let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard flags.isRegularFile == true, flags.isSymbolicLink != true else { throw FMError.invalidData }
         let sealed = try BoundedIO.read(url, limit: PictureGroups.storageLimit + 28)
-        let data = try KeyDerivation.open(sealed, key: key, aad: pictureGroupsDomain)
+        return try decodePictureGroups(KeyDerivation.open(sealed, key: key, aad: pictureGroupsDomain))
+    }
+    private static func decodePictureGroups(_ data: Data) throws -> [PictureGroup] {
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
         let groups = try decoder.decode([PictureGroup].self, from: data)
         try PictureGroups.validate(groups, privateMode: true); return groups
@@ -1002,19 +1043,14 @@ public actor VaultStore {
     /// damaged data is an empty book: positions are a convenience, never worth an error.
     public func resumeBook() -> ResumeBook {
         guard let s = session else { return ResumeBook() }
-        let url = s.directory.appendingPathComponent("resume.dat")
-        guard let flags = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
-              let sealed = try? BoundedIO.read(url, limit: 4 * 1_048_576 + 28),
-              let data = try? KeyDerivation.open(sealed, key: s.master, aad: Data("FileManager/resume/v2".utf8)),
+        guard let data = try? readMetadata("resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: 4 * 1_048_576, in: s),
               let book = try? ResumeBook.decode(data) else { return ResumeBook() }
         return book
     }
     public func saveResumeBook(_ book: ResumeBook) throws {
         let s = try current()
-        let data = try JSONEncoder().encode(book)
-        guard data.count <= 4 * 1_048_576 else { throw FMError.tooLarge }
-        try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/resume/v2".utf8))
-            .write(to: s.directory.appendingPathComponent("resume.dat"), options: [.atomic, .completeFileProtection])
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        try writeMetadata(encoder.encode(book), filename: "resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: 4 * 1_048_576, in: s)
     }
 
     // MARK: Manual folder order
@@ -1024,15 +1060,14 @@ public actor VaultStore {
     /// library key. Missing or damaged data is no order: items fall back to import order.
     public func folderOrders(session token: UUID? = nil) -> [String: [String]] {
         guard let s = session, token == nil || token == s.albumSession else { return [:] }
-        return Self.decodeOrders(at: s.directory.appendingPathComponent("order.dat"), key: s.master) ?? [:]
+        guard let data = try? readMetadata("order.dat", domain: Data("FileManager/order/v1".utf8), limit: Self.orderLimit, in: s) else { return [:] }
+        return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
     }
     public func saveFolderOrders(_ orders: [String: [String]], session token: UUID? = nil) throws {
         let s = try current()
         if let token, token != s.albumSession { throw FMError.locked }
-        let data = try JSONEncoder().encode(orders)
-        guard data.count <= Self.orderLimit else { throw FMError.tooLarge }
-        try KeyDerivation.seal(data, key: s.master, aad: Data("FileManager/order/v1".utf8))
-            .write(to: s.directory.appendingPathComponent("order.dat"), options: [.atomic, .completeFileProtection])
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        try writeMetadata(encoder.encode(orders), filename: "order.dat", domain: Data("FileManager/order/v1".utf8), limit: Self.orderLimit, in: s)
     }
     static func decodeOrders(at url: URL, key: SymmetricKey) -> [String: [String]]? {
         guard let flags = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), flags.isRegularFile == true, flags.isSymbolicLink != true,
@@ -1049,17 +1084,14 @@ public actor VaultStore {
         let s = try current()
         var result: [VaultBrowserPart: Data] = [:]
         for part in VaultBrowserPart.allCases {
-            let url = s.directory.appendingPathComponent(part.filename)
-            if let data = try? Self.readBrowserPart(part, at: url, key: s.master) { result[part] = data }
+            if let data = try? readMetadata(part.filename, domain: part.domain, limit: Self.browserLimit, in: s) { result[part] = data }
         }
         return result
     }
 
     public func saveBrowserState(_ data: Data, part: VaultBrowserPart) throws {
         let s = try current()
-        guard data.count <= Self.browserLimit else { throw FMError.tooLarge }
-        try KeyDerivation.seal(data, key: s.master, aad: part.domain)
-            .write(to: s.directory.appendingPathComponent(part.filename), options: [.atomic, .completeFileProtection])
+        try writeMetadata(data, filename: part.filename, domain: part.domain, limit: Self.browserLimit, in: s)
     }
 
     private static func readBrowserPart(_ part: VaultBrowserPart, at url: URL, key: SymmetricKey) throws -> Data {

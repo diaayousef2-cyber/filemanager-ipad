@@ -193,6 +193,9 @@ private struct LibraryFile: Codable {
     let tabDragToken = UUID()
     let residentLimit = BrowserResidency.limit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
     private var dirtyParts: Set<BrowserFilePart> = []
+    // A few hashes of the last successful public snapshots, rather than
+    // duplicate JSON buffers. Detected no-op saves never reach storage.
+    private var publicDigests: [BrowserFilePart: Data] = [:]
     private var due: [BrowserFilePart: ContinuousClock.Instant] = [:]
     private var persistence: Task<Void, Never>?
     private var sessionsSaved = false
@@ -1560,6 +1563,7 @@ private struct LibraryFile: Codable {
 
     private func encoded(_ part: BrowserFilePart) throws -> Data {
         let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         switch part {
         case .sessions:
             let regular = sessions.filter { $0.incognito != true }
@@ -1610,8 +1614,12 @@ private struct LibraryFile: Codable {
                 }
                 let data = try encoded(part)
                 guard data.count <= 16 * 1_048_576 else { throw FMError.tooLarge }
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: url, options: [.atomic, .completeFileProtection])
+                let digest = Checksum.sha256(data)
+                if publicDigests[part] != digest || !FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try data.write(to: url, options: [.atomic, .completeFileProtection])
+                    publicDigests[part] = digest
+                }
                 dirtyParts.remove(part)
                 if part == .sessions { sessionsSaved = true; removeWebDataWhenReleased() }
                 if part == .library { savedShieldTotal = shieldTotal }

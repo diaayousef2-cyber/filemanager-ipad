@@ -387,6 +387,53 @@ final class SecurityTests: XCTestCase {
         try await store.saveFolderOrders(["": ["new"]], session: fresh)
     }
 
+    func testSealedSideMetadataSkipsNoOpsAndRejectsStaleRevisions() async throws {
+        let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        var book = ResumeBook()
+        book.record(key: "item", name: "video", position: 80, duration: 300, now: Date(timeIntervalSince1970: 1_700_000_000))
+        let group = PictureGroup(name: "Group", created: Date(timeIntervalSince1970: 1_700_000_000), members: [PictureGroupMember(source: PlaylistReference(item: UUID()), name: "photo", kind: "image")])
+        let orders = ["": ["one", "two"]]
+        let browser = Data("{\"stable\":true}".utf8)
+        try await vault.saveResumeBook(book)
+        try await vault.savePictureGroups([group])
+        try await vault.saveFolderOrders(orders)
+        try await vault.saveBrowserState(browser, part: .library)
+        let names = ["resume.dat", "groups.dat", "order.dat", "browser-library.dat"]
+        let files = names.map { vault.root.appendingPathComponent($0) }
+        let before = try files.map(FileSystemSupport.Stamp.init)
+        try await vault.saveResumeBook(book)
+        try await vault.savePictureGroups([group])
+        try await vault.saveFolderOrders(orders)
+        try await vault.saveBrowserState(browser, part: .library)
+        XCTAssertEqual(try files.map(FileSystemSupport.Stamp.init), before)
+        await vault.lock()
+        try await vault.unlock(passcode: "2468")
+        let restoredBook = await vault.resumeBook()
+        let restoredGroups = try await vault.pictureGroups()
+        let restoredOrders = await vault.folderOrders()
+        let restoredBrowser = try await vault.browserState()
+        XCTAssertEqual(restoredBook, book)
+        XCTAssertEqual(restoredGroups, [group])
+        XCTAssertEqual(restoredOrders, orders)
+        XCTAssertEqual(restoredBrowser[.library], browser)
+        try await vault.saveResumeBook(restoredBook)
+        try await vault.savePictureGroups(restoredGroups)
+        try await vault.saveFolderOrders(restoredOrders)
+        try await vault.saveBrowserState(browser, part: .library)
+        XCTAssertEqual(try files.map(FileSystemSupport.Stamp.init), before)
+        let orderURL = files[2]
+        let copy = try Data(contentsOf: orderURL)
+        try copy.write(to: orderURL, options: .atomic)
+        do { try await vault.saveFolderOrders(["": ["stale"]]); XCTFail("Overwrote external revision") } catch FMError.conflict {}
+        XCTAssertEqual(try Data(contentsOf: orderURL), copy)
+        _ = await vault.folderOrders()
+        try await vault.saveFolderOrders(["": ["fresh"]])
+        let fresh = await vault.folderOrders()
+        XCTAssertEqual(fresh, ["": ["fresh"]])
+        await vault.lock()
+    }
+
     func testStaleDocumentEditsNeverOverwriteNewerContent() async throws {
         let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
         try await vault.setup(passcode: "2468")
