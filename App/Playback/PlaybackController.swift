@@ -1787,6 +1787,10 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         frontHasStartOption = false
         if oldState == .playing { old.pause() }
         vlc = spare; vlcSpare = old; spareOpenedAtZero = false
+        if let period = repeatPeriod[ObjectIdentifier(spare)], duration != period {
+            duration = period
+            loopApplied = LoopRange(start: 0, end: period, full: true)
+        }
         frontSince = CACurrentMediaTime()
         repeatClock.reset(seconds: start, at: frontSince)
         setFront(slot)

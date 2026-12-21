@@ -30,6 +30,11 @@ enum FMError: Error { case invalidData }
    precondition(muted.omitsAudio)
    var mutedOutput=muted.header; for _ in 0..<muted.repeats { mutedOutput.append(muted.payload) }
    try mutedOutput.write(to:URL(fileURLWithPath:CommandLine.arguments[3]))
+   let hevc = try Data(contentsOf: root.appendingPathComponent("clip-loop-hevc-vfr.mp4"))
+   let vfr = try RepeatMovie.build(hevc, expectedDuration: 2, maximumRepeats: 20, omitAudio: true)
+   precondition(vfr.omitsAudio && abs(vfr.duration - 1.986953) < 0.0000001)
+   var vfrOutput = vfr.header; for _ in 0..<vfr.repeats { vfrOutput.append(vfr.payload) }
+   try vfrOutput.write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
    let large=try RepeatMovie.build(input,expectedDuration:2)
    print("50000 virtual reads, 10000 mutated movies, \(input.count) truncations, audio edit rejection passed; \(large.repeats) passes / \(large.header.count) index bytes / \(large.payload.count) compressed payload bytes")
    try expected.write(to:URL(fileURLWithPath:CommandLine.arguments[2]))

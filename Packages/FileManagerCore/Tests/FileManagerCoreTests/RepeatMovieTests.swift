@@ -24,6 +24,15 @@ final class RepeatMovieTests: XCTestCase {
             XCTAssertEqual(bytes.prefix(read), expected[offset..<(offset + read)])
         }
     }
+    func testMutedHEVCVariableFrameTimingUsesVideoPeriod() throws {
+        let source = try fixture("hevc-vfr")
+        let movie = try RepeatMovie.build(source, expectedDuration: 2, maximumRepeats: 20, omitAudio: true)
+        XCTAssertEqual(movie.duration, 1.986953, accuracy: 0.0000001)
+        XCTAssertTrue(movie.omitsAudio)
+        XCTAssertEqual(movie.repeats, 20)
+        let videoClock = try RepeatMovie.build(source, expectedDuration: 1.986953, maximumRepeats: 2, omitAudio: true)
+        XCTAssertEqual(videoClock.duration, movie.duration)
+    }
     func testUnsupportedAndDamagedMoviesFailClosed() throws {
         let original = try fixture("2s")
         XCTAssertThrowsError(try RepeatMovie.build(original, expectedDuration: 1))

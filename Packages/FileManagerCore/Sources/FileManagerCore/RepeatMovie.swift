@@ -96,11 +96,12 @@ public struct RepeatMovie: Sendable {
         let mvhd = try one(movie, "mvhd"), mf = try timeFields(mvhd.body)
         let scale = try uint(mvhd.body, mf.scale), ticks = try uint(mvhd.body, mf.duration, mf.width)
         guard scale > 0, ticks > 0, ticks <= 3 * scale else { throw invalid() }
-        let period = Double(ticks) / Double(scale)
-        guard abs(period - expectedDuration) < 0.005 else { throw invalid() }
+        let declared = Double(ticks) / Double(scale)
+        guard abs(declared - expectedDuration) < (omitAudio ? 0.12 : 0.005) else { throw invalid() }
         let tracks = movie.filter { $0.type == "trak" }
         guard !tracks.isEmpty, tracks.count <= 8 else { throw invalid() }
         var totalSamples = 0, videos = 0, omittedAudio = false
+        var videoPeriod: Double?
         var omittedTracks = Set<Int>()
         for track in tracks {
             let mdia = try boxes(one(boxes(track.body), "mdia").body)
@@ -108,7 +109,13 @@ public struct RepeatMovie: Sendable {
             guard handler.count >= 12 else { throw invalid() }
             let kind = String(decoding: handler[8..<12], as: UTF8.self)
             guard kind == "vide" || kind == "soun" else { throw invalid() }
-            if kind == "vide" { videos += 1 }
+            if kind == "vide" {
+                videos += 1
+                let mdhd = try one(mdia, "mdhd").body, field = try timeFields(mdhd)
+                let trackScale = try uint(mdhd, field.scale), trackTicks = try uint(mdhd, field.duration, field.width)
+                guard trackScale > 0, trackTicks > 0, trackTicks <= trackScale * 3 else { throw invalid() }
+                videoPeriod = Double(trackTicks) / Double(trackScale)
+            }
             if kind == "soun", omitAudio { omittedAudio = true; omittedTracks.insert(track.offset); continue }
             let tables = try boxes(one(boxes(one(mdia, "minf").body), "stbl").body)
             let sizes = try one(tables, "stsz").body
@@ -116,11 +123,16 @@ public struct RepeatMovie: Sendable {
             guard count > 0, count <= 10_000, count <= maxSamples - totalSamples else { throw invalid() }
             totalSamples += count
         }
-        guard videos == 1, totalSamples > 0 else { throw invalid() }
+        guard videos == 1, totalSamples > 0, let period = videoPeriod else { throw invalid() }
+        // Movie headers are commonly rounded to milliseconds, and an AAC
+        // track may extend a muted video by a partial packet. The visual
+        // period is the exact video-track clock, not the rounded movie length.
+        let tolerance = omittedAudio ? 0.12 : 1.0 / Double(scale) + 0.000_001
+        guard abs(period - declared) <= tolerance, abs(period - expectedDuration) <= max(0.005, tolerance) else { throw invalid() }
         movie.removeAll { $0.type == "trak" && omittedTracks.contains($0.offset) }
         let repeatCount = min(maximumRepeats, maxSamples / totalSamples, Int(3600 / period))
         guard repeatCount >= 2 else { throw invalid() }
-        let context = Context(repeats: repeatCount, movieTicks: ticks, movieScale: scale, payloadOffset: mdat.offset, payloadCount: mdat.body.count)
+        let context = Context(repeats: repeatCount, period: period, movieScale: scale, payloadOffset: mdat.offset, payloadCount: mdat.body.count)
         let prefix = try box(ftyp.type, ftyp.body)
         let draft = try rewriteMovie(movie, context: context, base: 0)
         let base = prefix.count + draft.count + 16
@@ -134,8 +146,12 @@ public struct RepeatMovie: Sendable {
 
     private struct Context {
         let repeats: Int
-        let movieTicks: UInt64
+        let period: Double
         let movieScale: UInt64
+        var movieDuration: UInt64 { UInt64((period * Double(movieScale) * Double(repeats)).rounded()) }
+        func agrees(_ ticks: UInt64) -> Bool {
+            abs(Double(ticks) / Double(movieScale) - period) <= 1.0 / Double(movieScale) + 0.000_001
+        }
         let payloadOffset: Int
         let payloadCount: Int
     }
@@ -153,7 +169,7 @@ public struct RepeatMovie: Sendable {
             var body = child.body
             if child.type == "mvhd" {
                 let f = try timeFields(body)
-                body = try repeatDuration(body, field: f.duration, width: f.width, repeats: c.repeats)
+                try patch(&body, f.duration, c.movieDuration, f.width)
             } else if child.type == "trak" { body = try rewriteTrack(body, context: c, base: base) }
             else if child.type != "udta" { continue } // metadata is not needed for decoding
             result.append(try box(child.type, body))
@@ -166,7 +182,7 @@ public struct RepeatMovie: Sendable {
         let children = try boxes(data)
         let tkhd = try one(children, "tkhd")
         let tf = try timeFields(tkhd.body, track: true)
-        guard try uint(tkhd.body, tf.duration, tf.width) == c.movieTicks else { throw invalid() }
+        guard c.agrees(try uint(tkhd.body, tf.duration, tf.width)) else { throw invalid() }
         var mediaStart: Int64 = 0
         let editBoxes = children.filter { $0.type == "edts" }
         guard editBoxes.count <= 1 else { throw invalid() }
@@ -174,7 +190,7 @@ public struct RepeatMovie: Sendable {
             let edit = try one(boxes(edits.body), "elst").body
             let version = try uint(edit, 0, 1), width = version == 0 ? 4 : 8
             guard version <= 1, try int(edit, 4) == 1, edit.count == 8 + width * 2 + 4,
-                  try uint(edit, 8, width) == c.movieTicks, try uint(edit, 8 + width * 2) == 0x10000 else { throw invalid() }
+                  c.agrees(try uint(edit, 8, width)), try uint(edit, 8 + width * 2) == 0x10000 else { throw invalid() }
             let time = try uint(edit, 8 + width, width)
             guard time <= (width == 4 ? UInt64(Int32.max) : UInt64(Int64.max)) else { throw invalid() }
             mediaStart = Int64(time)
@@ -182,19 +198,21 @@ public struct RepeatMovie: Sendable {
         for child in children {
             var body = child.body
             switch child.type {
-            case "tkhd": body = try repeatDuration(body, field: tf.duration, width: tf.width, repeats: c.repeats)
+            case "tkhd": try patch(&body, tf.duration, c.movieDuration, tf.width)
             case "edts":
                 let edits = try boxes(body)
                 let edit = try one(edits, "elst").body
                 let version = try uint(edit, 0, 1), w = version == 0 ? 4 : 8
                 // Only the single rate-one edit of an untrimmed track. A
                 // nonzero media start can account for reordered video frames.
-                body = try box("elst", repeatDuration(edit, field: 8, width: w, repeats: c.repeats))
+                var expanded = edit
+                try patch(&expanded, 8, c.movieDuration, w)
+                body = try box("elst", expanded)
             case "mdia":
                 let contents = try boxes(body), mdhd = try one(contents, "mdhd"), mf = try timeFields(mdhd.body)
                 let scale = try uint(mdhd.body, mf.scale), ticks = try uint(mdhd.body, mf.duration, mf.width)
                 guard scale > 0, ticks > 0, ticks <= scale * 3,
-                      abs(Double(ticks) / Double(scale) - Double(c.movieTicks) / Double(c.movieScale)) < 0.000_001 else { throw invalid() }
+                      abs(Double(ticks) / Double(scale) - c.period) < 0.000_000_01 else { throw invalid() }
                 body = Data()
                 for part in contents {
                     var value = part.body
@@ -251,19 +269,21 @@ public struct RepeatMovie: Sendable {
             }
             guard offsets.count == samples else { throw invalid() }
         }
-        var pts: [(Int64, Int64)] = [], decode: Int64 = 0
+        // DTS durations describe decode order. For reordered *variable*
+        // frame-rate video they need not equal the displayed frame durations.
+        // The actual PTS order determines presentation: preserve every PTS
+        // exactly and require a unique, bounded series inside the single edit.
+        var pts: [Int64] = [], decode: Int64 = 0
         pts.reserveCapacity(samples)
         for i in 0..<samples {
-            let start = decode + (offsets.isEmpty ? 0 : offsets[i])
-            pts.append((start, start + lengths[i])); decode += lengths[i]
+            pts.append(decode + (offsets.isEmpty ? 0 : offsets[i])); decode += lengths[i]
         }
-        pts.sort { $0.0 < $1.0 }
-        var next = mediaStart
-        for (start, end) in pts {
-            guard start == next else { throw invalid() }
-            next = end
-        }
-        guard next == mediaStart + Int64(ticks) else { throw invalid() }
+        pts.sort()
+        guard pts.first == mediaStart, let last = pts.last, last < mediaStart + Int64(ticks),
+              zip(pts, pts.dropFirst()).allSatisfy({ $0 < $1 }) else { throw invalid() }
+        // The last visible picture has a finite natural display interval;
+        // don't turn an edited trailing gap into a repeated freeze.
+        guard let longest = lengths.max(), mediaStart + Int64(ticks) - last <= longest * 2 else { throw invalid() }
     }
 
     private static func rewriteTables(_ input: Data, context c: Context, ticks: UInt64, mediaStart: Int64, base: Int) throws -> Data {

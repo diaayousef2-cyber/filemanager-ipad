@@ -303,6 +303,10 @@ import FileManagerCore
         try await runContinuousRepeatFixture(name: "fallback", passes: 5, verifySound: true, direct: true)
     }
 
+    func testVLCMutedHEVCVariableFrameRateRepeat() async throws {
+        try await runContinuousRepeatFixture(name: "hevc-vfr", passes: 6, verifySound: true, direct: true)
+    }
+
     private func runContinuousRepeatFixture(name: String, passes: Int, verifySound: Bool, direct: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
@@ -334,7 +338,8 @@ import FileManagerCore
         if direct { XCTAssertEqual(p.vlcPlayers.count, 1, "repeat was prepared before the first VLC frame") }
         let decoder = try XCTUnwrap(p.vlc)
         try await waitUntil("first accepted clock sample") { (p.confirmedContinuousTime ?? -1) >= 0.1 && !p.waiting }
-        XCTAssertEqual(p.duration, 2, accuracy: 0.01)
+        let period = p.duration
+        XCTAssertEqual(period, name == "hevc-vfr" ? 1.986953 : 2, accuracy: 0.001)
         var lastPass = -1, cuts = 0, previousCut: CFTimeInterval?
         var previousRaw = -1.0
         let deadline = CACurrentMediaTime() + 25
@@ -343,10 +348,10 @@ import FileManagerCore
             if raw >= 0 {
                 guard raw + 0.025 >= previousRaw else { XCTFail("Accepted VLC clock rewound: \(raw) after \(previousRaw)"); return }
                 previousRaw = max(previousRaw, raw)
-                let pass = Int(raw / 2)
+                let pass = Int(raw / period)
                 if pass > lastPass, lastPass >= 0 {
                     let now = CACurrentMediaTime(); cuts += 1
-                    if let previousCut { XCTAssertEqual(now - previousCut, 2, accuracy: 0.15, "repeat cadence") }
+                    if let previousCut { XCTAssertEqual(now - previousCut, period, accuracy: 0.15, "repeat cadence") }
                     previousCut = now
                     XCTAssertLessThan(p.timelinePosition(), 0.6, "the slider must reset with the actual repeat")
                     print("VLC_CONTINUOUS pass=\(pass) accepted=\(raw) decoder=\(decoder.time.value?.doubleValue ?? -1) clock=\(p.timelinePosition())")
@@ -367,7 +372,7 @@ import FileManagerCore
             guard p.vlc === decoder else { XCTFail("The decoder restarted during a continuous pass"); return }
             guard p.playing && !p.waiting && decoder.hasVideoOut else { XCTFail("Continuous VLC output stalled"); return }
             XCTAssertGreaterThanOrEqual(p.timelinePosition(), 0)
-            XCTAssertLessThanOrEqual(p.timelinePosition(), 2)
+            XCTAssertLessThanOrEqual(p.timelinePosition(), period)
             try await Task.sleep(for: .milliseconds(12))
         }
         XCTAssertEqual(cuts, passes)
