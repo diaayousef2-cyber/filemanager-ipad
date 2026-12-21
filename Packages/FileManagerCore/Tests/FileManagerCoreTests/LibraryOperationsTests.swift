@@ -157,8 +157,28 @@ final class LibraryOperationsTests: XCTestCase {
         do { _ = try await store.rename("Documents", to: "Docs"); XCTFail("Standard folders must stay") } catch {}
     }
 
+    func testPublicNoteSurvivesTextReplacementAndTrashRestore() async throws {
+        let store = PublicStore(root: scratch.appendingPathComponent("Library"), trash: scratch.appendingPathComponent("Trash"))
+        try await store.prepare()
+        let path = try await store.save(Data("old".utf8), named: "note.txt", in: "Documents")
+        let note = ItemAnnotation(note: "searchable note")
+        try await store.setAnnotation(path, value: note)
+        let url = try store.fileURL(path)
+        let identity = try XCTUnwrap(PublicFileIdentity.read(url))
+        _ = try await store.writeText("updated", path: path, expectedDigest: Checksum.sha256(Data("old".utf8)), expectedIdentity: identity)
+        XCTAssertEqual(PublicStore.annotation(at: url), note)
+        XCTAssertEqual(try Data(contentsOf: url), Data("updated".utf8))
+        let matches = try await store.search("searchable")
+        XCTAssertEqual(matches.map(\.path), [path])
+        let trash = try await store.moveToTrash([path])
+        let restored = try await store.restoreFromTrash(trash)
+        XCTAssertEqual(restored, [path])
+        XCTAssertEqual(PublicStore.annotation(at: try store.fileURL(path)), note)
+    }
+
     func testDuplicateDeletionRefusesChangedRevisions() async throws {
         let store = PublicStore(root: scratch.appendingPathComponent("Library"), trash: scratch.appendingPathComponent("Trash"))
+        try await store.prepare()
         let path = try await store.save(Data("old".utf8), named: "file.txt", in: "")
         let items = try await store.list()
         let item = try XCTUnwrap(items.first { $0.path == path })

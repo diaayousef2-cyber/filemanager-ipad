@@ -63,6 +63,7 @@ final class ItemAnnotationTests: XCTestCase {
         let publicStore = PublicStore(root: publicRoot, trash: root.appendingPathComponent("Trash"))
         let vault = VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore(), transferRoot: root.appendingPathComponent("Transfers"))
         try await vault.setup(passcode: "2468")
+        try await publicStore.prepare()
         _ = try await publicStore.createFolder("Example", in: "")
         let clip = try await publicStore.save(Data("synthetic video".utf8), named: "clip.mp4", in: "Example")
         let original = ItemAnnotation(note: "description", alwaysLoop: ABLoop(start: 1, end: 2))

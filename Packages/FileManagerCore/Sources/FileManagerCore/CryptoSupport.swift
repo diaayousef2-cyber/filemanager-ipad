@@ -109,10 +109,12 @@ enum FileSystemSupport {
     }
 
     /// Flush the new bytes before publishing a small, irreplaceable metadata file.
-    static func publish(_ data: Data, to destination: URL, replacing: Bool, validate: () throws -> Void = {}) throws {
+    static func publish(_ data: Data, to destination: URL, replacing: Bool,
+                        prepare: (URL) throws -> Void = { _ in }, validate: () throws -> Void = {}) throws {
         let staged = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: staged) }
         try data.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
+        try prepare(staged)
         let handle = try FileHandle(forWritingTo: staged)
         defer { try? handle.close() }
         try synchronizeCommit(handle)

@@ -187,19 +187,23 @@ public actor PublicStore {
     public nonisolated func list(_ path: String = "") async throws -> [PublicEntry] {
         if path.isEmpty { try ensureLibrary() }
         let directory = path.isEmpty ? root : try PathPolicy.child(path, of: root)
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey]
         let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
         var result: [PublicEntry] = []
         result.reserveCapacity(urls.count)
         for (index, url) in urls.enumerated() {
             if index & 255 == 255 { try Task.checkCancellation() }
-            let v = try url.resourceValues(forKeys: Set(keys))
-            guard v.isSymbolicLink != true else { continue }
+            // Finder/Files can rename a sibling between enumeration and
+            // stat; a single unavailable file must not blank the whole folder.
+            guard let v = try? url.resourceValues(forKeys: Set(keys)),
+                  v.isSymbolicLink != true, v.isDirectory == true || v.isRegularFile == true else { continue }
             let name = url.lastPathComponent, folder = v.isDirectory == true
+            guard (try? PathPolicy.filename(name)) != nil else { continue }
+            let identity = PublicFileIdentity.read(url)
             let thumbnail = ItemAttributes.thumbnail(at: url.path, video: !folder && FileKind(extension: url.pathExtension) == .video, image: !folder && FileKind(extension: url.pathExtension) == .image)
             var entry = PublicEntry(path: Self.join(path, name), name: name, folder: folder, size: folder ? 0 : Int64(v.fileSize ?? 0),
                                     modified: v.contentModificationDate ?? .distantPast, anchor: path.isEmpty && Self.isAnchor(name), created: v.creationDate,
-                                    childCount: folder ? Self.visibleChildren(url) : nil, thumbnail: thumbnail, identity: PublicFileIdentity.read(url), annotation: ItemAttributes.annotation(at: url.path))
+                                    childCount: folder ? Self.visibleChildren(url, identity: identity, modified: v.contentModificationDate) : nil, thumbnail: thumbnail, identity: identity, annotation: ItemAttributes.annotation(at: url.path))
             entry.added = v.addedToDirectoryDate
             result.append(entry)
         }
@@ -306,7 +310,8 @@ public actor PublicStore {
                 if folders, matches {
                     result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: attributes[.modificationDate] as? Date ?? .distantPast,
                                               anchor: !path.contains("/") && Self.isAnchor(name), created: attributes[.creationDate] as? Date,
-                                              childCount: Self.visibleChildren(url), identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
+                                              childCount: Self.visibleChildren(url, identity: PublicFileIdentity(attributes: attributes), modified: attributes[.modificationDate] as? Date),
+                                              identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
                     if result.count >= limit { break }
                 }
                 // App-saved adaptive streams behave as one playable item rather
@@ -370,6 +375,7 @@ public actor PublicStore {
         let destination = try PathPolicy.child(Self.join(path, final), of: root)
         guard !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        try FileSystemSupport.synchronizeDirectory(directory)
         return Self.join(path, final)
     }
     /// Copies a file or folder into the library, keeping both when the name is taken. The copy
@@ -395,6 +401,10 @@ public actor PublicStore {
         let pending = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: pending) }
         try data.write(to: pending, options: [.withoutOverwriting, .completeFileProtection])
+        let handle = try FileHandle(forUpdating: pending)
+        defer { try? handle.close() }
+        try FileSystemSupport.synchronizeCommit(handle)
+        try handle.close()
         try Task.checkCancellation()
         return try await publish(pending, named: name, in: folder, style: .number)
     }
@@ -409,7 +419,12 @@ public actor PublicStore {
         let directory = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
         guard Self.isDirectory(directory) else { throw FMError.invalidPath }
         let unique = try FileNaming.unique(name, folder: Self.isDirectory(item), style: style) { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        let originalParent = item.deletingLastPathComponent()
         try FileManager.default.moveItem(at: item, to: directory.appendingPathComponent(unique))
+        try FileSystemSupport.synchronizeDirectory(directory)
+        if originalParent.standardizedFileURL != directory.standardizedFileURL {
+            try FileSystemSupport.synchronizeDirectory(originalParent)
+        }
         return Self.join(folder, unique)
     }
     @discardableResult
@@ -420,12 +435,17 @@ public actor PublicStore {
         let stamp = try FileSystemSupport.Stamp(url), before = PublicFileIdentity.read(url)
         guard expectedIdentity == nil || expectedIdentity == before else { throw FMError.conflict }
         let current = try BoundedIO.read(url, limit: 8 * 1_048_576)
+        let annotation = ItemAttributes.get(ItemAttributes.annotation, at: url.path)
+        let created = try url.resourceValues(forKeys: [.creationDateKey]).creationDate
         if let expectedDigest, Checksum.sha256(current) != expectedDigest { throw FMError.conflict }
         guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
         if current == data { return (before, before) }
         // Small documents are staged and flushed exactly once, then published
         // only if the original has not changed while the staging write ran.
-        try FileSystemSupport.publish(data, to: url, replacing: true) {
+        try FileSystemSupport.publish(data, to: url, replacing: true, prepare: { staged in
+            if let annotation { try ItemAttributes.set(ItemAttributes.annotation, annotation, at: staged.path) }
+            if let created { try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: staged.path) }
+        }) {
             guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
         }
         try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent())
@@ -434,7 +454,9 @@ public actor PublicStore {
     public func createText(_ text: String, path: String) throws {
         try mutable(path)
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
-        try Data(text.utf8).write(to: PathPolicy.child(path, of: root), options: [.withoutOverwriting, .completeFileProtection])
+        let url = try PathPolicy.child(path, of: root)
+        try FileSystemSupport.publish(Data(text.utf8), to: url, replacing: false)
+        try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent())
     }
 
     // MARK: Changing
@@ -457,9 +479,11 @@ public actor PublicStore {
                 destination.withUnsafeFileSystemRepresentation { to in Darwin.rename(from!, to!) }
             }
             guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try FileSystemSupport.synchronizeDirectory(destination.deletingLastPathComponent())
             return newPath
         }
         try fm.moveItem(at: source, to: destination)
+        try FileSystemSupport.synchronizeDirectory(destination.deletingLastPathComponent())
         return newPath
     }
     /// Applies many renames, checking every target before changing anything.
@@ -703,11 +727,24 @@ public actor PublicStore {
             let id = UUID()
             let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
             try fm.createDirectory(at: container, withIntermediateDirectories: false)
+            let payload = container.appendingPathComponent(source.lastPathComponent)
             do {
-                try JSONEncoder().encode(TrashRecord(path: path, date: Date())).write(to: container.appendingPathComponent(".record"), options: [.withoutOverwriting, .completeFileProtection])
+                let bytes = try JSONEncoder().encode(TrashRecord(path: path, date: Date()))
+                try FileSystemSupport.publish(bytes, to: container.appendingPathComponent(".record"), replacing: false)
+                try FileSystemSupport.synchronizeDirectory(container)
+                try FileSystemSupport.synchronizeDirectory(trashRoot)
                 if let revision = expected[path], !revision.matches(source) { throw FMError.conflict }
-                try fm.moveItem(at: source, to: container.appendingPathComponent(source.lastPathComponent))
-            } catch { try? fm.removeItem(at: container); throw error }
+                try fm.moveItem(at: source, to: payload)
+                try FileSystemSupport.synchronizeDirectory(container)
+                try FileSystemSupport.synchronizeDirectory(source.deletingLastPathComponent())
+            } catch {
+                // After a rename (or an uncertain rename failure), the trash
+                // container may be the sole copy. Never clean it up as a failed draft.
+                if !fm.fileExists(atPath: payload.path), fm.fileExists(atPath: source.path) {
+                    try? fm.removeItem(at: container)
+                }
+                throw error
+            }
             ids.append(id)
         }
         return ids
@@ -746,7 +783,10 @@ public actor PublicStore {
             let target = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
             let name = try FileNaming.unique(entry.name, folder: entry.folder) { FileManager.default.fileExists(atPath: target.appendingPathComponent($0).path) }
             try fm.moveItem(at: payload, to: target.appendingPathComponent(name))
+            try FileSystemSupport.synchronizeDirectory(target)
+            try FileSystemSupport.synchronizeDirectory(payload.deletingLastPathComponent())
             try? fm.removeItem(at: payload.deletingLastPathComponent())
+            try FileSystemSupport.synchronizeDirectory(trashRoot)
             restored.append(Self.join(folder, name))
         }
         return restored
@@ -867,8 +907,20 @@ public actor PublicStore {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
         return values.isRegularFile == true && values.isSymbolicLink != true
     }
-    static func visibleChildren(_ url: URL) -> Int? {
-        (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.lazy.filter { !$0.hasPrefix(".") }.count
+    private final class ChildCounts: @unchecked Sendable {
+        let values = NSCache<NSString, NSNumber>()
+        init() { values.countLimit = 2_048 }
+    }
+    private static let childCounts = ChildCounts()
+    static func visibleChildren(_ url: URL, identity: PublicFileIdentity? = nil, modified: Date? = nil) -> Int? {
+        let key: NSString? = identity.flatMap { identity in
+            modified.map { "\(identity.device):\(identity.inode):\(identity.created.timeIntervalSinceReferenceDate):\($0.timeIntervalSinceReferenceDate)" as NSString }
+        }
+        if let key, let cached = childCounts.values.object(forKey: key) { return cached.intValue }
+        guard let children = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return nil }
+        let count = children.lazy.filter { !$0.hasPrefix(".") }.count
+        if let key { childCounts.values.setObject(NSNumber(value: count), forKey: key) }
+        return count
     }
     private static func sameItem(_ first: URL, _ second: URL) -> Bool {
         var a = stat(), b = stat()
