@@ -26,8 +26,8 @@ struct ExplorerDialogs: ViewModifier {
             }) { sheet in
                 switch sheet {
                 case .info(let items): ItemInfoView(items: items)
-                case .share(let urls): ShareView(items: urls) { model.sheet = nil }
-                case .shareEncrypted(let url): ShareView(items: [url]) { model.sheet = nil }
+                case .share(let urls, _): ShareView(items: urls) { model.finishShare(presentation: sheet.id) }
+                case .shareEncrypted(let url, _): ShareView(items: [url]) { model.finishShare(presentation: sheet.id) }
                 case .destination(let request): DestinationPicker(request: request, model: model) { destinationAction = $0 }
                 case .batchRename(let items): BatchRenameSheet(items: items)
                 case .clipStudio(let items): ClipEditorView(model: model, clips: items).environmentObject(model)
@@ -38,6 +38,15 @@ struct ExplorerDialogs: ViewModifier {
     }
     private var promptShown: Binding<Bool> { Binding(get: { model.prompt != nil }, set: { if !$0 { model.prompt = nil } }) }
     private var confirmationShown: Binding<Bool> { Binding(get: { model.confirmation != nil }, set: { if !$0 { model.confirmation = nil } }) }
+}
+
+extension AppModel {
+    /// Old UIKit activity completions can arrive after a new sheet has opened,
+    /// including a second share of the same file. Never dismiss its replacement.
+    func finishShare(presentation: String) {
+        guard sheet?.id == presentation else { return }
+        sheet = nil
+    }
 }
 
 private struct ConfirmationButtons: View {

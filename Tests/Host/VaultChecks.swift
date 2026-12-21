@@ -41,7 +41,10 @@ func ok<T>(_ message: String, _ body: () async throws -> T) async -> T? {
 
 @main
 struct VaultChecks {
-    static func main() async {
+    static func main() async { exit(await run()) }
+
+    // Unwind cleanup defers before terminating the process.
+    private static func run() async -> Int32 {
         let arguments = CommandLine.arguments
         let seed = arguments.count > 1 ? UInt64(arguments[1].dropFirst(2), radix: 16) ?? 1 : 0x5EED_2026_1205
         let cases = arguments.count > 2 ? Int(arguments[2]) ?? 50_000 : 50_000
@@ -59,6 +62,7 @@ struct VaultChecks {
         await interopChecks(base.appendingPathComponent("interop"))
         await vaultFlows(base.appendingPathComponent("flows"))
         await recoveryGuardChecks(base.appendingPathComponent("session-guards"))
+        await exportSessionChecks(base.appendingPathComponent("export-session"))
         spoolRecoveryChecks(base.appendingPathComponent("spool-crash"), seed: seed)
         await journalCrashChecks(base.appendingPathComponent("journal"))
         await safetyChecks(base.appendingPathComponent("safety"))
@@ -74,7 +78,7 @@ struct VaultChecks {
         scaleChecks()
         print(String(format: "VAULT_CHECKS time %.1f s", Date().timeIntervalSince(started)))
         print(failures == 0 ? "VAULT_CHECKS passed" : "VAULT_CHECKS failed: \(failures) problem(s)")
-        exit(failures == 0 ? 0 : 1)
+        return failures == 0 ? 0 : 1
     }
 
     static func albumFuzz(seed: UInt64, steps: Int) {
@@ -419,6 +423,56 @@ struct VaultChecks {
         try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         do { try FileManager.default.copyItem(at: source, to: target) } catch { expect(false, "copy \(source.lastPathComponent): \(error)") }
     }
+    static func exportSessionChecks(_ base: URL) async {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: base, withIntermediateDirectories: true)
+            let store = VaultStore(root: base.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
+            let session = try await store.setupSession(passcode: "2468")
+            let folder = try await store.createFolder(name: "Folder", parent: nil, session: session)
+            _ = try await store.importData(Data([1,2,3]), name: "File.bin", parent: folder.id, session: session)
+            let destination = base.appendingPathComponent("Export", isDirectory: true)
+            try await store.exportDecrypted(to: destination, session: session)
+            let bytes = try Data(contentsOf: destination.appendingPathComponent("Folder/File.bin"))
+            expect(bytes == Data([1,2,3]), "async export preserves original folder and bytes")
+            // A large real file gives the concurrent lock a concrete live IO
+            // witness: observe the staging file before asking the actor to lock.
+            let source = base.appendingPathComponent("large.bin")
+            try Data().write(to: source, options: .withoutOverwriting)
+            let out = try FileHandle(forWritingTo: source)
+            let pattern = Data(repeating: 0x42, count: 1_048_576)
+            for _ in 0..<96 { try out.write(contentsOf: pattern) }
+            try out.close()
+            let large = try await store.importFile(source, parent: nil, session: session)
+            let canceled = base.appendingPathComponent("Canceled Export", isDirectory: true)
+            let task = Task { try await store.exportDecrypted(to: canceled, session: session) }
+            var witnessed = false
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while ContinuousClock.now < deadline {
+                let entries = try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
+                if entries.contains(where: { $0.lastPathComponent.hasPrefix(".FileManager-export-") && fm.fileExists(atPath: $0.appendingPathComponent(large.name).path) }) {
+                    witnessed = true; break
+                }
+                if fm.fileExists(atPath: canceled.path) { break }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            expect(witnessed, "witnessed real export streaming")
+            await store.lock()
+            do { try await task.value; expect(false, "locked export published") }
+            catch { expect((error as? FMError) == .locked || error is CancellationError, "export stopped by lock") }
+            expect(!fm.fileExists(atPath: canceled.path), "no incomplete export appeared")
+            let remaining = try fm.contentsOfDirectory(atPath: base.path)
+            expect(!remaining.contains(where: { $0.hasPrefix(".FileManager-export-") }), "staged plaintext removed on lock")
+            print("ASYNC_EXPORT_LOCK passed")
+        } catch { expect(false, "async export: " + String(describing: error)) }
+    }
+
+    private final class ImportReceipt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [UUID] = []
+        func append(_ items: [LibraryItem]) { lock.withLock { ids += items.map(\.id) } }
+        func snapshot() -> [UUID] { lock.withLock { ids } }
+    }
     static func recoveryGuardChecks(_ base: URL) async {
         let store = VaultStore(root: base, keys: MemoryDeviceKeyStore())
         do {
@@ -481,6 +535,18 @@ struct VaultChecks {
             _ = try await store.restoreFromTrash([original.id])
             expect(await contents(store, original.id) == Data("original".utf8), "replaced original recoverable")
             let folder = try await store.createFolder(name: "Move source", parent: nil, session: fresh)
+            let receiptFolder = try await store.createFolder(name: "Receipts", parent: nil, session: fresh)
+            let fixture = base.deletingLastPathComponent().appendingPathComponent("receipt-inputs")
+            try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+            let sources = try (0..<35).map { i -> URL in
+                let url = fixture.appendingPathComponent("row-\(i).bin")
+                try Data([UInt8(i)]).write(to: url)
+                return url
+            }
+            let receipt = ImportReceipt()
+            let imported = try await store.importFiles(sources + [fixture.appendingPathComponent("missing")], parent: receiptFolder.id, session: fresh, committed: { receipt.append($0) })
+            expect(imported.items.count == 35 && imported.failures.count == 1, "batch imports preserve successful files")
+            expect(receipt.snapshot() == imported.items.map(\.id), "each committed batch reports exact undo receipts")
             let moving = try await store.importData(Data([8]), name: published.name, parent: folder.id, session: fresh)
             try await store.commitMoveReplacement(candidate: moving.id, replacing: candidate.id, named: published.name, from: folder.id, to: nil, session: fresh, expectedOriginalStorage: candidate.storageID, expectedCandidateStorage: moving.storageID)
             let moved = try await store.item(moving.id), retired = try await store.item(candidate.id)

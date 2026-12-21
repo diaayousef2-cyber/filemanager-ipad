@@ -375,6 +375,27 @@ public struct ResumePoint: Codable, Equatable, Sendable {
 
 public struct ResumeBook: Codable, Equatable, Sendable {
     public static let capacity = 2_000
+    private static let keyBytes = 4096, nameBytes = 1024
+    /// An escaped JSON byte needs at most six bytes (\u0001). The remaining
+    /// 256 cover the entry syntax and three finite floating-point values. A
+    /// bound on a read, not an allocation: normal books cost their actual size.
+    public static let maximumEncodedBytes = capacity * ((keyBytes + nameBytes) * 6 + 256) + 64
+
+    private static func validKey(_ key: String) -> Bool { !key.isEmpty && key.utf8.count <= keyBytes }
+
+    /// A display label, never a file identity. Do not split a grapheme, or
+    /// allow a 255-grapheme emoji label to make an otherwise valid book unreadable.
+    private static func displayName(_ name: String) -> String {
+        if name.utf8.count <= 255 { return name }
+        var end = name.startIndex, used = 0
+        for _ in 0..<255 {
+            guard end != name.endIndex else { break }
+            let after = name.index(after: end), length = name[end..<after].utf8.count
+            guard length <= nameBytes - used else { break }
+            used += length; end = after
+        }
+        return String(name[..<end])
+    }
     /// Only media at least this long, watched at least `minimumPosition`, are remembered.
     public static let minimumDuration = 120.0
     public static let minimumPosition = 60.0
@@ -390,7 +411,7 @@ public struct ResumeBook: Codable, Equatable, Sendable {
     /// subsecond reports can move forever without ever making the book dirty.
     @discardableResult
     public mutating func record(key: String, name: String, position: Double, duration: Double, now: Date, minimumAdvance: Double = 0) -> Bool {
-        guard !key.isEmpty, key.utf8.count <= 4096, position.isFinite, duration.isFinite, duration > 0, position >= 0 else { return false }
+        guard Self.validKey(key), now.timeIntervalSinceReferenceDate.isFinite, position.isFinite, duration.isFinite, duration > 0, position >= 0 else { return false }
         let clamped = min(position, duration)
         if duration < Self.minimumDuration || clamped < Self.minimumPosition || Self.finished(position: clamped, duration: duration) {
             // Watching from the start again (or to the end) forgets the old position.
@@ -402,7 +423,7 @@ public struct ResumeBook: Codable, Equatable, Sendable {
         }
         if let previous = points[key], previous.duration == duration,
            previous.position == clamped || abs(previous.position - clamped) < minimumAdvance { return false }
-        points[key] = ResumePoint(position: clamped, duration: duration, updated: now, name: String(name.prefix(255)))
+        points[key] = ResumePoint(position: clamped, duration: duration, updated: now, name: Self.displayName(name))
         if points.count > Self.capacity, let oldest = points.min(by: { $0.value.updated < $1.value.updated })?.key { points[oldest] = nil }
         return true
     }
@@ -424,9 +445,12 @@ public struct ResumeBook: Codable, Equatable, Sendable {
     public mutating func relocate(using resolve: (String) -> String?) {
         var next: [String: ResumePoint] = [:]
         for (key, original) in points {
-            guard let path = resolve(key) else { continue }
+            guard let destination = resolve(key) else { continue }
+            // Keep the old identity recoverable if an invalid relocation would
+            // otherwise poison the whole book on its next launch.
+            let path = Self.validKey(destination) ? destination : key
             var point = original
-            if path != key { point.name = String((path as NSString).lastPathComponent.prefix(255)) }
+            if path != key { point.name = Self.displayName((path as NSString).lastPathComponent) }
             if next[path].map({ $0.updated > point.updated }) != true { next[path] = point }
         }
         points = next
@@ -436,19 +460,49 @@ public struct ResumeBook: Codable, Equatable, Sendable {
         points = points.filter { $0.key != path && !$0.key.hasPrefix(path + "/") }
     }
 
+    /// One compact canonical form for public, sealed and restored history.
+    /// Sorting lets identical snapshots skip a write; paths need no JSON slash escaping.
+    public func encoded() throws -> Data {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(self)
+        guard data.count <= Self.maximumEncodedBytes else { throw FMError.tooLarge }
+        return data
+    }
+
     public static func decode(_ data: Data) throws -> ResumeBook {
-        guard data.count <= 4 * 1_048_576 else { throw FMError.tooLarge }
-        let book = try JSONDecoder().decode(ResumeBook.self, from: data)
-        guard book.points.count <= capacity, book.points.allSatisfy({ key, point in
-            !key.isEmpty && key.utf8.count <= 4096 && point.position.isFinite && point.duration.isFinite &&
-                point.position >= 0 && point.duration > 0 && point.position <= point.duration && point.name.utf8.count <= 1024
-        }) else { throw FMError.invalidData }
-        return book
+        guard data.count <= maximumEncodedBytes else { throw FMError.tooLarge }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
+
+    private enum CodingKeys: String, CodingKey { case points }
+    private struct PathKey: CodingKey {
+        var stringValue: String
+        init(stringValue: String) { self.stringValue = stringValue }
+        var intValue: Int? { nil }
+        init?(intValue: Int) { return nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let records = try container.nestedContainer(keyedBy: PathKey.self, forKey: .points)
+        let keys = records.allKeys
+        guard keys.count <= Self.capacity else { throw FMError.tooLarge }
+        points.reserveCapacity(keys.count)
+        for key in keys {
+            guard Self.validKey(key.stringValue) else { throw FMError.invalidData }
+            var point = try records.decode(ResumePoint.self, forKey: key)
+            guard point.position.isFinite, point.duration.isFinite, point.updated.timeIntervalSinceReferenceDate.isFinite,
+                  point.position >= 0, point.duration > 0, point.position <= point.duration else { throw FMError.invalidData }
+            // Older writers used a character limit only. A long display name
+            // can be normalized without losing its position or other files.
+            point.name = Self.displayName(point.name)
+            points[key.stringValue] = point
+        }
     }
 }
 
 /// Rules of a smart playlist, evaluated live against the library each time it is opened.
-public struct SmartRules: Codable, Equatable, Sendable {
+public struct SmartRules: Codable, Hashable, Sendable {
     public enum Sort: String, Codable, CaseIterable, Sendable {
         case name, newest, oldest, largest, random
         public var title: String {
@@ -490,36 +544,128 @@ public struct SmartCandidate: Sendable {
 
 public enum SmartPlaylistEngine {
     public static let fileKinds = Set(FileKind.allCases.filter { $0 != .folder }.map(\.rawValue))
-    /// Indices of matching candidates in playlist order.
+
+    private struct Matcher {
+        let kinds: Set<String>, folder: String?, descendants: Bool, since: Date?, query: String
+        init(_ rules: SmartRules, now: Date) {
+            kinds = rules.kinds.isEmpty ? fileKinds : fileKinds.intersection(rules.kinds)
+            folder = rules.folder; descendants = rules.includeSubfolders
+            since = rules.modifiedWithinDays.map { now.addingTimeInterval(-Double($0) * 86_400) }
+            query = rules.nameContains.trimmingCharacters(in: .whitespaces)
+        }
+        func accepts(_ item: SmartCandidate) -> Bool {
+            guard kinds.contains(item.kind), since.map({ item.modified >= $0 }) ?? true else { return false }
+            if let folder, !(descendants ? item.ancestors.contains(folder) : item.ancestors.last == folder) { return false }
+            return query.isEmpty || item.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    /// The number that will appear in a rule preview. No indices, sorting or
+    /// randomization; a limited rule stops at its last displayable match.
+    public static func matchCount(_ rules: SmartRules, candidates: [SmartCandidate], now: Date) -> Int {
+        matchCount(rules, candidates: candidates, now: now, checkpoint: {})
+    }
+    public static func matchCount(_ rules: SmartRules, candidates: [SmartCandidate], now: Date,
+                                  checkpoint: () throws -> Void) rethrows -> Int {
+        let cap = min(candidates.count, max(0, rules.limit ?? .max))
+        guard cap > 0 else { return 0 }
+        let matcher = Matcher(rules, now: now)
+        var count = 0
+        for i in candidates.indices {
+            if i & 511 == 0 { try checkpoint() }
+            if matcher.accepts(candidates[i]) { count += 1; if count == cap { break } }
+        }
+        return count
+    }
+
+    /// Deterministic for an album evaluation's seed. The standard uniform
+    /// bounded sampler avoids modulo bias, including when a row arrives late.
+    private struct AlbumRandom: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9e3779b97f4a7c15
+            var x = state
+            x = (x ^ (x >> 30)) &* 0xbf58476d1ce4e5b9
+            x = (x ^ (x >> 27)) &* 0x94d049bb133111eb
+            return x ^ (x >> 31)
+        }
+    }
+
+    /// The worst retained candidate is at the root. Replacing it skips allocating
+    /// and ordering every match merely to choose a limited album's best k.
+    private static func siftDown(_ heap: inout [Int], from start: Int, before: (Int, Int) -> Bool) {
+        var root = start
+        let value = heap[root]
+        while root < heap.count / 2 {
+            var worse = root * 2 + 1
+            if worse + 1 < heap.count, before(heap[worse], heap[worse + 1]) { worse += 1 }
+            if !before(value, heap[worse]) { break }
+            heap[root] = heap[worse]; root = worse
+        }
+        heap[root] = value
+    }
+
+    /// Indices of matching candidates in album order. An unlimited album
+    /// materializes every match; a small limited one retains only k indices.
     public static func evaluate(_ rules: SmartRules, candidates: [SmartCandidate], now: Date, entropy: UInt64) -> [Int] {
-        let kinds = rules.kinds.isEmpty ? fileKinds : Set(rules.kinds)
-        let query = rules.nameContains.trimmingCharacters(in: .whitespaces)
-        let since = rules.modifiedWithinDays.map { now.addingTimeInterval(-Double($0) * 86_400) }
-        var matches = candidates.indices.filter { index in
-            let item = candidates[index]
-            guard kinds.contains(item.kind) else { return false }
-            if let folder = rules.folder {
-                if rules.includeSubfolders { guard item.ancestors.contains(folder) else { return false } }
-                else { guard item.ancestors.last == folder else { return false } }
+        evaluate(rules, candidates: candidates, now: now, entropy: entropy, checkpoint: {})
+    }
+    public static func evaluate(_ rules: SmartRules, candidates: [SmartCandidate], now: Date, entropy: UInt64,
+                                checkpoint: () throws -> Void) rethrows -> [Int] {
+        let cap = min(candidates.count, max(0, rules.limit ?? .max))
+        guard cap > 0 else { return [] }
+        let matcher = Matcher(rules, now: now)
+        let bounded = cap <= candidates.count / 2
+        var kept: [Int] = []
+        if bounded { kept.reserveCapacity(min(cap, 256)) }
+        if rules.sort == .random {
+            var rng = AlbumRandom(state: entropy), seen = 0
+            for i in candidates.indices {
+                if i & 511 == 0 { try checkpoint() }
+                guard matcher.accepts(candidates[i]) else { continue }
+                seen += 1
+                if !bounded || kept.count < cap { kept.append(i) }
+                else {
+                    let slot = Int.random(in: 0..<seen, using: &rng)
+                    if slot < cap { kept[slot] = i }
+                }
             }
-            if let since, item.modified < since { return false }
-            if !query.isEmpty, item.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) == nil { return false }
-            return true
-        }
-        switch rules.sort {
-        case .name: matches.sort { let order = candidates[$0].name.localizedStandardCompare(candidates[$1].name); return order == .orderedSame ? $0 < $1 : order == .orderedAscending }
-        case .newest: matches.sort { candidates[$0].modified == candidates[$1].modified ? $0 < $1 : candidates[$0].modified > candidates[$1].modified }
-        case .oldest: matches.sort { candidates[$0].modified == candidates[$1].modified ? $0 < $1 : candidates[$0].modified < candidates[$1].modified }
-        case .largest: matches.sort { candidates[$0].size == candidates[$1].size ? $0 < $1 : candidates[$0].size > candidates[$1].size }
-        case .random:
-            var state = entropy
-            for index in stride(from: matches.count - 1, to: 0, by: -1) {
-                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-                matches.swapAt(index, Int((state >> 33) % UInt64(index + 1)))
+            for i in kept.indices.dropFirst().reversed() {
+                if i & 1023 == 0 { try checkpoint() }
+                let j = Int.random(in: 0...i, using: &rng)
+                kept.swapAt(i, j)
+            }
+        } else {
+            let before: (Int, Int) -> Bool
+            switch rules.sort {
+            case .name:
+                before = { i, j in let c = candidates[i].name.localizedStandardCompare(candidates[j].name); return c == .orderedSame ? i < j : c == .orderedAscending }
+            case .oldest:
+                before = { i, j in let a = candidates[i].modified, b = candidates[j].modified; return a == b ? i < j : a < b }
+            case .newest:
+                before = { i, j in let a = candidates[i].modified, b = candidates[j].modified; return a == b ? i < j : a > b }
+            case .largest:
+                before = { i, j in let a = candidates[i].size, b = candidates[j].size; return a == b ? i < j : a > b }
+            case .random: preconditionFailure("Handled by the reservoir above")
+            }
+            var heapified = false
+            for i in candidates.indices {
+                if i & 511 == 0 { try checkpoint() }
+                guard matcher.accepts(candidates[i]) else { continue }
+                if !bounded || kept.count < cap { kept.append(i); continue }
+                if !heapified {
+                    for root in (0..<(kept.count / 2)).reversed() { siftDown(&kept, from: root, before: before) }
+                    heapified = true
+                }
+                if before(i, kept[0]) { kept[0] = i; siftDown(&kept, from: 0, before: before) }
+            }
+            var comparisons = 0
+            try kept.sort { i, j in
+                comparisons &+= 1; if comparisons & 1023 == 0 { try checkpoint() }
+                return before(i, j)
             }
         }
-        if let limit = rules.limit, matches.count > limit { matches.removeSubrange(limit...) }
-        return matches
+        return kept.count <= cap ? kept : Array(kept.prefix(cap))
     }
 }
 

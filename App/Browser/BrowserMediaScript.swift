@@ -908,20 +908,25 @@ enum BrowserPagination {
         else if (cursor) cursor.remove();
         return true;
       }
-      async function boundedHTML(response) {
+      const discardBody = response => { void response?.body?.cancel().catch(() => {}); };
+      async function boundedHTML(response, signal) {
+        if (signal.aborted || Number(response.headers.get('Content-Length')) > 2_097_152) { discardBody(response); return; }
         const reader = response.body?.getReader();
-        if (!reader || Number(response.headers.get('Content-Length')) > 2_097_152) return;
+        if (!reader) return;
+        const cancel = () => { void reader.cancel().catch(() => {}); };
+        signal.addEventListener('abort', cancel, {once: true});
         const decoder = new TextDecoder();
         let bytes = 0, html = '';
         try {
           while (true) {
             const {value, done} = await reader.read();
+            if (signal.aborted) return;
             if (done) return html + decoder.decode();
             bytes += value.byteLength;
-            if (bytes > 2_097_152) return;
+            if (bytes > 2_097_152) { cancel(); return; }
             html += decoder.decode(value, {stream: true});
           }
-        } finally { await reader.cancel().catch(() => {}); }
+        } finally { signal.removeEventListener('abort', cancel); reader.releaseLock(); }
       }
       const styled = node => node.localName + '.' + [...node.classList].filter(name => !/\d/.test(name)).slice(0, 3).sort().join('.');
       /** The element holding the page's entries: the one with the most content in children of one kind. */
@@ -1043,11 +1048,12 @@ enum BrowserPagination {
         diagnostics.push({at: new Date().toISOString(), ...entry});
         if (diagnostics.length > 6) diagnostics.shift();
       }
-      /** The fetched page's pictures before anything is done to them. */
-      /** The fetched page's pictures before anything is done to them, with the script text around the
-       *  first picture's id: enough to see how a new Google version carries its pictures. */
-      function describe(doc) {
-        const scripts = [...doc.scripts].slice(0, 400);
+      /** Regular joins need only counts, not full-document image and script scans. The extra
+       *  details explain Google's deferred pictures only on pages that actually use them. */
+      function describe(doc, base) {
+        if (!googleSearch(base) || !doc.querySelector('img[id^="dimg_"]')) return {images: doc.images.length, scripts: doc.scripts.length};
+        const scripts = [];
+        for (const script of doc.scripts) { scripts.push(script); if (scripts.length === 400) break; }
         const dimgs = [...doc.querySelectorAll('img[id^="dimg_"]')];
         const sources = [...doc.images].slice(0, 400).map(img => img.getAttribute('src') || '');
         const around = (needle, size = 500) => {
@@ -1277,32 +1283,43 @@ enum BrowserPagination {
         active = controller;
         const owns = () => active === controller && owner === generation && origin === location.href &&
           key === globalThis.navigation?.currentEntry?.key && !controller.signal.aborted;
-        let timeout;
+        let timeout, release;
+        // Fetch or a stream may resolve after the navigation/timeout, even after abort. Settle
+        // immediately, and dispose of any late response without changing the replacement page.
+        const stopped = new Promise(done => { release = () => done(undefined); });
+        controller.signal.addEventListener('abort', release, {once: true});
         try {
           if (!images && await siteLoads(owns)) return false;
           if (!owns()) return false;
           // A site that filled in some pages itself: pass over what is already here.
           for (let hop = 0; hop < 4 && address; hop++) {
             clearTimeout(timeout);
-            timeout = setTimeout(() => controller.abort(), 8000);
-            const response = await fetch(address, {credentials: 'same-origin', mode: 'same-origin', signal: controller.signal});
-            if (!owns()) { void response.body?.cancel().catch(() => {}); return false; }
+            timeout = setTimeout(() => {
+              if (owns()) { note({address: clip(address, 200), error: 'Loading the next page timed out.'}); failures++; }
+              controller.abort();
+            }, 8000);
+            const pending = fetch(address, {credentials: 'same-origin', mode: 'same-origin', signal: controller.signal}).then(response => {
+              if (!owns()) { discardBody(response); return; }
+              return response;
+            });
+            const response = await Promise.race([pending, stopped]);
+            if (!response || !owns()) { discardBody(response); return false; }
             // Too many requests: wait as long as the site asks (3–60 s), then go on where it stopped.
             if (response.status === 429 || response.status === 503) {
               const asked = Number(response.headers.get('Retry-After'));
               restUntil = performance.now() + 1000 * Math.min(60, Math.max(3, Number.isFinite(asked) && asked > 0 ? asked : 5));
-              next = address;
+              next = address; discardBody(response);
               return false;
             }
             const base = safeURL(response.url, current, true);
             if (!response.ok || !base || base === safeURL(current, current, true) || chunks.has(base) || !/^(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('Content-Type') || '')) {
-              failures++; return false;
+              failures++; discardBody(response); return false;
             }
-            const html = await boundedHTML(response);
+            const html = await Promise.race([boundedHTML(response, controller.signal), stopped]);
             if (!owns()) return false;
             if (!html) { failures++; return false; }
             const doc = new DOMParser().parseFromString(html, 'text/html');
-            const before = describe(doc);
+            const before = describe(doc, base);
             const filled = fillGooglePictures(doc, base);
             // A guessed address may only add entries to the page's own list.
             const guess = guessed.has(address);
@@ -1326,7 +1343,10 @@ enum BrowserPagination {
         } catch (error) {
           if (owns()) { note({address: clip(address, 200), error: clip(error?.message ?? error, 200)}); failures++; }
           return false;
-        } finally { clearTimeout(timeout); if (active === controller) { active = undefined; busy = false; } }
+        } finally {
+          clearTimeout(timeout); controller.signal.removeEventListener('abort', release);
+          if (active === controller) { active = undefined; busy = false; }
+        }
       };
       globalThis.navigation?.addEventListener?.('currententrychange', sync);
       addEventListener('popstate', sync);

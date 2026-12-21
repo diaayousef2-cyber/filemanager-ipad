@@ -20,6 +20,9 @@ public final class Inventory {
     private var roots: Set<UUID> = []
     /// Items in Recently Deleted and everything inside a deleted folder.
     private var hidden: Set<UUID> = []
+    /// Entries explicitly placed in Recently Deleted, never their merely hidden
+    /// descendants. Badge counts and retention checks must not scan all media.
+    private(set) var directlyTrashed: Set<UUID> = []
     /// Visible children per folder, for folders that have any.
     public private(set) var visibleCounts: [UUID: Int] = [:]
     /// Owner of each file's storage ID.
@@ -29,6 +32,13 @@ public final class Inventory {
     private var nameCache: [UUID?: [String: UUID]] = [:]
 
     public var count: Int { items.count }
+
+    /// A read-only COW snapshot: browsing while a plaintext export runs does
+    /// not allocate a second inventory. The first concurrent mutation pays
+    /// the normal Swift value-copy cost, never the steady-state export.
+    func exportSnapshot() -> (items: [UUID: LibraryItem], hidden: Set<UUID>) {
+        (items, hidden)
+    }
 
     public init() { items = [:] }
     /// Loads and validates a complete inventory. `strictNames` also checks that visible
@@ -301,6 +311,7 @@ public final class Inventory {
     }
 
     private func detach(_ item: LibraryItem) {
+        if item.trashed != nil { directlyTrashed.remove(item.id) }
         if let parent = item.parent {
             children[parent]?.remove(item.id)
             if children[parent]?.isEmpty == true { children.removeValue(forKey: parent) }
@@ -312,6 +323,7 @@ public final class Inventory {
         }
     }
     private func attach(_ item: LibraryItem) {
+        if item.trashed != nil { directlyTrashed.insert(item.id) }
         if let parent = item.parent { children[parent, default: []].insert(item.id) } else { roots.insert(item.id) }
         if !item.folder { storage[item.storageID] = item.id }
         if item.trashed == nil, nameCache[item.parent] != nil { nameCache[item.parent]?[FileNaming.key(item.name)] = item.id }
@@ -329,7 +341,8 @@ public final class Inventory {
     private func rebuildVisibility(trashed queue: inout [UUID]) throws {
         visibleCounts = children.mapValues(\.count)
         guard !queue.isEmpty else { return }
-        hidden = Set(queue)
+        directlyTrashed = Set(queue)
+        hidden = directlyTrashed
         var cursor = 0
         while cursor < queue.count {
             if cursor & 4095 == 0 { try Task.checkCancellation() }
@@ -347,6 +360,7 @@ public final class Inventory {
         guard let rebuilt = try? Inventory(Array(items.values), strictNames: false) else { return "records no longer form a valid inventory" }
         if rebuilt.children != children { return "children index differs" }
         if rebuilt.roots != roots { return "roots differ" }
+        if rebuilt.directlyTrashed != directlyTrashed { return "direct trash index differs" }
         if rebuilt.hidden != hidden { return "hidden set differs" }
         if rebuilt.visibleCounts != visibleCounts { return "visible counts differ" }
         if rebuilt.storage != storage { return "storage index differs" }

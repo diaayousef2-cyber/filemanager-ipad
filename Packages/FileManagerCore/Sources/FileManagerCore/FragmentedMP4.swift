@@ -9,31 +9,58 @@ public final class FragmentSampleSource: MediaSampleSource {
     private let input: BufferedByteSource
     private let regions: [Int64]
     private let kinds: Set<MediaTrackKind>
-    private var queue: [MediaSample] = []
-    private var queueHead = 0
+    // A fragment can span gigabytes. Keep its compact description, never the whole media body.
+    private var spans: [Span] = []
+    private var spanIndex = 0, sampleIndex = 0
+    private var sampleTime: Int64 = 0
+    private var insideMedia = false
+    private var mediaEnd: Int64?
+    private var defaultsByTrack: [UInt32: Defaults] = [:]
     private var ended = false
     /// Tracks of the current initialization segment, by track ID.
     private var mapping: [UInt32: Binding] = [:]
-    private var pending: (start: Int64, runs: [Run])?
+    private var pending: [Run]?
     private var fileStart: Int64 = 0
-    private var nextDecode: [UInt32: Int64] = [:]
+    private struct DecodeEnd { let time, shift: Int64; let scale: UInt32; let output: Int }
+    private var nextDecode: [UInt32: DecodeEnd] = [:]
 
     private struct Binding {
         var output: Int
         /// Output description of each `stsd` entry, in order.
         var descriptions: [Int]
         var timescale: UInt32
-        var defaults = Defaults()
         /// The source edit list: media time shown first, minus any initial delay (track ticks).
         var shift: Int64 = 0
     }
     private struct Defaults { var description: UInt32 = 1, duration: UInt32 = 0, size: UInt32 = 0, flags: UInt32 = 0 }
+    private struct Sample {
+        var duration: UInt32, size: UInt32, flags: UInt32
+        var composition: Int64
+    }
+    private enum Table {
+        case common(Int, Sample, UInt32?)
+        case entries([Sample])
+
+        var count: Int {
+            switch self { case .common(let n, _, _): return n; case .entries(let values): return values.count }
+        }
+        subscript(_ index: Int) -> Sample {
+            switch self {
+            case .common(_, var sample, let first):
+                if index == 0, let first { sample.flags = first }
+                return sample
+            case .entries(let values): return values[index]
+            }
+        }
+    }
+    private struct Span { var start: Int64, end: Int64; var order: Int; var run: Run }
     private struct Run {
         var track: UInt32
         var base: Int64
         var offset: Int64?
         var decode: Int64
-        var samples: [(duration: UInt32, size: UInt32, flags: UInt32, offset: Int32)]
+        var samples: Table
+        var byteLength: Int64, ticks: Int64
         var description: UInt32
         var region: Int
     }
@@ -45,13 +72,16 @@ public final class FragmentSampleSource: MediaSampleSource {
     }
 
     public func next() throws -> MediaSample? {
-        while queueHead >= queue.count {
-            queue.removeAll(keepingCapacity: true); queueHead = 0
-            if ended { return nil }
-            try step()
+        while !ended {
+            if insideMedia {
+                if let sample = try readSample() { return sample }
+            } else { try step() }
         }
-        defer { queueHead += 1 }
-        return queue[queueHead]
+        return nil
+    }
+
+    private var unfinished: Bool {
+        spanIndex < spans.count || (pending?.contains { mapping[$0.track] != nil && $0.samples.count > 0 } ?? false)
     }
 
     private func region(_ position: Int64) -> Int {
@@ -62,7 +92,10 @@ public final class FragmentSampleSource: MediaSampleSource {
 
     private func step() throws {
         let head = try input.peek(16)
-        if head.count < 8 { ended = true; return }
+        if head.count < 8 {
+            guard head.isEmpty, !unfinished else { throw FMError.invalidData }
+            ended = true; return
+        }
         var reader = MP4ByteReader(head)
         var size = Int64(try reader.u32())
         let type = try reader.fourCC()
@@ -74,11 +107,9 @@ public final class FragmentSampleSource: MediaSampleSource {
         let start = input.position
         if size == 0 {
             // To the end of the data: only sensible for a final mdat.
-            guard type == "mdat" else { ended = true; return }
+            guard type == "mdat" else { throw FMError.invalidData }
             try input.skip(header)
-            let payload = try input.read(768 * 1_048_576)
-            try mdat(payload, payloadStart: start + header)
-            ended = true
+            try beginMedia(end: nil)
             return
         }
         guard size >= header, isPlausible(type) else {
@@ -86,23 +117,25 @@ public final class FragmentSampleSource: MediaSampleSource {
             try input.skip(1)
             return
         }
+        guard start <= DownloadPolicy.maximum, size <= DownloadPolicy.maximum - start else { throw FMError.tooLarge }
         switch type {
         case "moov":
+            guard !unfinished else { throw FMError.invalidData }
             guard size <= 64 * 1_048_576 else { throw FMError.tooLarge }
             let box = try input.read(Int(size))
-            guard box.count == Int(size) else { ended = true; return }
+            guard box.count == Int(size) else { throw FMError.invalidData }
             try moov(box.subdata(in: (box.startIndex + Int(header))..<box.endIndex))
         case "moof":
+            guard !unfinished else { throw FMError.invalidData }
             guard size <= 64 * 1_048_576 else { throw FMError.tooLarge }
             let box = try input.read(Int(size))
-            guard box.count == Int(size) else { ended = true; return }
+            guard box.count == Int(size) else { throw FMError.invalidData }
             try moof(box.subdata(in: (box.startIndex + Int(header))..<box.endIndex), start: start)
         case "mdat":
-            guard size - header <= 768 * 1_048_576 else { throw FMError.tooLarge }
+            let (end, overflow) = start.addingReportingOverflow(size)
+            guard !overflow, end <= DownloadPolicy.maximum else { throw FMError.tooLarge }
             try input.skip(header)
-            let payload = try input.read(Int(size - header))
-            guard payload.count == Int(size - header) else { ended = true; return }
-            try mdat(payload, payloadStart: start + header)
+            try beginMedia(end: end)
         case "ftyp":
             fileStart = start
             try input.skip(size)
@@ -121,13 +154,14 @@ public final class FragmentSampleSource: MediaSampleSource {
         var trex: [UInt32: Defaults] = [:]
         var found: [(id: UInt32, kind: MediaTrackKind, timescale: UInt32, entries: [Data], width: Int, height: Int, language: String, edit: (empty: Int64, media: Int64))] = []
         var movieScale: UInt32 = 1000
-        for (type, body) in try MP4ByteReader.children(payload) where type == "mvhd" {
+        let children = try MP4ByteReader.children(payload)
+        for (type, body) in children where type == "mvhd" {
             var reader = MP4ByteReader(body)
             let version = try reader.u8(); try reader.skip(3)
             try reader.skip(version == 1 ? 16 : 8)
             movieScale = max(1, try reader.u32())
         }
-        for (type, body) in try MP4ByteReader.children(payload) {
+        for (type, body) in children {
             if type == "mvex" {
                 for (child, data) in try MP4ByteReader.children(body) where child == "trex" {
                     var reader = MP4ByteReader(data)
@@ -139,6 +173,7 @@ public final class FragmentSampleSource: MediaSampleSource {
                 if let track = try trak(body) { found.append(track) }
             }
         }
+        defaultsByTrack = trex
         var claimed = Set<MediaTrackKind>()
         mapping = [:]
         for track in found where kinds.contains(track.kind) && claimed.insert(track.kind).inserted {
@@ -155,10 +190,11 @@ public final class FragmentSampleSource: MediaSampleSource {
             }
             guard !descriptions.isEmpty else { continue }
             if tracks[output].width == 0 { tracks[output].width = track.width; tracks[output].height = track.height }
-            let delay = try scaled(track.edit.empty, Double(track.timescale) / Double(max(1, movieScale)))
-            mapping[track.id] = Binding(output: output, descriptions: descriptions, timescale: track.timescale, defaults: trex[track.id] ?? Defaults(),
+            let delay = try Self.ticks(track.edit.empty, from: movieScale, to: track.timescale)
+            mapping[track.id] = Binding(output: output, descriptions: descriptions, timescale: track.timescale,
                                         shift: track.edit.media - delay)
         }
+        nextDecode = nextDecode.filter { mapping[$0.key] != nil }
     }
 
     private func trak(_ payload: Data) throws -> (id: UInt32, kind: MediaTrackKind, timescale: UInt32, entries: [Data], width: Int, height: Int, language: String, edit: (empty: Int64, media: Int64))? {
@@ -218,12 +254,12 @@ public final class FragmentSampleSource: MediaSampleSource {
                                 guard count <= 64 else { throw FMError.invalidData }
                                 for _ in 0..<count {
                                     let start = reader.position
-                                    let (entryType, size, _) = try reader.boxHeader()
+                                    let (entryType, size, header) = try reader.boxHeader()
                                     if ["encv", "enca", "enct", "encs"].contains(entryType) {
                                         throw FMError.unsupported("This stream is protected by DRM and can't be saved.")
                                     }
                                     let whole = stsd.subdata(in: (stsd.startIndex + start)..<(stsd.startIndex + start + Int(size)))
-                                    try reader.skip(Int(size) - 8)
+                                    try reader.skip(Int(size) - header)
                                     entries.append(whole)
                                 }
                             }
@@ -239,7 +275,7 @@ public final class FragmentSampleSource: MediaSampleSource {
     // MARK: Fragments
 
     private func moof(_ payload: Data, start: Int64) throws {
-        var runs: [Run] = []
+        var runs: [Run] = [], totalSamples = 0
         for (type, body) in try MP4ByteReader.children(payload) where type == "traf" {
             var trackID: UInt32 = 0, tfhdFlags: UInt32 = 0, base: Int64?
             var defaults = Defaults(), decode: Int64?
@@ -250,7 +286,7 @@ public final class FragmentSampleSource: MediaSampleSource {
                 case "tfhd":
                     try reader.skip(1); tfhdFlags = try reader.u24()
                     trackID = try reader.u32()
-                    defaults = mapping[trackID]?.defaults ?? Defaults()
+                    defaults = defaultsByTrack[trackID] ?? Defaults()
                     if tfhdFlags & 0x01 != 0 {
                         base = Int64(bitPattern: try reader.u64())
                         guard let value = base, (0...DownloadPolicy.maximum).contains(value) else { throw FMError.invalidData }
@@ -266,75 +302,154 @@ public final class FragmentSampleSource: MediaSampleSource {
                 case "trun":
                     let version = try reader.u8(); let flags = try reader.u24()
                     let count = Int(try reader.u32())
-                    guard count <= 1_000_000 else { throw FMError.tooLarge }
+                    guard count <= 1_000_000 - totalSamples else { throw FMError.tooLarge }
+                    totalSamples += count
                     let offset: Int64? = flags & 0x01 != 0 ? Int64(Int32(bitPattern: try reader.u32())) : nil
                     let firstFlags: UInt32? = flags & 0x04 != 0 ? try reader.u32() : nil
-                    var samples: [(UInt32, UInt32, UInt32, Int32)] = []
-                    samples.reserveCapacity(count)
-                    for index in 0..<count {
-                        let duration = flags & 0x100 != 0 ? try reader.u32() : defaults.duration
-                        let size = flags & 0x200 != 0 ? try reader.u32() : defaults.size
-                        var sampleFlags = flags & 0x400 != 0 ? try reader.u32() : defaults.flags
-                        if index == 0, let firstFlags { sampleFlags = firstFlags }
-                        var composition: Int32 = 0
-                        if flags & 0x800 != 0 {
-                            let raw = try reader.u32()
-                            composition = version == 0 ? Int32(clamping: Int64(raw)) : Int32(bitPattern: raw)
+                    let fields = (flags & 0xF00).nonzeroBitCount
+                    guard fields * 4 * count <= reader.remaining else { throw FMError.invalidData }
+                    let table: Table
+                    var bytes: Int64 = 0, ticks: Int64 = 0
+                    if fields == 0 {
+                        // A constant run can describe an entire recording in a few words.
+                        table = .common(count, Sample(duration: defaults.duration, size: defaults.size, flags: defaults.flags, composition: 0), firstFlags)
+                        bytes = Int64(defaults.size) * Int64(count); ticks = Int64(defaults.duration) * Int64(count)
+                    } else {
+                        var values: [Sample] = []; values.reserveCapacity(count)
+                        for index in 0..<count {
+                            let duration = flags & 0x100 != 0 ? try reader.u32() : defaults.duration
+                            let size = flags & 0x200 != 0 ? try reader.u32() : defaults.size
+                            var sampleFlags = flags & 0x400 != 0 ? try reader.u32() : defaults.flags
+                            if index == 0, let firstFlags { sampleFlags = firstFlags }
+                            var composition: Int64 = 0
+                            if flags & 0x800 != 0 {
+                                let raw = try reader.u32()
+                                composition = version == 0 ? Int64(raw) : Int64(Int32(bitPattern: raw))
+                            }
+                            bytes += Int64(size); ticks += Int64(duration)
+                            values.append(Sample(duration: duration, size: size, flags: sampleFlags, composition: composition))
                         }
-                        samples.append((duration, size, sampleFlags, composition))
+                        table = .entries(values)
                     }
                     let moofBase = tfhdFlags & 0x020000 != 0 || base == nil ? start : fileStart + (base ?? 0)
-                    trafRuns.append(Run(track: trackID, base: moofBase, offset: offset, decode: 0, samples: samples,
+                    trafRuns.append(Run(track: trackID, base: moofBase, offset: offset, decode: 0, samples: table, byteLength: bytes, ticks: ticks,
                                         description: defaults.description, region: region(start)))
                 default: break
                 }
             }
-            guard mapping[trackID] != nil else { continue }
-            var time = decode ?? nextDecode[trackID] ?? 0
+            // Unselected trafs still occupy space before a selected trun with an implicit offset.
+            guard let binding = mapping[trackID] else { runs += trafRuns; continue }
+            var time: Int64
+            if let decode { time = decode }
+            else if let previous = nextDecode[trackID], previous.output == binding.output {
+                if previous.scale == binding.timescale && previous.shift == binding.shift { time = previous.time }
+                else {
+                    // tfdt is optional. Carry the same edited instant across a new initialization
+                    // segment, not the old raw ticks interpreted in a different unit.
+                    let (oldTime, a) = previous.time.subtractingReportingOverflow(previous.shift)
+                    guard !a else { throw FMError.invalidData }
+                    let converted = try Self.ticks(oldTime, from: previous.scale, to: binding.timescale)
+                    let (newTime, b) = converted.addingReportingOverflow(binding.shift)
+                    guard !b, (0...fragmentTimeLimit).contains(newTime) else { throw FMError.invalidData }
+                    time = newTime
+                }
+            } else { time = 0 }
             for index in trafRuns.indices {
                 trafRuns[index].decode = time
-                time = try advanced(time, by: trafRuns[index].samples.reduce(0) { $0 + Int64($1.duration) })
+                time = try advanced(time, by: trafRuns[index].ticks)
             }
-            nextDecode[trackID] = time
+            nextDecode[trackID] = DecodeEnd(time: time, shift: binding.shift, scale: binding.timescale, output: binding.output)
             runs += trafRuns
         }
-        pending = (start, runs)
+        pending = runs
     }
 
-    private func mdat(_ payload: Data, payloadStart: Int64) throws {
-        guard let (_, runs) = pending else { return }
-        pending = nil
-        let payloadEnd = payloadStart + Int64(payload.count)
-        var previousEnd: Int64?
-        for run in runs {
-            guard let binding = mapping[run.track] else { continue }
-            var cursor: Int64 = run.offset.map { run.base + $0 } ?? previousEnd ?? payloadStart
-            var time = run.decode
-            for sample in run.samples {
-                let size = Int64(sample.size)
-                guard size > 0, cursor >= payloadStart, cursor + size <= payloadEnd else { throw FMError.invalidData }
-                let local = payload.startIndex + Int(cursor - payloadStart)
-                let output = tracks[binding.output]
-                // The edit list moves the whole track (presentation = decode + offset − shift): the
-                // shift goes into the 64-bit decode time, so an empty edit of minutes at a 10 MHz
-                // timescale does not overflow the 32-bit composition offset.
-                let (shifted, overflow) = time.subtractingReportingOverflow(binding.shift)
-                guard !overflow, shifted.magnitude <= UInt64(fragmentTimeLimit) else { throw FMError.invalidData }
-                var dts = shifted, duration = Int64(sample.duration), offset = Int64(sample.offset)
-                if output.timescale != binding.timescale {
-                    let scale = Double(output.timescale) / Double(binding.timescale)
-                    dts = try scaled(time, scale); duration = try scaled(duration, scale); offset = try scaled(offset, scale)
-                }
-                let slot = Int(run.description) - 1
-                let description = binding.descriptions.indices.contains(slot) ? binding.descriptions[slot] : binding.descriptions[0]
-                queue.append(MediaSample(track: binding.output, dts: dts, cts: Int32(clamping: offset), duration: UInt32(clamping: duration),
-                                         sync: sample.flags & 0x0001_0000 == 0, description: description, region: run.region,
-                                         data: payload.subdata(in: local..<(local + Int(size)))))
-                cursor += size
-                time = try advanced(time, by: Int64(sample.duration))
+    private func beginMedia(end: Int64?) throws {
+        if let runs = pending {
+            spans.removeAll(keepingCapacity: true); spanIndex = 0; sampleIndex = 0
+            var previousEnd = input.position, ordered = true
+            for (order, run) in runs.enumerated() where run.samples.count > 0 {
+                let origin = run.offset.map { run.base + $0 } ?? previousEnd
+                let (end, overflow) = origin.addingReportingOverflow(run.byteLength)
+                guard !overflow, origin >= 0, end <= DownloadPolicy.maximum else { throw FMError.invalidData }
+                previousEnd = end
+                guard mapping[run.track] != nil else { continue }
+                if let last = spans.last, origin < last.start { ordered = false }
+                spans.append(Span(start: origin, end: end, order: order, run: run))
             }
-            previousEnd = cursor
+            // Independent tracks may be listed in a different order from their on-disk bytes.
+            if !ordered { spans.sort { ($0.start, $0.order) < ($1.start, $1.order) } }
+            var cursor = input.position, previous = [UInt32: Int]()
+            for span in spans {
+                guard cursor <= span.start else { throw FMError.invalidData }
+                if let last = previous[span.run.track], last > span.order {
+                    throw FMError.unsupported("This fragment stores one track out of decode order.")
+                }
+                previous[span.run.track] = span.order
+                cursor = span.end
+            }
+            pending = nil
         }
+        mediaEnd = end; insideMedia = true
+    }
+
+    private func readSample() throws -> MediaSample? {
+        if spanIndex < spans.count {
+            let span = spans[spanIndex], run = span.run
+            let startsHere = mediaEnd.map { span.start < $0 } ?? true
+            if startsHere {
+                if let end = mediaEnd, span.end > end { throw FMError.invalidData }
+                if sampleIndex == 0 {
+                    guard span.start >= input.position else { throw FMError.invalidData }
+                    try input.skip(span.start - input.position); sampleTime = run.decode
+                }
+                guard let binding = mapping[run.track] else { throw FMError.invalidData }
+                let sample = run.samples[sampleIndex]
+                guard sample.size > 0 else { throw FMError.invalidData }
+                guard sample.size <= 64 * 1_048_576 else { throw FMError.unsupported("A single media sample is too large to join in memory.") }
+                let payload = try input.read(Int(sample.size))
+                guard payload.count == Int(sample.size) else { throw FMError.invalidData }
+                let next = try advanced(sampleTime, by: Int64(sample.duration))
+                let outputScale = tracks[binding.output].timescale
+                let (shifted, a) = sampleTime.subtractingReportingOverflow(binding.shift)
+                let (end, b) = next.subtractingReportingOverflow(binding.shift)
+                let (presentation, c) = shifted.addingReportingOverflow(sample.composition)
+                guard !a, !b, !c else { throw FMError.invalidData }
+                let dts = try Self.ticks(shifted, from: binding.timescale, to: outputScale)
+                let pts = try Self.ticks(presentation, from: binding.timescale, to: outputScale)
+                let finish = try Self.ticks(end, from: binding.timescale, to: outputScale)
+                let (delta, durationOverflow) = finish.subtractingReportingOverflow(dts)
+                let (composition, offsetOverflow) = pts.subtractingReportingOverflow(dts)
+                guard !durationOverflow, !offsetOverflow, let duration = UInt32(exactly: delta), let cts = Int32(exactly: composition) else { throw FMError.invalidData }
+                let slot = Int(run.description) - 1
+                guard binding.descriptions.indices.contains(slot) else { throw FMError.invalidData }
+                sampleTime = next; sampleIndex += 1
+                if sampleIndex == run.samples.count { spanIndex += 1; sampleIndex = 0 }
+                return MediaSample(track: binding.output, dts: dts, cts: cts, duration: duration, sync: sample.flags & 0x0001_0000 == 0,
+                                   description: binding.descriptions[slot], region: run.region, data: payload)
+            }
+        }
+        // A later absolute trun may belong to a subsequent mdat. Never read its bytes as this box's padding.
+        if let end = mediaEnd {
+            guard input.position <= end else { throw FMError.invalidData }
+            try input.skip(end - input.position)
+        } else { ended = true } // zero-sized mdat is final; all referenced samples were consumed
+        if spanIndex == spans.count { spans.removeAll(keepingCapacity: true); spanIndex = 0 }
+        insideMedia = false
+        return nil
+    }
+
+    /// Exact round-to-nearest (ties away from zero), even for wall-clock ticks too large for Double.
+    /// Divide first so a valid output does not overflow an intermediate multiplication.
+    private static func ticks(_ value: Int64, from source: UInt32, to destination: UInt32) throws -> Int64 {
+        guard value.magnitude <= UInt64(fragmentTimeLimit) else { throw FMError.invalidData }
+        if source == destination { return value }
+        let m = value.magnitude, n = UInt64(destination), d = UInt64(source)
+        let (whole, overflow) = (m / d).multipliedReportingOverflow(by: n)
+        let fraction = ((m % d) * n + d / 2) / d
+        let (total, addOverflow) = whole.addingReportingOverflow(fraction)
+        guard !overflow, !addOverflow, total <= UInt64(fragmentTimeLimit) else { throw FMError.invalidData }
+        return value < 0 ? -Int64(total) : Int64(total)
     }
 }
 

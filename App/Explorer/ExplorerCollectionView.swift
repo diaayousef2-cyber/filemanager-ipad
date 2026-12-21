@@ -122,7 +122,15 @@ extension UIResponder {
     private var appliedContext: String?
     private var appliedItemCount = 0
     private var scrolledHighlight: String?
-    private var prefetchTokens: [String: ThumbnailLoader.Token] = [:]
+    private struct PrefetchLease {
+        let entry: ExplorerEntry
+        let bucket: Int
+        let token: ThumbnailLoader.Token
+    }
+    // UIKit cancels by original coordinates, not by the item currently there.
+    // Transfer visible leases to actual cell objects so diffs cannot detach a neighbor.
+    private var prefetchTokens: [IndexPath: PrefetchLease] = [:]
+    private var displayedPrefetch: [ObjectIdentifier: PrefetchLease] = [:]
     /// Picture sides of the gallery sections (photos, videos), from the last layout pass.
     private var gallerySides: [FileKind: CGFloat] = [:]
     private var lastScroll: (offset: CGFloat, time: CFTimeInterval)?
@@ -246,8 +254,9 @@ extension UIResponder {
         stopPrefetching()
     }
     private func stopPrefetching() {
-        for token in prefetchTokens.values { ThumbnailLoader.shared.detach(token) }
-        prefetchTokens.removeAll()
+        for lease in prefetchTokens.values { ThumbnailLoader.shared.detach(lease.token) }
+        for lease in displayedPrefetch.values { ThumbnailLoader.shared.detach(lease.token) }
+        prefetchTokens.removeAll(); displayedPrefetch.removeAll()
     }
 
     private func configureDataSource() {
@@ -418,7 +427,7 @@ extension UIResponder {
     func update(_ new: ExplorerCollectionState, reduceMotion: Bool) {
         let old = state
         state = new
-        if !prefetchTokens.isEmpty, new.style.obscured || !new.style.presentationVisible ||
+        if !(prefetchTokens.isEmpty && displayedPrefetch.isEmpty), new.style.obscured || !new.style.presentationVisible ||
             old.context != new.context || old.style.session != new.style.session {
             stopPrefetching()
         }
@@ -469,12 +478,28 @@ extension UIResponder {
         var seenSections = Set<String>()
         for section in listing.sections where seenSections.insert(section.id).inserted {
             snapshot.appendSections([section.id])
-            guard !state.collapsed.contains(section.id), section.range.upperBound <= listing.items.count else { continue }
+            guard !state.collapsed.contains(section.id), section.range.lowerBound >= 0, section.range.upperBound <= listing.items.count else { continue }
             let ids = listing.items[section.range].map(\.id)
             snapshot.appendItems(unique ? ids : ids.filter { seen.insert($0).inserted }, toSection: section.id)
         }
         // Keep the root footer available in an empty library.
         if snapshot.sectionIdentifiers.isEmpty, state.isLibraryRoot { snapshot.appendSections(["root.empty"]) }
+        // Keep still-valid work across ordinary refreshes. Comparing these few
+        // original positions directly is bounded; don't copy a huge section per check.
+        if !prefetchTokens.isEmpty {
+            for (position, lease) in prefetchTokens {
+                if unique, !forceReload, snapshot.numberOfSections == listing.sections.count,
+                   listing.sections.indices.contains(position.section) {
+                    let section = listing.sections[position.section]
+                    if !state.collapsed.contains(section.id), section.range.lowerBound >= 0, position.item >= 0, position.item < section.range.count,
+                       section.range.upperBound <= listing.items.count {
+                        let updated = listing.items[section.range.lowerBound + position.item]
+                        if updated == lease.entry, cellState(updated).style.bucket == lease.bucket { continue }
+                    }
+                }
+                releasePrefetch(position)
+            }
+        }
         let contextChanged = appliedContext != state.context
         if contextChanged, captureLeft, let left = appliedContext { keepPicture(of: left) }
         let large = snapshot.numberOfItems > 5_000 || appliedItemCount > 5_000
@@ -585,23 +610,33 @@ extension UIResponder {
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
         guard !state.style.obscured, state.style.presentationVisible else { return }
-        for indexPath in indexPaths {
-            guard let entry = entry(at: indexPath), prefetchTokens[entry.id] == nil,
-                  let token = ThumbnailLoader.shared.prefetch(entry, bucket: cellState(entry).style.bucket, model: model) else { continue }
-            prefetchTokens[entry.id] = token
+        for path in indexPaths {
+            guard let entry = entry(at: path) else { continue }
+            let bucket = cellState(entry).style.bucket
+            if let existing = prefetchTokens[path] {
+                if existing.entry == entry, existing.bucket == bucket { continue }
+                releasePrefetch(path)
+            }
+            guard prefetchTokens.count < 32,
+                  let token = ThumbnailLoader.shared.prefetch(entry, bucket: bucket, model: model) else { continue }
+            prefetchTokens[path] = PrefetchLease(entry: entry, bucket: bucket, token: token)
         }
     }
     func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-        for indexPath in indexPaths { if let id = dataSource.itemIdentifier(for: indexPath) { releasePrefetch(id) } }
+        for path in indexPaths { releasePrefetch(path) }
+    }
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        let owner = ObjectIdentifier(cell)
+        if let retired = displayedPrefetch.removeValue(forKey: owner) { ThumbnailLoader.shared.detach(retired.token) }
+        guard let lease = prefetchTokens.removeValue(forKey: indexPath) else { return }
+        if dataSource.itemIdentifier(for: indexPath) == lease.entry.id { displayedPrefetch[owner] = lease }
+        else { ThumbnailLoader.shared.detach(lease.token) }
     }
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        // The prefetch lives until the cell leaves: the cell's own request joins it rather than
-        // replacing it, so work under way is never thrown away when the cell appears.
-        if let id = dataSource.itemIdentifier(for: indexPath) { releasePrefetch(id) }
+        if let lease = displayedPrefetch.removeValue(forKey: ObjectIdentifier(cell)) { ThumbnailLoader.shared.detach(lease.token) }
     }
-    private func releasePrefetch(_ id: String) {
-        guard let token = prefetchTokens.removeValue(forKey: id) else { return }
-        ThumbnailLoader.shared.detach(token)
+    private func releasePrefetch(_ position: IndexPath) {
+        if let lease = prefetchTokens.removeValue(forKey: position) { ThumbnailLoader.shared.detach(lease.token) }
     }
 
     // MARK: Scrolling speed
@@ -616,19 +651,46 @@ extension UIResponder {
 
     // MARK: Context menus
 
+    private final class ContextItem: NSObject, NSCopying {
+        let entry: ExplorerEntry
+        let scope: ExplorerPresentationScope
+        let folder: String
+        init(_ entry: ExplorerEntry, scope: ExplorerPresentationScope, folder: String) {
+            self.entry = entry; self.scope = scope; self.folder = folder
+        }
+        nonisolated func copy(with zone: NSZone? = nil) -> Any { self }
+    }
+    private func current(_ item: ContextItem) -> Bool {
+        guard item.scope.permitsInteraction(in: model), state.style.presentationVisible, state.context == item.folder,
+              let live = state.listing.entry(item.entry.id) else { return false }
+        return ExplorerSelectionWitness(live) == ExplorerSelectionWitness(item.entry)
+    }
+
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
         guard let first = indexPaths.first, let entry = entry(at: first) else { return nil }
         let targets = indexPaths.count > 1 ? indexPaths.compactMap { self.entry(at: $0) } : model.targets(entry)
-        let model = model, session = state.style.session
-        return UIContextMenuConfiguration(identifier: entry.id as NSString, previewProvider: {
-            ItemPreviewController(entry: entry, model: model, session: session)
-        }, actionProvider: { _ in ItemMenuBuilder.menu(model: model, entry: entry, targets: targets) })
+        let item = ContextItem(entry, scope: .current(model), folder: state.context)
+        guard state.style.session == item.scope.presentation, current(item) else { return nil }
+        let model = model
+        return UIContextMenuConfiguration(identifier: item, previewProvider: { [weak self] in
+            guard self?.current(item) == true else { return nil }
+            return ItemPreviewController(entry: entry, model: model, scope: item.scope)
+        }, actionProvider: { [weak self] _ in
+            guard self?.current(item) == true else { return nil }
+            return ItemMenuBuilder.menu(model: model, entry: entry, targets: targets) { [weak self] in
+                guard let self, self.current(item) else { return false }
+                return targets.allSatisfy { old in
+                    guard let updated = self.state.listing.entry(old.id) else { return false }
+                    return ExplorerSelectionWitness(old) == ExplorerSelectionWitness(updated)
+                }
+            }
+        })
     }
     func collectionView(_ collectionView: UICollectionView, willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionCommitAnimating) {
-        guard let id = configuration.identifier as? String, let entry = state.listing.entry(id) else { return }
+        guard let item = configuration.identifier as? ContextItem, current(item) else { return }
         animator.addCompletion { [weak self] in
-            guard let self else { return }
-            if entry.folder { self.model.openFolder(entry) } else { self.model.navigate(entry) }
+            guard let self, self.current(item) else { return }
+            if item.entry.folder { self.model.openFolder(item.entry) } else { self.model.navigate(item.entry) }
         }
     }
 
@@ -637,28 +699,36 @@ extension UIResponder {
     private func swipeActions(_ indexPath: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
         guard let entry = entry(at: indexPath), !model.selecting else { return nil }
         let model = model
+        let item = ContextItem(entry, scope: .current(model), folder: state.context)
+        guard current(item) else { return nil }
+        func action(_ title: String, _ work: @escaping @MainActor () -> Void) -> UIContextualAction {
+            UIContextualAction(style: .normal, title: title) { [weak self] _, _, done in
+                guard let self, self.current(item) else { done(false); return }
+                work(); done(true)
+            }
+        }
         var actions: [UIContextualAction] = []
         if entry.inTrash {
             if leading {
-                let restore = UIContextualAction(style: .normal, title: "Restore") { _, _, done in model.restore([entry]); done(true) }
+                let restore = action("Restore") { model.restore([entry]) }
                 restore.image = UIImage(systemName: "arrow.uturn.backward"); restore.backgroundColor = .systemGreen
                 actions = [restore]
             } else {
-                let purge = UIContextualAction(style: .normal, title: "Delete") { _, _, done in model.confirmation = .deletePermanently([entry]); done(true) }
+                let purge = action("Delete") { model.confirmation = .deletePermanently([entry]) }
                 purge.image = UIImage(systemName: "trash.slash"); purge.backgroundColor = .systemRed
                 actions = [purge]
             }
         } else if leading {
-            let share = UIContextualAction(style: .normal, title: "Share") { _, _, done in model.share([entry]); done(true) }
+            let share = action("Share") { model.share([entry]) }
             share.image = UIImage(systemName: "square.and.arrow.up"); share.backgroundColor = .systemBlue
-            let info = UIContextualAction(style: .normal, title: "Info") { _, _, done in model.sheet = .info([entry]); done(true) }
+            let info = action("Info") { model.sheet = .info([entry]) }
             info.image = UIImage(systemName: "info.circle"); info.backgroundColor = .systemGray
             actions = [share, info]
         } else if !entry.anchor {
             // Tinted rather than destructive: the row stays until the listing refreshes.
-            let delete = UIContextualAction(style: .normal, title: "Delete") { _, _, done in model.delete([entry]); done(true) }
+            let delete = action("Delete") { model.delete([entry]) }
             delete.image = UIImage(systemName: "trash"); delete.backgroundColor = .systemRed
-            let rename = UIContextualAction(style: .normal, title: "Rename") { _, _, done in model.prompt = .rename(entry); done(true) }
+            let rename = action("Rename") { model.prompt = .rename(entry) }
             rename.image = UIImage(systemName: "pencil"); rename.backgroundColor = .systemIndigo
             actions = [delete, rename]
         }

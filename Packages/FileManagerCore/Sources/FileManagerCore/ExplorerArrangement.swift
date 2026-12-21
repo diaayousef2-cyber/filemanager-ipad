@@ -226,114 +226,147 @@ public enum ExplorerArrangement {
         }
         let count = kept.count
         guard count > 0 else { return Arranged(items: [], sections: []) }
-        // Sort facts, computed once per item (indexed by position in `kept`).
-        var group = [Int](repeating: 0, count: count)
-        var anchorRank = [Int](repeating: Int.max, count: count)
-        var folder = [Bool](repeating: false, count: count)
-        var time = [Double](repeating: 0, count: count)
-        var magnitude = [Int64](repeating: 0, count: count)
-        var kindRank = [Int](repeating: 0, count: count)
-        var ext = [String](repeating: "", count: count)
-        var arrival = [Double](repeating: 0, count: count)
-        var secondary = [Double](repeating: 0, count: count)
-        var length = [Double](repeating: -1, count: count)
-        var place = [Int](repeating: Int.max, count: count)
-        var keys: [NaturalKey] = []
-        keys.reserveCapacity(count)
+        // Only gather facts for this sort. A populated manual folder should
+        // not read dates, parse extensions or fold thousands of unused names.
+        let sort = options.sort, grouping = options.grouping
+        let anchors = FolderSequence.anchors
+        var prefix = [Int](repeating: 0, count: count)
+        var number = [Int](repeating: .max, count: sort == .manual || sort == .kind ? count : 0)
+        var magnitude = [Int64](repeating: 0, count: sort == .size ? count : 0)
+        var metric = [Double](repeating: 0, count: sort == .date || sort == .created || sort == .length ? count : 0)
+        var extensions = [String](repeating: "", count: sort == .kind ? count : 0)
+        var eagerKeys: [NaturalKey] = []
+        if sort == .name { eagerKeys.reserveCapacity(count) }
+        var keys: [NaturalKey?] = []
+        let unknownDate = Date.distantPast.timeIntervalSinceReferenceDate
+        @inline(__always) func timestamp(_ date: Date) -> Double { Self.finite(date.timeIntervalSinceReferenceDate) ?? unknownDate }
         for position in 0..<count {
             if position & 255 == 255 { try checkpoint() }
-            let item = source[kept[position]]
-            let isFolder = item.kind == .folder
-            folder[position] = isFolder
-            if item.anchor, let rank = FolderSequence.anchors.firstIndex(of: item.name) { anchorRank[position] = rank }
-            time[position] = (item.deleted ?? item.modified).timeIntervalSinceReferenceDate
-            group[position] = options.grouping == .kind ? options.order.rank(item.kind) : 0
-            magnitude[position] = isFolder ? Int64(item.childCount ?? 0) : item.size
-            kindRank[position] = item.kind.rank
-            if options.sort == .kind { ext[position] = isFolder ? "" : pathExtension(item.name) }
-            let modified = item.modified.timeIntervalSinceReferenceDate
-            switch options.sort {
-            case .imported, .manual:
-                arrival[position] = Self.finite((item.added ?? item.created)?.timeIntervalSinceReferenceDate) ?? modified
-                secondary[position] = modified
-            case .created: secondary[position] = Self.finite(item.created?.timeIntervalSinceReferenceDate) ?? modified
-            case .length: if let seconds = item.duration, seconds.isFinite, seconds >= 0 { length[position] = seconds }
-            default: break
+            let item = source[kept[position]], isFolder = item.kind == .folder
+            let g = grouping == .kind ? options.order.rank(item.kind) : 0
+            let anchor = item.anchor ? anchors.firstIndex(of: item.name) ?? anchors.count : anchors.count
+            prefix[position] = (g * (anchors.count + 1) + anchor) * 2 + (grouping == .none && !isFolder ? 1 : 0)
+            switch sort {
+            case .name: eagerKeys.append(NaturalKey(item.name))
+            case .manual: number[position] = manual[item.id] ?? .max
+            case .size: magnitude[position] = isFolder ? Int64(item.childCount ?? 0) : item.size
+            case .length:
+                if let seconds = item.duration, seconds.isFinite, seconds >= 0 { metric[position] = seconds }
+                else { metric[position] = -1 }
+            case .created: metric[position] = Self.finite(item.created?.timeIntervalSinceReferenceDate) ?? timestamp(item.modified)
+            case .date: metric[position] = timestamp(item.deleted ?? item.modified)
+            case .kind: number[position] = item.kind.rank; if !isFolder { extensions[position] = pathExtension(item.name) }
+            case .imported: break
             }
-            if options.sort == .manual, let rank = manual[item.id] { place[position] = rank }
-            keys.append(NaturalKey(item.name))
         }
-        if options.sort == .imported || options.sort == .manual {
-            // Batch start per item: one pass over arrivals in time order.
-            let byArrival = (0..<count).sorted { arrival[$0] == arrival[$1] ? $0 < $1 : arrival[$0] < arrival[$1] }
-            var start = -Double.infinity, previous = -Double.infinity
-            var batch = [Double](repeating: 0, count: count)
-            for position in byArrival {
-                if arrival[position] - previous > SortKey.importBatchGap { start = arrival[position] }
-                batch[position] = start; previous = arrival[position]
+        // For Manual, batches matter only when two items have the same rank.
+        // Compute them lazily, across the *whole* matched set: a ranked item
+        // may bridge two arrivals and put other items into the same batch.
+        var arrival: [Double] = [], modified: [Double] = []
+        func prepareBatches() throws {
+            guard arrival.isEmpty else { return }
+            arrival.reserveCapacity(count); modified.reserveCapacity(count)
+            for position in 0..<count {
+                if position & 255 == 255 { try checkpoint() }
+                let item = source[kept[position]], date = timestamp(item.modified)
+                arrival.append(Self.finite((item.added ?? item.created)?.timeIntervalSinceReferenceDate) ?? date)
+                modified.append(date)
             }
-            arrival = batch
+            var compares = 0
+            let byArrival = try (0..<count).sorted { a, b in
+                compares += 1
+                if compares & 255 == 0 { try checkpoint() }
+                return arrival[a] == arrival[b] ? a < b : arrival[a] < arrival[b]
+            }
+            var start = -Double.infinity, previous = -Double.infinity
+            for (index, position) in byArrival.enumerated() {
+                if index & 255 == 255 { try checkpoint() }
+                let current = arrival[position]
+                if current - previous > SortKey.importBatchGap { start = current }
+                previous = current; arrival[position] = start
+            }
+        }
+        if sort == .imported { try prepareBatches() }
+        @inline(__always) func nameKey(_ position: Int) -> NaturalKey {
+            // Optional vector itself is absent until the first tie.
+            if keys.isEmpty { keys = [NaturalKey?](repeating: nil, count: count) }
+            if let key = keys[position] { return key }
+            let key = NaturalKey(source[kept[position]].name)
+            keys[position] = key; return key
         }
         var order = Array(0..<count)
         var comparisons = 0
-        let sort = options.sort, grouping = options.grouping
         let forward = options.ascending || sort == .manual
-        try order.sort { a, b in
-            comparisons += 1
-            if comparisons & 255 == 0 { try checkpoint() }
-            if a == b { return false }
-            // Kind sections follow the person's order whichever way the items run.
-            if group[a] != group[b] { return group[a] < group[b] }
-            if anchorRank[a] != anchorRank[b] { return anchorRank[a] < anchorRank[b] }
-            if grouping == .none, folder[a] != folder[b] { return folder[a] }
-            var result = 0
-            func compare<V: Comparable>(_ x: V, _ y: V) -> Int { x == y ? 0 : (x < y ? -1 : 1) }
-            switch sort {
-            case .date: result = compare(time[a], time[b])
-            case .size: result = compare(magnitude[a], magnitude[b])
-            case .kind:
-                if kindRank[a] != kindRank[b] { result = kindRank[a] < kindRank[b] ? -1 : 1 }
-                else if ext[a] != ext[b] { result = ext[a] < ext[b] ? -1 : 1 }
-            case .name: break
-            case .imported:
-                result = compare(arrival[a], arrival[b])
-                if result == 0 { result = compare(secondary[a], secondary[b]) }
-            case .created: result = compare(secondary[a], secondary[b])
-            case .length:
-                // Unknown lengths stay last whichever way the list runs.
-                if (length[a] < 0) != (length[b] < 0) { return length[a] >= 0 }
-                result = compare(length[a], length[b])
-            case .manual:
-                // Placed items in their places, then the rest in import order; never reversed.
-                if place[a] != place[b] { return place[a] < place[b] }
-                result = compare(arrival[a], arrival[b])
-                if result == 0 { result = compare(secondary[a], secondary[b]) }
+        @inline(__always) func exactTie(_ a: Int, _ b: Int) -> Bool {
+            let left = source[kept[a]], right = source[kept[b]]
+            if left.name != right.name { return forward ? left.name < right.name : right.name < left.name }
+            if left.id != right.id { return forward ? left.id < right.id : right.id < left.id }
+            return kept[a] < kept[b]
+        }
+        if sort == .name {
+            // The common name sort has an immutable dense-key hot loop; lazy tie
+            // checks for unrelated keys never tax its comparison path.
+            try order.sort { a, b in
+                comparisons += 1
+                if comparisons & 255 == 0 { try checkpoint() }
+                if prefix[a] != prefix[b] { return prefix[a] < prefix[b] }
+                let result = NaturalKey.compare(eagerKeys[a], eagerKeys[b])
+                if result == 0 { return exactTie(a, b) }
+                return forward ? result < 0 : result > 0
             }
-            if result == 0 { result = NaturalKey.compare(keys[a], keys[b]) }
-            if result == 0 {
-                // Exact tie-breaks keep the order total and stable across refreshes.
-                let left = source[kept[a]], right = source[kept[b]]
-                if left.name != right.name { result = left.name < right.name ? -1 : 1 }
-                else if left.id != right.id { result = left.id < right.id ? -1 : 1 }
-                else { return kept[a] < kept[b] }
+        } else {
+            try order.sort { a, b in
+                comparisons += 1
+                if comparisons & 255 == 0 { try checkpoint() }
+                if a == b { return false }
+                // Kind sections follow the person's order whichever way the items run.
+                if prefix[a] != prefix[b] { return prefix[a] < prefix[b] }
+                var result = 0
+                func compare<V: Comparable>(_ x: V, _ y: V) -> Int { x == y ? 0 : (x < y ? -1 : 1) }
+                switch sort {
+                case .date, .created: result = compare(metric[a], metric[b])
+                case .size: result = compare(magnitude[a], magnitude[b])
+                case .kind:
+                    if number[a] != number[b] { result = number[a] < number[b] ? -1 : 1 }
+                    else if extensions[a] != extensions[b] { result = extensions[a] < extensions[b] ? -1 : 1 }
+                case .name: break
+                case .imported:
+                    result = compare(arrival[a], arrival[b])
+                    if result == 0 { result = compare(modified[a], modified[b]) }
+                case .length:
+                    // Unknown lengths stay last whichever way the list runs.
+                    if (metric[a] < 0) != (metric[b] < 0) { return metric[a] >= 0 }
+                    result = compare(metric[a], metric[b])
+                case .manual:
+                    // Placed items in their places, then the rest in import order; never reversed.
+                    if number[a] != number[b] { return number[a] < number[b] }
+                    try prepareBatches()
+                    result = compare(arrival[a], arrival[b])
+                    if result == 0 { result = compare(modified[a], modified[b]) }
+                }
+                if result == 0 { result = NaturalKey.compare(nameKey(a), nameKey(b)) }
+                if result == 0 { return exactTie(a, b) }
+                return forward ? result < 0 : result > 0
             }
-            return forward ? result < 0 : result > 0
         }
         var items: [T] = []
         items.reserveCapacity(count)
-        for position in order { items.append(source[kept[position]]) }
-        return Arranged(items: items, sections: sections(items, groups: order.map { group[$0] }, grouping: grouping))
+        for (index, position) in order.enumerated() {
+            if index & 255 == 255 { try checkpoint() }
+            items.append(source[kept[position]])
+        }
+        return Arranged(items: items, sections: sections(items, grouping: grouping))
     }
 
     static func finite(_ value: Double?) -> Double? { value.flatMap { $0.isFinite ? $0 : nil } }
 
-    /// Contiguous sections; `groups[i]` is the group value of `items[i]`.
-    static func sections<T: ArrangeableItem>(_ items: [T], groups: [Int], grouping: ExplorerGrouping) -> [ExplorerSection] {
+    /// The sorted kinds are already contiguous; no parallel group vector is needed.
+    static func sections<T: ArrangeableItem>(_ items: [T], grouping: ExplorerGrouping) -> [ExplorerSection] {
         guard !items.isEmpty else { return [] }
         if grouping == .none { return [ExplorerSection(id: "all", title: nil, symbol: nil, kind: nil, range: 0..<items.count)] }
         var result: [ExplorerSection] = []
         var start = 0
-        for index in 1...items.count where index == items.count || groups[index] != groups[start] {
+        for index in 1...items.count where index == items.count || items[index].kind != items[start].kind {
             let kind = items[start].kind
             result.append(ExplorerSection(id: "kind." + kind.rawValue, title: kind.groupTitle, symbol: kind.symbol, kind: kind, range: start..<index))
             start = index

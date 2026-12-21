@@ -166,12 +166,33 @@ final class PictureInPictureRelay: NSObject, AVPictureInPictureControllerDelegat
         }
     }
     func stop() { observation?.invalidate(); observation = nil; owner = nil }
-    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) { onMain { [weak self] in self?.owner?.pictureInPicture(active: true) } }
-    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) { onMain { [weak self] in self?.owner?.pictureInPicture(active: false) } }
+    @MainActor private func currentOwner(_ controller: AVPictureInPictureController?) -> PlaybackController? {
+        guard let controller, let owner, !owner.stopped,
+              owner.pictureInPicture === controller, owner.pictureInPictureRelay === self else { return nil }
+        return owner
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        onMain { [weak self, weak controller] in self?.currentOwner(controller)?.pictureInPicture(active: true) }
+    }
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        onMain { [weak self, weak controller] in self?.currentOwner(controller)?.pictureInPicture(active: false) }
+    }
     func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        onMain { [weak self] in self?.owner?.pictureInPicture(active: false) }
+        onMain { [weak self, weak controller] in self?.currentOwner(controller)?.pictureInPicture(active: false) }
+    }
+
+    // AVKit's completion is consumed once on the main actor; it is not a
+    // Sendable closure in every SDK. No mutable result crosses threads.
+    private final class RestoreReply: @unchecked Sendable {
+        let finish: (Bool) -> Void
+        init(_ finish: @escaping (Bool) -> Void) { self.finish = finish }
     }
     func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-        completionHandler(true)
+        let reply = RestoreReply(completionHandler)
+        onMain { [weak self, weak controller] in
+            let restored = self?.currentOwner(controller)?.restorePictureInterface?() ?? false
+            reply.finish(restored)
+        }
     }
 }

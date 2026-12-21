@@ -1,12 +1,26 @@
 import SwiftUI
 import FileManagerCore
 
+/// A UIKit preview/menu or asynchronous picker may outlive its SwiftUI parent.
+/// Bind both its contents and its eventual actions to the library that created it.
+struct ExplorerPresentationScope: Equatable, Sendable {
+    let presentation: UUID
+    let interaction: FileInteractionSession
+    let privateSession: UUID?
+    @MainActor static func current(_ model: AppModel) -> Self {
+        Self(presentation: model.presentationID, interaction: model.fileInteractionSession, privateSession: model.privateAlbumSession)
+    }
+    @MainActor func permitsInteraction(in model: AppModel) -> Bool {
+        self == Self.current(model) && !model.obscured && !model.unlockPrompt && (!model.inVault || !model.captured)
+    }
+}
+
 /// Sheets over the explorer.
 enum ExplorerSheet: Identifiable {
     case info([ExplorerEntry])
-    case share([URL])
+    case share([URL], presentation: UUID = UUID())
     /// An existing sealed vault blob, not a temporary share copy. Never remove it on dismissal.
-    case shareEncrypted(URL)
+    case shareEncrypted(URL, presentation: UUID = UUID())
     /// Move to…, Copy to… or Extract to…: a folder picker.
     case destination(DestinationRequest)
     case batchRename([ExplorerEntry])
@@ -15,8 +29,8 @@ enum ExplorerSheet: Identifiable {
     var id: String {
         switch self {
         case .info(let items): return "info:" + items.map(\.id).joined(separator: "|")
-        case .share(let urls): return "share:" + urls.map(\.path).joined(separator: "|")
-        case .shareEncrypted(let url): return "share-encrypted:" + url.lastPathComponent
+        case .share(_, let id): return "share:" + id.uuidString
+        case .shareEncrypted(_, let id): return "share-encrypted:" + id.uuidString
         case .destination(let request): return "destination:" + request.id.uuidString
         case .batchRename(let items): return "rename:" + items.map(\.id).joined(separator: "|")
         case .clipStudio(let items): return "clips:" + items.map(\.id).joined(separator: "|")

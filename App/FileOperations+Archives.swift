@@ -129,7 +129,7 @@ extension AppModel {
 
     /// Removes the protected temporary copies made for a share sheet.
     static func discardTemporaryCopies(_ sheet: ExplorerSheet) {
-        guard case .share(let urls) = sheet else { return }
+        guard case .share(let urls, _) = sheet else { return }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Preview", isDirectory: true).standardizedFileURL.path + "/"
         var folders = Set<String>()
         for url in urls {

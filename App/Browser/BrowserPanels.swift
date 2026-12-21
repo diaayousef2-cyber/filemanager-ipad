@@ -50,7 +50,7 @@ struct BrowserStartPage: View {
                     }
                 }
                 if !model.incognito {
-                    let recent = Array(model.sessionEntries.prefix(5))
+                    let recent = model.history.search("", session: model.selectedSession, limit: 5)
                     if !recent.isEmpty {
                         section("Recently Visited") {
                             ForEach(recent) { entry in

@@ -11,7 +11,7 @@ public final class DataByteSource: MediaByteSource {
     private var cursor: Int
     public init(_ data: Data) { self.data = data; cursor = data.startIndex }
     public func read(_ count: Int) throws -> Data {
-        let end = min(data.endIndex, cursor + max(0, count))
+        let end = cursor + min(data.endIndex - cursor, max(0, count))
         defer { cursor = end }
         return data.subdata(in: cursor..<end)
     }
@@ -48,9 +48,24 @@ final class BufferedByteSource {
         return buffer.subdata(in: (buffer.startIndex + start)..<(buffer.startIndex + start + available))
     }
     func read(_ count: Int) throws -> Data {
-        let data = try peek(count)
-        start += data.count; position += Int64(data.count)
-        return data
+        let available = buffer.count - start
+        if count <= 1_048_576 || available >= count {
+            let data = try peek(count)
+            start += data.count; position += Int64(data.count)
+            return data
+        }
+        // A large sample is materialized exactly once. The read-ahead buffer and upstream
+        // allocations stay small rather than retaining a second entire sample (or box).
+        var result = Data(); result.reserveCapacity(count)
+        if available > 0 { result.append(buffer[(buffer.startIndex + start)..<buffer.endIndex]) }
+        buffer = Data(); start = 0
+        while result.count < count, !ended {
+            try Task.checkCancellation()
+            let piece = try source.read(min(1_048_576, count - result.count))
+            if piece.isEmpty { ended = true } else { result.append(piece) }
+        }
+        position += Int64(result.count)
+        return result
     }
     func skip(_ count: Int64) throws {
         var left = count

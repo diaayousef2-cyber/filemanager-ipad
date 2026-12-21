@@ -206,7 +206,7 @@ private struct PreviewStage: View {
     @ObservedObject var preview: EditorPreview
     let compare: Bool
     @Binding var split: Double
-    @State private var holding = false
+    @GestureState private var holding = false
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
@@ -242,10 +242,18 @@ private struct PreviewStage: View {
             }
             .coordinateSpace(name: "editor.preview")
             .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 30, perform: { holding = preview.canCompare }, onPressingChanged: { if !$0 { holding = false } })
+            // GestureState resets on every release *and* cancellation. A late
+            // recognition callback cannot switch the original decoder back on.
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.25, maximumDistance: 30)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .updating($holding) { phase, held, _ in
+                        if case .second(true, _) = phase, !compare, preview.canCompare { held = true }
+                    }
+            )
         }
         .onChange(of: compare || holding, initial: true) { _, shown in preview.setComparing(shown) }
-        .onDisappear { holding = false; preview.setComparing(false) }
+        .onDisappear { preview.setComparing(false) }
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain).accessibilityLabel("Edited preview").accessibilityHint("Touch and hold to see the original.")
     }

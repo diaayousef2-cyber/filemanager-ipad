@@ -126,6 +126,8 @@ struct BrowserPageBar: View {
     @State private var entry = ""
     @State private var suggestions: [BrowserSuggestion] = []
     @State private var lookup: Task<Void, Never>?
+    @State private var indexBuild: Task<BrowserSuggestion.Index?, Never>?
+    @State private var indexProfile: UUID?
     private enum SwipeDirection { case sideways, up }
     @State private var swipe: SwipeDirection?
 
@@ -156,9 +158,21 @@ struct BrowserPageBar: View {
             if now {
                 entry = model.pageURL(tab)?.absoluteString ?? ""
                 model.focus(tab)
-            } else { suggestions = []; lookup?.cancel() }
+            } else { discardIndex() }
         }
         .onChange(of: entry) { _, text in suggest(text) }
+        .onChange(of: model.selectedSession) { _, _ in discardIndex() }
+        .onChange(of: model.preferences.suggestions) { _, enabled in
+            discardIndex()
+            if enabled && focused { suggest(entry) }
+        }
+        .onReceive(Publishers.Merge3(model.$bookmarks.dropFirst().map { _ in () }, model.$history.dropFirst().map { _ in () },
+                                     model.$sessions.dropFirst().map { _ in () })) { _ in
+            guard focused, indexBuild != nil else { return }
+            discardIndex()
+            suggest(entry)
+        }
+        .onDisappear { discardIndex() }
     }
 
     // MARK: Address pill
@@ -276,19 +290,34 @@ struct BrowserPageBar: View {
 
     // MARK: Suggestions
 
+    private func discardIndex() {
+        lookup?.cancel(); lookup = nil
+        indexBuild?.cancel(); indexBuild = nil; indexProfile = nil
+        if !suggestions.isEmpty { suggestions = [] }
+    }
+
     private func suggest(_ text: String) {
         lookup?.cancel()
         guard focused, model.preferences.suggestions, !text.isEmpty, text != model.pageURL(tab)?.absoluteString else { suggestions = []; return }
-        let tabs = model.tabs.filter { $0.id != tab }.map { (id: $0.id, title: $0.title, address: $0.address) }
-        let bookmarks = model.incognito ? [] : model.bookmarks.items
-        let history = model.incognito ? [] : model.sessionEntries
+        let profile = model.selectedSession
         lookup = Task {
             try? await Task.sleep(for: .milliseconds(70))
-            guard !Task.isCancelled else { return }
-            let result = await Task.detached(priority: .userInitiated) {
-                BrowserSuggestion.rank(text, tabs: tabs, bookmarks: bookmarks, history: history, limit: 7)
-            }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.browsingAvailable, model.selectedSession == profile, focused else { return }
+            // A new keystroke cancels only its predecessor's search. Build the immutable
+            // profile snapshot once per editing session; focus loss or data changes cancel both.
+            let build: Task<BrowserSuggestion.Index?, Never>
+            if indexProfile == profile, let running = indexBuild { build = running }
+            else {
+                indexBuild?.cancel()
+                let tabs = model.tabs.filter { $0.id != tab }.map { (id: $0.id, title: $0.title, address: $0.address) }
+                let bookmarks = model.incognito ? [] : model.bookmarks.items
+                let history = model.incognito ? [] : model.sessionEntries
+                build = Task { try? await BackgroundWork.run { BrowserSuggestion.Index(tabs: tabs, bookmarks: bookmarks, history: history) } }
+                indexProfile = profile; indexBuild = build
+            }
+            guard let index = await build.value, !Task.isCancelled else { return }
+            guard let result = try? await BackgroundWork.run({ index.rank(text, limit: 7) }),
+                  !Task.isCancelled, model.browsingAvailable, model.selectedSession == profile, focused else { return }
             suggestions = result
         }
     }
@@ -303,7 +332,7 @@ struct BrowserPageBar: View {
                 ForEach(suggestions) { item in
                     Button {
                         context.focusedAddress.wrappedValue = nil
-                        if case .tab(let id) = item.source { model.selectTab(id) }
+                        if case .tab(let id) = item.source, model.tabs.contains(where: { $0.id == id && $0.address == item.address }) { model.selectTab(id) }
                         else { model.navigate(item.address, in: tab) }
                     } label: {
                         row(symbol: nil, title: item.title, detail: (Self.sourceLabel(item.source).map { $0 + " · " } ?? "") + (URL(string: item.address).map(Self.displayHost) ?? item.address), icon: item.address)

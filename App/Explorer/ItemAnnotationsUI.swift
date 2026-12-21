@@ -71,48 +71,83 @@ extension AppModel {
 /// Missing public cover sources are rare. One short coalescing window lets
 /// hundreds of visible covers share a single identity-only scan, with a
 /// bounded memory cache (including misses) for the current filesystem revision.
-@MainActor private final class FolderCoverSourceLocator {
+@MainActor final class FolderCoverSourceLocator {
     static let shared = FolderCoverSourceLocator()
+    typealias Scan = @Sendable (Set<PublicFileIdentity>) async throws -> [PublicFileIdentity: String]
     private struct Key: Hashable {
+        let root: URL
         let identity: PublicFileIdentity
         let revision: UUID
     }
     private enum Answer { case path(String), missing }
+    private final class Batch {
+        var waiters: [Key: [UUID: CheckedContinuation<String?, Never>]] = [:]
+        var task: Task<Void, Never>?
+    }
+    private var batches: [URL: Batch] = [:]
     private var cache: [Key: Answer] = [:]
-    private var pending: [Key: [CheckedContinuation<String?, Never>]] = [:]
-    private var work: Task<Void, Never>?
+    private var ring: [Key] = [], next = 0
+
     func find(_ identity: PublicFileIdentity, store: PublicStore, revision: UUID) async -> String? {
-        let key = Key(identity: identity, revision: revision)
+        await find(identity, root: store.root, revision: revision) { ids in
+            try await BackgroundWork.run { try store.findAlbumOriginals(ids) }
+        }
+    }
+
+    func find(_ identity: PublicFileIdentity, root: URL, revision: UUID, scan: @escaping Scan) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        let key = Key(root: root.standardizedFileURL, identity: identity, revision: revision)
         if let result = cache[key] {
             if case let .path(path) = result { return path }
             return nil
         }
-        return await withCheckedContinuation { continuation in
-            pending[key, default: []].append(continuation)
-            if work == nil {
-                work = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(45))
-                    guard let self else { return }
-                    await self.resolve(store)
+        let ticket = UUID()
+        let path: String? = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: nil); return }
+                let batch = batches[key.root] ?? Batch()
+                batch.waiters[key, default: [:]][ticket] = continuation
+                guard batch.task == nil else { return }
+                batches[key.root] = batch
+                batch.task = Task {
+                    do { try await Task.sleep(for: .milliseconds(45)) } catch { return }
+                    await resolve(batch, root: key.root, scan: scan)
                 }
             }
+        } onCancel: {
+            Task { @MainActor in self.cancel(key, ticket: ticket) }
         }
+        return Task.isCancelled ? nil : path
     }
-    private func resolve(_ store: PublicStore) async {
-        while !pending.isEmpty {
-            let requests = pending; pending = [:]
-            let identities = Set(requests.keys.map(\.identity))
-            let found = try? await BackgroundWork.run { try store.findAlbumOriginals(identities) }
-            if cache.count + requests.count > 256 { cache.removeAll(keepingCapacity: true) }
-            for (key, continuations) in requests {
+    private func cancel(_ key: Key, ticket: UUID) {
+        guard let batch = batches[key.root],
+              let waiter = batch.waiters[key]?.removeValue(forKey: ticket) else { return }
+        if batch.waiters[key]?.isEmpty == true { batch.waiters.removeValue(forKey: key) }
+        if batch.waiters.isEmpty {
+            batches.removeValue(forKey: key.root)
+            batch.task?.cancel()
+        }
+        waiter.resume(returning: nil)
+    }
+    private func resolve(_ batch: Batch, root: URL, scan: Scan) async {
+        // Requests arriving for an active identity join that lookup, not a second tree walk.
+        while !batch.waiters.isEmpty {
+            let keys = Array(batch.waiters.keys)
+            let found = try? await scan(Set(keys.map(\.identity)))
+            guard !Task.isCancelled, batches[root] === batch else { return }
+            for key in keys {
+                guard let waiters = batch.waiters.removeValue(forKey: key) else { continue }
                 let path = found?[key.identity]
-                // A failed traversal (e.g. protected storage temporarily
-                // unavailable) is not proof that the source was deleted.
-                if found != nil, cache.count < 256 { cache[key] = path.map(Answer.path) ?? .missing }
-                for continuation in continuations { continuation.resume(returning: path) }
+                // Inaccessible protected storage is not proof that the source was deleted.
+                if found != nil {
+                    if ring.count < 256 { ring.append(key) }
+                    else { cache.removeValue(forKey: ring[next]); ring[next] = key; next = (next + 1) % 256 }
+                    cache[key] = path.map(Answer.path) ?? .missing
+                }
+                for waiter in waiters.values { waiter.resume(returning: path) }
             }
         }
-        work = nil
+        batches.removeValue(forKey: root)
     }
 }
 

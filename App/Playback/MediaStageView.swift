@@ -29,8 +29,8 @@ struct StageHost<Content: View, Preview: View>: View {
     @State private var safe = StageRect(x: 0, y: 0, width: 1, height: 1)
 
     var body: some View {
-        let base = StageLayout.make(stage.state, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140)
-        let layout = pending.state.map { StageLayout.make($0, bounds: full, safe: safe, aspects: stage.aspects, minimum: 140) } ?? base
+        let base = stage.layout(stage.state, full: full, safe: safe)
+        let layout = pending.state.map { stage.layout($0, full: full, safe: safe, preview: true) } ?? base
         let covering = stage.state.covering
         // The reader pins the stack to the top-leading corner (the stage is larger than the safe area).
         GeometryReader { _ in ZStack(alignment: .topLeading) {
@@ -152,7 +152,7 @@ struct MediaStageView: View {
 
     private func zIndex(_ window: StageWindow, layout: StageLayout) -> Double {
         if live.drag?.id == window.id { return 800 }
-        if let index = layout.order.firstIndex(of: window.id) { return 10 + Double(index) }
+        if let index = layout.depth(of: window.id) { return 10 + Double(index) }
         return 0
     }
 }

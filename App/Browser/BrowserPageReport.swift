@@ -4,10 +4,13 @@ import WebKit
 import FileManagerCore
 
 /// A page report: what the app, the tab, the web view and the page itself can tell about a page, saved as
-/// a JSON file through Files (Site Controls). Nothing leaves the iPad unless the person shares the file.
-/// No cookies, passwords or form contents are in it.
+/// a JSON file through the person's selected Files provider (Site Controls).
+/// Does not explicitly collect cookies, credentials or form values. Page addresses and script
+/// diagnostic snippets may themselves contain private information.
 extension BrowserModel {
-    func pageReport(_ tab: UUID) async -> Data {
+    func pageReport(_ owner: BrowserDocumentStamp, read: (@MainActor (WKWebView) async throws -> String?)? = nil) async throws -> Data {
+        guard !Task.isCancelled, holds(owner, selected: true) else { throw CancellationError() }
+        let tab = owner.tab
         var report: [String: Any] = ["generated": ISO8601DateFormatter().string(from: Date()), "app": Self.appFacts()]
         report["browser"] = [
             "appearance": preferences.appearance.rawValue, "systemDark": systemDark, "websiteMode": preferences.websiteMode.rawValue,
@@ -43,15 +46,20 @@ extension BrowserModel {
                 "insetTop": scroll.contentInset.top, "obscuredTop": view.obscuredContentInsets.top, "bars": bars.visibility,
                 "inWindow": view.window != nil, "indicator": scroll.indicatorStyle == .white ? "light" : scroll.indicatorStyle == .black ? "dark" : "default",
             ] as [String: Any]
-            let page = try? await view.callAsyncJavaScript("return globalThis.fmPageReport?.() ?? null", arguments: [:], in: nil, contentWorld: BrowserPagination.world)
-            if let text = page as? String, let data = text.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data) {
+            let text: String?
+            if let read { text = try? await read(view) }
+            else { text = try? await view.callAsyncJavaScript("return globalThis.fmPageReport?.() ?? null", arguments: [:], in: nil, contentWorld: BrowserPagination.world) as? String }
+            // Even a same-address reload can replace the document between snapshots. Do not
+            // mix facts from two pages, or publish data after this profile has been locked.
+            guard !Task.isCancelled, holds(owner, selected: true) else { throw CancellationError() }
+            if let text, text.utf8.count <= 2 * 1_048_576, let value = try? JSONSerialization.jsonObject(with: Data(text.utf8)) {
                 report["page"] = value
             } else {
                 report["page"] = "The page did not answer (no page script, JavaScript off, or a page that is not HTML)."
             }
         }
         let options: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return (try? JSONSerialization.data(withJSONObject: Self.clean(report), options: options)) ?? Data("{}".utf8)
+        return try JSONSerialization.data(withJSONObject: Self.clean(report), options: options)
     }
 
     /// A file name for the report: site and time.
@@ -117,31 +125,42 @@ struct PageReportButton: View {
     let tab: UUID
     @State private var file: PageReportFile?
     @State private var name = ""
-    @State private var gathering = false
+    @State private var gather: Task<Void, Never>?
+    @State private var request: UUID?
 
     var body: some View {
         Button {
-            gathering = true
-            Task {
-                let data = await model.pageReport(tab)
-                name = model.pageReportName(tab)
-                file = PageReportFile(data: data)
-                gathering = false
+            guard gather == nil, let owner = model.documentStamp(for: tab), model.holds(owner, selected: true) else { return }
+            let id = UUID(), filename = model.pageReportName(tab)
+            request = id
+            gather = Task { @MainActor in
+                defer { if request == id { gather = nil; request = nil } }
+                do {
+                    let data = try await model.pageReport(owner)
+                    guard !Task.isCancelled, request == id, model.holds(owner, selected: true) else { return }
+                    name = filename; file = PageReportFile(data: data)
+                } catch is CancellationError { }
+                catch { if request == id, model.holds(owner, selected: true) { model.error = error.localizedDescription } }
             }
         } label: {
             HStack {
                 Label("Save Page Report…", systemImage: "stethoscope")
                 Spacer()
-                if gathering { ProgressView().controlSize(.small) }
+                if gather != nil { ProgressView().controlSize(.small) }
             }
         }
-        .disabled(gathering)
+        .disabled(gather != nil)
         .frame(minHeight: 44)
-        .accessibilityHint("Saves what the browser and this page can tell about the page, as a file in Files")
+        .accessibilityHint("Saves a diagnostic report in Files. It includes page addresses; review it before sharing.")
         .accessibilityIdentifier("site.pageReport")
+        .onChange(of: model.documentStamp(for: tab)) { _, _ in cancel() }
+        .onChange(of: model.selectedTab) { _, _ in cancel() }
+        .onDisappear { cancel() }
         .fileExporter(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } }), document: file, contentType: .json, defaultFilename: name) { result in
             if case .failure(let error) = result { model.error = "The report could not be saved: \(error.localizedDescription)" }
             file = nil
         }
     }
+
+    private func cancel() { request = nil; gather?.cancel(); gather = nil; file = nil }
 }

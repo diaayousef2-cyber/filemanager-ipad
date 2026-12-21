@@ -262,22 +262,44 @@ extension AppModel {
             let folders = try await vault.folders()
             result = try await BackgroundWork.run {
                 let parents = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0.parent) })
-                return files.map { item in
-                    var chain: [String] = [], cursor = item.parent, depth = 0
-                    while let id = cursor, depth < 128 { chain.append(id.uuidString); cursor = parents[id] ?? nil; depth += 1 }
-                    return (Self.entry(item), SmartCandidate(name: item.name, kind: item.kind.rawValue, ancestors: chain.reversed(), modified: item.modified, size: item.size))
+                var ancestry: [UUID: [String]] = [:]
+                var result: [(ExplorerEntry, SmartCandidate)] = []; result.reserveCapacity(files.count)
+                for (offset, item) in files.enumerated() {
+                    if offset & 255 == 0 { try Task.checkCancellation() }
+                    var chain: [String] = []
+                    if let parent = item.parent {
+                        if let known = ancestry[parent] { chain = known }
+                        else {
+                            var cursor: UUID? = parent
+                            while let id = cursor, chain.count < 128 { chain.append(id.uuidString); cursor = parents[id] ?? nil }
+                            chain.reverse(); ancestry[parent] = chain
+                        }
+                    }
+                    result.append((Self.entry(item), SmartCandidate(name: item.name, kind: item.kind.rawValue, ancestors: chain, modified: item.modified, size: item.size)))
                 }
+                return result
             }
         } else {
             let files = try await publicStore.allFiles()
             result = try await BackgroundWork.run {
-                files.map { item in
-                    var chain: [String] = []
-                    for part in item.path.split(separator: "/").dropLast() { chain.append(chain.last.map { $0 + "/" + part } ?? String(part)) }
-                    return (Self.entry(item), SmartCandidate(name: item.name, kind: item.kind.rawValue, ancestors: chain, modified: item.modified, size: item.size))
+                var ancestry: [String: [String]] = [:]
+                var result: [(ExplorerEntry, SmartCandidate)] = []; result.reserveCapacity(files.count)
+                for (offset, item) in files.enumerated() {
+                    if offset & 255 == 0 { try Task.checkCancellation() }
+                    let parent = PublicStore.parent(of: item.path)
+                    let chain: [String]
+                    if let known = ancestry[parent] { chain = known }
+                    else {
+                        var parts: [String] = []
+                        for component in parent.split(separator: "/") { parts.append(parts.last.map { $0 + "/" + component } ?? String(component)) }
+                        ancestry[parent] = parts; chain = parts
+                    }
+                    result.append((Self.entry(item), SmartCandidate(name: item.name, kind: item.kind.rawValue, ancestors: chain, modified: item.modified, size: item.size)))
                 }
+                return result
             }
         }
+        try Task.checkCancellation()
         guard token == epoch, privateMode == inVault else { throw FMError.locked }
         return result
     }
@@ -294,14 +316,16 @@ extension AppModel {
             resolved = try await BackgroundWork.run {
                 var result: [PlaylistReference: ExplorerEntry] = [:]
                 result.reserveCapacity(references.count)
+                var missing: Set<PlaylistReference> = []
                 for (index, reference) in references.enumerated() {
                     if index & 255 == 0 { try Task.checkCancellation() }
+                    guard result[reference] == nil, !missing.contains(reference) else { continue }
                     guard let path = reference.path, let url = try? publicStore.fileURL(path),
                           let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]),
-                          v.isSymbolicLink != true, v.isRegularFile == true || v.isDirectory == true else { continue }
+                          v.isSymbolicLink != true, v.isRegularFile == true || v.isDirectory == true else { missing.insert(reference); continue }
                     let folder = v.isDirectory == true
                     let identity = PublicFileIdentity.read(url)
-                    guard reference.identity == nil || reference.identity == identity else { continue }
+                    guard reference.identity == nil || reference.identity == identity else { missing.insert(reference); continue }
                     result[reference] = ExplorerEntry(id: path, name: url.lastPathComponent, kind: folder ? .folder : FileKind(extension: url.pathExtension),
                         size: folder ? 0 : Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast, publicPath: path, publicIdentity: identity, albumBound: true, thumbnail: PublicStore.thumbnail(at: url), annotation: PublicStore.annotation(at: url), created: v.creationDate, location: PublicStore.parent(of: path))
                 }
@@ -315,7 +339,7 @@ extension AppModel {
         if let rules = list.rules {
             let library = try await albumLibrary()
             let candidates = library.map(\.candidate), entropy = UInt64.random(in: .min ... .max)
-            let indices = try await BackgroundWork.run { SmartPlaylistEngine.evaluate(rules, candidates: candidates, now: Date(), entropy: entropy) }
+            let indices = try await BackgroundWork.run { try SmartPlaylistEngine.evaluate(rules, candidates: candidates, now: Date(), entropy: entropy, checkpoint: { try Task.checkCancellation() }) }
             return indices.map { library[$0].entry }
         }
         let resolved = try await resolveAlbumReferences(list.entries)
@@ -1074,7 +1098,13 @@ struct SmartRulesEditor: View {
     @State private var folders: [(key: String, title: String)] = []
     @State private var preview: Int?
     @State private var candidates: [SmartCandidate] = []
-    @State private var prepared = false
+    @State private var preparedSession: UUID?
+    private struct PreviewKey: Equatable { let session: UUID?; let rules: SmartRules }
+    private var previewKey: PreviewKey {
+        // Sort affects which members appear, not how many match the limit.
+        var matching = rules; matching.sort = .name
+        return PreviewKey(session: preparedSession, rules: matching)
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -1116,25 +1146,43 @@ struct SmartRulesEditor: View {
                         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (try? rules.validate()) == nil)
                 }
             }
-            .task {
-                guard let library = try? await model.albumLibrary() else { return }
-                guard !Task.isCancelled else { return }
-                candidates = library.map(\.candidate); prepared = true
-                var seen: [String: String] = [:]
-                if model.inVault {
-                    let all = (try? await model.vault.folders()) ?? []
-                    for folder in all { seen[folder.id.uuidString] = folder.name }
-                } else {
-                    for item in library { for key in item.candidate.ancestors { seen[key] = key } }
+            .task(id: model.presentationID) {
+                let session = model.presentationID
+                preparedSession = nil; candidates = []; folders = []; preview = nil
+                guard let library = try? await model.albumLibrary(), !Task.isCancelled, session == model.presentationID else { return }
+                let direct: [(String, String)]?
+                if model.inVault { direct = (try? await model.vault.folders())?.map { ($0.id.uuidString, $0.name) } ?? [] }
+                else { direct = nil }
+                guard !Task.isCancelled, session == model.presentationID else { return }
+                let prepared = try? await BackgroundWork.run {
+                    var candidates: [SmartCandidate] = []; candidates.reserveCapacity(library.count)
+                    var names: [String: String] = [:]
+                    if let direct { names = Dictionary(direct, uniquingKeysWith: { first, _ in first }) }
+                    for (index, row) in library.enumerated() {
+                        if index & 255 == 0 { try Task.checkCancellation() }
+                        candidates.append(row.candidate)
+                        if direct == nil, let parent = row.candidate.ancestors.last, names[parent] == nil {
+                            for key in row.candidate.ancestors { names[key] = key }
+                        }
+                    }
+                    let choices = names.map { (key: $0.key, title: $0.value) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                    return (candidates, choices)
                 }
-                folders = seen.map { ($0.key, $0.value) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                guard let prepared, !Task.isCancelled, session == model.presentationID else { return }
+                candidates = prepared.0; folders = prepared.1; preparedSession = session
             }
-            .task(id: "\(prepared)-" + ((try? JSONEncoder().encode(rules))?.base64EncodedString() ?? "")) {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled, prepared else { return }
-                let candidates = self.candidates, rules = self.rules
-                let count = try? await BackgroundWork.run { SmartPlaylistEngine.evaluate(rules, candidates: candidates, now: Date(), entropy: 0).count }
-                if !Task.isCancelled { preview = count }
+            .task(id: previewKey) {
+                let key = previewKey
+                guard key.session == model.presentationID else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                    let snapshot = candidates
+                    let count = try await BackgroundWork.run {
+                        try SmartPlaylistEngine.matchCount(key.rules, candidates: snapshot, now: Date(), checkpoint: { try Task.checkCancellation() })
+                    }
+                    guard !Task.isCancelled, key == previewKey, key.session == model.presentationID else { return }
+                    preview = count
+                } catch { /* A newer change superseded this preview. */ }
             }
         }
     }

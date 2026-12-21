@@ -441,6 +441,27 @@ public struct StageState: Codable, Equatable, Sendable {
     }
 }
 
+/// Per-scene, in-memory geometry. A changing finger preview must not evict the
+/// stationary baseline used to target the finger. Neither slot owns media or readers.
+public struct StageLayoutCache: Sendable {
+    private struct Slot: Sendable {
+        let state: StageState, bounds: StageRect, safe: StageRect, aspects: [UUID: Double], minimum: Double
+        let layout: StageLayout
+        func matches(_ state: StageState, _ bounds: StageRect, _ safe: StageRect, _ aspects: [UUID: Double], _ minimum: Double) -> Bool {
+            self.bounds == bounds && self.safe == safe && self.minimum == minimum && self.state == state && self.aspects == aspects
+        }
+    }
+    private var primary: Slot?, transient: Slot?
+    public init() {}
+    public mutating func layout(_ state: StageState, bounds: StageRect, safe: StageRect, aspects: [UUID: Double], minimum: Double, preview: Bool = false) -> StageLayout {
+        if let slot = preview ? transient : primary, slot.matches(state, bounds, safe, aspects, minimum) { return slot.layout }
+        let value = StageLayout.make(state, bounds: bounds, safe: safe, aspects: aspects, minimum: minimum)
+        let slot = Slot(state: state, bounds: bounds, safe: safe, aspects: aspects, minimum: minimum, layout: value)
+        if preview { transient = slot } else { primary = slot }
+        return value
+    }
+}
+
 /// Where every window of the stage goes for a given stage size.
 public struct StageLayout: Equatable, Sendable {
     /// What the docks leave: the app and the main window live here.
@@ -448,9 +469,18 @@ public struct StageLayout: Equatable, Sendable {
     /// Frames of windows on screen, in points.
     public var frames: [UUID: StageRect]
     /// Back to front: main, the full-screen picture, docked, floating.
-    public var order: [UUID]
+    public let order: [UUID]
+    private let depths: [UUID: Int]
     /// Dock areas on screen, for their dividers.
     public var docks: [StageDockSide: StageRect]
+
+    private init(content: StageRect, frames: [UUID: StageRect], order: [UUID], docks: [StageDockSide: StageRect]) {
+        self.content = content; self.frames = frames; self.order = order; self.docks = docks
+        // Even at 120 Hz, one/two-picture layouts need no extra allocation.
+        // For a larger stage build the index once, not once per picture/redraw.
+        depths = order.count <= 4 ? [:] : Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    }
+    public func depth(of id: UUID) -> Int? { depths.isEmpty ? order.firstIndex(of: id) : depths[id] }
 
     public static let gap = 2.0
     /// Points of a floating picture that always stay on screen, so it can be pulled back.
@@ -506,8 +536,9 @@ public struct StageLayout: Equatable, Sendable {
     public static func tiles(_ aspects: [Double?], in area: StageRect) -> [StageRect] {
         let count = aspects.count
         guard count > 0, area.finite, area.width > 0, area.height > 0 else { return [] }
+        if count == 1 { return [area] }
         // Gaps never take more than a quarter of a tiny area.
-        let gap = min(Self.gap, area.width / Double(count * 4), area.height / Double(count * 4))
+        let gap = min(Self.gap, area.width / (Double(count) * 4), area.height / (Double(count) * 4))
         let shapes = aspects.map { value -> Double in
             guard let value, value.isFinite, value > 0.05, value < 20 else { return 16.0 / 9 }
             return value
@@ -519,14 +550,15 @@ public struct StageLayout: Equatable, Sendable {
         var best = (score: -1.0, columns: 1)
         for columns in 1...count {
             let rows = (count + columns - 1) / columns
-            // A grid whose last row would be empty is the same as one with fewer columns.
-            if columns > 1, (rows - 1) * columns >= count { continue }
             let height = (area.height - gap * Double(rows - 1)) / Double(rows)
+            let lastStart = (rows - 1) * columns, lastCount = count - lastStart
+            let fullWidth = (area.width - gap * Double(columns - 1)) / Double(columns)
+            let lastWidth = lastCount == columns ? fullWidth : (area.width - gap * Double(lastCount - 1)) / Double(lastCount)
             var score = 0.0
-            for (n, aspect) in shapes.enumerated() {
-                let row = n / columns, inRow = row == rows - 1 ? count - row * columns : columns
-                score += shown((area.width - gap * Double(inRow - 1)) / Double(inRow), height, aspect)
-            }
+            // All complete rows have identical cell widths. Keep the same floating
+            // point accumulation order and tie policy without two divisions per cell.
+            for n in 0..<lastStart { score += shown(fullWidth, height, shapes[n]) }
+            for n in lastStart..<count { score += shown(lastWidth, height, shapes[n]) }
             if score > best.score + 0.5 { best = (score, columns) }
         }
         let columns = best.columns, rows = (count + columns - 1) / columns

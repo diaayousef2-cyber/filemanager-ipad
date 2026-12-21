@@ -447,6 +447,59 @@ for (const status of [200, 503]) {
     assert.equal(window.document.querySelectorAll('.card').length, 12);
   } finally { window.close(); }
 }
+// Every response whose body is deliberately ignored is cancelled without starting a read.
+// A provider that keeps producing after cancellation cannot keep the document busy forever.
+for (const reason of ['advertised', 'media', 'unavailable', 'not-found']) {
+  const window = documentWith('/p2');
+  try {
+    let cancel = 0;
+    window.fetch = async address => {
+      const stream = new ReadableStream({cancel() { cancel++; }});
+      const response = new Response(stream, {status: reason === 'unavailable' ? 503 : reason === 'not-found' ? 404 : 200,
+        headers: {'Content-Type': reason === 'media' ? 'image/jpeg' : 'text/html', 'Content-Length': reason === 'advertised' ? '2097153' : '12'}});
+      Object.defineProperty(response, 'url', {value: address}); return response;
+    };
+    assert.equal(await window.fmNextPage(), false);
+    assert.equal(cancel, 1, `release the ${reason} body`);
+  } finally { window.close(); }
+}
+for (const stage of ['headers', 'body']) {
+  const window = documentWith('/p2');
+  try {
+    const timer = window.setTimeout.bind(window);
+    window.setTimeout = (fn, ms, ...args) => timer(fn, ms === 8000 ? 3 : ms, ...args);
+    let calls = 0, discarded = 0, late = [];
+    window.fetch = async address => {
+      calls++;
+      if (stage === 'headers') await new Promise(done => late.push(done));
+      const stream = new ReadableStream({cancel() { discarded++; }});
+      const response = new Response(stream, {headers: {'Content-Type': 'text/html'}});
+      Object.defineProperty(response, 'url', {value: address}); return response;
+    };
+    let watchdogID;
+    try {
+      await Promise.race([(async () => {
+        assert.equal(await window.fmNextPage(), false); assert.equal(await window.fmNextPage(), false);
+        assert.equal(await window.fmNextPage(), false); assert.equal(calls, 2, `bounded retries at ${stage}`);
+        assert.equal(window.fmPagingOffer(), false);
+      })(), new Promise((_, reject) => { watchdogID = timer(() => reject(Error(`timeout did not release ${stage}`)), 1000); })]);
+    } finally { window.clearTimeout(watchdogID); for (const done of late) done(); }
+    await new Promise(done => timer(done, 0));
+    assert.equal(discarded, 2, `release stalled or late ${stage}`);
+  } finally { window.close(); }
+}
+// Ordinary joined pages must not read or serialize unused script diagnostics.
+{
+  let scriptReads = 0;
+  const {window, results} = await browse(shop(1, 6, '/list?page=2'), {'/list?page=2': shop(7, 12) + '<script>large diagnostic</script>'}, {
+    setup: window => {
+      const get = Object.getOwnPropertyDescriptor(window.Node.prototype, 'textContent').get;
+      Object.defineProperty(window.HTMLScriptElement.prototype, 'textContent', {get() {scriptReads++; return get.call(this);}});
+    },
+  });
+  try { assert.deepEqual(results, [true]); assert.equal(scriptReads, 0); }
+  finally { window.close(); }
+}
 // Other ways Google's script versions carry the pictures: double quotes, ids before the picture, a call
 // with both, escaped addresses. Whatever the form, each id gets its picture.
 {

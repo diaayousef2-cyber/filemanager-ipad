@@ -204,7 +204,7 @@ import FileManagerCore
                 await previous?.value
                 let saved = await Task.detached(priority: .utility) {
                     do {
-                        let data = try JSONEncoder().encode(book)
+                        let data = try book.encoded()
                         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                         return true
@@ -239,7 +239,7 @@ import FileManagerCore
         if let publicBook { return publicBook }
         var book = ResumeBook()
         if let url = publicURL {
-            do { book = try ResumeBook.decode(BoundedIO.read(url, limit: 4 * 1_048_576)) }
+            do { book = try ResumeBook.decode(BoundedIO.read(url, limit: ResumeBook.maximumEncodedBytes)) }
             catch {
                 // URLResourceValues can report an unknown file kind for a missing
                 // component, losing ENOENT/ENOTDIR. lstat distinguishes that

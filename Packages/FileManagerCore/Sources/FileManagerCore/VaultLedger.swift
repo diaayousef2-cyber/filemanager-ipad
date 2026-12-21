@@ -118,9 +118,48 @@ final class VaultLedger {
     }
     enum Stop { case crashTail, damage }
     static let previousName = "inventory-previous.dat"
+    /// Owns the decoded storage. For a journal with records, validation builds
+    /// only UUID → row offset, never a second collection of full LibraryItems.
+    /// Snapshot order is unchanged on a clean open. Inventory rows otherwise
+    /// have no implicit display order; lookups and mutations are by identity.
+    private final class ReplayRows {
+        let id: UUID
+        private var items: [LibraryItem]
+        private var positions: [UUID: Int]
+        init(id: UUID = UUID(), items: [LibraryItem] = [], positions: [UUID: Int] = [:]) {
+            self.id = id; self.items = items; self.positions = positions
+        }
+        func remove(_ id: UUID) {
+            guard let at = positions.removeValue(forKey: id) else { return }
+            let last = items.removeLast()
+            if at < items.count { items[at] = last; positions[last.id] = at }
+        }
+        func apply(_ change: InventoryChange) throws {
+            // Validate the entire removal set before changing even one row.
+            // Duplicate removals of an initially present item are harmless.
+            guard change.removals.allSatisfy({ positions[$0] != nil }) else { throw FMError.invalidData }
+            for id in change.removals { remove(id) }
+            for item in change.upserts {
+                if let at = positions[item.id] {
+                    items[at] = item
+                } else {
+                    guard items.count < InventoryCodec.maximumItems else { throw FMError.tooLarge }
+                    positions[item.id] = items.count
+                    items.append(item)
+                }
+            }
+        }
+        func takeItems() -> [LibraryItem] {
+            positions.removeAll()
+            let result = items
+            items = []
+            return result
+        }
+    }
+
     /// A readable snapshot and its ID, or nil when it is missing or damaged. Unsupported
     /// authenticated records must abort the load before repair can rewrite them.
-    private static func readSnapshot(_ url: URL, master: SymmetricKey) throws -> (items: [LibraryItem], id: UUID)? {
+    private static func readSnapshot(_ url: URL, master: SymmetricKey, journalBytes: Int) throws -> ReplayRows? {
         guard try FileSystemSupport.Stamp.existing(url) != nil else { return nil }
         let id: UUID
         let items: [LibraryItem]
@@ -128,7 +167,10 @@ final class VaultLedger {
             let reader = try CryptoReader(url: url, master: master, domain: domain)
             defer { reader.revoke() }
             id = reader.id
-            items = try InventoryCodec.decodeSnapshot(reader, maximum: maximumSnapshot)
+            // A few journal insertions should not double a large, exactly-sized
+            // decoded array. The hint is capped at 1,024 uninitialized slots.
+            items = try InventoryCodec.decodeSnapshot(reader, maximum: maximumSnapshot,
+                                                       extraCapacity: min(1_024, journalBytes / 64))
         } catch FMError.invalidData { return nil }
         catch CryptoKitError.authenticationFailure { return nil }
         catch let error as CryptoKitError {
@@ -137,12 +179,22 @@ final class VaultLedger {
             #endif
             throw error
         }
+        if journalBytes > 0 {
+            var positions = [UUID: Int](minimumCapacity: items.count)
+            for (index, item) in items.enumerated() {
+                if index & 4_095 == 0 { try Task.checkCancellation() }
+                guard positions.updateValue(index, forKey: item.id) == nil else { return nil }
+            }
+            return ReplayRows(id: id, items: items, positions: positions)
+        }
+        // Header-only and missing journals need uniqueness validation, not a
+        // replay index. Retain none of these IDs after the validation completes.
         var seen = Set<UUID>(minimumCapacity: items.count)
         for (index, item) in items.enumerated() {
-            if index & 4095 == 0 { try Task.checkCancellation() }
+            if index & 4_095 == 0 { try Task.checkCancellation() }
             guard seen.insert(item.id).inserted else { return nil }
         }
-        return (items, id)
+        return ReplayRows(id: id, items: items)
     }
     /// Consume each authenticated change immediately instead of retaining a second
     /// copy of the library and the complete history of all edits.
@@ -226,7 +278,8 @@ final class VaultLedger {
                   try FileSystemSupport.Stamp.existing(journalURL) == journalStamp else { throw FMError.conflict }
         }
         var usedPrevious = false, rebuilt = false
-        var base = try readSnapshot(directory.appendingPathComponent(snapshotName), master: master)
+        let bytesToReplay = journal?.input.remaining ?? 0
+        var base = try readSnapshot(snapshotURL, master: master, journalBytes: bytesToReplay)
         // A freshly created or compacted inventory has no changes to replay. Reuse
         // the decoded array rather than constructing a second full inventory map
         // and an unordered copy of its values, especially on large cold opens.
@@ -238,28 +291,22 @@ final class VaultLedger {
                                      snapshotBytes: snapshotStamp.length, sequence: 0, journalBytes: journalStamp.length)
             ledger.snapshotStamp = snapshotStamp
             ledger.journalStamp = journalStamp
-            return Loaded(ledger: ledger, items: base.items, repaired: false, damaged: false, rebuilt: false, hints: [:])
+            return Loaded(ledger: ledger, items: base.takeItems(), repaired: false, damaged: false, rebuilt: false, hints: [:])
         }
-        if base == nil, let previous = try readSnapshot(directory.appendingPathComponent(previousName), master: master) {
+        if base == nil, let previous = try readSnapshot(directory.appendingPathComponent(previousName), master: master, journalBytes: bytesToReplay) {
             // An interrupted compaction leaves exactly this: the previous snapshot with its journal.
             base = previous; usedPrevious = true
             if journal?.id != previous.id { rebuilt = true }
         }
         if base == nil { rebuilt = true }
-        let snapshot = base ?? (items: [], id: UUID())
-
-        var map = [UUID: LibraryItem](minimumCapacity: snapshot.items.count)
-        for item in snapshot.items { map[item.id] = item }
+        let snapshot = base ?? ReplayRows()
         // A journal that exists but cannot be read lost its changes: their files are rescued.
         var good = UInt64(headerLength), sequence: UInt64 = 0, stale = journal == nil, truncate = false
         var damaged = journal == nil
         var hints: [UUID: LibraryItem] = [:]
         if let journal, journal.id == snapshot.id {
             let result = try replay(journal.input, snapshot: snapshot.id, master: master) { change in
-                guard change.removals.allSatisfy({ map[$0] != nil }) else { throw FMError.invalidData }
-                for id in change.removals { map.removeValue(forKey: id) }
-                for item in change.upserts { map[item.id] = item }
-                guard map.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
+                try snapshot.apply(change)
                 sequence += 1
             }
             good = UInt64(result.end)
@@ -284,13 +331,14 @@ final class VaultLedger {
                     for id in change.removals {
                         if let storage = storageOf.removeValue(forKey: id) { hints.removeValue(forKey: storage) }
                         // Deletions apply to the older base too: removed files stay removed.
-                        if rebuilt { map.removeValue(forKey: id) }
+                        if rebuilt { snapshot.remove(id) }
                     }
                 }
             }
         }
         try journal?.input.handle.close()
         try confirmFilesUnchanged()
+        let items = snapshot.takeItems()
         var ledger = VaultLedger(directory: directory, master: master, snapshotID: snapshot.id, snapshotBytes: snapshotStamp?.length ?? 0, sequence: sequence, journalBytes: good)
         if readOnly {
             ledger.snapshotStamp = snapshotStamp
@@ -299,7 +347,7 @@ final class VaultLedger {
             if rebuilt || usedPrevious || damaged {
                 try markRecovery(in: directory, repair: true)
                 try preserveMetadata(in: directory)
-                ledger = try create(in: directory, master: master, items: Array(map.values), replacing: true)
+                ledger = try create(in: directory, master: master, items: items, replacing: true)
             } else {
                 ledger.snapshotStamp = snapshotStamp
                 ledger.journalStamp = journalStamp
@@ -316,7 +364,7 @@ final class VaultLedger {
                 }
             }
         }
-        return Loaded(ledger: ledger, items: Array(map.values), repaired: truncate || stale || usedPrevious, damaged: damaged, rebuilt: rebuilt, hints: hints)
+        return Loaded(ledger: ledger, items: items, repaired: truncate || stale || usedPrevious, damaged: damaged, rebuilt: rebuilt, hints: hints)
     }
 
     // MARK: Writing
@@ -466,7 +514,7 @@ extension InventoryCodec {
 
     /// Read only a bounded, authenticated window. A record is bounded by the item metadata limit.
     /// The same record decoder is used for the journal and for the old Data API.
-    static func decodeSnapshot(_ source: CryptoReader, maximum: Int) throws -> [LibraryItem] {
+    static func decodeSnapshot(_ source: CryptoReader, maximum: Int, extraCapacity: Int = 0) throws -> [LibraryItem] {
         guard maximum >= 16, source.size <= UInt64(maximum) else { throw FMError.tooLarge }
         guard source.size >= 16 else { throw FMError.invalidData }
         var window = try source.read(offset: 0, count: CryptoReader.chunkSize)
@@ -480,7 +528,10 @@ extension InventoryCodec {
             return count
         }
         guard count <= UInt64(maximumItems), count <= (source.size - 16) / 35 else { throw FMError.invalidData }
-        var items: [LibraryItem] = []; items.reserveCapacity(Int(count))
+        // No extra capacity for snapshot-only callers. Journal hint is bounded
+        // independently of externally visible file lengths and total row limit.
+        let spare = min(1_024, max(0, extraCapacity), maximumItems - Int(count))
+        var items: [LibraryItem] = []; items.reserveCapacity(Int(count) + spare)
         for index in 0..<count {
             if index & 4095 == 0 { try Task.checkCancellation() }
             if window.count - cursor < maximumRecordBytes && consumed + UInt64(window.count - cursor) < source.size {

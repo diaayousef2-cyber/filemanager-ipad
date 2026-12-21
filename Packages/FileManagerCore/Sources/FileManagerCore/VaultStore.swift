@@ -621,13 +621,12 @@ public actor VaultStore {
 
     /// Items explicitly moved to Recently Deleted, newest first.
     public func trashedItems() throws -> [LibraryItem] {
-        try inventory.items.values.filter { $0.trashed != nil }.sorted { ($0.trashed ?? .distantPast) > ($1.trashed ?? .distantPast) }
+        let inv = try inventory
+        return inv.directlyTrashed.compactMap { inv[$0] }.sorted { ($0.trashed ?? .distantPast) > ($1.trashed ?? .distantPast) }
     }
     /// How many items wait in Recently Deleted, without sorting or copying them.
     public func trashedCount() throws -> Int {
-        var count = 0
-        for item in try inventory.items.values where item.trashed != nil { count += 1 }
-        return count
+        try inventory.directlyTrashed.count
     }
     public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:],
                             keeping: [UUID: (id: UUID, storage: UUID)] = [:],
@@ -723,11 +722,17 @@ public actor VaultStore {
         try commit(InventoryChange(removals: order), discarding: storages, in: s.directory)
         revokeReaders(storages)
     }
-    public func emptyTrash(session token: UUID? = nil) throws { try deletePermanently(current(session: token).inventory.items.values.filter { $0.trashed != nil }.map(\.id)) }
+    public func emptyTrash(session token: UUID? = nil) throws {
+        try deletePermanently(Array(current(session: token).inventory.directlyTrashed))
+    }
     /// Automatic cleanup, as in Files: items deleted before `date` are removed.
     @discardableResult
     public func purgeTrash(olderThan date: Date) throws -> Int {
-        let expired = try inventory.items.values.filter { ($0.trashed ?? .distantFuture) < date }.map(\.id)
+        let inv = try inventory
+        var expired: [UUID] = []
+        for id in inv.directlyTrashed {
+            if let removed = inv[id]?.trashed, removed < date { expired.append(id) }
+        }
         if !expired.isEmpty { try deletePermanently(expired) }
         return expired.count
     }
@@ -1172,13 +1177,12 @@ public actor VaultStore {
     /// genuinely absent book from an unreadable one. Never replace the latter with empty data.
     public func checkedResumeBook(session token: UUID? = nil) throws -> ResumeBook {
         let s = try current(session: token)
-        guard let data = try readMetadata("resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: 4 * 1_048_576, in: s) else { return ResumeBook() }
+        guard let data = try readMetadata("resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: ResumeBook.maximumEncodedBytes, in: s) else { return ResumeBook() }
         return try ResumeBook.decode(data)
     }
     public func saveResumeBook(_ book: ResumeBook) throws {
         let s = try current()
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        try writeMetadata(encoder.encode(book), filename: "resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: 4 * 1_048_576, in: s)
+        try writeMetadata(book.encoded(), filename: "resume.dat", domain: Data("FileManager/resume/v2".utf8), limit: ResumeBook.maximumEncodedBytes, in: s)
     }
 
     // MARK: Manual folder order
@@ -1408,8 +1412,8 @@ public actor VaultStore {
     }
     /// Encrypts a file into the library. A name already in use receives a numbered suffix.
     @discardableResult
-    public func importFile(_ source: URL, name: String? = nil, parent: UUID?, session token: UUID? = nil) async throws -> LibraryItem {
-        let result = try await importBatch([(url: source, name: name)], parent: parent, session: token, progress: { _, _ in })
+    public func importFile(_ source: URL, name: String? = nil, parent: UUID?, session token: UUID? = nil, committed: @escaping @Sendable ([LibraryItem]) -> Void = { _ in }) async throws -> LibraryItem {
+        let result = try await importBatch([(url: source, name: name)], parent: parent, session: token, committed: committed, progress: { _, _ in })
         if let failure = result.failures.first { throw FMError.unsupported(failure.message) }
         guard let item = result.items.first else { throw FMError.invalidData }
         return item
@@ -1418,13 +1422,13 @@ public actor VaultStore {
     /// is reported in the result and the rest go on; files that finished before a cancellation
     /// or a lock stay in the library.
     @discardableResult
-    public func importFiles(_ sources: [URL], parent: UUID?, session token: UUID? = nil, progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> VaultImport {
-        try await importBatch(sources.map { (url: $0, name: String?.none) }, parent: parent, session: token, progress: progress)
+    public func importFiles(_ sources: [URL], parent: UUID?, session token: UUID? = nil, committed: @escaping @Sendable ([LibraryItem]) -> Void = { _ in }, progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> VaultImport {
+        try await importBatch(sources.map { (url: $0, name: String?.none) }, parent: parent, session: token, committed: committed, progress: progress)
     }
     /// Encryption runs off the actor, one file at a time, so the library stays responsive;
     /// records are committed on the actor in groups of up to 32 files or once a second, each
     /// time choosing names against the folder as it is then.
-    private func importBatch(_ sources: [(url: URL, name: String?)], parent: UUID?, session token: UUID?, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> VaultImport {
+    private func importBatch(_ sources: [(url: URL, name: String?)], parent: UUID?, session token: UUID?, committed: @escaping @Sendable ([LibraryItem]) -> Void, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> VaultImport {
         let s = try current(session: token)
         guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
         let directory = s.directory, master = s.master
@@ -1465,6 +1469,7 @@ public actor VaultStore {
                 throw error
             }
             result.items += items; pending.removeAll()
+            committed(items)
             lastCommit = ProcessInfo.processInfo.systemUptime
         }
         do {
@@ -1730,7 +1735,11 @@ public actor VaultStore {
     // MARK: Export, backup and restore
 
     /// A new, complete plaintext tree. The encrypted store is never changed.
-    public func exportDecrypted(to destination: URL, session token: UUID? = nil, progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws {
+    /// Read one authenticated file at a time off the actor. The immutable COW
+    /// inventory snapshot keeps path/identity consistent while listing and lock
+    /// remain responsive. A changed or removed source aborts the whole staged
+    /// export, never publishing a misleading partial tree.
+    public func exportDecrypted(to destination: URL, session token: UUID? = nil, progress: @Sendable (Int, Int) -> Void = { _, _ in }) async throws {
         let s = try current(session: token)
         let parent = destination.deletingLastPathComponent()
         let canonicalParent = parent.resolvingSymlinksInPath().standardizedFileURL.path
@@ -1741,56 +1750,80 @@ public actor VaultStore {
               canonicalParent != canonicalRoot, !canonicalParent.hasPrefix(canonicalRoot + "/"),
               !destination.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/"), destination != root else { throw FMError.invalidPath }
         let staging = parent.appendingPathComponent(".FileManager-export-" + UUID().uuidString, isDirectory: true)
-        // External USB/file-provider volumes may not implement iOS file protection.
-        // This explicit plaintext export inherits the chosen destination's policy.
+        // Explicit plaintext export inherits the destination's policy (USB and
+        // file providers may not support Apple's file protection attributes).
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
-        // Recently Deleted is not part of the exported library. Count once
-        // instead of materializing another complete inventory, and memoize
-        // folder paths only (not one String for every media file).
-        let visibleCount = s.inventory.items.values.reduce(0) { $0 + (s.inventory.isHidden($1.id) ? 0 : 1) }
+        let snapshot = s.inventory.exportSnapshot()
+        let visibleCount = snapshot.items.count - snapshot.hidden.count
         var paths: [UUID: String] = [:]
         var directories: Set<URL> = [staging]
+        var declaredFolders = Set<String>()
         var lastFile: URL?, completed = 0
         func path(_ item: LibraryItem) throws -> String {
             if let value = paths[item.id] { return value }
             let value: String
-            if let parent = item.parent, let folder = s.inventory[parent] { value = try path(folder) + "/" + item.name } else { value = item.name }
+            if let parent = item.parent, let folder = snapshot.items[parent] { value = try path(folder) + "/" + item.name }
+            else { value = item.name }
             try PathPolicy.validate(value)
             if item.folder { paths[item.id] = value }
             return value
         }
         func ensureDirectory(_ directory: URL) throws {
             if directories.insert(directory).inserted { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
+            else { try FileSystemSupport.requireDirectory(directory) }
         }
-        for item in s.inventory.items.values where !s.inventory.isHidden(item.id) {
+        for item in snapshot.items.values where !snapshot.hidden.contains(item.id) {
             try Task.checkCancellation()
-            let target = try PathPolicy.child(path(item), of: staging)
-            if item.folder { try ensureDirectory(target) }
-            else {
+            guard session === s else { throw FMError.locked }
+            let relative = try path(item), target = try PathPolicy.child(relative, of: staging)
+            if item.folder {
+                // A repaired inventory may contain old conflicting folder names.
+                // Never silently merge distinct folders in a reported complete export.
+                guard declaredFolders.insert(FileNaming.key(relative)).inserted else { throw FMError.conflict }
+                try ensureDirectory(target)
+            } else {
                 try ensureDirectory(target.deletingLastPathComponent())
-                let reader = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
-                defer { reader.revoke() }
-                guard reader.size == UInt64(item.size), fm.createFile(atPath: target.path, contents: nil) else { throw FMError.invalidData }
-                let output = try FileHandle(forWritingTo: target); defer { try? output.close() }
-                var offset: UInt64 = 0
-                while offset < reader.size {
-                    try Task.checkCancellation()
-                    let data = try reader.read(offset: offset, count: CryptoReader.chunkSize)
-                    try output.write(contentsOf: data); offset += UInt64(data.count)
+                let opened = try reader(for: item.id, session: s.albumSession, expectedStorage: item.storageID)
+                defer { release(opened) }
+                guard opened.size == UInt64(item.size) else { throw FMError.invalidData }
+                try await BackgroundWork.run(priority: .utility) {
+                    // Exclusive creation prevents a second recovered record or
+                    // external replacement from silently truncating an output.
+                    try Data().write(to: target, options: [.withoutOverwriting])
+                    let output = try FileHandle(forWritingTo: target)
+                    defer { try? output.close() }
+                    var offset: UInt64 = 0
+                    while offset < opened.size {
+                        try Task.checkCancellation()
+                        let data = try opened.read(offset: offset, count: CryptoReader.chunkSize)
+                        guard !data.isEmpty else { throw FMError.invalidData }
+                        try output.write(contentsOf: data); offset += UInt64(data.count)
+                    }
+                    try output.synchronize()
+                    try output.close()
                 }
-                try output.synchronize(); try output.close()
+                guard session === s else { throw FMError.locked }
                 lastFile = target
             }
             completed += 1; progress(completed, visibleCount)
+            if completed & 255 == 0 { await Task.yield() }
         }
         try Task.checkCancellation()
-        for directory in directories { try FileSystemSupport.synchronizeDirectory(directory) }
-        if let lastFile {
-            let handle = try FileHandle(forUpdating: lastFile)
-            defer { try? handle.close() }
-            try FileSystemSupport.synchronizeCommit(handle)
+        let flushDirectories = directories, flushFile = lastFile
+        try await BackgroundWork.run(priority: .utility) {
+            for directory in flushDirectories {
+                try Task.checkCancellation()
+                try FileSystemSupport.synchronizeDirectory(directory)
+            }
+            if let flushFile {
+                let handle = try FileHandle(forUpdating: flushFile)
+                defer { try? handle.close() }
+                try FileSystemSupport.synchronizeCommit(handle)
+            }
         }
+        guard session === s else { throw FMError.locked }
+        try Task.checkCancellation()
         guard !fm.fileExists(atPath: destination.path) else { throw FMError.conflict }
         try fm.moveItem(at: staging, to: destination)
         try FileSystemSupport.synchronizeDirectory(parent)
@@ -1823,8 +1856,24 @@ public actor VaultStore {
         let index = staging.appendingPathComponent("Index", isDirectory: true)
         try fm.createDirectory(at: index, withIntermediateDirectories: false)
 
-        var libraries: [(source: URL, target: URL, master: SymmetricKey, items: [LibraryItem], main: Bool, ledger: VaultLedger, id: UUID)] = [
-            (s.directory, index, s.master, Array(s.inventory.items.values), true, s.ledger, s.catalog.vaultID)
+        // A checked backup runs in one actor turn. Borrow the existing index for
+        // the main library and the decoded rows for the second, never a second
+        // full-width array of potentially millions of records.
+        enum BackupRecords {
+            case open(Inventory)
+            case snapshot([LibraryItem])
+            func files(_ visit: (LibraryItem) throws -> Void) rethrows {
+                func walk<C: Collection>(_ entries: C) throws where C.Element == LibraryItem {
+                    for entry in entries where !entry.folder { try visit(entry) }
+                }
+                switch self {
+                case .open(let inventory): try walk(inventory.items.values)
+                case .snapshot(let rows): try walk(rows)
+                }
+            }
+        }
+        var libraries: [(source: URL, target: URL, master: SymmetricKey, items: BackupRecords, main: Bool, ledger: VaultLedger, id: UUID)] = [
+            (s.directory, index, s.master, .open(s.inventory), true, s.ledger, s.catalog.vaultID)
         ]
         if s.main, let spare = s.spare {
             let source = spare.directory(in: root)
@@ -1835,9 +1884,9 @@ public actor VaultStore {
             loaded.ledger.close()
             let target = spare.directory(in: index)
             try fm.createDirectory(at: target, withIntermediateDirectories: false)
-            libraries.append((source, target, spare.master, loaded.items, false, loaded.ledger, spare.vault))
+            libraries.append((source, target, spare.master, .snapshot(loaded.items), false, loaded.ledger, spare.vault))
         }
-        let total = libraries.reduce(Int64(0)) { sum, library in library.items.reduce(sum) { $0 + ($1.folder ? 0 : $1.size) } }
+        let total = libraries.reduce(into: Int64(0)) { sum, library in library.items.files { sum += $0.size } }
         var done: Int64 = 0, damaged: [String] = []
         for library in libraries {
             for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName] + Self.sideDocumentNames {
@@ -1854,7 +1903,9 @@ public actor VaultStore {
                     // A checked backup must satisfy the same metadata contract as
                     // strict restore. Write the original verified bytes, never reencrypt.
                     let sealed = try Self.validatedSideDocument(name, at: source, master: library.master)
-                    try sealed.write(to: target, options: [.withoutOverwriting, .completeFileProtection])
+                    // Removable volumes may not support iPad file-protection
+                    // attributes. These bytes are already encrypted.
+                    try sealed.write(to: target, options: .withoutOverwriting)
                 }
                 guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
                 let handle = try FileHandle(forWritingTo: target)
@@ -1871,7 +1922,7 @@ public actor VaultStore {
             let snapshotID = snapshot.id; snapshot.revoke()
             try CryptoReader.verifiedCopy(from: library.source.appendingPathComponent(VaultLedger.snapshotName), to: library.target.appendingPathComponent(VaultLedger.snapshotName),
                                           master: library.master, id: snapshotID, domain: VaultLedger.domain)
-            for item in library.items where !item.folder {
+            try library.items.files { item in
                 try Task.checkCancellation()
                 let file = item.storageID.uuidString.lowercased() + ".dat"
                 do {
@@ -2093,7 +2144,7 @@ public actor VaultStore {
         case "playlists.dat": domain = Data("FileManager/playlists/v1".utf8); limit = 32 * 1_048_576
         case "groups.dat": domain = pictureGroupsDomain; limit = PictureGroups.storageLimit + 28
         case annotationFile: domain = annotationDomain; limit = annotationLimit + 28
-        case "resume.dat": domain = Data("FileManager/resume/v2".utf8); limit = 4 * 1_048_576 + 28
+        case "resume.dat": domain = Data("FileManager/resume/v2".utf8); limit = ResumeBook.maximumEncodedBytes + 28
         case "order.dat": domain = Data("FileManager/order/v1".utf8); limit = orderLimit + 28
         case "downloads.dat": domain = Data("FileManager/downloads/v1".utf8); limit = 1_048_576
         default:

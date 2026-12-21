@@ -71,6 +71,8 @@ struct MediaStageSnapshot: Codable {
     /// private reader or loading the metadata for its playback queue.
     var needsGroupSource = false
     var deferredQueue: [PlaylistReference]?
+    var needsAlbumQueue = false
+    fileprivate var queueRequest = UUID()
     fileprivate var groupSourceTask: Task<Void, Never>?
     fileprivate var groupQueueTask: Task<Void, Never>?
     fileprivate var queuedAdvance: (direction: Int, automatic: Bool)?
@@ -425,6 +427,7 @@ enum SleepTimer: Hashable {
     private var musicLoader: EncryptedAssetLoader?
     private var musicReader: CryptoReader?
     private var musicFor: PlaylistReference?
+    private var musicRequest: UUID?
     private var musicLoop: NSObjectProtocol?
 
     init(app: AppModel) {
@@ -435,6 +438,11 @@ enum SleepTimer: Hashable {
             guard let self, self.state.window(id)?.mode.floating == true else { return }
             withAnimation(nil) { self.apply(animated: false) { $0.float(id, frame: frame) } }
         }
+    }
+
+    private var layoutCache = StageLayoutCache()
+    func layout(_ state: StageState, full: StageRect, safe: StageRect, preview: Bool = false) -> StageLayout {
+        layoutCache.layout(state, bounds: full, safe: safe, aspects: aspects, minimum: 140, preview: preview)
     }
 
     static func supported(_ entry: ExplorerEntry) -> Bool { [.video, .audio, .image].contains(entry.kind) }
@@ -566,48 +574,62 @@ enum SleepTimer: Hashable {
 
     /// Reopens sealed private windows where they were, playing if they were.
     func restore(_ snapshot: MediaStageSnapshot, isCurrent: () -> Bool) async {
-        guard let app else { return }
+        guard let app, isCurrent() else { return }
+        let origin = app.fileInteractionSession
+        func current() -> Bool { !Task.isCancelled && isCurrent() && origin == app.fileInteractionSession }
+        // Resolve only actual windows, once each, in one inventory hop. A
+        // malformed duplicated/detached snapshot must not open an orphan reader.
+        let windows = Dictionary(snapshot.windows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen: Set<UUID> = []
+        let savedItems = snapshot.items.filter { windows[$0.id] != nil && items[$0.id] == nil && seen.insert($0.id).inserted }
+        let ids = Array(Set(savedItems.map(\.source)))
+        guard !ids.isEmpty, let records = try? await vault.albumItems(ids), current() else { return }
+        let notes = (try? await vault.itemAnnotations(for: ids)) ?? [:]
+        guard current() else { return }
+        let found = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let needed = Set(savedItems.compactMap(\.playlistID))
+        var albums: [UUID: FileAlbum] = [:], styles: [UUID: AlbumStyleIndex] = [:]
+        for album in app.playlists where needed.contains(album.id) { albums[album.id] = album; styles[album.id] = AlbumStyleIndex(album) }
+        let hasExpanded = snapshot.windows.contains { $0.mode.expanded }
         var opened: [UUID: MediaItem] = [:], queues: [UUID: [ExplorerEntry]] = [:]
-        for saved in snapshot.items where items[saved.id] == nil {
-            guard isCurrent() else { break }
-            guard await vault.isVisible(saved.source), let found = try? await vault.item(saved.source), !found.folder else { continue }
-            var entry = AppModel.entry(found)
-            // Resolve the album's presentation, not just the original file.
-            // The independent saved loop and alias must survive a session lock.
-            let annotations = (try? await vault.itemAnnotations(for: [found.id])) ?? [:]
-            entry.annotation = annotations[found.id] ?? entry.annotation
-            guard Self.supported(entry), isCurrent() else { continue }
-            // Windows waiting on the shelf come back paused and play again when restored.
-            var playbackState = saved.playback, imagePaused = saved.imagePaused
-            let hidden = snapshot.windows.first { $0.id == saved.id }?.mode.minimized == true
-            let resume = hidden && (saved.playback.wasPlaying && entry.kind != .image || entry.kind == .image && !saved.imagePaused)
-            if hidden { playbackState.wasPlaying = false; imagePaused = true }
-            var queue: [ExplorerEntry] = []
+        for saved in savedItems {
+            guard current() else { break }
+            guard items[saved.id] == nil, let record = found[saved.source], !record.folder, let window = windows[saved.id] else { continue }
+            let dormant = window.mode.minimized || (window.mode == .main && hasExpanded)
+            var entry = AppModel.entry(record); entry.annotation = notes[saved.source] ?? entry.annotation
+            guard Self.supported(entry) else { continue }
             entry.albumBound = saved.playlistID != nil
-            if let albumID = saved.playlistID, let album = app.playlists.first(where: { $0.id == albumID }) {
-                if let known = queues[albumID] { queue = known }
+            if let id = saved.playlistID, let style = styles[id] { entry = Self.presented(entry, style: style) }
+            var queue: [ExplorerEntry] = [], later: [PlaylistReference]?, albumLater = false
+            if let id = saved.playlistID, let album = albums[id] {
+                if dormant { albumLater = true }
+                else if let known = queues[id] { queue = known }
+                else { queue = (try? await app.playlistEntries(album)) ?? []; queues[id] = queue }
+            } else if !saved.queue.isEmpty {
+                let refs = saved.queue.prefix(5_000).map { PlaylistReference(item: $0) }
+                if dormant { later = refs }
                 else {
-                    queue = (try? await app.playlistEntries(album)) ?? []
-                    queues[albumID] = queue
-                }
-                if let presented = queue.first(where: { $0.vaultID == saved.source }) {
-                    entry = presented
-                }
-            } else {
-                let records = (try? await vault.albumItems(Array(saved.queue.prefix(5_000)))) ?? []
-                let notes = (try? await vault.itemAnnotations(for: records.map(\.id))) ?? [:]
-                queue = records.filter { !$0.folder }.map { record in
-                    var entry = AppModel.entry(record); entry.annotation = notes[record.id] ?? entry.annotation; return entry
+                    let resolved = (try? await app.resolveGroupReferences(refs)) ?? [:]
+                    queue = refs.compactMap { resolved[$0] }
                 }
             }
-            guard isCurrent() else { break }
-            guard let file = try? await app.open(entry) else { continue }
-            guard isCurrent() else { await release(file); break }
-            let item = MediaItem(id: saved.id, file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [entry] : queue, playlistID: saved.playlistID, saved: saved)
-            item.imagePaused = imagePaused; item.resumeWhenShown = resume
+            guard current(), items[saved.id] == nil else { continue }
+            let file: OpenFile
+            if dormant { file = OpenFile(entry: entry) }
+            else {
+                guard let openedFile = try? await app.open(entry) else { continue }
+                guard current(), items[saved.id] == nil else { await release(openedFile); continue }
+                file = openedFile
+            }
+            var playback = saved.playback
+            if dormant { playback.wasPlaying = false }
+            let item = MediaItem(id: saved.id, file: file, state: playback, vault: vault, queue: queue.isEmpty ? [entry] : queue, playlistID: saved.playlistID, saved: saved)
+            item.needsGroupSource = dormant; item.deferredQueue = later; item.needsAlbumQueue = albumLater
+            item.imagePaused = dormant || saved.imagePaused
+            item.resumeWhenShown = dormant && (entry.kind == .image ? !saved.imagePaused : saved.playback.wasPlaying)
             opened[saved.id] = item
         }
-        guard isCurrent() else { for item in opened.values { item.stop(); await release(item.file) }; return }
+        guard current() else { for item in opened.values { item.stop(); await release(item.file) }; return }
         var next = state
         let adopted = next.adopt(snapshot.windows.filter { opened[$0.id] != nil })
         for (id, item) in opened where !adopted.contains(id) { item.stop(); revoke(item.file) }
@@ -656,6 +678,14 @@ enum SleepTimer: Hashable {
         return entry.publicPath.map { PlaylistReference(path: $0, identity: entry.publicIdentity) }
     }
 
+    private static func presented(_ entry: ExplorerEntry, style: AlbumStyleIndex) -> ExplorerEntry {
+        var value = entry; value.albumBound = true
+        if let ref = reference(entry), let info = style.style(for: ref) {
+            value.albumAlwaysLoop = info.alwaysLoop; value.albumTitle = info.alias; value.thumbnail = info.effectiveThumbnail(original: entry.thumbnail)
+        }
+        return value
+    }
+
     /// Opens a group's pictures, each where it was and playing as it was. `files` holds the
     /// members whose file opened (the stage owns their readers from here on) and each one's queue.
     /// Replacing, the pictures on the stage close first. On the shelf, every picture waits there.
@@ -676,17 +706,8 @@ enum SleepTimer: Hashable {
             let album = member.playlistID.flatMap { albums[$0] }
             file.entry.albumBound = member.playlistID != nil
             if let album {
-                func presented(_ entry: ExplorerEntry) -> ExplorerEntry {
-                    var value = entry; value.albumBound = true
-                    if let reference = Self.reference(entry), let style = album.style(for: reference) {
-                        value.albumAlwaysLoop = style.alwaysLoop
-                        value.albumTitle = style.alias
-                        value.thumbnail = style.effectiveThumbnail(original: entry.thumbnail)
-                    }
-                    return value
-                }
-                file.entry = presented(file.entry)
-                queue = queue.map(presented)
+                file.entry = Self.presented(file.entry, style: album)
+                queue = queue.map { Self.presented($0, style: album) }
             }
             var playback = PreviewWorkspace()
             playback.seconds = member.playback.seconds; playback.rate = Float(member.playback.rate); playback.edits = member.playback.edits
@@ -800,7 +821,8 @@ enum SleepTimer: Hashable {
                 }
                 let playback = item.playback?.stateSnapshot() ?? .fresh
                 let live = MediaItem(id: item.id, file: file, state: playback, vault: self.vault, queue: item.queue, playlistID: item.playlistID)
-                live.groupPoster = item.groupPoster; live.deferredQueue = item.deferredQueue; live.viewport = item.viewport
+                live.groupPoster = item.groupPoster; live.deferredQueue = item.deferredQueue; live.needsAlbumQueue = item.needsAlbumQueue
+                live.queuedAdvance = item.queuedAdvance; live.viewport = item.viewport
                 live.imagePaused = item.imagePaused; live.resumeWhenShown = item.resumeWhenShown
                 self.replace(item, with: live)
                 self.activate(live, shown: true)
@@ -813,27 +835,27 @@ enum SleepTimer: Hashable {
     /// Resolve a visible window's saved queue once, independently of other
     /// shelf items. The reference array remains intact if the lookup is cancelled.
     private func resolveDeferredQueue(_ item: MediaItem) {
-        guard let refs = item.deferredQueue, item.groupQueueTask == nil, let app else { return }
-        let token = generation, origin = app.fileInteractionSession
+        guard item.deferredQueue != nil || item.needsAlbumQueue, item.groupQueueTask == nil, let app else { return }
+        let token = generation, origin = app.fileInteractionSession, refs = item.deferredQueue ?? [], request = UUID()
+        item.queueRequest = request
         item.groupQueueTask = Task { [weak self, weak item] in
             guard let self, let item else { return }
-            defer { item.groupQueueTask = nil }
+            defer { if item.queueRequest == request { item.groupQueueTask = nil } }
             do {
-                let found = try await app.resolveGroupReferences(refs)
-                guard !Task.isCancelled, origin == app.fileInteractionSession, token == self.generation,
-                      self.items[item.id] === item, item.deferredQueue != nil else { return }
-                var queue = refs.compactMap { found[$0] }.filter(Self.supported)
-                if let albumID = item.playlistID, let album = app.playlists.first(where: { $0.id == albumID }) {
-                    let style = AlbumStyleIndex(album)
-                    queue = queue.map { entry in
-                        var e = entry; e.albumBound = true
-                        if let ref = Self.reference(e), let info = style.style(for: ref) {
-                            e.albumAlwaysLoop = info.alwaysLoop; e.albumTitle = info.alias; e.thumbnail = info.effectiveThumbnail(original: e.thumbnail)
-                        }
-                        return e
+                let album = item.playlistID.flatMap { id in app.playlists.first { $0.id == id } }
+                var queue: [ExplorerEntry] = []
+                if item.needsAlbumQueue, let album { queue = try await app.playlistEntries(album) }
+                else if !refs.isEmpty {
+                    let found = try await app.resolveGroupReferences(refs)
+                    queue = refs.compactMap { found[$0] }.filter(Self.supported)
+                    if let album {
+                        let style = AlbumStyleIndex(album)
+                        queue = queue.map { Self.presented($0, style: style) }
                     }
                 }
-                item.deferredQueue = nil
+                guard !Task.isCancelled, origin == app.fileInteractionSession, token == self.generation,
+                      self.items[item.id] === item, item.queueRequest == request, item.deferredQueue != nil || item.needsAlbumQueue else { return }
+                item.deferredQueue = nil; item.needsAlbumQueue = false
                 item.queue = queue.isEmpty ? [item.file.entry] : queue
                 // Controls consume the new lightweight queue indices, not the arrays.
                 item.objectWillChange.send()
@@ -848,13 +870,15 @@ enum SleepTimer: Hashable {
     }
 
     private func visible(_ state: StageState) -> Set<UUID> {
-        Set(state.windows.filter { window in
+        let mainVisible = state.expanded == nil
+        var shown: Set<UUID> = []
+        for window in state.windows {
             switch window.mode {
-            case .main: return state.expanded == nil
-            case .shown, .expanded: return true
-            case .minimized: return false
+            case .main where mainVisible, .shown, .expanded: shown.insert(window.id)
+            default: break
             }
-        }.map(\.id))
+        }
+        return shown
     }
 
     /// The main player becomes a picture: at `frame` (fractions of the safe area) when given, and
@@ -1093,7 +1117,7 @@ enum SleepTimer: Hashable {
     func advance(_ item: MediaItem, direction: Int, automatic: Bool) {
         guard items[item.id] === item, !replacing.contains(item.id), let app else { return }
         if automatic, sleep == .endOfItem, item.id == fullItem?.id { fireSleep(); return }
-        if item.deferredQueue != nil {
+        if item.deferredQueue != nil || item.needsAlbumQueue {
             item.queuedAdvance = (direction, automatic); resolveDeferredQueue(item); return
         }
         let (queue, mode, shuffle) = queueContext(for: item)
@@ -1177,7 +1201,7 @@ enum SleepTimer: Hashable {
         let full = item.id == fullItem?.id
         if list == nil, item.playback?.playNext == false { return mode != .off || !full }
         guard !full else { return false }
-        return (item.deferredQueue?.count ?? item.eligibleQueue(album: list != nil).count) <= 1
+        return !item.needsAlbumQueue && (item.deferredQueue?.count ?? item.eligibleQueue(album: list != nil).count) <= 1
     }
 
     private func repeatMode(for item: MediaItem, list: FileAlbum?) -> PlaybackRepeat {
@@ -1221,12 +1245,16 @@ enum SleepTimer: Hashable {
                 else if !wasWritable, let ref = writable[item.id] { playback.configurePersistentLoop(index[id]?.style(for: ref)?.alwaysLoop) }
             }
             guard let list = index[id] else { pendingAlbumQueues.remove(id); continue }
-            wanted.insert(id)
+            if item.needsGroupSource {
+                item.queueRequest = UUID(); item.groupQueueTask?.cancel(); item.groupQueueTask = nil
+                item.deferredQueue = nil; item.needsAlbumQueue = true
+            } else { wanted.insert(id) }
             if let playback = item.playback {
                 playback.repeatMode = list.mode == .repeatOne ? .one : (list.mode == .once ? .off : .all)
                 playback.shuffle = list.mode == .shuffle
             }
         }
+        pendingAlbumQueues.formIntersection(wanted)
         guard !wanted.isEmpty else { return }
         let revision = albumQueueRevision
         albumQueueTask = Task { [weak self] in
@@ -1236,8 +1264,8 @@ enum SleepTimer: Hashable {
                 guard let queue = try? await app.playlistEntries(list) else { continue }
                 guard !Task.isCancelled, self.albumQueueRevision == revision else { return }
                 self.pendingAlbumQueues.remove(id)
-                for item in self.items.values where item.playlistID == id {
-                    item.groupQueueTask?.cancel(); item.groupQueueTask = nil; item.deferredQueue = nil; item.queue = queue
+                for item in self.items.values where item.playlistID == id && !item.needsGroupSource {
+                    item.queueRequest = UUID(); item.groupQueueTask?.cancel(); item.groupQueueTask = nil; item.deferredQueue = nil; item.needsAlbumQueue = false; item.queue = queue
                 }
             }
         }
@@ -1344,10 +1372,36 @@ enum SleepTimer: Hashable {
         return result
     }
 
+    /// System PiP is asking for its *original* player surface, not any visible
+    /// window. Restore/expand in one native transition. Never dismiss a form,
+    /// reopen locked media, or substitute a new item in the same window slot.
+    private func restoreSystemPicture(_ item: MediaItem, session: FileInteractionSession) -> Bool {
+        guard let app, app.fileInteractionSession == session, !item.stopped,
+              items[item.id] === item, state.window(item.id) != nil, !covers(item),
+              !item.privateMedia || app.inVault, !app.unlockPrompt, !app.restoringWorkspace,
+              !live.modalOpen, !app.albumBrowserModal, !app.paletteShown, !app.importingPhotos,
+              app.sheet == nil, app.prompt == nil, app.confirmation == nil, app.notice == nil,
+              app.playlistCandidate == nil, app.descriptionCandidate == nil, app.thumbnailCandidate == nil else { return false }
+        apply { next in
+            if let other = next.expanded, other.id != item.id { next.collapse() }
+            if next.window(item.id)?.mode.minimized == true { next.restore(item.id) }
+            if let mode = next.window(item.id)?.mode, mode != .main && !mode.expanded { next.expand(item.id) }
+        }
+        guard fullItem === item else { return false }
+        live.shelfOpen = false; live.showControls()
+        return true
+    }
+
     private func connect(_ item: MediaItem, albumMember: Bool? = nil) {
         item.stageConnected = true
         watchShape(item)
         guard let playback = item.playback else { return }
+        if let session = app?.fileInteractionSession {
+            playback.restorePictureInterface = { [weak self, weak item] in
+                guard let self, let item else { return false }
+                return self.restoreSystemPicture(item, session: session)
+            }
+        }
         playback.setGlobalMute(MediaSession.shared.globalMute)
         if let id = item.playlistID {
             if let albumMember { playback.canPersistLoop = albumMember }
@@ -1450,26 +1504,34 @@ enum SleepTimer: Hashable {
         guard let item = musicItem, let list = playlist(of: item), let reference = list.music else { stopMusic(); return }
         let playing = !item.imagePaused && !covers(item)
         if musicFor != reference {
-            stopMusic(); musicFor = reference
-            let token = generation
+            stopMusic()
+            guard playing, let app else { return }
+            let request = UUID(), origin = app.fileInteractionSession
+            musicFor = reference; musicRequest = request
             Task { [weak self] in
-                guard let self, let app = self.app else { return }
-                let entry: ExplorerEntry?
-                if let id = reference.item { entry = (try? await self.vault.item(id)).map { AppModel.entry($0) } }
-                else if let path = reference.path { entry = ExplorerEntry(id: path, name: (path as NSString).lastPathComponent, kind: .audio, size: 0, modified: .distantPast, publicPath: path) }
-                else { entry = nil }
-                guard let entry, let file = try? await app.open(entry) else { return }
-                guard self.generation == token, self.musicFor == reference else { await self.release(file); return }
+                guard let self else { return }
+                // Resolve the stored identity, not just the public pathname. A
+                // different file placed at the old path is not this soundtrack.
+                guard let entry = await app.pictureGroupEntry(reference), [.audio, .video].contains(entry.kind),
+                      self.musicRequest == request, origin == app.fileInteractionSession,
+                      let file = try? await app.open(entry) else { return }
+                guard self.musicRequest == request, self.musicFor == reference, origin == app.fileInteractionSession else { await self.release(file); return }
                 let asset: AVURLAsset
                 if let url = file.url { asset = AVURLAsset(url: url) }
                 else if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: entry.name); self.musicLoader = loader; self.musicReader = reader; asset = loader.asset }
                 else { return }
                 let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
                 player.actionAtItemEnd = .none; player.isMuted = MediaSession.shared.globalMute
-                self.musicLoop = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main) { [weak player] _ in
-                    MainActor.assumeIsolated { player?.seek(to: .zero); player?.play() }
+                self.musicLoop = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main) { [weak self, weak player] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let player, self.music === player, self.musicRequest == request,
+                              let shown = self.musicItem, !shown.imagePaused, !self.covers(shown),
+                              self.playlist(of: shown)?.music == reference else { return }
+                        player.seek(to: .zero); player.play()
+                    }
                 }
                 self.music = player
+                self.updateMusic()
             }
         }
         guard let music else { return }
@@ -1484,6 +1546,7 @@ enum SleepTimer: Hashable {
     }
 
     private func stopMusic() {
+        musicRequest = nil
         music?.pause(); music?.replaceCurrentItem(with: nil); music = nil; musicLoader = nil; musicFor = nil
         if let musicLoop { NotificationCenter.default.removeObserver(musicLoop) }; musicLoop = nil
         if let reader = musicReader { reader.revoke(); Task { await vault.release(reader) } }

@@ -22,10 +22,22 @@ extension AppModel {
     func settled(timeout: TimeInterval = 15) async throws {
         // Let refreshes scheduled by navigation and finished jobs start before waiting on them.
         try await Task.sleep(for: .milliseconds(200))
-        let deadline = Date().addingTimeInterval(timeout)
-        while operations.hasActive || loading || filtering, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(timeout)
+        func waitForIdle() async throws {
+            while operations.hasActive || loading || filtering {
+                let now = clock.now
+                guard now < deadline else {
+                    let state = "active jobs: \(operations.hasActive), listing: \(loading), filtering: \(filtering)"
+                    throw NSError(domain: "FileManagerTests.AppModel", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for the app to settle (\(state))."])
+                }
+                try await clock.sleep(until: min(deadline, now + .milliseconds(20)))
+            }
+        }
+        try await waitForIdle()
         try await Task.sleep(for: .milliseconds(150))
-        while operations.hasActive || loading || filtering, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForIdle()
     }
 }
 
@@ -92,4 +104,22 @@ extension MediaStage {
 }
 extension StageState {
     var pictureCount: Int { windows.filter { $0.mode != .main }.count }
+}
+
+@MainActor final class AppSettlingTests: XCTestCase {
+    func testBusyAppDoesNotReportSuccessAfterDeadline() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root)
+        model.loading = true
+        do {
+            try await model.settled(timeout: 0.02)
+            XCTFail("An app that was still loading was reported idle.")
+        } catch {
+            XCTAssertEqual((error as NSError).domain, "FileManagerTests.AppModel")
+            XCTAssertTrue(error.localizedDescription.contains("listing: true"))
+        }
+        model.loading = false
+        try await model.settled()
+    }
 }

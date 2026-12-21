@@ -98,9 +98,16 @@ import FileManagerCore
         XCTAssertFalse(restored.displayStarted); XCTAssertTrue(restored.resumeWhenShown)
         XCTAssertEqual(restored.groupPosterEntry?.thumbnailIdentity, savedIcon)
         XCTAssertFalse(try XCTUnwrap(stage.item(rightItem.id)).displayStarted)
+        XCTAssertNil(restored.file.reader); XCTAssertTrue(restored.needsGroupSource)
+        XCTAssertNil(stage.item(rightItem.id)?.file.reader, "Unlock does not reopen invisible readers")
         stage.pauseAll()
         stage.restore(restored.id)
-        XCTAssertTrue(restored.displayStarted); XCTAssertTrue(restored.imagePaused, "A paused photo still renders without auto-playing")
+        let revealDeadline = Date().addingTimeInterval(8)
+        while stage.item(restored.id)?.image == nil, Date() < revealDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        let visible = try XCTUnwrap(stage.item(restored.id))
+        XCTAssertNotNil(visible.file.reader); XCTAssertNotNil(visible.image)
+        XCTAssertTrue(visible.displayStarted); XCTAssertTrue(visible.imagePaused, "A paused photo still renders without auto-playing")
+        XCTAssertNil(stage.item(rightItem.id)?.file.reader, "Revealing one must not open a sibling")
     }
 
     func testAlwaysLoopSnapshotsIntoAlbumAndStartsAtA() async throws {
@@ -542,7 +549,7 @@ import FileManagerCore
         let item = try await model.vault.importData(payload, name: "My private video.mp4", parent: nil)
         let entry = AppModel.entry(item)
         try await model.shareEncryptedCopy(entry)
-        guard case let .shareEncrypted(file)? = model.sheet else { return XCTFail("Expected the encrypted-file share sheet") }
+        guard case let .shareEncrypted(file, _)? = model.sheet else { return XCTFail("Expected the encrypted-file share sheet") }
         let expected = try await model.vault.encryptedFileURL(for: item.id)
         XCTAssertEqual(file, expected)
         XCTAssertFalse(file.lastPathComponent.contains(item.name))

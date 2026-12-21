@@ -273,6 +273,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var externalSubtitles: SubtitleTrack?
     var subtitleTask: Task<Void, Never>?
     var externalTask: Task<Void, Never>?
+    /// Assigned only by the stage that owns this exact media item and realm.
+    var restorePictureInterface: (() -> Bool)?
     var pictureInPicture: AVPictureInPictureController?
     var pictureInPictureRelay: PictureInPictureRelay?
     weak var pictureInPictureLayer: AVPlayerLayer?

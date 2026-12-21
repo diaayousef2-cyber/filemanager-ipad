@@ -130,8 +130,8 @@ struct ExplorerSectionHeader: View {
 /// The long-press preview: the poster for pictures, videos, PDFs and documents, the opening
 /// text of text files, an icon card otherwise. Built on demand; nothing is kept.
 final class ItemPreviewController: UIHostingController<ItemPreview> {
-    init(entry: ExplorerEntry, model: AppModel, session: UUID) {
-        super.init(rootView: ItemPreview(entry: entry, model: model, session: session))
+    init(entry: ExplorerEntry, model: AppModel, scope: ExplorerPresentationScope) {
+        super.init(rootView: ItemPreview(entry: entry, model: model, scope: scope))
         // Thumbnails are square; text shows a page of its start.
         preferredContentSize = entry.kind == .text ? CGSize(width: 420, height: 320) : CGSize(width: 384, height: 384)
     }
@@ -140,14 +140,16 @@ final class ItemPreviewController: UIHostingController<ItemPreview> {
 
 struct ItemPreview: View {
     let entry: ExplorerEntry
-    let model: AppModel
-    let session: UUID
+    @ObservedObject var model: AppModel
+    let scope: ExplorerPresentationScope
+    private var visible: Bool { scope.permitsInteraction(in: model) }
     @State private var image: UIImage?
     @State private var excerpt: String?
     var body: some View {
         ZStack {
-            Design.color(entry.kind).opacity(0.08)
-            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            (visible ? Design.color(entry.kind).opacity(0.08) : Design.canvas)
+            if !visible { Color.clear }
+            else if let image { Image(uiImage: image).resizable().scaledToFill() }
             else if let excerpt {
                 ScrollView { Text(excerpt).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(Design.Space.l) }
             } else {
@@ -159,22 +161,28 @@ struct ItemPreview: View {
                 .padding(Design.Space.xl)
             }
         }
-        .task { await load() }
+        .task(id: visible) {
+            guard visible else { image = nil; excerpt = nil; return }
+            await load()
+        }
+        .accessibilityHidden(!visible)
     }
     private func load() async {
         if entry.kind == .text {
             guard let file = try? await model.open(entry) else { return }
             defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
+            guard visible, !Task.isCancelled else { return }
             let data = try? await BackgroundWork.run { try Self.prefix(file, count: 4_096) }
-            if let data { excerpt = String(decoding: data, as: UTF8.self) }
+            if let data, visible, !Task.isCancelled { excerpt = String(decoding: data, as: UTF8.self) }
             return
         }
         // The tile's picture shows at once while the larger one is read.
-        image = ThumbnailLoader.shared.placeholder(entry, session: session)
-        if let larger = await ThumbnailLoader.shared.image(for: entry, bucket: 768, model: model) { image = larger }
+        image = ThumbnailLoader.shared.placeholder(entry, session: scope.presentation)
+        if let larger = await ThumbnailLoader.shared.image(for: entry, bucket: 768, model: model), visible, !Task.isCancelled { image = larger }
     }
     nonisolated static func prefix(_ file: OpenFile, count: Int) throws -> Data {
-        if let reader = file.reader { return try reader.read(offset: 0, count: min(count, Int(reader.size))) }
+        guard count > 0 else { return Data() }
+        if let reader = file.reader { return try reader.read(offset: 0, count: min(count, Int(clamping: reader.size))) }
         guard let url = file.url else { return Data() }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }

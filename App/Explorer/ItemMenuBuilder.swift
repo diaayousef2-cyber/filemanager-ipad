@@ -5,7 +5,12 @@ import FileManagerCore
 /// The item menu (long press, right click, ⋯ in the selection bar), as UIKit menus so the
 /// collection view combines them with its drag lift and previews.
 @MainActor enum ItemMenuBuilder {
-    static func menu(model: AppModel, entry: ExplorerEntry, targets: [ExplorerEntry]) -> UIMenu {
+    static func menu(model: AppModel, entry: ExplorerEntry, targets: [ExplorerEntry], current: @escaping @MainActor () -> Bool) -> UIMenu {
+        func action(_ title: String, _ symbol: String, destructive: Bool = false, _ handler: @escaping @MainActor () -> Void) -> UIAction {
+            UIAction(title: title, image: UIImage(systemName: symbol), attributes: destructive ? .destructive : []) { _ in
+                if current() { handler() }
+            }
+        }
         if entry.inTrash {
             return UIMenu(children: [
                 action("Restore", "arrow.uturn.backward") { model.restore(targets) },
@@ -79,7 +84,4 @@ import FileManagerCore
     }
 
     private static func inline(_ children: [UIMenuElement]) -> UIMenu { UIMenu(options: .displayInline, children: children) }
-    private static func action(_ title: String, _ symbol: String, destructive: Bool = false, _ handler: @escaping @MainActor () -> Void) -> UIAction {
-        UIAction(title: title, image: UIImage(systemName: symbol), attributes: destructive ? .destructive : []) { _ in handler() }
-    }
 }

@@ -54,13 +54,13 @@ struct LibraryFilePicker: View {
     @State private var loadedKey: LoadKey?
     @State private var dataRevision = UUID()
     @State private var arrangedKey: ArrangeKey?
-    @State private var session: UUID?
+    @State private var session: ExplorerPresentationScope?
     @State private var loadGeneration = UUID()
     @State private var navigationGeneration = UUID()
     private struct LoadKey: Equatable, Sendable {
         let folder: String?
         let globalQuery: String
-        let session: UUID
+        let session: ExplorerPresentationScope
         let isPrivate: Bool
         let searchKinds: Set<FileKind>?
     }
@@ -71,9 +71,11 @@ struct LibraryFilePicker: View {
         let ascending: Bool
     }
     private var isPrivate: Bool { privateLibrary ?? model.inVault }
+    private var scope: ExplorerPresentationScope { .current(model) }
+    private var interactive: Bool { session?.permitsInteraction(in: model) == true && (!isPrivate || scope.privateSession != nil) }
     private var cleanQuery: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var loadKey: LoadKey {
-        LoadKey(folder: folders.last?.id, globalQuery: everywhere ? cleanQuery : "", session: model.presentationID,
+        LoadKey(folder: folders.last?.id, globalQuery: everywhere ? cleanQuery : "", session: scope,
                 isPrivate: isPrivate, searchKinds: mode.searchKinds)
     }
     private var arrangeKey: ArrangeKey {
@@ -122,7 +124,7 @@ struct LibraryFilePicker: View {
                         Toggle("Ascending", isOn: $ascending)
                         if mode.allowsMultiple {
                             Button("Select All Shown", systemImage: "checkmark.circle") {
-                                guard !waiting, session == model.presentationID else { return }
+                                guard !waiting, interactive else { return }
                                 var ids = selectedIDs
                                 let additions = items.filter { selectable($0) && ids.insert($0.id).inserted }
                                 guard !additions.isEmpty else { return }
@@ -134,7 +136,7 @@ struct LibraryFilePicker: View {
                 if let chooseCurrentFolder {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Choose Here") {
-                            guard session == model.presentationID else { return }
+                            guard interactive else { return }
                             chooseCurrentFolder(folders.last); dismiss()
                         }
                         .disabled(waiting || error != nil || (folders.last.map { !selectable($0) } ?? false))
@@ -148,13 +150,14 @@ struct LibraryFilePicker: View {
             }
             .task(id: loadKey) { await load(loadKey) }
             .task(id: arrangeKey) { await arrange(arrangeKey) }
-            .onAppear { if session == nil { session = model.presentationID } }
-            .onChange(of: model.presentationID) { _, value in
-                if value != session { selected = []; selectedIDs = []; raw = []; items = []; dismiss() }
+            .onAppear { if session == nil { session = scope } }
+            .onChange(of: scope) { _, value in
+                if value != session { navigationGeneration = UUID(); loadGeneration = UUID(); selected = []; selectedIDs = []; folders = []; raw = []; items = []; dismiss() }
             }
             .sensoryFeedback(.selection, trigger: selectedIDs.count)
             .motion(Design.Motion.quick, value: layout)
         }
+        .opacity(session == nil || session == scope ? 1 : 0)
         .presentationSizing(.page)
     }
 
@@ -205,13 +208,13 @@ struct LibraryFilePicker: View {
         search = ""
     }
     private func enter(_ entry: ExplorerEntry) {
-        guard entry.folder, session == model.presentationID else { return }
+        guard entry.folder, interactive else { return }
         navigationGeneration = UUID()
         let navigation = navigationGeneration
         if everywhere && !cleanQuery.isEmpty {
             // A search result may be several levels deep. Rebuild its actual
             // ancestor chain instead of showing a misleading breadcrumb.
-            let current = model.presentationID
+            let current = scope
             Task {
                 do {
                     let chain: [ExplorerEntry]
@@ -219,9 +222,9 @@ struct LibraryFilePicker: View {
                         chain = try await model.vault.ancestors(of: id).map(AppModel.entry) + [entry]
                     } else if let path = entry.publicPath { chain = Array(AppModel.publicChain(path).dropLast()) + [entry] }
                     else { return }
-                    guard current == model.presentationID, navigation == navigationGeneration else { return }
+                    guard current == scope, interactive, navigation == navigationGeneration else { return }
                     folders = chain; search = ""; everywhere = false
-                } catch { if navigation == navigationGeneration { self.error = FileJob.message(error) } }
+                } catch { if current == scope, interactive, navigation == navigationGeneration { self.error = FileJob.message(error) } }
             }
         } else { folders.append(entry); search = "" }
     }
@@ -262,7 +265,7 @@ struct LibraryFilePicker: View {
     }
     private func selectable(_ entry: ExplorerEntry) -> Bool { mode.allows(entry) && (canSelect?(entry) ?? true) }
     private func choose(_ entry: ExplorerEntry) {
-        guard session == model.presentationID, !entry.inTrash, selectable(entry),
+        guard interactive, !entry.inTrash, selectable(entry),
               (entry.vaultID != nil) == isPrivate else { return }
         if mode.allowsMultiple {
             if selectedIDs.insert(entry.id).inserted { selected.append(entry) }
@@ -270,18 +273,26 @@ struct LibraryFilePicker: View {
         } else { finish([entry]) }
     }
     private func finish(_ values: [ExplorerEntry]) {
-        guard session == model.presentationID, !values.isEmpty else { dismiss(); return }
+        guard interactive, !values.isEmpty else { dismiss(); return }
         chosen(values); if dismissOnSelection { dismiss() }
     }
     private func load(_ token: LoadKey) async {
+        guard !Task.isCancelled, token == loadKey else { return }
+        if session == nil { session = token.session }
+        guard session == token.session else { return }
         loadGeneration = UUID()
         let generation = loadGeneration
-        loading = true; error = nil; items = []; raw = []; loadedKey = nil; truncated = false
+        // Preserve the previous grid during a debounced search in this folder.
+        // Results stay non-interactive while replacing them; a new folder/realm
+        // must never briefly show the previous folder's names or pictures.
+        if loadedKey?.folder != token.folder || loadedKey?.session != token.session ||
+            loadedKey?.isPrivate != token.isPrivate { items = []; raw = []; loadedKey = nil }
+        loading = true; error = nil; truncated = false
         defer { if token == loadKey && generation == loadGeneration { loading = false } }
         do {
             let global = token.globalQuery
             if !global.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
-            if token.isPrivate && !model.inVault { throw FMError.locked }
+            if token.isPrivate && (!model.inVault || token.session.privateSession == nil) { throw FMError.locked }
             let (values, more) = try await Self.read(token, folder: folders.last, vault: model.vault, store: model.publicStore)
             guard !Task.isCancelled, token == loadKey, generation == loadGeneration else { return }
             raw = values; truncated = more; loadedKey = token; dataRevision = UUID()
@@ -293,7 +304,7 @@ struct LibraryFilePicker: View {
     private nonisolated static func read(_ key: LoadKey, folder: ExplorerEntry?, vault: VaultStore, store: PublicStore) async throws -> ([ExplorerEntry], Bool) {
         let global = !key.globalQuery.isEmpty, cap = Self.searchLimit
         if key.isPrivate {
-            let files = global ? try await vault.search(key.globalQuery, limit: cap + 1, kinds: key.searchKinds) : try await vault.list(parent: folder?.vaultID)
+            let files = global ? try await vault.search(key.globalQuery, limit: cap + 1, kinds: key.searchKinds) : try await vault.list(parent: folder?.vaultID, session: key.session.privateSession)
             let kept = files.prefix(global ? cap : files.count)
             let locations = global ? try await vault.locations(for: kept.map(\.id)) : [:]
             var entries: [ExplorerEntry] = []; entries.reserveCapacity(kept.count)
@@ -319,8 +330,13 @@ struct LibraryFilePicker: View {
         let values = raw, mode = mode
         do {
             let sorted = try await BackgroundWork.run {
-                let eligible = values.filter { !$0.inTrash && ($0.vaultID != nil || $0.publicPath?.isEmpty == false) &&
-                    ($0.folder || mode.allows($0)) }
+                var eligible: [ExplorerEntry] = []
+                eligible.reserveCapacity(values.count)
+                for (i, entry) in values.enumerated() {
+                    if i & 255 == 0 { try Task.checkCancellation() }
+                    if !entry.inTrash && (entry.vaultID != nil || entry.publicPath?.isEmpty == false) &&
+                        (entry.folder || mode.allows(entry)) { eligible.append(entry) }
+                }
                 return try ExplorerArrangement.arrange(eligible, query: ItemQuery(text: token.query),
                     options: .init(sort: token.sort, ascending: token.ascending), checkpoint: { try Task.checkCancellation() }).items
             }

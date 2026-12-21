@@ -18,6 +18,7 @@ struct ItemInfoView: View {
     @State private var hashing: Double?
     @State private var hashError: String?
     @State private var hashTask: Task<Void, Never>?
+    @State private var hashID: UUID?
     @State private var copied: ChecksumKind?
     var body: some View {
         NavigationStack {
@@ -36,7 +37,7 @@ struct ItemInfoView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await load() }
-            .onDisappear { hashTask?.cancel() }
+            .onDisappear { cancelHash() }
         }
     }
     private var single: ExplorerEntry? { items.count == 1 ? items[0] : nil }
@@ -122,7 +123,7 @@ struct ItemInfoView: View {
             if let hashing {
                 HStack {
                     ProgressView(value: hashing)
-                    Button("Stop", role: .cancel) { hashTask?.cancel() }.buttonStyle(.borderless)
+                    Button("Stop", role: .cancel) { cancelHash() }.buttonStyle(.borderless)
                 }
             } else {
                 let missing = Set(ChecksumKind.allCases).subtracting(digests.keys)
@@ -141,16 +142,29 @@ struct ItemInfoView: View {
             Text("Compare a checksum with the one a website or sender publishes to confirm the file is complete and unchanged.")
         }
     }
+    private func cancelHash() {
+        // Retire the delivery token before cooperative cancellation: a progress
+        // or completion already enqueued cannot revive this sheet afterwards.
+        hashID = nil; hashing = nil
+        hashTask?.cancel(); hashTask = nil
+    }
     private func hash(_ item: ExplorerEntry, _ kinds: Set<ChecksumKind>) {
-        hashTask?.cancel()
-        hashing = 0; hashError = nil
-        let model = model
+        cancelHash()
+        let request = UUID(), model = model, session = model.fileInteractionSession
+        hashID = request; hashing = 0; hashError = nil
         hashTask = Task {
-            defer { hashing = nil }
+            let relay = ProgressRelay { value in
+                guard hashID == request, session == model.fileInteractionSession else { return }
+                hashing = value
+            }
+            defer {
+                relay.stop()
+                if hashID == request { hashID = nil; hashing = nil; hashTask = nil }
+            }
             do {
                 let file = try await model.open(item)
                 defer { if let reader = file.reader { reader.revoke(); Task { await model.vault.release(reader) } } }
-                let relay = ProgressRelay { fraction in hashing = fraction }
+                try Task.checkCancellation()
                 let result = try await BackgroundWork.run {
                     if let reader = file.reader {
                         let length = reader.size
@@ -160,9 +174,12 @@ struct ItemInfoView: View {
                     let length = Double(max(1, item.size))
                     return try Checksum.digests(of: url, kinds: kinds) { relay.send(Double($0) / length) }
                 }
+                guard !Task.isCancelled, hashID == request, session == model.fileInteractionSession else { return }
                 digests.merge(result) { _, new in new }
             } catch is CancellationError {
-            } catch { hashError = FileJob.message(error) }
+            } catch {
+                if !Task.isCancelled, hashID == request, session == model.fileInteractionSession { hashError = FileJob.message(error) }
+            }
         }
     }
 
@@ -208,17 +225,29 @@ struct ItemInfoView: View {
     }
 }
 
-/// Sends progress from a background loop to the main actor, at most once per whole percent.
+/// At most one pending UI delivery, irrespective of input speed. Intermediate
+/// percents are expendable; a terminal/cancelled relay can never publish again.
 final class ProgressRelay: @unchecked Sendable {
     private let lock = NSLock()
-    private var last = -1
+    private var percent = -1, pending = false, active = true
     private let deliver: @MainActor (Double) -> Void
     init(_ deliver: @escaping @MainActor (Double) -> Void) { self.deliver = deliver }
+    /// Both cancellation and delivery hold main-actor ordering; queued drains
+    /// recheck liveness. A long-running scanner may still call send after stop.
+    @MainActor func stop() { lock.withLock { active = false } }
     func send(_ fraction: Double) {
-        let percent = Int(min(1, max(0, fraction)) * 100)
-        let changed = lock.withLock { () -> Bool in defer { last = percent }; return percent != last }
-        guard changed else { return }
-        let deliver = deliver
-        Task { @MainActor in deliver(Double(percent) / 100) }
+        guard fraction.isFinite else { return }
+        let next = Int(min(1, max(0, fraction)) * 100)
+        let schedule = lock.withLock {
+            guard active, next > percent else { return false }
+            percent = next
+            if pending { return false }
+            pending = true; return true
+        }
+        if schedule { Task { @MainActor [weak self] in self?.drain() } }
+    }
+    @MainActor private func drain() {
+        let next: Int? = lock.withLock { pending = false; return active ? percent : nil }
+        if let next { deliver(Double(next) / 100) }
     }
 }

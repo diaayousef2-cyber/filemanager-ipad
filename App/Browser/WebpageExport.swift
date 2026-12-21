@@ -60,19 +60,17 @@ extension BrowserModel {
     @discardableResult
     func saveCapture(_ filename: String, tab: UUID, source: URL, article: UUID? = nil,
                      capture: @escaping @MainActor () async throws -> Data) -> Task<Void, Never>? {
-        guard browsingAvailable, let downloads, let view = views[tab], view.url == source,
+        guard let owner = documentStamp(for: tab), let downloads, let view = views[tab], view.url == source,
               !privateLibrary || vaultSession != nil, article == nil || readerArticles[tab]?.id == article else { return nil }
         guard pageExports[tab] == nil, pageExports.count < 2 else {
             error = "Finish the current page export before starting another."; return nil
         }
-        let generation = documentGeneration[tab, default: 0], session = vaultSession, privately = privateLibrary
+        let session = vaultSession, privately = privateLibrary
         let id = UUID()
-        let task = Task { @MainActor [weak self, weak view] in
+        let task = Task { @MainActor [weak self] in
             func current() -> Bool {
-                guard !Task.isCancelled, let self, let view else { return false }
-                return self.browsingAvailable && self.views[tab] === view && view.url == source &&
-                    self.documentGeneration[tab, default: 0] == generation &&
-                    (article == nil || self.readerArticles[tab]?.id == article)
+                guard !Task.isCancelled, let self else { return false }
+                return self.holds(owner) && (article == nil || self.readerArticles[tab]?.id == article)
             }
             defer {
                 // Navigation/cancellation can start a replacement. Do not remove its registry entry.
