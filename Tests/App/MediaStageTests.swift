@@ -320,7 +320,8 @@ import FileManagerCore
         if direct {
             var state = PreviewWorkspace.fresh
             state.usingVLC = true; state.repeatMode = .one; state.wasPlaying = true
-            XCTAssertTrue(stage.open(try await model.open(entry), queue: [entry], state: state))
+            let opened = try await model.open(entry)
+            XCTAssertTrue(stage.open(opened, queue: [entry], state: state))
         } else { model.present(try await model.open(entry)) }
         let p = try XCTUnwrap(stage.mainItem?.playback)
         try await waitUntil("ready") { p.duration > 0 }
