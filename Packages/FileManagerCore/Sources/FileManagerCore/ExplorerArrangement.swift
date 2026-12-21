@@ -7,6 +7,7 @@ import Foundation
 public protocol ArrangeableItem {
     var id: String { get }
     var name: String { get }
+    var searchableNote: String? { get }
     var kind: FileKind { get }
     var size: Int64 { get }
     var modified: Date { get }
@@ -20,6 +21,8 @@ public protocol ArrangeableItem {
     /// Seconds, for videos and audio once known.
     var duration: Double? { get }
 }
+
+public extension ArrangeableItem { var searchableNote: String? { nil } }
 
 public enum SortKey: String, CaseIterable, Sendable {
     case name = "Name", imported = "Date Imported", created = "Date Created", date = "Date Modified", size = "Size", length = "Length", kind = "Kind", manual = "Manual"
@@ -118,7 +121,7 @@ public struct ItemQuery: Sendable, Equatable {
         if !kinds.isEmpty, !kinds.contains(item.kind) { return false }
         if let minimumSize, item.kind == .folder || item.size < minimumSize { return false }
         if let modifiedAfter, (item.deleted ?? item.modified) < modifiedAfter { return false }
-        if !text.isEmpty, !item.name.localizedStandardContains(text) { return false }
+        if !text.isEmpty, !item.name.localizedStandardContains(text), item.searchableNote?.localizedStandardContains(text) != true { return false }
         return true
     }
 }

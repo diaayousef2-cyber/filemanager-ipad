@@ -112,6 +112,7 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var publicPath: String?
     var publicIdentity: PublicFileIdentity?
     var albumBound = false
+    var albumAlwaysLoop: ABLoop?
     /// Presentation only; the name/path used to open, export and edit
     /// the actual file stay unchanged.
     var albumTitle: String?
@@ -121,6 +122,8 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var thumbnail: ThumbnailChoice?
     /// Optional presentation-specific disk/memory slot. The original file identity is unchanged.
     var thumbnailIdentity: String?
+    var annotation: ItemAnnotation?
+    var searchableNote: String? { annotation?.note }
     /// Private files: where the content is stored (changes only when the content does).
     var storage: UUID?
     /// Visible children, for folders.
@@ -320,6 +323,7 @@ final class AppModel: ObservableObject {
     @Published var largeVideoTiles = true { didSet { if oldValue != largeVideoTiles { UserDefaults.standard.set(largeVideoTiles, forKey: "largeVideoTiles") } } }
     /// The video whose thumbnail is being chosen.
     @Published var thumbnailCandidate: ExplorerEntry?
+    @Published var descriptionCandidate: ExplorerEntry?
     /// Sections per kind (folders, videos, photos, …) in `kindOrder`.
     @Published var groupByKind = true { didSet { if oldValue != groupByKind { UserDefaults.standard.set(groupByKind, forKey: "groupByKind"); updateVisible() } } }
     @Published var kindOrder = KindOrder() { didSet { if oldValue != kindOrder { UserDefaults.standard.set(kindOrder.serialized, forKey: "kindOrder"); if groupByKind { updateVisible() } } } }
@@ -607,9 +611,11 @@ final class AppModel: ObservableObject {
                 // Tokens alone (no text) look through every file.
                 if privateMode {
                     let items = query.text.isEmpty ? try await vault.allFiles() : try await vault.search(query.text)
-                    let locations = try await vault.locations(for: items.map(\.id))
+                    let ids = items.map(\.id)
+                    let locations = try await vault.locations(for: ids)
                     let counts = try await vault.childCounts()
-                    results = items.map { item in var entry = Self.entry(item); entry.location = locations[item.id]; entry.childCount = item.folder ? counts[item.id] ?? 0 : nil; return entry }
+                    let annotations = (try? await vault.itemAnnotations(for: ids)) ?? [:]
+                    results = items.map { item in var entry = Self.entry(item); entry.location = locations[item.id]; entry.childCount = item.folder ? counts[item.id] ?? 0 : nil; entry.annotation = annotations[item.id]; return entry }
                 } else {
                     let items = query.text.isEmpty ? try await publicStore.allFiles() : try await publicStore.search(query.text)
                     results = items.map { item in var entry = Self.entry(item); entry.location = PublicStore.parent(of: item.path); return entry }
@@ -686,9 +692,12 @@ final class AppModel: ObservableObject {
         switch collection {
         case .files:
             let counts = try await vault.childCounts()
-            let items = try await vault.list(parent: folder).map { item in
+            let records = try await vault.list(parent: folder)
+            let annotations = (try? await vault.itemAnnotations(for: records.map(\.id))) ?? [:]
+            let items = records.map { item in
                 var entry = Self.entry(item)
                 if item.folder { entry.childCount = counts[item.id] ?? 0 }
+                entry.annotation = annotations[item.id]
                 return entry
             }
             guard folder == nil else { return items }
@@ -758,7 +767,7 @@ final class AppModel: ObservableObject {
     }
     nonisolated static func entry(_ item: PublicEntry) -> ExplorerEntry {
         ExplorerEntry(id: item.path, name: item.name, kind: item.kind, size: item.size, modified: item.modified, anchor: item.anchor, publicPath: item.path, publicIdentity: item.identity,
-                      thumbnail: item.thumbnail, childCount: item.childCount, created: item.created, added: item.added)
+                      thumbnail: item.thumbnail, annotation: item.annotation, childCount: item.childCount, created: item.created, added: item.added)
     }
 
     // MARK: Operations

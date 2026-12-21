@@ -66,6 +66,20 @@ struct TileImage: View {
     let style: TileStyle
     let model: AppModel
     var symbolSize: CGFloat = 38
+    var body: some View {
+        if entry.folder, let artwork = entry.annotation?.folderArtwork {
+            FolderArtworkTile(entry: entry, style: style, model: model, symbolSize: symbolSize, artwork: artwork)
+        } else {
+            MediaTileImage(entry: entry, style: style, model: model, symbolSize: symbolSize)
+        }
+    }
+}
+
+struct MediaTileImage: View {
+    let entry: ExplorerEntry
+    let style: TileStyle
+    let model: AppModel
+    var symbolSize: CGFloat = 38
     @State private var image: UIImage?
     @State private var frames: FrameSet?
     /// What `image` or `frames` really show (variant and size); nil for the placeholder. A new

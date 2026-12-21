@@ -198,7 +198,7 @@ extension AppModel {
         if clipboard?.vault == true { clipboard = nil }
         searchEverywhere = false; search = ""; searchTokens = []; notice = nil; forgetHistory()
         returnPublic()
-        importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; DocumentPickerPresenter.shared.dismiss()
+        importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; DocumentPickerPresenter.shared.dismiss()
         presentationID = UUID()
         ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; Task { await Waveform.shared.clear() }
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))

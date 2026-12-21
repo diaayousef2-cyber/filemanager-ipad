@@ -47,7 +47,15 @@ import FileManagerCore
         var media: [UIMenuElement] = []
         if single, entry.kind.media {
             media.append(action("Open as Picture", "pip.enter") { model.openPicture(entry) })
-            if entry.kind == .video, !entry.inTrash { media.append(action("Thumbnail…", "photo.badge.checkmark") { model.thumbnailCandidate = entry }) }
+        }
+        if single, !entry.inTrash, entry.vaultID != nil || !(entry.publicPath ?? "").isEmpty {
+            if entry.kind == .image || entry.kind == .video || entry.folder {
+                media.append(action(entry.folder ? "Folder Picture…" : "Thumbnail…", "photo.badge.checkmark") { model.thumbnailCandidate = entry })
+            }
+            if entry.folder, entry.annotation?.folderArtwork != nil {
+                media.append(action("Remove Folder Picture", "photo.badge.minus") { model.updateAnnotation(entry, patch: .folderArtwork(nil)) })
+            }
+            media.append(action("Edit Description…", "text.alignleft") { model.descriptionCandidate = entry })
         }
         // Several videos join; one becomes a GIF or a smaller copy.
         let videos = targets.filter { $0.kind == .video }

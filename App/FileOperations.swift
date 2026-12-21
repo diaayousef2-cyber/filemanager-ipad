@@ -621,7 +621,7 @@ extension AppModel {
     /// Stores a video's thumbnail choice with the file (nil: automatic) and drops the images
     /// rendered for the old one.
     func setThumbnail(_ entry: ExplorerEntry, choice: ThumbnailChoice?) {
-        guard entry.kind == .video, !entry.inTrash, choice?.valid ?? true else { return }
+        guard (entry.kind == .video || entry.kind == .image), !entry.inTrash, choice?.valid ?? true else { return }
         startJob("Setting thumbnail", symbol: "photo", weight: .light) { _ in
             if let id = entry.vaultID { try await self.vault.setThumbnail(id, choice: choice) }
             else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice, expectedIdentity: entry.publicIdentity) }

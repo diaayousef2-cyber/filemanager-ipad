@@ -83,19 +83,7 @@ struct ExplorerSectionHeader: View {
     let list: Bool
     let toggle: () -> Void
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: Design.Space.s) {
-                if let symbol { Image(systemName: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(Design.accent).frame(width: 22) }
-                Text(title).font(.headline).foregroundStyle(.primary)
-                Text(String(count)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                Spacer(minLength: Design.Space.s)
-                Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(collapsed ? -90 : 0))
-            }
-            .padding(.vertical, Design.Space.s).padding(.horizontal, list ? 0 : Design.Space.s)
-            .frame(minHeight: Design.Size.touch)
-            .contentShape(Rectangle())
-        }
+        Button(action: toggle) { headerLabel }
         .buttonStyle(.plain)
         .background { if !list { Rectangle().fill(.bar).padding(.horizontal, -Design.Space.l) } }
         .hoverEffect(.highlight)
@@ -103,6 +91,23 @@ struct ExplorerSectionHeader: View {
         .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
         .accessibilityHint(collapsed ? "Shows the items." : "Hides the items.")
         .accessibilityAddTraits(.isHeader)
+    }
+    private var headerLabel: some View {
+        HStack(spacing: Design.Space.s) {
+            if let symbol {
+                Image(systemName: symbol).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Design.accent).frame(width: 22)
+            }
+            Text(title).font(.headline).foregroundStyle(.primary)
+            Text(String(count)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            Spacer(minLength: Design.Space.s)
+            Image(systemName: "chevron.down").font(.caption.weight(.bold))
+                .foregroundStyle(.secondary).rotationEffect(.degrees(collapsed ? -90 : 0))
+        }
+        .padding(.vertical, Design.Space.s)
+        .padding(.horizontal, list ? 0 : Design.Space.s)
+        .frame(minHeight: Design.Size.touch)
+        .contentShape(Rectangle())
     }
 }
 

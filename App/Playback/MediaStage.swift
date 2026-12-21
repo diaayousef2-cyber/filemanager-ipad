@@ -67,7 +67,13 @@ struct MediaStageSnapshot: Codable {
 
     init(id: UUID = UUID(), file: OpenFile, state: PreviewWorkspace, vault: VaultStore, queue: [ExplorerEntry], playlistID: UUID?, saved: MediaItemSnapshot? = nil) {
         self.id = id; self.file = file; self.queue = queue; self.playlistID = playlistID
-        playback = [.video, .audio].contains(file.entry.kind) ? PlaybackController(file: file, state: state, vault: vault) : nil
+        let storedLoop = playlistID == nil ? file.entry.annotation?.alwaysLoop : file.entry.albumAlwaysLoop
+        var initial = state
+        if saved == nil, initial.loop == nil, let storedLoop, storedLoop.persistable {
+            initial.loop = storedLoop; initial.seconds = storedLoop.start
+        }
+        playback = [.video, .audio].contains(file.entry.kind) ? PlaybackController(file: file, state: initial, vault: vault) : nil
+        playback?.configurePersistentLoop(storedLoop)
         if let saved { viewport = saved.viewport.bounded; fill = saved.fill; imagePaused = saved.imagePaused }
         rebuildQueue()
     }
@@ -1118,6 +1124,20 @@ enum SleepTimer: Hashable {
         watchShape(item)
         guard let playback = item.playback else { return }
         playback.setGlobalMute(MediaSession.shared.globalMute)
+        playback.persistLoop = { [weak self, weak item] value in
+            guard let app = self?.app, let item, !item.stopped else { return }
+            if let album = item.playlistID {
+                guard app.inVault == item.privateMedia,
+                      let source = app.albumReference(item.file.entry),
+                      app.playlists.contains(where: { $0.id == album && !$0.smart }) else { return }
+                app.changeAlbum(album) {
+                    var style = $0.style(for: source) ?? AlbumShortcutStyle(source: source)
+                    style.alwaysLoop = value; $0.setStyle(style)
+                }
+            } else {
+                app.updateAnnotation(item.file.entry, patch: .alwaysLoop(value))
+            }
+        }
         playback.loopsItself = { [weak self, weak item] in
             guard let self, let item else { return false }
             return self.loopsItself(item)

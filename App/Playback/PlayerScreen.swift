@@ -235,7 +235,7 @@ struct PlayerScreen: View {
         if let playback {
             speedMenu(playback)
             Button { playback.toggleLoop(); live.showControls() } label: {
-                Text(playback.loop == nil ? "A–B" : (playback.loop?.complete == true ? "A–B ✓" : "A…"))
+                Text(playback.loop == nil ? "A–B" : (playback.persistentLoop != nil ? "A–B ∞" : (playback.loop?.complete == true ? "A–B ✓" : "A…")))
                     .font(.subheadline.weight(.bold)).monospacedDigit().padding(.horizontal, 10).frame(minWidth: 52, minHeight: 44)
                     .background(playback.loop != nil ? Color.yellow.opacity(0.3) : Color.clear, in: Capsule())
             }
@@ -371,7 +371,14 @@ struct PlayerScreen: View {
                 }
             }
             Section {
-                Button("Add to Album…", systemImage: "text.badge.plus") { model.playlistCandidate = AlbumDestinationRequest(entries: [item.file.entry]) }
+                Button("Add to Album…", systemImage: "text.badge.plus") {
+                    var entry = item.file.entry
+                    if let playback = item.playback {
+                        if entry.albumBound { entry.albumAlwaysLoop = playback.persistentLoop }
+                        else { entry.annotation = ItemAnnotationPatch.alwaysLoop(playback.persistentLoop).applying(to: entry.annotation) }
+                    }
+                    model.playlistCandidate = AlbumDestinationRequest(entries: [entry])
+                }
                 Button("Open Albums…", systemImage: "rectangle.stack") { model.showAlbums(fromPlayer: true) }
                 if let playback {
                     Button(item.kind == .audio ? "Audio Tools…" : "Edit Video…", systemImage: "slider.horizontal.3") { playback.pause(); tools = true }
@@ -697,6 +704,9 @@ private struct LoopMenu: View {
             Button("Set A Here", systemImage: "arrow.down.to.line") { playback.placeLoop(start: playback.seconds) }
         }
         if let end = loop.end {
+            Button(playback.persistentLoop == loop ? "Always Loop ✓" : "Always Loop",
+                   systemImage: playback.persistentLoop == loop ? "checkmark.circle.fill" : "repeat",
+                   action: playback.togglePersistentLoop)
             Section("B · " + PlayerTime.precise(end)) {
                 Button("B Earlier by " + unit, systemImage: "backward") { playback.placeLoop(end: end - step) }
                 Button("B Later by " + unit, systemImage: "forward") { playback.placeLoop(end: end + step) }

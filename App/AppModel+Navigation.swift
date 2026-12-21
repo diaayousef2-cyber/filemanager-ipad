@@ -66,6 +66,7 @@ extension AppModel {
     func openFolder(_ entry: ExplorerEntry) {
         guard entry.folder, !unlockPrompt, ofOpenLibrary(entry), !entry.inTrash else { return }
         remember()
+        highlighted = nil
         clearSearch(); selecting = false
         if entry.anchor {
             // A standard folder, or the private library's Public folder.

@@ -92,6 +92,8 @@ public actor VaultStore {
         let albumSession = UUID()
         var albumCache: [FileAlbum]?
         var albumStamp: FileSystemSupport.Stamp?
+        var annotationCache: [UUID: ItemAnnotation]?
+        var annotationStamp: FileSystemSupport.Stamp?
         var spare: SpareLibrary?
         var marked = false
         var needsRecovery = false
@@ -485,10 +487,11 @@ public actor VaultStore {
         let inventory = try inventory
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, limit > 0 else { return [] }
+        let notes = (try? itemAnnotations()) ?? [:]
         var result: [LibraryItem] = [], examined = 0
         for item in inventory.items.values {
             examined += 1; if examined & 1023 == 0 { try Task.checkCancellation() }
-            guard !inventory.isHidden(item.id), item.name.localizedStandardContains(needle) else { continue }
+            guard !inventory.isHidden(item.id), item.name.localizedStandardContains(needle) || notes[item.id]?.note?.localizedStandardContains(needle) == true else { continue }
             result.append(item); if result.count >= limit { break }
         }
         return result
@@ -881,6 +884,60 @@ public actor VaultStore {
         try PictureGroups.validate(groups, privateMode: true); return groups
     }
 
+    // MARK: Sparse private item annotations
+
+    private static let annotationFile = "annotations.dat"
+    private static let annotationDomain = Data("FileManager/annotations/v1".utf8)
+    private static let annotationLimit = 32 * 1_048_576
+    private static func decodeAnnotations(at url: URL, key: SymmetricKey) throws -> [UUID: ItemAnnotation] {
+        let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard flags.isRegularFile == true, flags.isSymbolicLink != true else { throw FMError.invalidData }
+        let sealed = try BoundedIO.read(url, limit: annotationLimit + 28)
+        let plain = try KeyDerivation.open(sealed, key: key, aad: annotationDomain)
+        let result = try JSONDecoder().decode([UUID: ItemAnnotation].self, from: plain)
+        guard result.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
+        for value in result.values { try value.validate(privateMode: true) }
+        return result
+    }
+    public func itemAnnotations() throws -> [UUID: ItemAnnotation] {
+        let s = try current()
+        let url = s.directory.appendingPathComponent(Self.annotationFile)
+        let stamp = try FileSystemSupport.Stamp.existing(url)
+        if let cached = s.annotationCache, stamp == s.annotationStamp { return cached }
+        let values = stamp == nil ? [:] : try Self.decodeAnnotations(at: url, key: s.master)
+        guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
+        s.annotationCache = values; s.annotationStamp = stamp
+        return values
+    }
+    public func itemAnnotations(for ids: [UUID]) throws -> [UUID: ItemAnnotation] {
+        let all = try itemAnnotations()
+        return Dictionary(ids.compactMap { id in all[id].map { (id, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+    public func updateAnnotation(_ id: UUID, patch: ItemAnnotationPatch, session token: UUID) throws {
+        guard try current().albumSession == token else { throw FMError.locked }
+        let prior = try itemAnnotations()[id]
+        try setAnnotation(id, value: patch.applying(to: prior), session: token)
+    }
+    public func setAnnotation(_ id: UUID, value: ItemAnnotation?, session token: UUID) throws {
+        let s = try current()
+        guard s.albumSession == token, let item = s.inventory.items[id], !s.inventory.isHidden(id) else { throw FMError.locked }
+        var values = try itemAnnotations()
+        let next = value.flatMap { $0.isEmpty ? nil : $0 }
+        if let next { try next.validate(privateMode: true, kind: item.kind) }
+        if values[id] == next { return }
+        values[id] = next
+        // Purged items no longer need their annotation. A trashed item still does.
+        values = values.filter { s.inventory.items[$0.key] != nil }
+        let url = s.directory.appendingPathComponent(Self.annotationFile)
+        let plain = try JSONEncoder().encode(values)
+        guard plain.count <= Self.annotationLimit else { throw FMError.tooLarge }
+        guard try FileSystemSupport.Stamp.existing(url) == s.annotationStamp else { throw FMError.conflict }
+        try FileSystemSupport.publish(KeyDerivation.seal(plain, key: s.master, aad: Self.annotationDomain),
+                                      to: url, replacing: s.annotationStamp != nil)
+        try FileSystemSupport.synchronizeDirectory(s.directory)
+        s.annotationCache = values; s.annotationStamp = try FileSystemSupport.Stamp(url)
+    }
+
     // MARK: Resume positions
 
     /// Where long videos and audio were left, sealed with the library key. Missing or
@@ -989,6 +1046,9 @@ public actor VaultStore {
     public func thumbnailMaintenanceSnapshot() throws -> (sealer: ThumbnailSealer, items: Set<String>) {
         let s = try current()
         var items = Set(s.inventory.items.keys.map(\.uuidString))
+        for (id, annotation) in try itemAnnotations() where annotation.folderArtwork != nil {
+            items.insert("folder-artwork-" + id.uuidString)
+        }
         for album in try playlists() {
             if album.cover?.thumbnail != nil || album.cover?.automaticThumbnail == true { items.insert(album.coverCacheIdentity) }
             for style in album.shortcutStyles ?? [] where style.artwork != nil || style.thumbnail != nil || style.automaticThumbnail == true {
@@ -1424,7 +1484,7 @@ public actor VaultStore {
         let total = libraries.reduce(Int64(0)) { sum, library in library.items.reduce(sum) { $0 + ($1.folder ? 0 : $1.size) } }
         var done: Int64 = 0, damaged: [String] = []
         for library in libraries {
-            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat"] + VaultBrowserPart.allCases.map(\.filename) {
+            for name in [VaultCatalog.fileName, VaultCatalog.copyName, VaultLedger.journalName, "playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", Self.annotationFile] + VaultBrowserPart.allCases.map(\.filename) {
                 let source = library.source.appendingPathComponent(name)
                 guard let stamp = try FileSystemSupport.Stamp.existing(source) else {
                     if name == VaultLedger.journalName { throw FMError.conflict }
@@ -1748,7 +1808,7 @@ public actor VaultStore {
             try VaultLedger.create(in: target, master: master, items: items)
             if strict {
                 // An existing but invalid sidecar must not silently disappear in a reset.
-                for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat"] + VaultBrowserPart.allCases.map(\.filename) {
+                for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", Self.annotationFile] + VaultBrowserPart.allCases.map(\.filename) {
                     let original = directory.appendingPathComponent(name)
                     guard let stamp = try FileSystemSupport.Stamp.existing(original) else { continue }
                     let url = target.appendingPathComponent(name)
@@ -1759,6 +1819,7 @@ public actor VaultStore {
                     switch name {
                     case "playlists.dat": _ = try Self.decodePlaylists(at: url, key: master)
                     case "groups.dat": _ = try Self.decodePictureGroups(at: url, key: master)
+                    case Self.annotationFile: _ = try Self.decodeAnnotations(at: url, key: master)
                     case "resume.dat":
                         let sealed = try BoundedIO.read(url, limit: 4 * 1_048_576 + 28)
                         _ = try ResumeBook.decode(KeyDerivation.open(sealed, key: master, aad: Data("FileManager/resume/v2".utf8)))
@@ -1785,6 +1846,12 @@ public actor VaultStore {
             let groups = directory.appendingPathComponent("groups.dat")
             if fm.fileExists(atPath: groups.path), (try? Self.decodePictureGroups(at: groups, key: master)) != nil {
                 try fm.copyItem(at: groups, to: target.appendingPathComponent("groups.dat"))
+            }
+            let annotationURL = directory.appendingPathComponent(Self.annotationFile)
+            if let annotations = try? Self.decodeAnnotations(at: annotationURL, key: master) {
+                let plain = try JSONEncoder().encode(annotations)
+                try KeyDerivation.seal(plain, key: master, aad: Self.annotationDomain)
+                    .write(to: target.appendingPathComponent(Self.annotationFile), options: [.withoutOverwriting, .completeFileProtection])
             }
             // Resume positions are verified like playlists; damaged ones are simply left out.
             let resume = directory.appendingPathComponent("resume.dat")

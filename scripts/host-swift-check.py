@@ -79,13 +79,14 @@ def public_store_helpers() -> str:
 
 # Core files compiled into the vault checks, in addition to Models.swift.
 VAULT_FILES = [
+    "ItemAnnotation.swift",
     "BrowserMediaKind.swift", "TimeText.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaPlaylist.swift", "ExplorerArrangement.swift", "VaultKeys.swift", "InventoryCodec.swift",
     "Inventory.swift", "FileSniffer.swift", "CryptoSupport.swift", "CryptoFile.swift", "StagingArea.swift", "BoundedIO.swift",
     "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "VaultCrossing.swift", "TransferSpool.swift", "MediaBytes.swift",
     "BackgroundWork.swift", "Checksum.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "Thumbnails.swift", "ThumbnailStore.swift",
 ]
 # Pure files that need nothing beyond Foundation.
-PURE_FILES = ["TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Thumbnails.swift", "Inventory.swift", "FileSniffer.swift",
+PURE_FILES = ["ItemAnnotation.swift", "TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Thumbnails.swift", "Inventory.swift", "FileSniffer.swift",
               "ShieldRegex.swift", "PublicSuffix.swift", "ShieldFilters.swift", "ShieldPolicy.swift", "ShieldRules.swift",
               "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "MediaPlaylist.swift", "ExportPlanning.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
               "RenamePlanner.swift", "HTTPPolicy.swift", "BrowserSettings.swift", "BrowserInterface.swift", "BrowserInput.swift", "BrowserLibrary.swift"]

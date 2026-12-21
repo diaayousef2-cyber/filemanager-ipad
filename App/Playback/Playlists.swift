@@ -162,9 +162,11 @@ extension AppModel {
     private func addAlbumEntries(_ entries: [ExplorerEntry], to album: inout FileAlbum) {
         let pairs = entries.compactMap { item in albumReference(item).map { ($0, item) } }
         let presentation = pairs.compactMap { ref, item -> AlbumShortcutStyle? in
-            guard item.albumTitle != nil || item.thumbnailIdentity != nil else { return nil }
+            let loop = item.albumBound ? item.albumAlwaysLoop : item.annotation?.alwaysLoop
+            guard item.albumTitle != nil || item.thumbnailIdentity != nil || loop != nil else { return nil }
             var style = AlbumShortcutStyle(source: ref, alias: item.albumTitle, thumbnail: item.thumbnailIdentity == nil ? nil : item.thumbnail)
             if item.thumbnailIdentity != nil, item.thumbnail == nil { style.automaticThumbnail = true }
+            style.alwaysLoop = loop
             return style
         }
         album.add(pairs.map { $0.0 }, styles: presentation)
@@ -285,7 +287,11 @@ extension AppModel {
         let resolved: [PlaylistReference: ExplorerEntry]
         if privateMode {
             let files = try await vault.albumItems(references.compactMap(\.item))
-            resolved = Dictionary(files.map { (PlaylistReference(item: $0.id), Self.entry($0)) }, uniquingKeysWith: { a, _ in a })
+            let notes = (try? await vault.itemAnnotations(for: files.map(\.id))) ?? [:]
+            resolved = Dictionary(files.map { item in
+                var entry = Self.entry(item); entry.annotation = notes[item.id]
+                return (PlaylistReference(item: item.id), entry)
+            }, uniquingKeysWith: { a, _ in a })
         } else {
             resolved = try await BackgroundWork.run {
                 var result: [PlaylistReference: ExplorerEntry] = [:]
@@ -299,7 +305,7 @@ extension AppModel {
                     let identity = PublicFileIdentity.read(url)
                     guard reference.identity == nil || reference.identity == identity else { continue }
                     result[reference] = ExplorerEntry(id: path, name: url.lastPathComponent, kind: folder ? .folder : FileKind(extension: url.pathExtension),
-                        size: folder ? 0 : Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast, publicPath: path, publicIdentity: identity, albumBound: true, thumbnail: PublicStore.thumbnail(at: url), created: v.creationDate, location: PublicStore.parent(of: path))
+                        size: folder ? 0 : Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast, publicPath: path, publicIdentity: identity, albumBound: true, thumbnail: PublicStore.thumbnail(at: url), annotation: PublicStore.annotation(at: url), created: v.creationDate, location: PublicStore.parent(of: path))
                 }
                 return result
             }
@@ -559,6 +565,8 @@ struct AlbumRow: Identifiable, Sendable {
     var playableEntry: ExplorerEntry? {
         guard var entry = original else { return nil }
         entry.albumTitle = style?.alias
+        entry.albumBound = true
+        entry.albumAlwaysLoop = style?.alwaysLoop
         if let image, image.id == entry.id, image.publicIdentity == entry.publicIdentity, image.vaultID == entry.vaultID {
             entry.thumbnail = image.thumbnail; entry.thumbnailIdentity = image.thumbnailIdentity
         }
@@ -1008,11 +1016,11 @@ struct AlbumDetailView: View {
     @ViewBuilder private func editor(_ value: Sheet) -> some View {
         if let album {
             switch value {
-            case .add: AlbumFilePicker(title: "Add Files", mode: .multiple) { model.addToAlbum($0, id: id) }
-            case .cover: AlbumFilePicker(title: "Choose Album Cover", mode: .visual) { entries in
+            case .add: LibraryFilePicker(title: "Add Files", mode: .multiple, identifierPrefix: "album") { model.addToAlbum($0, id: id) }
+            case .cover: LibraryFilePicker(title: "Choose Album Cover", mode: .visual, identifierPrefix: "album") { entries in
                 if let entry = entries.first, let ref = model.albumReference(entry) { model.changeAlbum(id) { $0.cover = AlbumCover(source: ref) } }
             }
-            case .artwork(let ref): AlbumFilePicker(title: "Choose Item Picture", mode: .visual) { entries in
+            case .artwork(let ref): LibraryFilePicker(title: "Choose Item Picture", mode: .visual, identifierPrefix: "album") { entries in
                 if let entry = entries.first, let source = model.albumReference(entry) {
                     model.changeAlbum(id) { album in var style = album.style(for: ref) ?? AlbumShortcutStyle(source: ref); style.artwork = AlbumCover(source: source); album.setStyle(style) }
                 }
@@ -1021,14 +1029,14 @@ struct AlbumDetailView: View {
                 let choice = ref == nil ? (album.cover.map { $0.effectiveThumbnail(original: entry.thumbnail) } ?? entry.thumbnail) : entry.thumbnail
                 let configured = withChoice(entry, choice)
                 if configured.kind == .video { ThumbnailEditor(entry: configured) { saveThumbnail($0, ref) } }
-                else { AlbumImageEditor(entry: configured) { saveThumbnail($0, ref) } }
+                else { ImageThumbnailEditor(entry: configured) { saveThumbnail($0, ref) } }
             case .settings: AlbumSettingsEditor(album: album) { appearance, mode, slides, transition in model.changeAlbum(id) { $0.appearance = appearance; $0.mode = mode; $0.slides = slides; $0.transition = transition } }
             case .rules: if let rules = album.rules { SmartRulesEditor(title: "Edit Smart Album", name: album.name, rules: rules) { name, rules in model.updateSmartAlbum(id, name: name, rules: rules) } }
             case .moveAlbum: AlbumTargetPicker(title: "Move Album", excluded: FileAlbum.descendants(of: id, in: model.playlists), rootAllowed: true, manualOnly: false) { model.moveAlbum(id, to: $0) }
             case .target(let move): AlbumTargetPicker(title: move ? "Move Items" : "Copy Items", excluded: [id], rootAllowed: false, manualOnly: true) { target in
                 if let target { model.transferAlbumShortcuts(selected, from: id, to: target, move: move); selecting = false; selected.removeAll() }
             }
-            case .relink(let ref): AlbumFilePicker(title: "Relink Original", mode: .single) { entries in
+            case .relink(let ref): LibraryFilePicker(title: "Relink Original", mode: .single, identifierPrefix: "album") { entries in
                 if let entry = entries.first, let replacement = model.albumReference(entry) { model.changeAlbum(id) { $0.relink(ref, to: replacement) } }
             }
             }
@@ -1129,153 +1137,6 @@ struct SmartRulesEditor: View {
     }
 }
 
-
-private struct AlbumFilePicker: View {
-    enum Mode { case multiple, visual, single }
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let title: String
-    let mode: Mode
-    let chosen: ([ExplorerEntry]) -> Void
-    @State private var folders: [ExplorerEntry] = []
-    @State private var items: [ExplorerEntry] = []
-    @State private var selected: [ExplorerEntry] = []
-    @State private var selectedIDs: Set<String> = []
-    @State private var query = ""
-    @State private var loading = false
-    @State private var error: String?
-    @State private var layout = AlbumAppearance.Layout.grid
-    private struct Key: Equatable { let folder: String?; let query: String; let session: UUID }
-    private var key: Key { Key(folder: folders.last?.id, query: query, session: model.presentationID) }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack(spacing: Design.Space.s) {
-                    if !folders.isEmpty {
-                        Button { folders.removeLast(); query = "" } label: {
-                            Image(systemName: "chevron.backward").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Parent folder")
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            Text("Library").fontWeight(.semibold)
-                            ForEach(folders) { folder in
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                                Text(folder.name).lineLimit(1)
-                            }
-                        }.font(.subheadline).padding(.horizontal, Design.Space.s)
-                    }.defaultScrollAnchor(.trailing)
-                    Spacer()
-                    if mode == .multiple {
-                        Text("\(selectedIDs.count) selected").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            .contentTransition(.numericText())
-                    }
-                    if loading { ProgressView().controlSize(.small) }
-                }
-                .padding(.horizontal, Design.Space.m).frame(minHeight: 46).background(.bar)
-                Divider()
-                if let error { ContentUnavailableView("Cannot load files", systemImage: "exclamationmark.triangle", description: Text(error)) }
-                else if loading && items.isEmpty { ProgressView("Loading files").frame(maxWidth: .infinity, maxHeight: .infinity) }
-                else if items.isEmpty { ContentUnavailableView("No files", systemImage: "folder", description: Text(query.isEmpty ? "This folder is empty." : "No matching files.")) }
-                else if layout == .grid {
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 220), spacing: Design.Space.s)], spacing: Design.Space.s) {
-                            ForEach(items) { entry in gridCell(entry) }
-                        }.padding(Design.Space.m)
-                    }
-                } else {
-                    List(items) { entry in listCell(entry) }
-                        .listStyle(.plain)
-                }
-            }.background(Design.canvas).navigationTitle(folders.last?.name ?? title).navigationBarTitleDisplayMode(.inline)
-                .searchable(text: $query, prompt: "Find files")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu("View", systemImage: layout == .grid ? "square.grid.2x2" : "list.bullet") {
-                            Picker("Layout", selection: $layout) {
-                                Label("Grid", systemImage: "square.grid.2x2").tag(AlbumAppearance.Layout.grid)
-                                Label("List", systemImage: "list.bullet").tag(AlbumAppearance.Layout.list)
-                            }
-                        }.accessibilityIdentifier("album.files.layout")
-                    }
-                    if mode == .multiple {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Add \(selected.count)") { chosen(selected); dismiss() }.disabled(selected.isEmpty)
-                                .accessibilityIdentifier("album.files.confirm")
-                        }
-                    }
-                }
-                .task(id: key) { await load(key) }
-                .sensoryFeedback(.selection, trigger: selectedIDs.count)
-                .motion(Design.Motion.quick, value: layout)
-        }
-    }
-    private func enter(_ entry: ExplorerEntry) { folders.append(entry); query = "" }
-    private func pickerState(_ entry: ExplorerEntry, grid: Bool) -> ExplorerCellState {
-        ExplorerCellState(entry: entry, style: TileStyle(tileSize: grid ? 160 : 56, obscured: model.obscured, session: model.presentationID, selecting: !entry.folder && mode == .multiple, pictureSide: grid ? 0 : 44, allowLiveThumbnails: false), selected: selectedIDs.contains(entry.id), highlighted: false, cut: false)
-    }
-    private func gridCell(_ entry: ExplorerEntry) -> some View {
-        let selected = selectedIDs.contains(entry.id)
-        return VStack(alignment: .leading, spacing: 6) {
-            Button { if entry.folder { enter(entry) } else { choose(entry) } } label: {
-                ExplorerGridCell(state: pickerState(entry, grid: true), model: model)
-            }.buttonStyle(.pressCard).accessibilityLabel(entry.name)
-                .accessibilityIdentifier("album.file." + entry.name)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            if entry.folder && mode != .visual {
-                Button { choose(entry) } label: {
-                    Label(selected ? "Selected" : "Add Folder", systemImage: selected ? "checkmark.circle.fill" : "plus.circle")
-                        .font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered).controlSize(.small)
-                    .accessibilityLabel("Add folder " + entry.name)
-            }
-        }.motion(Design.Motion.quick, value: selected)
-    }
-    private func listCell(_ entry: ExplorerEntry) -> some View {
-        HStack(spacing: 12) {
-            Button { if entry.folder { enter(entry) } else { choose(entry) } } label: {
-                ExplorerListRow(state: pickerState(entry, grid: false), model: model)
-            }.buttonStyle(.plain).accessibilityIdentifier("album.file." + entry.name)
-            if entry.folder && mode != .visual {
-                Button { choose(entry) } label: { Image(systemName: selectedIDs.contains(entry.id) ? "checkmark.circle.fill" : "plus.circle") }
-                    .buttonStyle(.borderless).accessibilityLabel("Add folder " + entry.name)
-            }
-        }
-    }
-    private func choose(_ entry: ExplorerEntry) {
-        guard model.albumReference(entry) != nil else { return }
-        if mode == .multiple {
-            if selectedIDs.insert(entry.id).inserted { selected.append(entry) }
-            else { selectedIDs.remove(entry.id); selected.removeAll { $0.id == entry.id } }
-        } else { chosen([entry]); dismiss() }
-    }
-    private func load(_ token: Key) async {
-        loading = true; error = nil; items = []; defer { if token == key { loading = false } }
-        do {
-            if !query.isEmpty { try await Task.sleep(for: .milliseconds(200)) }
-            let values: [ExplorerEntry]
-            if model.inVault {
-                let files = query.isEmpty ? try await model.vault.list(parent: folders.last?.vaultID) : try await model.vault.search(query)
-                values = files.map(AppModel.entry)
-            } else {
-                let path = folders.last?.publicPath ?? ""
-                let files = query.isEmpty ? try await model.publicStore.list(path) : try await model.publicStore.search(query, in: path)
-                values = files.map(AppModel.entry)
-            }
-            let visual = mode == .visual
-            let filtered = try await BackgroundWork.run {
-                try Task.checkCancellation()
-                let eligible = values.filter { !$0.inTrash && ($0.vaultID != nil || $0.publicPath?.isEmpty == false) &&
-                    (!visual || $0.folder || $0.kind == .image || $0.kind == .video) }
-                return try ExplorerArrangement.arrange(eligible, query: ItemQuery(), options: .init(sort: .name), checkpoint: { try Task.checkCancellation() }).items
-            }
-            guard !Task.isCancelled, token == key else { return }
-            items = filtered
-        } catch { if !Task.isCancelled, token == key { self.error = FileJob.message(error) } }
-    }
-}
 
 private struct AlbumTargetPicker: View {
     @EnvironmentObject private var model: AppModel
@@ -1424,7 +1285,7 @@ private struct AlbumSettingsEditor: View {
     }
 }
 
-struct AlbumImageEditor: View {
+struct ImageThumbnailEditor: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let entry: ExplorerEntry

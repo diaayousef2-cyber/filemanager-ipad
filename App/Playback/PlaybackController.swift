@@ -68,6 +68,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// False for VLC media without an index: seeking may not move.
     @Published private(set) var seekable = true
     @Published private(set) var loop: ABLoop?
+    @Published private(set) var persistentLoop: ABLoop?
+    var persistLoop: ((ABLoop?) -> Void)?
     /// Set when playback continued from a remembered position (the banner offers Start Over).
     @Published var resumedFrom: Double?
     /// A saved adaptive stream served over loopback.
@@ -285,7 +287,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         guard !started, !stopped, !Task.isCancelled else { return }; started = true
         MediaSession.shared.register(self)
         observeAudioSession()
-        if restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
+        if persistentLoop == nil, restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
         do {
             if let (files, path) = try await SavedStream.source(for: file, vault: vault) {
                 try Task.checkCancellation(); guard !stopped else { await files.close(); return }
@@ -725,7 +727,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         teardownNative()
         audioObservers.forEach { NotificationCenter.default.removeObserver($0) }; audioObservers.removeAll()
         teardownVLC()
-        loader = nil; pendingSeek = nil; ended = nil; navigate = nil; intent = nil
+        loader = nil; pendingSeek = nil; ended = nil; navigate = nil; intent = nil; persistLoop = nil
         server?.stop(); server = nil
     }
 
@@ -1211,9 +1213,19 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     func toggleLoop() {
         guard duration > 0, !stopped else { return }
         loop = ABLoop.next(loop, at: seconds, duration: duration)
+        if loop == nil { savePersistentLoop(nil) }
         syncLoop()
     }
-    func clearLoop() { loop = nil; syncLoop() }
+    func clearLoop() { loop = nil; savePersistentLoop(nil); syncLoop() }
+    func configurePersistentLoop(_ value: ABLoop?) { persistentLoop = value.flatMap { $0.persistable ? $0 : nil } }
+    func togglePersistentLoop() {
+        guard !stopped, let loop, loop.persistable else { return }
+        savePersistentLoop(persistentLoop == loop ? nil : loop)
+    }
+    private func savePersistentLoop(_ value: ABLoop?) {
+        guard persistentLoop != value else { return }
+        persistentLoop = value; persistLoop?(value)
+    }
     /// Fine-tunes the loop: A and/or B moved to these times (the loop stays inside the media and
     /// long enough).
     func placeLoop(start: Double? = nil, end: Double? = nil) {
@@ -1221,6 +1233,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let placed = current.placing(start: start, end: end, duration: duration)
         guard placed != current else { return }
         loop = placed
+        if persistentLoop != nil, placed.persistable { savePersistentLoop(placed) }
         syncLoop()
     }
     /// A saved loop (picture groups), applied once the media's length is known.

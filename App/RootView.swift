@@ -27,7 +27,12 @@ struct RootView: View {
         .overlay(alignment: .bottom) { FeedbackOverlay() }
         // Owned here, above every screen, so a rebuilt explorer cannot drop the result.
         .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .sheet(item: $model.thumbnailCandidate) { entry in ThumbnailEditor(entry: entry) }
+         .sheet(item: $model.thumbnailCandidate) { entry in
+            if entry.folder { FolderThumbnailEditor(folder: entry) }
+            else if entry.kind == .image { ImageThumbnailEditor(entry: entry) { model.setThumbnail(entry, choice: $0) } }
+            else { ThumbnailEditor(entry: entry) }
+        }
+        .sheet(item: $model.descriptionCandidate) { entry in FileDescriptionEditor(entry: entry) }
         .sheet(isPresented: $model.paletteShown) { CommandPalette() }
         .fullScreenCover(isPresented: $model.albumBrowserModal) { AlbumLibraryView(modal: true) }
         .sheet(item: $model.playlistCandidate) { request in AlbumDestinationPicker(request: request) }

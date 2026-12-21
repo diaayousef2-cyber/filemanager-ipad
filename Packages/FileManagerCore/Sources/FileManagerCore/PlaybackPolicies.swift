@@ -24,12 +24,16 @@ public struct EditTimeMap: Equatable, Sendable {
 }
 
 /// A–B repeat. One action cycles: set A → set B → clear.
-public struct ABLoop: Codable, Equatable, Sendable {
+public struct ABLoop: Codable, Hashable, Sendable {
     public static let minimumLength = 0.2
     public var start: Double
     public var end: Double?
     public init(start: Double, end: Double? = nil) { self.start = start; self.end = end }
     public var complete: Bool { end != nil }
+    public var persistable: Bool {
+        guard start.isFinite, start >= 0, let end, end.isFinite else { return false }
+        return end - start >= Self.minimumLength - 0.000001
+    }
 
     /// The loop after the A–B action at `time`.
     public static func next(_ loop: ABLoop?, at time: Double, duration: Double) -> ABLoop? {

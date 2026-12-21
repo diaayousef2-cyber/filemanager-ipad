@@ -15,12 +15,13 @@ public struct PublicEntry: Identifiable, Sendable {
     public var childCount: Int?
     /// The video's chosen thumbnail; nil is automatic.
     public var thumbnail: ThumbnailChoice?
+    public var annotation: ItemAnnotation?
     /// When the item arrived in its folder (APFS "date added"): import, save or move.
     public var added: Date?
     public init(path: String, name: String, folder: Bool, size: Int64, modified: Date, anchor: Bool, created: Date? = nil,
-                childCount: Int? = nil, thumbnail: ThumbnailChoice? = nil, identity: PublicFileIdentity? = nil) {
+                childCount: Int? = nil, thumbnail: ThumbnailChoice? = nil, identity: PublicFileIdentity? = nil, annotation: ItemAnnotation? = nil) {
         self.path = path; self.name = name; self.folder = folder; self.size = size; self.modified = modified; self.anchor = anchor
-        self.created = created; self.childCount = childCount; self.thumbnail = thumbnail; self.identity = identity
+        self.created = created; self.childCount = childCount; self.thumbnail = thumbnail; self.identity = identity; self.annotation = annotation
     }
     public var kind: FileKind { folder ? .folder : FileKind(extension: (name as NSString).pathExtension) }
 }
@@ -49,6 +50,11 @@ private struct RenameIntent: Codable {
 /// Recently Deleted and copies without a separate index that can drift.
 enum ItemAttributes {
     static let thumbnail = "local.personal.filemanager.thumbnail"
+    static let annotation = "local.personal.filemanager.annotation.v1"
+    static func annotation(at path: String) -> ItemAnnotation? {
+        guard let data = get(annotation, at: path) else { return nil }
+        return try? ItemAnnotation.decode(data, privateMode: false)
+    }
     /// Older bare poster time, read when a file has no thumbnail choice yet.
     static let poster = "local.personal.filemanager.poster"
     static func get(_ name: String, at path: String) -> Data? {
@@ -68,10 +74,10 @@ enum ItemAttributes {
         }
     }
     /// The chosen thumbnail of a video. Other files cost no system call.
-    static func thumbnail(at path: String, video: Bool) -> ThumbnailChoice? {
-        guard video else { return nil }
+    static func thumbnail(at path: String, video: Bool, image: Bool = false) -> ThumbnailChoice? {
+        guard video || image else { return nil }
         if let data = get(thumbnail, at: path) { return ThumbnailChoice(encoded: data) }
-        guard let data = get(poster, at: path), let text = String(data: data, encoding: .utf8), let seconds = Double(text), seconds.isFinite, seconds >= 0 else { return nil }
+        guard video, let data = get(poster, at: path), let text = String(data: data, encoding: .utf8), let seconds = Double(text), seconds.isFinite, seconds >= 0 else { return nil }
         return ThumbnailChoice(mode: .still, revision: ThumbnailChoice.legacy, start: seconds)
     }
 }
@@ -172,10 +178,10 @@ public actor PublicStore {
             let v = try url.resourceValues(forKeys: Set(keys))
             guard v.isSymbolicLink != true else { continue }
             let name = url.lastPathComponent, folder = v.isDirectory == true
-            let thumbnail = ItemAttributes.thumbnail(at: url.path, video: !folder && FileKind(extension: url.pathExtension) == .video)
+            let thumbnail = ItemAttributes.thumbnail(at: url.path, video: !folder && FileKind(extension: url.pathExtension) == .video, image: !folder && FileKind(extension: url.pathExtension) == .image)
             var entry = PublicEntry(path: Self.join(path, name), name: name, folder: folder, size: folder ? 0 : Int64(v.fileSize ?? 0),
                                     modified: v.contentModificationDate ?? .distantPast, anchor: path.isEmpty && Self.isAnchor(name), created: v.creationDate,
-                                    childCount: folder ? Self.visibleChildren(url) : nil, thumbnail: thumbnail, identity: PublicFileIdentity.read(url))
+                                    childCount: folder ? Self.visibleChildren(url) : nil, thumbnail: thumbnail, identity: PublicFileIdentity.read(url), annotation: ItemAttributes.annotation(at: url.path))
             entry.added = v.addedToDirectoryDate
             result.append(entry)
         }
@@ -250,7 +256,7 @@ public actor PublicStore {
     public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000) async throws -> [PublicEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, limit > 0 else { return [] }
-        return try walk(root: folder, files: true, folders: true, limit: limit) { $0.localizedStandardContains(needle) }
+        return try walk(root: folder, files: true, folders: true, limit: limit, annotationQuery: needle) { $0.localizedStandardContains(needle) }
     }
     /// Folders whose names contain the query, for the destination picker.
     public nonisolated func searchFolders(_ query: String, limit: Int = 300) async throws -> [PublicFolder] {
@@ -261,7 +267,7 @@ public actor PublicStore {
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
     private nonisolated func walk(root folder: String, files: Bool, folders: Bool, limit: Int = .max,
-                                  nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
+                                  annotationQuery: String? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
         let base = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
         guard let enumerator = FileManager.default.enumerator(atPath: base.path) else { throw FMError.invalidData }
         var result: [PublicEntry] = [], visited = 0
@@ -276,11 +282,13 @@ public actor PublicStore {
             let path = Self.join(folder, relative)
             guard (try? PathPolicy.validate(path)) != nil else { enumerator.skipDescendants(); continue }
             let url = base.appendingPathComponent(relative)
+            let annotation = annotationQuery == nil ? nil : ItemAttributes.annotation(at: url.path)
+            let matches = nameFilter(name) || (annotationQuery.map { annotation?.note?.localizedStandardContains($0) == true } ?? false)
             if type == .typeDirectory {
-                if folders, nameFilter(name) {
+                if folders, matches {
                     result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: attributes[.modificationDate] as? Date ?? .distantPast,
                                               anchor: !path.contains("/") && Self.isAnchor(name), created: attributes[.creationDate] as? Date,
-                                              childCount: Self.visibleChildren(url), identity: PublicFileIdentity(attributes: attributes)))
+                                              childCount: Self.visibleChildren(url), identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
                     if result.count >= limit { break }
                 }
                 // App-saved adaptive streams behave as one playable item rather
@@ -289,19 +297,19 @@ public actor PublicStore {
                    let manifest = ["Play.m3u8", "Play.mpd"].first(where: { Self.isRegularFile(url.appendingPathComponent($0)) }) {
                     enumerator.skipDescendants()
                     let file = url.appendingPathComponent(manifest)
-                    guard files, nameFilter(name) || nameFilter(manifest),
+                    guard files, matches || nameFilter(manifest),
                           let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
                     result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
                                               modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
-                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true), identity: PublicFileIdentity.read(file)))
+                                              thumbnail: ItemAttributes.thumbnail(at: file.path, video: true), identity: PublicFileIdentity.read(file), annotation: annotationQuery == nil ? nil : ItemAttributes.annotation(at: file.path)))
                     if result.count >= limit { break }
                 }
                 continue
             }
-            guard files, type == .typeRegular, nameFilter(name) else { continue }
+            guard files, type == .typeRegular, matches else { continue }
             result.append(PublicEntry(path: path, name: name, folder: false, size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
                                       modified: attributes[.modificationDate] as? Date ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
-                                      thumbnail: ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video), identity: PublicFileIdentity(attributes: attributes)))
+                                      thumbnail: ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video, image: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .image), identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
             if result.count >= limit { break }
         }
         return result
@@ -601,7 +609,7 @@ public actor PublicStore {
 
     /// The thumbnail choice kept with a video file (for entries made outside a listing).
     public nonisolated static func thumbnail(at url: URL) -> ThumbnailChoice? {
-        ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: url.pathExtension) == .video)
+        ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: url.pathExtension) == .video, image: FileKind(extension: url.pathExtension) == .image)
     }
     /// Stores the video's thumbnail choice with the file (nil: automatic).
     public nonisolated func setThumbnail(_ path: String, choice: ThumbnailChoice?, expectedIdentity: PublicFileIdentity? = nil) throws {
@@ -614,6 +622,31 @@ public actor PublicStore {
         if existing == choice?.encoded(), legacy == nil { return }
         try ItemAttributes.set(ItemAttributes.thumbnail, choice?.encoded(), at: url.path)
         if legacy != nil { try ItemAttributes.set(ItemAttributes.poster, nil, at: url.path) }
+    }
+
+    public nonisolated static func annotation(at url: URL) -> ItemAnnotation? {
+        ItemAttributes.annotation(at: url.path)
+    }
+    /// One nonrepetitive metadata write, attached to the item so moves and renames
+    /// are handled by the filesystem. Never replace unreadable existing metadata.
+    public func updateAnnotation(_ path: String, patch: ItemAnnotationPatch, expectedIdentity: PublicFileIdentity? = nil) throws {
+        let url = try PathPolicy.child(path, of: root)
+        let prior = try ItemAttributes.get(ItemAttributes.annotation, at: url.path).map { try ItemAnnotation.decode($0, privateMode: false) }
+        try setAnnotation(path, value: patch.applying(to: prior), expectedIdentity: expectedIdentity)
+    }
+    public func setAnnotation(_ path: String, value: ItemAnnotation?, expectedIdentity: PublicFileIdentity? = nil) throws {
+        let url = try PathPolicy.child(path, of: root)
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+        guard values.isDirectory == true || values.isRegularFile == true,
+              expectedIdentity == nil || expectedIdentity == PublicFileIdentity.read(url) else { throw FMError.conflict }
+        let kind: FileKind = values.isDirectory == true ? .folder : FileKind(extension: url.pathExtension)
+        let prior = ItemAttributes.get(ItemAttributes.annotation, at: url.path)
+        let old = try prior.map { try ItemAnnotation.decode($0, privateMode: false) }
+        let next = value.flatMap { $0.isEmpty ? nil : $0 }
+        if old == next { return }
+        let data = try next?.encoded(privateMode: false, kind: kind)
+        guard expectedIdentity == nil || expectedIdentity == PublicFileIdentity.read(url) else { throw FMError.conflict }
+        try ItemAttributes.set(ItemAttributes.annotation, data, at: url.path)
     }
 
     // MARK: Recently Deleted

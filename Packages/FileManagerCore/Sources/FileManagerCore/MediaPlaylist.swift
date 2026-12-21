@@ -93,6 +93,7 @@ public struct AlbumShortcutStyle: Codable, Equatable, Sendable {
     public var automaticThumbnail: Bool?
     public var artwork: AlbumCover?
     public var cacheID: UUID?
+    public var alwaysLoop: ABLoop?
     public var thumbnail: ThumbnailChoice? { thumbnailData.flatMap(ThumbnailChoice.init(encoded:)) }
     public func effectiveThumbnail(original: ThumbnailChoice?) -> ThumbnailChoice? {
         automaticThumbnail == true ? nil : thumbnail ?? original
@@ -100,16 +101,16 @@ public struct AlbumShortcutStyle: Codable, Equatable, Sendable {
     public init(source: PlaylistReference, alias: String? = nil, thumbnail: ThumbnailChoice? = nil, artwork: AlbumCover? = nil) {
         self.source = source; self.alias = alias; self.thumbnailData = thumbnail?.encoded(); self.artwork = artwork; self.cacheID = UUID()
     }
-    public var isEmpty: Bool { alias == nil && thumbnailData == nil && automaticThumbnail != true && artwork == nil }
+    public var isEmpty: Bool { alias == nil && thumbnailData == nil && automaticThumbnail != true && artwork == nil && alwaysLoop == nil }
     public var valid: Bool {
         (alias.map { (try? PathPolicy.filename($0)) != nil } ?? true)
             && (thumbnailData == nil || thumbnail != nil) && (artwork?.valid ?? true)
-            && (automaticThumbnail != true || thumbnailData == nil)
+            && (automaticThumbnail != true || thumbnailData == nil) && (alwaysLoop?.persistable ?? true)
     }
 }
 
 /// A picture from anywhere in the album's library, even when not a member.
-public struct AlbumCover: Codable, Equatable, Sendable {
+public struct AlbumCover: Codable, Hashable, Sendable {
     public var source: PlaylistReference
     public var thumbnailData: Data?
     public var automaticThumbnail: Bool?
