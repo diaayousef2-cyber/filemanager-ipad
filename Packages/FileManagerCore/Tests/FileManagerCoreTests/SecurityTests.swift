@@ -50,8 +50,8 @@ final class SecurityTests: XCTestCase {
 
     func testStreamingSnapshotMatchesCanonicalBytesAcrossChunks() throws {
         let master = SymmetricKey(size: .bits256)
-        let items = (0..<20_000).map { index -> LibraryItem in
-            var item = LibraryItem(name: "row-\(index)-" + String(repeating: "x", count: index % 190), folder: index % 3 == 0)
+        let items = (0..<20_000).map { index -> FileManagerCore.LibraryItem in
+            var item = FileManagerCore.LibraryItem(name: "row-\(index)-" + String(repeating: "x", count: index % 190), folder: index % 3 == 0)
             if index % 5 == 0 { item.added = nil; item.created = nil }
             if !item.folder && index % 7 == 0 { item.contentID = UUID() }
             if index % 11 == 0 { item.trashed = Date(timeIntervalSinceReferenceDate: Double(index)) }
@@ -84,7 +84,7 @@ final class SecurityTests: XCTestCase {
         try await vault.setup(passcode: "2468")
         let source = HeldSource()
         let task = Task { try await vault.importStream(length: 128, name: "late.bin", parent: nil, source: source) }
-        let entered = await Task.detached { source.entered.wait(timeout: .now() + 10) == .success }.value
+        let entered = try await BackgroundWork.run { source.entered.wait(timeout: .now() + 10) == .success }
         defer { source.release.signal() }
         XCTAssertTrue(entered)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(VaultStore.sessionMarker).path))

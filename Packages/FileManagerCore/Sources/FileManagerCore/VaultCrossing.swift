@@ -119,12 +119,14 @@ final class CrossingJournal: @unchecked Sendable {
         var text: String?
         var date: Date?
         var inode: UInt64?
+        var digest: String?
     }
     struct State: Sendable {
         var bytes: [Int: Int64] = [:]
         var named: [Int: String] = [:]
         var publishing: [Int: String] = [:]
         var publishedIdentity: [Int: (UInt64, Date)] = [:]
+        var publishedDigest: [Int: String] = [:]
         var done = Set<Int>()
         var failed: [Int: String] = [:]
         var changed: [Int: (size: Int64, modified: Date?)] = [:]
@@ -135,6 +137,7 @@ final class CrossingJournal: @unchecked Sendable {
             case .publishing:
                 if let text = record.text { publishing[record.node] = text }
                 if let inode = record.inode, let date = record.date { publishedIdentity[record.node] = (inode, date) }
+                if let digest = record.digest { publishedDigest[record.node] = digest }
             case .done: done.insert(record.node); bytes[record.node] = nil
             case .failed: failed[record.node] = record.text ?? "The item could not be transferred."; bytes[record.node] = nil
             case .changed: changed[record.node] = (record.value ?? 0, record.date); bytes[record.node] = nil
@@ -182,7 +185,14 @@ final class CrossingJournal: @unchecked Sendable {
             try KeyDerivation.seal(encoded, key: key(master, plan.id), aad: planAAD(plan.id))
                 .write(to: staged.appendingPathComponent(planName), options: [.withoutOverwriting])
             try Data().write(to: staged.appendingPathComponent(logName), options: [.withoutOverwriting])
+            for name in [planName, logName] {
+                let handle = try FileHandle(forWritingTo: staged.appendingPathComponent(name))
+                defer { try? handle.close() }
+                try handle.synchronize()
+            }
+            try FileSystemSupport.synchronizeDirectory(staged)
             try fm.moveItem(at: staged, to: folder)
+            try FileSystemSupport.synchronizeDirectory(folder.deletingLastPathComponent())
         } catch { try? fm.removeItem(at: staged); throw error }
     }
     static func readPlan(_ folder: URL, master: SymmetricKey, id: UUID) throws -> CrossingPlan {
@@ -242,7 +252,7 @@ final class CrossingJournal: @unchecked Sendable {
                 try handle.write(contentsOf: frame)
                 try handle.synchronize()
             } catch {
-                do { try handle.truncate(atOffset: end); try handle.seek(toOffset: end) }
+                do { try handle.truncate(atOffset: end); try handle.synchronize(); try handle.seek(toOffset: end) }
                 catch { try? handle.close(); self.handle = nil }
                 throw error
             }
@@ -555,6 +565,7 @@ extension VaultStore {
         if size != expected.size || !Self.sameDate(modified, expected.modified) {
             // Edited since it was planned (or since the last attempt): start this file again.
             try run.journal.append([.init(kind: .changed, node: index, value: size, date: modified)])
+            run.changed(index, from: expected.size, to: size)
         }
         let partial = run.folder.appendingPathComponent(target.uuidString.lowercased() + ".dat")
         let durable = run.journal.state.bytes[index] ?? 0
@@ -563,9 +574,18 @@ extension VaultStore {
         let opened: OpenedWriter? = size > 0 ? try Self.openWriter(partial, keys: keys, size: UInt64(size), durable: durable) : nil
         if let opened { transferCredentials.append(opened.writer) }
         defer { if let opened { opened.writer.revoke(); transferCredentials.removeAll { $0 === opened.writer } } }
-        let resumeAt = opened?.resumeChunk ?? 0
+        let checkpoint = opened?.resumeChunk ?? 0
         try await BackgroundWork.run {
             if let writer = opened?.writer {
+                // Validate the previously durable prefix off the vault actor. Resume
+                // from the first damaged record rather than restarting a large file.
+                var resumeAt = 0
+                while resumeAt < checkpoint {
+                    try Task.checkCancellation()
+                    guard try writer.read(chunk: resumeAt) != nil else { break }
+                    resumeAt += 1
+                }
+                run.advance(0, node: index, at: Int64(resumeAt) * Int64(CryptoBlobWriter.chunkSize))
                 let input = try FileHandle(forReadingFrom: source)
                 defer { try? input.close() }
                 try input.seek(toOffset: UInt64(resumeAt) * UInt64(CryptoBlobWriter.chunkSize))
@@ -573,7 +593,7 @@ extension VaultStore {
                 for chunk in resumeAt..<writer.chunks {
                     try Task.checkCancellation()
                     let length = writer.length(of: chunk)
-                    let plain = try input.read(upToCount: length) ?? Data()
+                    let plain = try BoundedIO.readUpTo(input, count: length)
                     guard plain.count == length else { throw CrossingItemError.sourceChanged }
                     try writer.write(chunk: chunk, plain)
                     run.advance(Int64(length), node: index, at: Int64(chunk) * Int64(CryptoBlobWriter.chunkSize) + Int64(length))
@@ -619,7 +639,7 @@ extension VaultStore {
         let chunk = Int64(CryptoBlobWriter.chunkSize)
         let resume = Int(max(0, durable) / chunk)
         if resume > 0, FileManager.default.fileExists(atPath: url.path), let writer = try? CryptoBlobWriter(url: url, keys: keys, size: size, create: false) {
-            if resume <= writer.chunks, (try? writer.read(chunk: resume - 1)) != nil { return OpenedWriter(writer: writer, resumeChunk: resume) }
+            if resume <= writer.chunks { return OpenedWriter(writer: writer, resumeChunk: resume) }
             writer.revoke()
         }
         return OpenedWriter(writer: try CryptoBlobWriter(url: url, keys: keys, size: size, create: true), resumeChunk: 0)
@@ -692,7 +712,7 @@ extension VaultStore {
         let plan = run.plan, fm = FileManager.default
         var result = CrossingResult()
         // Decrypted files waiting for their names, then for their originals to be removed.
-        var ready: [(index: Int, directory: String)] = [], published: [Int] = []
+        var ready: [(index: Int, directory: String, digest: String)] = [], published: [Int] = []
         var readyBytes: Int64 = 0, lastFlush = ProcessInfo.processInfo.systemUptime
         var directories: [Int: String] = [:]
         /// The public folder of a folder node, made where missing. A top-level folder's name is
@@ -729,7 +749,7 @@ extension VaultStore {
                 let path = Self.join(entry.directory, name)
                 let part = run.folder.appendingPathComponent("\(entry.index).part")
                 let stamp = try FileSystemSupport.Stamp(part)
-                records.append(.init(kind: .publishing, node: entry.index, text: path, date: stamp.modified, inode: stamp.inode))
+                records.append(.init(kind: .publishing, node: entry.index, text: path, date: stamp.modified, inode: stamp.inode, digest: entry.digest))
                 paths.append((entry.index, path))
             }
             try run.hit("publishing")
@@ -745,7 +765,7 @@ extension VaultStore {
             try publishReady()
             guard !published.isEmpty else { return }
             guard session === s else { throw FMError.locked }
-            try finishPublished(published, run: run, s: s, result: &result)
+            try await finishPublished(published, run: run, s: s, result: &result)
             published.removeAll(); lastFlush = ProcessInfo.processInfo.systemUptime
         }
         for (index, node) in plan.nodes.enumerated() where !node.folder {
@@ -760,8 +780,8 @@ extension VaultStore {
             } else {
                 do {
                     let folder = try node.parent.map { try directory(of: $0) } ?? plan.folder
-                    try await decryptNode(index, node: node, run: run, s: s)
-                    ready.append((index, folder)); readyBytes += node.size
+                    let digest = try await decryptNode(index, node: node, run: run, s: s)
+                    ready.append((index, folder, digest)); readyBytes += node.size
                 } catch let error where Self.itemProblem(error) {
                     try run.journal.append([.init(kind: .failed, node: index, text: Self.describe(error))])
                     run.finished(index); run.publish(force: true)
@@ -790,7 +810,7 @@ extension VaultStore {
     }
 
     /// Decrypts one private file into the crossing's folder, continuing from its last checkpoint.
-    private func decryptNode(_ index: Int, node: CrossingPlan.Node, run: CrossingRun, s: Session) async throws {
+    private func decryptNode(_ index: Int, node: CrossingPlan.Node, run: CrossingRun, s: Session) async throws -> String {
         guard let id = node.sourceID, let storage = node.storage, let item = s.inventory[id], !item.folder, item.storageID == storage else {
             throw CrossingItemError.sourceMissing
         }
@@ -801,16 +821,29 @@ extension VaultStore {
         readersForCrossing(reader)
         defer { releaseCrossingReader(reader) }
         guard reader.size == UInt64(item.size) else { throw FMError.invalidData }
-        try await BackgroundWork.run {
+        let digest = try await BackgroundWork.run {
             let fm = FileManager.default
             if durable == 0 || !fm.fileExists(atPath: partial.path) { try? fm.removeItem(at: partial); guard fm.createFile(atPath: partial.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else { throw FMError.invalidPath } }
             let output = try FileHandle(forUpdating: partial)
             defer { try? output.close() }
             let existing = try output.seekToEnd()
-            var offset = UInt64(max(0, durable))
-            if existing < offset { offset = 0 }
-            offset -= offset % UInt64(CryptoReader.chunkSize)
-            try output.truncate(atOffset: offset)
+            let available = min(existing, UInt64(max(0, durable)), reader.size)
+            let checkpoint = available - available % UInt64(CryptoReader.chunkSize)
+            var offset: UInt64 = 0
+            var hash = SHA256()
+            try output.seek(toOffset: 0)
+            // The partial plaintext lives on disk specifically so a paused transfer
+            // can resume. Verify its prefix before trusting any of those bytes.
+            while offset < checkpoint {
+                try Task.checkCancellation()
+                let expected = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+                let actual = try BoundedIO.readUpTo(output, count: expected.count)
+                guard actual == expected else { break }
+                hash.update(data: expected)
+                offset += UInt64(expected.count)
+            }
+            run.advance(0, node: index, at: Int64(offset))
+            if existing != offset { try output.truncate(atOffset: offset) }
             try output.seek(toOffset: offset)
             var sinceCheckpoint = 0, lastCheckpoint = ProcessInfo.processInfo.systemUptime
             while offset < reader.size {
@@ -818,6 +851,7 @@ extension VaultStore {
                 let piece = try reader.read(offset: offset, count: CryptoReader.chunkSize)
                 guard !piece.isEmpty else { throw FMError.invalidData }
                 try output.write(contentsOf: piece)
+                hash.update(data: piece)
                 offset += UInt64(piece.count)
                 run.advance(Int64(piece.count), node: index, at: Int64(offset))
                 try run.hit("chunk")
@@ -836,8 +870,10 @@ extension VaultStore {
             if let modified = node.modified, modified.timeIntervalSinceReferenceDate.isFinite { dates[.modificationDate] = modified }
             if let created = node.created, created.timeIntervalSinceReferenceDate.isFinite { dates[.creationDate] = created }
             if !dates.isEmpty { try? fm.setAttributes(dates, ofItemAtPath: partial.path) }
+            return Checksum.hex(hash.finalize())
         }
         guard session === s else { throw FMError.locked }
+        return digest
     }
     private func readersForCrossing(_ reader: CryptoReader) { crossingReaders.append(reader) }
     private func releaseCrossingReader(_ reader: CryptoReader) { reader.revoke(); crossingReaders.removeAll { $0 === reader } }
@@ -860,13 +896,12 @@ extension VaultStore {
     }
     /// After decrypted files have their names: a move removes their private originals (one change
     /// for the group); then the nodes are marked done.
-    private func finishPublished(_ indices: [Int], run: CrossingRun, s: Session, result: inout CrossingResult) throws {
+    private func finishPublished(_ indices: [Int], run: CrossingRun, s: Session, result: inout CrossingResult) async throws {
         let plan = run.plan
-        var removals: [UUID] = []
+        var verified: [(id: UUID, storage: UUID, url: URL, stamp: FileSystemSupport.Stamp, name: String)] = []
         for index in indices where !plan.copy {
             let node = plan.nodes[index]
             guard let id = node.sourceID, let item = s.inventory[id], item.storageID == node.storage, let path = run.journal.state.publishing[index] else { continue }
-            // The original goes only when its decrypted copy is where the journal says.
             guard let url = try? PathPolicy.child(path, of: run.publicRoot),
                   let stamp = try? FileSystemSupport.Stamp(url),
                   let (inode, modified) = run.journal.state.publishedIdentity[index],
@@ -874,11 +909,58 @@ extension VaultStore {
                 result.failures.append(ItemFailure(name: node.name, message: "The decrypted copy changed or was removed, so the private original was kept."))
                 continue
             }
-            removals.append(id)
+            run.current("Verifying " + node.name)
+            let expected = run.journal.state.publishedDigest[index]
+            let source = Self.blob(item.storageID, in: s.directory), master = s.master, storage = item.storageID
+            let valid = try await BackgroundWork.run {
+                let digest: String
+                if let expected { digest = expected }
+                else {
+                    // Old interrupted journals have no digest. Verify against the
+                    // still-existing authenticated original instead of trusting size.
+                    let reader = try CryptoReader(url: source, master: master, expectedID: storage)
+                    defer { reader.revoke() }
+                    var sha = SHA256(), offset: UInt64 = 0
+                    while offset < reader.size {
+                        try Task.checkCancellation()
+                        let bytes = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+                        sha.update(data: bytes); offset += UInt64(bytes.count)
+                    }
+                    digest = Checksum.hex(sha.finalize())
+                }
+                guard try FileSystemSupport.Stamp(url) == stamp else { return false }
+                let actual = try Checksum.digests(of: url, kinds: [.sha256])[.sha256]
+                let after = try FileSystemSupport.Stamp(url)
+                return actual == digest && after == stamp
+            }
+            guard session === s else { throw FMError.locked }
+            if valid { verified.append((id, storage, url, stamp, node.name)) }
+            else { result.failures.append(ItemFailure(name: node.name, message: "The decrypted copy did not match its authenticated source. The private original was kept.")) }
         }
-        if !removals.isEmpty {
+        if !verified.isEmpty {
+            // Persist all new public directory entries, including newly nested
+            // folders, before committing deletion of any encrypted originals.
+            var directories = Set<URL>()
+            let root = run.publicRoot.resolvingSymlinksInPath().standardizedFileURL
+            for file in verified {
+                var directory = file.url.deletingLastPathComponent().standardizedFileURL
+                while directory.path == root.path || directory.path.hasPrefix(root.path + "/") {
+                    directories.insert(directory)
+                    if directory.path == root.path { break }
+                    directory = directory.deletingLastPathComponent()
+                }
+            }
+            for directory in directories { try FileSystemSupport.synchronizeDirectory(directory) }
             try run.hit("removeVault")
-            try deletePermanently(removals)
+            var removals: [UUID] = []
+            for file in verified {
+                guard s.inventory[file.id]?.storageID == file.storage, (try? FileSystemSupport.Stamp(file.url)) == file.stamp else {
+                    result.failures.append(ItemFailure(name: file.name, message: "The source or destination changed. The private original was kept."))
+                    continue
+                }
+                removals.append(file.id)
+            }
+            if !removals.isEmpty { try deletePermanently(removals) }
         }
         try run.hit("done")
         try run.journal.append(indices.map { .init(kind: .done, node: $0) })
@@ -989,9 +1071,17 @@ final class CrossingRun: @unchecked Sendable {
         lock.withLock {
             let before = partial[index] ?? 0
             partial[index] = total
-            progress.bytesDone += max(0, total - before)
+            progress.bytesDone = max(0, progress.bytesDone + total - before)
         }
         publish(force: false)
+    }
+    func changed(_ index: Int, from oldSize: Int64, to newSize: Int64) {
+        lock.withLock {
+            progress.bytesTotal += newSize - oldSize
+            progress.bytesDone -= partial[index] ?? 0
+            partial[index] = 0
+        }
+        publish(force: true)
     }
     func finished(_ index: Int) {
         lock.withLock {
