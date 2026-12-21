@@ -3,6 +3,9 @@ import XCTest
 
 final class DownloadPlaylistTests: XCTestCase {
     func testAlbumReorderAndIndependentAutomaticThumbnail() throws {
+        XCTAssertEqual(ExplorerArrangement.moved(["a", "b", "c", "d"], moving: ["b", "d"], before: "a"), ["b", "d", "a", "c"])
+        XCTAssertNil(ExplorerArrangement.moved(["a", "b"], moving: ["b"], before: "b"))
+        XCTAssertNil(ExplorerArrangement.moved(["a", "b"], moving: ["b"], before: "missing"))
         let refs = (0..<6).map { PlaylistReference(path: "item-\($0).mp4") }
         var album = FileAlbum(name: "Collection", entries: refs)
         let original = ThumbnailChoice.still(at: 3)

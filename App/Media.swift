@@ -41,6 +41,7 @@ struct TileStyle: Equatable {
     /// A presentation can freeze a live thumbnail without changing its
     /// stored choice or forcing a different on-disk cache variant.
     var allowLiveThumbnails = true
+    var hidesStandardNames = false
     /// Height of the (square) image area of a standard grid tile.
     var imageHeight: CGFloat { (tileSize - 12).rounded() }
     /// The rendered size, in pixels, of this cell's picture.
@@ -48,6 +49,7 @@ struct TileStyle: Equatable {
     /// Every iPad screen this app runs on draws two pixels per point.
     static let scale = 2.0
     func displayName(_ entry: ExplorerEntry) -> String {
+        if let title = entry.albumTitle { return title }
         guard !showExtensions, !entry.folder else { return entry.name }
         let ext = ExplorerArrangement.pathExtension(entry.name)
         guard !ext.isEmpty, entry.name.count > ext.count + 1 else { return entry.name }
@@ -166,16 +168,18 @@ struct FileTile: View {
     let entry: ExplorerEntry
     let style: TileStyle
     let model: AppModel
+    var artwork: ExplorerEntry? = nil
+    var subtitleOverride: String? = nil
     var body: some View {
         Group {
             if style.gallery { gallery } else { standard }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(entry.name)
-        .accessibilityValue(entry.accessibilityDetail)
+        .accessibilityLabel(entry.displayedName)
+        .accessibilityValue(subtitleOverride ?? entry.accessibilityDetail)
     }
     private var gallery: some View {
-        TileImage(entry: entry, style: style, model: model)
+        TileImage(entry: artwork ?? entry, style: style, model: model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) {
                 if !style.hideNames {
@@ -203,13 +207,15 @@ struct FileTile: View {
     }
     private var standard: some View {
         VStack(alignment: .leading, spacing: Design.Space.xs) {
-            TileImage(entry: entry, style: style, model: model)
+            TileImage(entry: artwork ?? entry, style: style, model: model)
                 .frame(height: style.imageHeight)
                 .overlay(alignment: .bottomTrailing) { badge }
                 .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous))
                 .padding(.bottom, Design.Space.xs)
-            Text(style.displayName(entry)).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(.primary)
-            Text(entry.secondaryLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if !style.hidesStandardNames {
+                Text(style.displayName(entry)).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(.primary)
+                Text(subtitleOverride ?? entry.secondaryLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             if style.showsLocations {
                 Label(entry.location.map { $0.isEmpty ? style.rootName : $0 } ?? " ", systemImage: "folder").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
             }
@@ -327,7 +333,7 @@ struct FilePreview: View {
                 else if let error { ContentUnavailableView("Preview unavailable", systemImage: file.entry.kind.symbol, description: Text(error)) }
                 else { ProgressView("Opening…") }
             }
-            .navigationTitle(file.entry.name).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(file.entry.displayedName).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { model.closePreview() } }.disabled(saving) }
                 ToolbarItemGroup(placement: .primaryAction) {

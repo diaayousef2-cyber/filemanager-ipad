@@ -177,11 +177,7 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
         guard !smart, !moving.isEmpty, target.map({ !moving.contains($0) && entries.contains($0) }) ?? true else { return false }
         let membership = Set(entries)
         let source = basis.flatMap { $0.count == entries.count && Set($0) == membership ? $0 : nil } ?? entries
-        let block = source.filter(moving.contains)
-        guard !block.isEmpty else { return false }
-        var next = source.filter { !moving.contains($0) }
-        let position = target.flatMap { next.firstIndex(of: $0) } ?? next.count
-        next.insert(contentsOf: block, at: position)
+        guard let next = ExplorerArrangement.moved(source, moving: moving, before: target) else { return false }
         guard next != entries || display.order != .manual else { return false }
         entries = next
         var options = display; options.order = .manual; appearance = options

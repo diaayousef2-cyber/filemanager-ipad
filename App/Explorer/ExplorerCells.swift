@@ -9,6 +9,9 @@ struct ExplorerCellState {
     var selected: Bool
     var highlighted: Bool
     var cut: Bool
+    var artwork: ExplorerEntry? = nil
+    var subtitleOverride: String? = nil
+    var tint: Color? = nil
 }
 
 /// An icon-view cell.
@@ -18,11 +21,11 @@ struct ExplorerGridCell: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: state.style.gallery ? Design.Radius.small : Design.Radius.tile + 4, style: .continuous)
         // Identity per item: a reused cell never shows the previous item's picture for a frame.
-        FileTile(entry: state.entry, style: state.style, model: model).id(state.entry.id)
+        FileTile(entry: state.entry, style: state.style, model: model, artwork: state.artwork, subtitleOverride: state.subtitleOverride).id(state.entry.id)
             .padding(state.style.gallery ? 0 : 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(shape.fill(state.selected && !state.style.gallery ? Design.accent.opacity(0.16) : Color.clear))
-            .overlay(shape.strokeBorder(Design.accent, lineWidth: state.highlighted || (state.selected && state.style.gallery) ? 3 : 0))
+            .background(shape.fill(state.selected && !state.style.gallery ? (state.tint ?? Design.accent).opacity(0.16) : Color.clear))
+            .overlay(shape.strokeBorder(state.tint ?? Design.accent, lineWidth: state.highlighted || (state.selected && state.style.gallery) ? 3 : 0))
             .overlay(alignment: state.style.gallery ? .bottomTrailing : .topTrailing) {
                 if state.style.selecting { SelectionMark(selected: state.selected).padding(state.style.gallery ? 6 : 10) }
             }
@@ -43,7 +46,7 @@ struct ExplorerListRow: View {
         let entry = state.entry
         HStack(spacing: 14) {
             if state.style.selecting { SelectionMark(selected: state.selected) }
-            TileImage(entry: entry, style: state.style, model: model, symbolSize: 20).id(entry.id)
+            TileImage(entry: state.artwork ?? entry, style: state.style, model: model, symbolSize: 20).id(entry.id)
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: Design.Radius.control, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
@@ -56,12 +59,13 @@ struct ExplorerListRow: View {
         .opacity(state.cut ? 0.5 : 1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(entry.name)
-        .accessibilityValue(entry.accessibilityDetail)
+        .accessibilityLabel(entry.displayedName)
+        .accessibilityValue(state.subtitleOverride ?? entry.accessibilityDetail)
         .accessibilityAddTraits(state.selected ? [.isButton, .isSelected] : .isButton)
     }
     private var subtitle: String {
         let entry = state.entry
+        if let override = state.subtitleOverride { return override }
         var parts = [entry.secondaryLine]
         if let seconds = entry.duration { parts.append(PlayerTime.text(seconds)) }
         if !entry.inTrash { parts.append(entry.modified.formatted(date: .abbreviated, time: .shortened)) }

@@ -79,7 +79,7 @@ def public_store_helpers() -> str:
 
 # Core files compiled into the vault checks, in addition to Models.swift.
 VAULT_FILES = [
-    "BrowserMediaKind.swift", "TimeText.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaPlaylist.swift", "VaultKeys.swift", "InventoryCodec.swift",
+    "BrowserMediaKind.swift", "TimeText.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaPlaylist.swift", "ExplorerArrangement.swift", "VaultKeys.swift", "InventoryCodec.swift",
     "Inventory.swift", "FileSniffer.swift", "CryptoSupport.swift", "CryptoFile.swift", "StagingArea.swift", "BoundedIO.swift",
     "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "VaultCrossing.swift", "TransferSpool.swift", "MediaBytes.swift",
     "BackgroundWork.swift", "Checksum.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "Thumbnails.swift", "ThumbnailStore.swift",

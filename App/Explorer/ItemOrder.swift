@@ -164,13 +164,10 @@ extension AppModel {
     /// items would lose their places.
     var canArrange: Bool { browsingFolder && itemQuery.isEmpty && searchResults == nil }
     func reorder(_ moving: [String], before target: String?) {
-        guard canArrange, !moving.isEmpty else { return }
+        guard canArrange else { return }
+        let source = listing.items.map(\.id)
+        guard let ids = ExplorerArrangement.moved(source, moving: Set(moving), before: target), ids != source || sort != .manual else { return }
         if sort != .manual { sort = .manual }
-        let movingSet = Set(moving)
-        var ids = listing.items.map(\.id).filter { !movingSet.contains($0) }
-        let insert = target.flatMap { id in ids.firstIndex(of: id) } ?? ids.count
-        let placed = moving.filter { listing.index[$0] != nil }
-        ids.insert(contentsOf: placed, at: insert)
         var ranks: [String: Int] = [:]
         for (index, id) in ids.enumerated() { ranks[id] = index }
         manualOrder = ranks

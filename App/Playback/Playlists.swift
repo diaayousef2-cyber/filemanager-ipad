@@ -163,7 +163,7 @@ extension AppModel {
         let pairs = entries.compactMap { item in albumReference(item).map { ($0, item) } }
         let presentation = pairs.compactMap { ref, item -> AlbumShortcutStyle? in
             guard item.albumTitle != nil || item.thumbnailIdentity != nil else { return nil }
-            var style = AlbumShortcutStyle(source: ref, alias: item.albumTitle, thumbnail: item.thumbnail)
+            var style = AlbumShortcutStyle(source: ref, alias: item.albumTitle, thumbnail: item.thumbnailIdentity == nil ? nil : item.thumbnail)
             if item.thumbnailIdentity != nil, item.thumbnail == nil { style.automaticThumbnail = true }
             return style
         }
@@ -318,7 +318,7 @@ extension AppModel {
         return list.entries.compactMap { resolved[$0] }
     }
     func playlistEntries(_ list: FileAlbum) async throws -> [ExplorerEntry] {
-        let resolved = list.smart ? [:] : try await resolveAlbumReferences(list.entries)
+        let resolved = list.smart ? [:] : try await resolveAlbumReferences(list.entries + (list.shortcutStyles?.compactMap { $0.artwork?.source } ?? []))
         let matches = list.smart ? try await albumEntries(list) : []
         let rows = try await BackgroundWork.run { try AlbumRow.build(album: list, sources: resolved, matches: matches, query: "") }
         return rows.compactMap(\.playableEntry).filter { MediaStage.supported($0) }
@@ -412,7 +412,7 @@ struct AlbumLibraryView: View {
                     else { AlbumDetailView(id: id, albumMotion: albumMotion).navigationTransition(.zoom(sourceID: id, in: albumMotion)) }
                 }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { if modal { model.albumBrowserModal = false } else { model.closeAlbums() } } } }
-        }
+        }.overlay(alignment: .bottom) { if modal { FeedbackOverlay() } }
     }
 }
 
@@ -482,43 +482,70 @@ private struct AlbumBrowser: View {
 private struct AlbumCard: View {
     @EnvironmentObject private var model: AppModel
     let album: FileAlbum
+    var compact = false
     @State private var picture: ExplorerEntry?
     @State private var pictureSession: UUID?
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Group {
-                if let picture, pictureSession == model.presentationID {
-                    TileImage(entry: picture, style: TileStyle(tileSize: 200, obscured: model.obscured, session: model.presentationID, allowLiveThumbnails: album.display.liveThumbnails), model: model)
-                } else {
-                        Rectangle().fill(album.display.resolvedTint.color.opacity(0.12).gradient).overlay {
-                            Image(systemName: album.smart ? "sparkles.rectangle.stack" : "rectangle.stack.fill").font(.largeTitle).foregroundStyle(album.display.resolvedTint.color.gradient)
-                        }
+        Group {
+            if compact {
+                HStack(spacing: 12) {
+                    coverImage.frame(width: 52, height: 52)
+                    titles
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                 }
-            }.aspectRatio(1, contentMode: .fit)
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: album.smart ? "sparkles" : "rectangle.stack.fill")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.white).padding(8)
-                        .background(album.display.resolvedTint.color, in: Circle()).padding(7)
-                }.clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
-            Text(album.name).font(.headline).lineLimit(1)
-            Text(album.smart ? "Smart album" : "\(album.entries.count) items").font(.caption).foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 7) {
+                    coverImage.aspectRatio(1, contentMode: .fit)
+                    titles
+                }
+            }
         }.padding(Design.Space.s)
             .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.panel))
             .overlay(RoundedRectangle(cornerRadius: Design.Radius.panel).strokeBorder(album.display.resolvedTint.color.opacity(0.22), lineWidth: 1))
             .motion(Design.Motion.quick, value: picture?.id)
-        .task(id: CoverKey(cover: album.cover, first: Array(album.entries.prefix(24)), live: album.display.liveThumbnails, session: model.presentationID, filesystem: model.albumFilesystemRevision)) {
-            let session = model.presentationID
-            if pictureSession != session { picture = nil }
-            let refs = (album.cover.map { [$0.source] } ?? []) + Array(album.entries.prefix(24))
-            guard let resolved = try? await model.resolveAlbumReferences(refs), !Task.isCancelled, session == model.presentationID else { return }
-            guard let reference = refs.first(where: { resolved[$0].map { $0.kind == .image || $0.kind == .video } == true }), var candidate = resolved[reference] else { picture = nil; pictureSession = session; return }
-            if let cover = album.cover, reference == cover.source, cover.thumbnail != nil || cover.automaticThumbnail == true {
-                candidate.thumbnail = cover.effectiveThumbnail(original: candidate.thumbnail); candidate.thumbnailIdentity = album.coverCacheIdentity
+            .task(id: CoverKey(cover: album.cover, first: Array(album.entries.prefix(24)), session: model.presentationID, filesystem: model.albumFilesystemRevision)) {
+                let session = model.presentationID
+                if pictureSession != session { picture = nil }
+                let cover = album.cover
+                let candidates = Array(album.entries.prefix(24))
+                var candidate: ExplorerEntry?
+                if let cover, let resolved = try? await model.resolveAlbumReferences([cover.source]), var entry = resolved[cover.source], entry.kind == .image || entry.kind == .video {
+                    if cover.thumbnail != nil || cover.automaticThumbnail == true {
+                        entry.thumbnail = cover.effectiveThumbnail(original: entry.thumbnail); entry.thumbnailIdentity = album.coverCacheIdentity
+                    }
+                    candidate = entry
+                } else if !Task.isCancelled, let resolved = try? await model.resolveAlbumReferences(candidates) {
+                    candidate = candidates.lazy.compactMap { resolved[$0] }.first { $0.kind == .image || $0.kind == .video }
+                }
+                guard !Task.isCancelled, session == model.presentationID else { return }
+                picture = candidate; pictureSession = session
             }
-            picture = candidate; pictureSession = session
+    }
+    private var titles: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(album.name).font(.headline).lineLimit(1).foregroundStyle(.primary)
+            Text(album.smart ? "Smart album" : "\(album.entries.count) items").font(.caption).foregroundStyle(.secondary)
         }
     }
-    private struct CoverKey: Equatable { let cover: AlbumCover?; let first: [PlaylistReference]; let live: Bool; let session: UUID; let filesystem: UUID }
+    private var coverImage: some View {
+        Group {
+            if let picture, pictureSession == model.presentationID {
+                TileImage(entry: picture, style: TileStyle(tileSize: compact ? 56 : 200, obscured: model.obscured, session: model.presentationID, allowLiveThumbnails: album.display.liveThumbnails), model: model)
+            } else {
+                Rectangle().fill(album.display.resolvedTint.color.opacity(0.12).gradient).overlay {
+                    Image(systemName: album.smart ? "sparkles.rectangle.stack" : "rectangle.stack.fill").font(compact ? .title3 : .largeTitle).foregroundStyle(album.display.resolvedTint.color.gradient)
+                }
+            }
+        }.overlay(alignment: .bottomTrailing) {
+            if !compact {
+                Image(systemName: album.smart ? "sparkles" : "rectangle.stack.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.white).padding(8)
+                    .background(album.display.resolvedTint.color, in: Circle()).padding(7)
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
+    }
+    private struct CoverKey: Equatable { let cover: AlbumCover?; let first: [PlaylistReference]; let session: UUID; let filesystem: UUID }
 }
 
 struct AlbumRow: Identifiable, Sendable {
@@ -526,7 +553,6 @@ struct AlbumRow: Identifiable, Sendable {
     let original: ExplorerEntry?
     let image: ExplorerEntry?
     let title: String
-    let displayTitle: String
     let style: AlbumShortcutStyle?
     let artworkResolved: Bool
     var id: PlaylistReference { ref }
@@ -564,24 +590,27 @@ struct AlbumRow: Identifiable, Sendable {
             image?.thumbnail = choice
             // Inherited original thumbnails share library cache entries. An
             // independent crop/poster or artwork gets its own cache slot.
-            if let style, art != nil || style.thumbnail != nil || style.automaticThumbnail == true {
+            if let style, (art != nil && (style.artwork?.thumbnail != nil || style.artwork?.automaticThumbnail == true)) || (art == nil && (style.thumbnail != nil || style.automaticThumbnail == true)) {
                 image?.thumbnailIdentity = album.shortcutCacheIdentity(style)
             }
-            let display = !appearance.showExtensions && style?.alias == nil && original?.folder == false ? (title as NSString).deletingPathExtension : title
-            rows.append(AlbumRow(ref: ref, original: original, image: image, title: title, displayTitle: display, style: style, artworkResolved: art != nil))
+            rows.append(AlbumRow(ref: ref, original: original, image: image, title: title, style: style, artworkResolved: art != nil))
         }
         if appearance.order != .manual {
-            rows.sort { a, b in
-                let result: ComparisonResult
-                switch appearance.order {
-                case .manual, .name: result = a.title.localizedStandardCompare(b.title)
-                case .kind: result = (a.original?.kind.rawValue ?? "").compare(b.original?.kind.rawValue ?? "")
-                case .size: let x = a.original?.size ?? -1, y = b.original?.size ?? -1; result = x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
-                case .modified: result = (a.original?.modified ?? .distantPast).compare(b.original?.modified ?? .distantPast)
-                }
-                if result == .orderedSame { return a.title.localizedStandardCompare(b.title) == .orderedAscending }
-                return appearance.ascending ? result == .orderedAscending : result == .orderedDescending
+            let sort: SortKey
+            switch appearance.order {
+            case .manual: sort = .manual
+            case .name: sort = .name
+            case .kind: sort = .kind
+            case .size: sort = .size
+            case .modified: sort = .date
             }
+            let projected = rows.enumerated().map { index, row -> ExplorerEntry in
+                var entry = row.original ?? ExplorerEntry(id: "", name: row.title, kind: .document, size: 0, modified: .distantPast)
+                entry.id = String(index); entry.name = row.title; entry.anchor = false
+                return entry
+            }
+            let sorted = try ExplorerArrangement.arrange(projected, query: ItemQuery(), options: .init(sort: sort, ascending: appearance.ascending), checkpoint: { try Task.checkCancellation() })
+            rows = sorted.items.compactMap { Int($0.id).map { rows[$0] } }
         }
         try Task.checkCancellation()
         return rows
@@ -652,12 +681,12 @@ struct AlbumDetailView: View {
                     VStack(alignment: .leading, spacing: Design.Space.m) {
                         let children = model.playlists.filter { $0.parentID == id && (search.isEmpty || $0.name.localizedStandardContains(search)) }
                         if !children.isEmpty {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: album.display.tileSize), spacing: Design.Space.s)]) {
-                                ForEach(children) { child in
-                                    NavigationLink(value: child.id) {
-                                        AlbumCard(album: child).matchedTransitionSource(id: child.id, in: albumMotion)
-                                    }.buttonStyle(.pressCard)
+                            if album.display.layout == .grid {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: album.display.tileSize), spacing: Design.Space.s)]) {
+                                    ForEach(children) { child in childLink(child, compact: false) }
                                 }
+                            } else {
+                                LazyVStack(spacing: 5) { ForEach(children) { child in childLink(child, compact: true) } }
                             }
                         }
                         if visibleRows.isEmpty && !loading && children.isEmpty {
@@ -749,6 +778,11 @@ struct AlbumDetailView: View {
         } message: { _ in Text("This opens the real folder in Files. Changes there affect the originals. Nested albums are independent.") }
     }
 
+    private func childLink(_ child: FileAlbum, compact: Bool) -> some View {
+        NavigationLink(value: child.id) {
+            AlbumCard(album: child, compact: compact).matchedTransitionSource(id: child.id, in: albumMotion)
+        }.buttonStyle(.pressCard)
+    }
     private func albumHeader(_ album: FileAlbum) -> some View {
         HStack(spacing: Design.Space.m) {
             Image(systemName: "rectangle.stack.fill")
@@ -839,37 +873,12 @@ struct AlbumDetailView: View {
             }
             else if !album.smart { sheet = .relink(row.ref) }
         } label: {
-            Group {
-                if grid {
-                    VStack(alignment: .leading, spacing: 6) {
-                        artwork(row, album: album, side: album.display.tileSize).aspectRatio(1, contentMode: .fit)
-                        if !album.display.hideNames {
-                            Text(row.displayTitle).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(.primary)
-                            Text(row.original?.secondaryLine ?? "Original unavailable").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                } else {
-                    HStack(spacing: 12) {
-                        artwork(row, album: album, side: 56).frame(width: 56, height: 56)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(row.displayTitle).font(.body).lineLimit(1).foregroundStyle(.primary)
-                            Text(row.original?.secondaryLine ?? "Original unavailable").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        if row.original?.folder == true && !selecting { Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
-                    }
-                }
-            }.padding(6).contentShape(Rectangle())
-                .background(selected.contains(row.ref) ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            let entry = row.playableEntry ?? ExplorerEntry(id: row.ref.path ?? row.ref.item?.uuidString ?? "missing", name: row.title, kind: .document, size: 0, modified: .distantPast)
+            let style = TileStyle(tileSize: album.display.tileSize, showExtensions: album.display.showExtensions, obscured: model.obscured, session: model.presentationID, selecting: selecting, pictureSide: grid ? 0 : 44, allowLiveThumbnails: album.display.liveThumbnails, hidesStandardNames: album.display.hideNames)
+            let state = ExplorerCellState(entry: entry, style: style, selected: selected.contains(row.ref), highlighted: false, cut: false, artwork: row.image, subtitleOverride: row.original == nil ? "Original unavailable" : nil, tint: album.display.resolvedTint.color)
+            if grid { ExplorerGridCell(state: state, model: model) }
+            else { ExplorerListRow(state: state, model: model).padding(6).background(selected.contains(row.ref) ? album.display.resolvedTint.color.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: Design.Radius.control)) }
         }.buttonStyle(.pressCard)
-            .accessibilityAddTraits(selected.contains(row.ref) ? .isSelected : [])
-            .overlay(alignment: .topTrailing) {
-                if selecting {
-                    SelectionMark(selected: selected.contains(row.ref))
-                        .padding(Design.Space.s).background(.regularMaterial, in: Circle()).padding(Design.Space.s)
-                        .transition(.scale.combined(with: .opacity))
-                }
-            }
             .motion(Design.Motion.quick, value: selected.contains(row.ref))
             .accessibilityLabel(row.title)
             .accessibilityIdentifier("playlist.item." + (row.original?.name ?? "missing"))
@@ -881,7 +890,11 @@ struct AlbumDetailView: View {
                     if let image = row.image, image.kind == .image || image.kind == .video {
                         Button("Set as Album Cover", systemImage: "rectangle.stack") {
                             let source = row.artworkResolved ? (row.style?.artwork?.source ?? row.ref) : row.ref
-                            model.changeAlbum(id) { $0.cover = AlbumCover(source: source, thumbnail: image.thumbnail) }
+                            model.changeAlbum(id) { album in
+                                var cover = AlbumCover(source: source, thumbnail: image.thumbnail)
+                                if image.thumbnailIdentity != nil && image.thumbnail == nil { cover.automaticThumbnail = true }
+                                album.cover = cover
+                            }
                         }
                     }
                     if let image = row.image, image.kind == .video || image.kind == .image,
@@ -902,18 +915,6 @@ struct AlbumDetailView: View {
                     Button("Remove from Album", systemImage: "trash", role: .destructive) { model.removeAlbumItems([row.ref], from: id) }
                 }
             }
-    }
-    private func artwork(_ row: AlbumRow, album: FileAlbum, side: Double) -> some View {
-        Group {
-            if let image = row.image { TileImage(entry: image, style: TileStyle(tileSize: side, obscured: model.obscured, session: model.presentationID, pictureSide: CGFloat(side), allowLiveThumbnails: album.display.liveThumbnails), model: model) }
-            else { Rectangle().fill(Color.secondary.opacity(0.12)).overlay { Image(systemName: "link.badge.plus").foregroundStyle(.secondary) } }
-        }.overlay(alignment: .bottomTrailing) {
-            if row.original?.kind == .video || row.original?.kind == .audio {
-                Image(systemName: row.original?.kind == .video ? "play.fill" : "waveform")
-                    .font(.caption.weight(.semibold)).padding(7).background(.ultraThinMaterial, in: Circle()).padding(6)
-                    .allowsHitTesting(false)
-            }
-        }.clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
     }
     private func ask(_ value: Prompt, _ text: String) { prompt = value; name = text; promptShown = true }
     private func applyPrompt() {
@@ -1147,20 +1148,14 @@ private struct AlbumFilePicker: View {
         }
     }
     private func enter(_ entry: ExplorerEntry) { folders.append(entry); query = "" }
+    private func pickerState(_ entry: ExplorerEntry, grid: Bool) -> ExplorerCellState {
+        ExplorerCellState(entry: entry, style: TileStyle(tileSize: grid ? 160 : 56, obscured: model.obscured, session: model.presentationID, selecting: !entry.folder && mode == .multiple, pictureSide: grid ? 0 : 44, allowLiveThumbnails: false), selected: selectedIDs.contains(entry.id), highlighted: false, cut: false)
+    }
     private func gridCell(_ entry: ExplorerEntry) -> some View {
         let selected = selectedIDs.contains(entry.id)
         return VStack(alignment: .leading, spacing: 6) {
             Button { if entry.folder { enter(entry) } else { choose(entry) } } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    TileImage(entry: entry, style: TileStyle(tileSize: 160, obscured: model.obscured, session: model.presentationID, allowLiveThumbnails: false), model: model)
-                        .aspectRatio(1, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
-                        .overlay(alignment: .topTrailing) {
-                            if !entry.folder && mode == .multiple { SelectionMark(selected: selected).padding(7).background(.regularMaterial, in: Circle()).padding(5) }
-                        }
-                    Text(entry.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                    Text(entry.secondaryLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                ExplorerGridCell(state: pickerState(entry, grid: true), model: model)
             }.buttonStyle(.pressCard).accessibilityLabel(entry.name)
                 .accessibilityIdentifier("album.file." + entry.name)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -1171,23 +1166,12 @@ private struct AlbumFilePicker: View {
                 }.buttonStyle(.bordered).controlSize(.small)
                     .accessibilityLabel("Add folder " + entry.name)
             }
-        }.padding(6).background(selected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: Design.Radius.tile))
-            .motion(Design.Motion.quick, value: selected)
+        }.motion(Design.Motion.quick, value: selected)
     }
     private func listCell(_ entry: ExplorerEntry) -> some View {
         HStack(spacing: 12) {
             Button { if entry.folder { enter(entry) } else { choose(entry) } } label: {
-                HStack(spacing: 12) {
-                    TileImage(entry: entry, style: TileStyle(tileSize: 56, obscured: model.obscured, session: model.presentationID, pictureSide: 44, allowLiveThumbnails: false), model: model, symbolSize: 20)
-                        .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: Design.Radius.control))
-                    VStack(alignment: .leading) {
-                        Text(entry.name).foregroundStyle(.primary).lineLimit(1)
-                        Text(entry.secondaryLine).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if entry.folder { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary) }
-                    else if mode == .multiple { SelectionMark(selected: selectedIDs.contains(entry.id)) }
-                }.contentShape(Rectangle())
+                ExplorerListRow(state: pickerState(entry, grid: false), model: model)
             }.buttonStyle(.plain).accessibilityIdentifier("album.file." + entry.name)
             if entry.folder && mode != .visual {
                 Button { choose(entry) } label: { Image(systemName: selectedIDs.contains(entry.id) ? "checkmark.circle.fill" : "plus.circle") }
@@ -1218,9 +1202,9 @@ private struct AlbumFilePicker: View {
             let visual = mode == .visual
             let filtered = try await BackgroundWork.run {
                 try Task.checkCancellation()
-                return values.filter { !$0.inTrash && ($0.vaultID != nil || $0.publicPath?.isEmpty == false) &&
+                let eligible = values.filter { !$0.inTrash && ($0.vaultID != nil || $0.publicPath?.isEmpty == false) &&
                     (!visual || $0.folder || $0.kind == .image || $0.kind == .video) }
-                    .sorted { a, b in a.folder != b.folder ? a.folder : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+                return try ExplorerArrangement.arrange(eligible, query: ItemQuery(), options: .init(sort: .name), checkpoint: { try Task.checkCancellation() }).items
             }
             guard !Task.isCancelled, token == key else { return }
             items = filtered

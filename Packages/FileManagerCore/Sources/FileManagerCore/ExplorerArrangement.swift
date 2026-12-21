@@ -186,6 +186,18 @@ public enum ExplorerArrangement {
         }
     }
 
+    /// Stable move shared by real folders and virtual albums. Invalid targets,
+    /// stale IDs and drops onto the moved block are no-ops.
+    public static func moved<ID: Hashable>(_ source: [ID], moving: Set<ID>, before target: ID?) -> [ID]? {
+        guard !moving.isEmpty, target.map({ !moving.contains($0) && source.contains($0) }) ?? true else { return nil }
+        let block = source.filter(moving.contains)
+        guard !block.isEmpty else { return nil }
+        var next = source.filter { !moving.contains($0) }
+        let position = target.flatMap { next.firstIndex(of: $0) } ?? next.count
+        next.insert(contentsOf: block, at: position)
+        return next
+    }
+
     /// Lower-cased extension of a file name, without `NSString` path helpers.
     public static func pathExtension(_ name: String) -> String {
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }
