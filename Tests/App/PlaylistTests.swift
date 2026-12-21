@@ -10,7 +10,7 @@ import FileManagerCore
         defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
         let png = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).pngData { context in UIColor.cyan.setFill(); context.fill(CGRect(x: 0, y: 0, width: 24, height: 16)) }
         for name in ["first.png", "last.png"] { let url = try model.publicStore.fileURL("Projects/" + name); try png.write(to: url) }
-        let movie = try model.publicStore.fileURL("Projects/middle.mp4"); try await WorkspaceDebugFixture.makeVideo(movie)
+        let movie = try model.publicStore.fileURL("Projects/middle.mp4"); try await WorkspaceDebugFixture.copyPreparedVideo(movie)
         let items = try await model.publicStore.allFiles()
         let queue = try ["first.png", "middle.mp4", "last.png"].map { name -> ExplorerEntry in
             let item = try XCTUnwrap(items.first { $0.name == name })
