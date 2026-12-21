@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CGuard
 
 public struct PublicEntry: Identifiable, Sendable {
     public var id: String { path }
@@ -388,6 +389,90 @@ public actor PublicStore {
         try Task.checkCancellation()
         return try await publish(pending, named: source.lastPathComponent, in: path, style: .number)
     }
+    /// Replaces exactly the item that was on screen when Replace was confirmed.
+    /// Copies are completed outside the actor. If an import's source *is* the
+    /// destination there are no disk writes, and nothing goes to Recently Deleted.
+    public nonisolated func replaceFile(_ source: URL, at path: String, expected: PublicFileIdentity,
+                                        sourceIdentity: PublicFileIdentity? = nil, moving: Bool = false) async throws -> UUID? {
+        try Self.checkMutable(path)
+        let original = try fileURL(path)
+        guard let incoming = PublicFileIdentity.read(source), PublicFileIdentity.read(original) == expected,
+              sourceIdentity == nil || sourceIdentity == incoming else { throw FMError.conflict }
+        if incoming == expected { return nil }
+        let a = source.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
+        let b = original.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
+        guard !a.starts(with: b), !b.starts(with: a) else { throw FMError.invalidPath }
+        if moving {
+            let rootParts = root.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map(Self.fileSystemKey)
+            guard a.starts(with: rootParts) else { throw FMError.invalidPath }
+            let relative = source.standardizedFileURL.resolvingSymlinksInPath().pathComponents.dropFirst(rootParts.count).joined(separator: "/")
+            try Self.checkMutable(relative)
+            return try await publishReplacement(source, sourceID: incoming, at: path, expected: expected)
+        }
+        let staged = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let isFolder = Self.isDirectory(source)
+        let stamp = isFolder ? nil : try FileSystemSupport.Stamp(source)
+        let folderDate = isFolder ? try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate : nil
+        try FileManager.default.copyItem(at: source, to: staged)
+        try Task.checkCancellation()
+        if let stamp, try FileSystemSupport.Stamp(source) != stamp { throw FMError.conflict }
+        if isFolder, try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate != folderDate { throw FMError.conflict }
+        guard PublicFileIdentity.read(source) == incoming,
+              let stagedID = PublicFileIdentity.read(staged) else { throw FMError.conflict }
+        return try await publishReplacement(staged, sourceID: stagedID, at: path, expected: expected)
+    }
+
+    /// Put the complete incoming object in its own *durable* trash container,
+    /// then exchange it with the live name. The original is never unlinked or
+    /// sent through the purgeable staging directory. A crash on either side
+    /// of the exchange leaves both objects recoverable.
+    private func publishReplacement(_ incoming: URL, sourceID: PublicFileIdentity,
+                                    at path: String, expected: PublicFileIdentity) throws -> UUID {
+        try Task.checkCancellation()
+        let original = try fileURL(path), fm = FileManager.default
+        guard PublicFileIdentity.read(original) == expected, PublicFileIdentity.read(incoming) == sourceID else { throw FMError.conflict }
+        try prepareTrash()
+        let id = UUID(), container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+        try fm.createDirectory(at: container, withIntermediateDirectories: false)
+        let payload = container.appendingPathComponent(original.lastPathComponent)
+        func rename(_ from: URL, _ to: URL, exchange: Bool = false) throws {
+            let code = from.withUnsafeFileSystemRepresentation { f in to.withUnsafeFileSystemRepresentation { t -> Int32 in
+                guard let f, let t else { return EINVAL }
+                return exchange ? fm_file_exchange(f,t) : fm_download_rename_exclusive(f,t)
+            } }
+            guard code == 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+        }
+        var exchanged = false
+        do {
+            try FileSystemSupport.publish(JSONEncoder().encode(TrashRecord(path: path, date: Date())),
+                                          to: container.appendingPathComponent(".record"), replacing: false)
+            try FileSystemSupport.synchronizeDirectory(container)
+            try FileSystemSupport.synchronizeDirectory(trashRoot)
+            guard PublicFileIdentity.read(incoming) == sourceID else { throw FMError.conflict }
+            try rename(incoming, payload)
+            try FileSystemSupport.synchronizeDirectory(container)
+            try FileSystemSupport.synchronizeDirectory(incoming.deletingLastPathComponent())
+            try Task.checkCancellation()
+            guard PublicFileIdentity.read(try fileURL(path)) == expected, PublicFileIdentity.read(payload) == sourceID else { throw FMError.conflict }
+            try rename(payload, original, exchange: true)
+            exchanged = true
+            try FileSystemSupport.synchronizeDirectory(original.deletingLastPathComponent())
+            try FileSystemSupport.synchronizeDirectory(container)
+            guard PublicFileIdentity.read(payload) == expected, PublicFileIdentity.read(original) == sourceID else { throw FMError.conflict }
+            return id
+        } catch {
+            // Never remove content when the namespace changed unexpectedly or
+            // a durability barrier failed. If rollback cannot restore the source
+            // without overwriting a new occupant, leave it in Recently Deleted.
+            if !exchanged, PublicFileIdentity.read(payload) == sourceID {
+                try? rename(payload, incoming)
+            }
+            if !fm.fileExists(atPath: payload.path) { try? fm.removeItem(at: container) }
+            throw error
+        }
+    }
+
     /// Publishes bytes as a new file. One write to a protected staging file, then a rename.
     @discardableResult
     public nonisolated func save(_ data: Data, named name: String, in folder: String) async throws -> String {
@@ -408,12 +493,13 @@ public actor PublicStore {
         try publish(file, named: name, in: folder, style: .number)
     }
     /// Moves `item` into `folder` under `name`, or the first free variation of it.
-    private func publish(_ item: URL, named name: String, in folder: String, style: FileNaming.Style) throws -> String {
+    private func publish(_ item: URL, named name: String, in folder: String, style: FileNaming.Style, expectedSource: PublicFileIdentity? = nil) throws -> String {
         try PathPolicy.filename(name)
         let directory = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
         guard Self.isDirectory(directory) else { throw FMError.invalidPath }
         let unique = try FileNaming.unique(name, folder: Self.isDirectory(item), style: style) { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
         let originalParent = item.deletingLastPathComponent()
+        if let id = expectedSource, PublicFileIdentity.read(item) != id { throw FMError.conflict }
         try FileManager.default.moveItem(at: item, to: directory.appendingPathComponent(unique))
         try FileSystemSupport.synchronizeDirectory(directory)
         if originalParent.standardizedFileURL != directory.standardizedFileURL {
@@ -458,10 +544,11 @@ public actor PublicStore {
     /// Renames in place. A case-only change ("notes" → "Notes") is supported on
     /// case-insensitive volumes. Returns the new path.
     @discardableResult
-    public func rename(_ path: String, to name: String) throws -> String {
+    public func rename(_ path: String, to name: String, expectedIdentity: PublicFileIdentity? = nil) throws -> String {
         try mutable(path); try PathPolicy.filename(name)
         let fm = FileManager.default
         let source = try PathPolicy.child(path, of: root)
+        if let expectedIdentity, PublicFileIdentity.read(source) != expectedIdentity { throw FMError.conflict }
         let newPath = Self.join((path as NSString).deletingLastPathComponent, name)
         guard source.lastPathComponent != name else { return path }
         let destination = source.deletingLastPathComponent().appendingPathComponent(name)
@@ -482,11 +569,12 @@ public actor PublicStore {
     }
     /// Applies many renames, checking every target before changing anything.
     @discardableResult
-    public func rename(_ changes: [(path: String, name: String)]) throws -> [String] {
+    public func rename(_ changes: [(path: String, name: String)], identities: [String: PublicFileIdentity] = [:]) throws -> [String] {
         let fm = FileManager.default
         var targets = Set<String>()
         for change in changes {
             try mutable(change.path); try PathPolicy.filename(change.name)
+            if let id = identities[change.path], PublicFileIdentity.read(try fileURL(change.path)) != id { throw FMError.conflict }
             let parent = (change.path as NSString).deletingLastPathComponent
             guard targets.insert(FileNaming.key(Self.join(parent, change.name))).inserted else { throw FMError.conflict }
         }
@@ -529,6 +617,7 @@ public actor PublicStore {
             for change in changes where change.name != (change.path as NSString).lastPathComponent {
                 let source = try PathPolicy.child(change.path, of: root)
                 let temporary = try PathPolicy.child(intent.steps[stepIndex].interim, of: root); stepIndex += 1
+                if let id = identities[change.path], PublicFileIdentity.read(try fileURL(change.path)) != id { throw FMError.conflict }
                 try fm.moveItem(at: source, to: temporary)
                 interim.append((from: temporary, to: source.deletingLastPathComponent().appendingPathComponent(change.name), original: source))
             }
@@ -562,19 +651,20 @@ public actor PublicStore {
     /// its own folder produces "Name copy". Copies are made outside the actor (APFS clones
     /// inside the library); a move is a single rename.
     @discardableResult
-    public nonisolated func transfer(_ path: String, to folder: String, copy: Bool) async throws -> String {
+    public nonisolated func transfer(_ path: String, to folder: String, copy: Bool, expectedIdentity: PublicFileIdentity? = nil) async throws -> String {
         let target = folder.isEmpty ? root : try PathPolicy.child(folder, of: root)
         guard Self.isDirectory(target) else { throw FMError.invalidPath }
         if copy { try PathPolicy.validate(path) } else { try Self.checkMutable(path) }
         let source = try PathPolicy.child(path, of: root)
         guard FileManager.default.fileExists(atPath: source.path) else { throw FMError.invalidPath }
+        if let expectedIdentity, PublicFileIdentity.read(source) != expectedIdentity { throw FMError.conflict }
         // Compared without case: APFS volumes on iPad are case-insensitive.
         let lowerFolder = folder.lowercased(), lowerPath = path.lowercased()
         guard lowerFolder != lowerPath, !lowerFolder.hasPrefix(lowerPath + "/") else { throw FMError.unsupported("A folder cannot be placed inside itself.") }
         let parent = Self.parent(of: path)
         if !copy {
             if parent == folder { return path }
-            return try await publish(source, named: source.lastPathComponent, in: folder, style: .number)
+            return try await publish(source, named: source.lastPathComponent, in: folder, style: .number, expectedSource: expectedIdentity)
         }
         if Self.isDirectory(source) {
             let results = try await copyWithArtwork([(path, folder)])
@@ -722,7 +812,7 @@ public actor PublicStore {
     /// Returns the Recently Deleted identifiers, for Undo.
     @discardableResult
     public func moveToTrash(_ paths: [String], expected: [String: PublicFileRevision] = [:],
-                            keeping: [String: (path: String, revision: PublicFileRevision)] = [:]) throws -> [UUID] {
+                            keeping: [String: (path: String, revision: PublicFileRevision)] = [:], identities: [String: PublicFileIdentity] = [:]) throws -> [UUID] {
         let fm = FileManager.default
         let requested = keeping.isEmpty ? Set<String>() : Set(paths.map(Self.fileSystemKey))
         try prepareTrash()
@@ -741,6 +831,7 @@ public actor PublicStore {
                 return (try PathPolicy.child(keeper.path, of: root), keeper.revision)
             }
             func verifyCopies() throws {
+                if let id = identities[path], PublicFileIdentity.read(source) != id { throw FMError.conflict }
                 if let revision = expected[path], !revision.matches(source) { throw FMError.conflict }
                 if let (url, revision) = retained, !revision.matches(url) { throw FMError.conflict }
             }

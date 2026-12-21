@@ -48,14 +48,14 @@ enum MediaEncoder {
             let sourceRate = 1 / max(0.001, composition.frameDuration.seconds)
             let fps = ExportPlanning.frameRate(source: sourceRate, chosen: job.video.frameRate)
             let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
-            output.videoComposition = VideoRendering.retimed(composition, fps: fps)
+            output.videoComposition = (job.video.frameRate != nil || sourceRate > 60)
+                ? VideoRendering.retimed(composition, fps: fps) : composition
             output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else { throw FMError.unsupported("This video cannot be read for export.") }
-            reader.add(output)
             let width = Int(composition.renderSize.width), height = Int(composition.renderSize.height)
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: ExportPlanning.videoBitrate(width: width, height: height, fps: fps, settings: job.video),
-                AVVideoExpectedSourceFrameRateKey: Int(fps.rounded()),
+                AVVideoExpectedSourceFrameRateKey: fps,
                 AVVideoMaxKeyFrameIntervalKey: max(1, Int((fps * 2).rounded())),
                 AVVideoAllowFrameReorderingKey: true,
             ]
@@ -66,43 +66,64 @@ enum MediaEncoder {
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input) else { throw FMError.unsupported("This size or codec is not available on this iPad.") }
-            writer.add(input)
-            pumps.append(Pump(output: output, input: input))
+            pumps.append(Pump(reader: reader, output: output, writer: writer, input: input))
         }
         if !job.silent {
-            let tracks = try await asset.loadTracks(withMediaType: .audio)
+            let available = try await asset.loadTracks(withMediaType: .audio)
+            // Alternative languages/commentary in an ordinary movie are programs, not stems to
+            // mix together. Clip Studio supplies an explicit mix when multiple stems are wanted.
+            let tracks: [AVAssetTrack]
+            if job.audioMix != nil { tracks = available }
+            else if let program = try await VideoRendering.defaultProgram(available) { tracks = [program] }
+            else { tracks = [] }
             if !tracks.isEmpty {
                 let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
                     AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2,
                     AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
                 ])
                 output.audioMix = job.audioMix
-                if reader.canAdd(output) {
-                    reader.add(output)
-                    let kbps = min(320, max(32, job.video.audioKbps))
-                    let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: kbps * 1000,
-                    ])
-                    input.expectsMediaDataInRealTime = false
-                    if writer.canAdd(input) { writer.add(input); pumps.append(Pump(output: output, input: input)) }
-                }
+                guard reader.canAdd(output) else { throw FMError.unsupported("The selected audio track cannot be read for export.") }
+                let kbps = min(320, max(32, job.video.audioKbps))
+                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: kbps * 1000,
+                ])
+                input.expectsMediaDataInRealTime = false
+                guard writer.canAdd(input) else { throw FMError.unsupported("The selected audio cannot be written. No silent substitute was made.") }
+                pumps.append(Pump(reader: reader, output: output, writer: writer, input: input))
             }
         }
         guard !pumps.isEmpty else { throw FMError.unsupported(job.format == .audio ? "There is no sound to export. Turn on a clip's sound or add a soundtrack." : "There is nothing to export.") }
-        guard writer.startWriting() else { throw writer.error ?? FMError.unsupported("The export could not start.") }
-        guard reader.startReading() else { writer.cancelWriting(); throw reader.error ?? FMError.unsupported("The source could not be read.") }
+        try Task.checkCancellation()
+        try writer.start()
+        do { try reader.start() } catch { writer.cancelWriting(); throw error }
         writer.startSession(atSourceTime: .zero)
         let session = Session(reader: reader, writer: writer, total: duration.seconds, progress: progress)
-        try await withTaskCancellationHandler {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for pump in pumps { group.addTask { try await pump.run(session) } }
-                try await group.waitForAll()
-            }
-        } onCancel: { session.cancel() }
-        try Task.checkCancellation()
-        if reader.status == .failed { writer.cancelWriting(); throw reader.error ?? FMError.invalidData }
-        await writer.finishWriting()
-        if writer.status != .completed { throw writer.error ?? FMError.unsupported("The export could not be finished.") }
+        do {
+            try await withTaskCancellationHandler {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for pump in pumps { group.addTask { try await pump.run(session) } }
+                    do {
+                        // React to the FIRST failed stream before the task group joins its
+                        // siblings. The other input may be suspended awaiting writer capacity.
+                        while try await group.next() != nil {}
+                    } catch {
+                        session.cancel(); group.cancelAll(); throw error
+                    }
+                }
+                try Task.checkCancellation()
+                guard reader.status == .completed else { throw reader.error ?? FMError.invalidData }
+                await writer.finishWriting()
+                try Task.checkCancellation()
+                guard writer.status == .completed else { throw writer.error ?? FMError.unsupported("The export could not be finished.") }
+            } onCancel: { session.cancel() }
+            await session.drainProgress()
+        } catch {
+            session.cancel()
+            await session.drainCancellation()
+            await session.drainProgress()
+            try Task.checkCancellation()
+            throw error
+        }
         progress(1)
     }
 
@@ -113,43 +134,58 @@ enum MediaEncoder {
         let total: Double
         let progress: @Sendable (Double) -> Void
         private let lock = NSLock()
+        private let delivery = DispatchQueue(label: "FileManager.export.progress")
         private var reported = 0.0
+        private var cancelling = false
+        private let cancellationQueue = DispatchQueue(label: "FileManager.export.cancel", qos: .userInitiated)
         init(reader: AVAssetReader, writer: AVAssetWriter, total: Double, progress: @escaping @Sendable (Double) -> Void) {
             self.reader = reader; self.writer = writer; self.total = total; self.progress = progress
         }
         func advanced(to seconds: Double) {
             guard seconds.isFinite else { return }
-            let fraction = min(0.99, max(0, seconds / max(0.001, total)))
-            lock.lock(); let report = fraction - reported >= 0.01; if report { reported = fraction }; lock.unlock()
-            if report { progress(fraction) }
+            let fraction = min(0.99, max(0, seconds / total))
+            lock.lock(); defer { lock.unlock() }
+            guard !cancelling, fraction - reported >= 0.01 else { return }
+            reported = fraction
+            // Enqueue in order, but never call client code with a lock held (it may cancel).
+            delivery.async { [progress] in progress(fraction) }
         }
-        func cancel() { reader.cancelReading(); writer.cancelWriting() }
+        func drainProgress() async {
+            await withCheckedContinuation { continuation in delivery.async { continuation.resume() } }
+        }
+        func cancel() {
+            lock.lock(); defer { lock.unlock() }
+            guard !cancelling else { return }
+            cancelling = true
+            cancellationQueue.async { [reader, writer] in
+                if reader.status == .reading { reader.cancelReading() }
+                if writer.status == .writing { writer.cancelWriting() }
+            }
+        }
+        func drainCancellation() async {
+            await withCheckedContinuation { continuation in cancellationQueue.async { continuation.resume() } }
+        }
     }
 
-    /// Moves samples from one reader output to one writer input as fast as the writer takes them.
+    /// Each pump owns one provider and one receiver, accessed from exactly one child task.
+    /// Native async back-pressure waits without polling, and reports write errors instead of
+    /// silently treating them as end-of-stream.
     private final class Pump: @unchecked Sendable {
-        let output: AVAssetReaderOutput
-        let input: AVAssetWriterInput
-        private let queue = DispatchQueue(label: "FileManager.encoder", qos: .userInitiated)
-        /// Touched only on `queue`.
-        private var finished = false
-        init(output: AVAssetReaderOutput, input: AVAssetWriterInput) { self.output = output; self.input = input }
+        private let provider: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>
+        private let receiver: AVAssetWriterInput.SampleBufferReceiver
+        init(reader: AVAssetReader, output: AVAssetReaderOutput, writer: AVAssetWriter, input: AVAssetWriterInput) {
+            provider = reader.outputProvider(for: output)
+            receiver = writer.inputReceiver(for: input)
+        }
         func run(_ session: Session) async throws {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                input.requestMediaDataWhenReady(on: queue) { [self] in
-                    guard !finished else { return }
-                    while input.isReadyForMoreMediaData {
-                        guard session.reader.status == .reading, session.writer.status == .writing, let sample = output.copyNextSampleBuffer(), input.append(sample) else {
-                            finished = true
-                            // A cancelled or failed writer takes no more calls.
-                            if session.writer.status == .writing { input.markAsFinished() }
-                            continuation.resume(); return
-                        }
-                        session.advanced(to: CMSampleBufferGetPresentationTimeStamp(sample).seconds)
-                    }
-                }
+            while let sample = try await provider.next() {
+                try Task.checkCancellation()
+                let time = sample.presentationTimeStamp.seconds
+                try await receiver.append(sample)
+                session.advanced(to: time)
             }
-            if session.writer.status == .failed { throw session.writer.error ?? FMError.invalidData }
+            try Task.checkCancellation()
+            receiver.finish()
         }
     }
 

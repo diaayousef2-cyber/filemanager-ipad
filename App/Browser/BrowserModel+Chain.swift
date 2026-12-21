@@ -11,7 +11,10 @@ struct ClosedTab: Identifiable {
     var tab: BrowserTab
     let index: Int
     let history: Any?
+    let session: UUID
     let date = Date()
+    // Distinguish consecutive closes of the same tab: an old row/callback cannot restore newer history.
+    let event = UUID()
     var id: UUID { tab.id }
 }
 
@@ -33,7 +36,9 @@ enum PageStep {
 /// Several tabs closed at once, to bring back with one tap.
 struct ClosedBatch: Identifiable {
     let id = UUID()
-    let tabs: [UUID]
+    let session: UUID
+    let tabs: [UUID] // Closure events, not reusable tab IDs.
+    let placeholder: BrowserTab?
     /// The one that was open.
     let selected: UUID?
 }
@@ -107,21 +112,23 @@ extension BrowserModel {
         focus(id)
         guard id == selectedTab, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         selectTab(origin)
-        let closed = closedTab(tabs[index], index: index)
+        let closed = closedTab(tabs[index], index: index, session: selectedSession)
         // The page it returns to, restored first when it had been unloaded.
         if let list = liveWebView(origin)?.backForwardList {
             dropForward(of: origin)
             forwardTabs[origin] = ForwardTab(closed: closed, mark: BrowserForwardMark(depth: list.backList.count, url: list.currentItem?.url), picture: snapshots.sharp(id))
         }
-        close([tabs[index]], in: sessionIndex, remember: true, keepingForward: true)
+        close([tabs[index]], in: sessionIndex, remember: true, keepingForward: true, captured: closed)
     }
 
     private func bringBack(_ forward: ForwardTab, to id: UUID) {
         focus(id)
         guard id == selectedTab, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        guard forwardTabs[id]?.closed.event == forward.closed.event,
+              place(of: forward.mark, in: id) == .here,
+              restore(forward.closed, at: max(index + 1, forward.closed.index)) else { return }
         forwardTabs[id] = nil
         if let picture = forward.picture { snapshots.keep(picture, for: forward.closed.id) }
-        restore(forward.closed, at: max(index + 1, forward.closed.index))
         selectTab(forward.closed.id)
     }
 
@@ -159,19 +166,27 @@ extension BrowserModel {
 
     /// Brings back every tab that was closed together.
     func undoClose() {
-        guard let batch = closedBatch else { return }
+        guard let batch = closedBatch, batch.session == selectedSession else { return }
         closedBatch = nil
-        let emptied = tabs.count == 1 && showsStartPage(tabs[0].id) ? tabs[0].id : nil
-        let members = (recentlyClosed[selectedSession] ?? []).filter { batch.tabs.contains($0.id) }.sorted { $0.index < $1.index }
-        for closed in members { if !restore(closed, at: closed.index) { break } }
-        // The empty tab that stood in for them goes again.
-        if let emptied, tabs.count > 1 { closeTabs([emptied]) }
+        let placeholder = batch.placeholder.flatMap { expected in
+            tabs.count == 1 && tabs[0] == expected ? expected : nil
+        }
+        let events = Set(batch.tabs)
+        let members = (recentlyClosed[selectedSession] ?? []).filter { events.contains($0.event) }.sorted { $0.index < $1.index }
+        for (index, closed) in members.enumerated() {
+            if !restore(closed, at: closed.index) { break }
+            // Remove only the actual untouched stand-in, after the first successful restore.
+            // It must not consume one of the 40 slots needed to restore a previously full session.
+            if index == 0, let placeholder { close([placeholder], in: sessionIndex, remember: false) }
+        }
         if let selected = batch.selected { selectTab(selected) }
     }
 
     /// Puts a closed tab back with its history, without selecting it.
     @discardableResult private func restore(_ closed: ClosedTab, at index: Int) -> Bool {
-        guard tabLocation(closed.id) == nil else { return false }
+        guard browsingAvailable, selectedSession == closed.session, tabLocation(closed.id) == nil,
+              recentlyClosed[selectedSession]?.contains(where: { $0.event == closed.event }) == true ||
+              forwardTabs.values.contains(where: { $0.closed.event == closed.event }) else { return false }
         guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return false }
         recentlyClosed[selectedSession]?.removeAll { $0.id == closed.id }
         var tab = closed.tab
@@ -182,10 +197,18 @@ extension BrowserModel {
         return true
     }
 
-    func clearRecentlyClosed(_ session: UUID) {
-        if recentlyClosed[session] != nil { recentlyClosed[session] = nil }
-        for tab in sessions.first(where: { $0.id == session })?.tabs ?? [] { dropForward(of: tab.id) }
-        closedBatch = nil
+    func clearRecentlyClosed(_ session: UUID, since: Date? = nil) {
+        let cutoff = since ?? .distantPast
+        let kept = recentlyClosed[session]?.filter { $0.date < cutoff } ?? []
+        if recentlyClosed[session] != nil { recentlyClosed[session] = kept.isEmpty ? nil : kept }
+        // Include forward chains whose opener is itself closed. Copy keys before mutating the map.
+        for id in forwardTabs.compactMap({ id, tab in
+            tab.closed.session == session && tab.closed.date >= cutoff ? id : nil
+        }) { forwardTabs[id] = nil }
+        if let batch = closedBatch, batch.session == session {
+            let events = Set(kept.map(\.event))
+            if !batch.tabs.allSatisfy(events.contains) { closedBatch = nil }
+        }
     }
 
     // MARK: Covering a page that still has to draw

@@ -21,112 +21,154 @@ public protocol TransferSpool: AnyObject, Sendable {
 }
 
 public final class PlainSpool: TransferSpool, @unchecked Sendable {
-    private let url: URL
-    private let lock = NSLock()
+    private let url: URL, lock = NSLock()
     private var handle: FileHandle?
-    private var buffer = Data()
-    private var written: Int64 = 0
+    private var buffer = Data(), written: Int64 = 0
+    private var dirty = false, needsDirectorySync = false, failed = false
     public var length: Int64 { lock.withLock { written + Int64(buffer.count) } }
-
     public init(url: URL) throws {
         self.url = url
         if !FileManager.default.fileExists(atPath: url.path) {
             guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw FMError.invalidPath }
+            needsDirectorySync = true
         }
-        let handle = try FileHandle(forWritingTo: url)
-        written = Int64(try handle.seekToEnd())
-        self.handle = handle
+        let original = try FileSystemSupport.Stamp(url), opened = try FileHandle(forWritingTo: url)
+        do {
+            #if canImport(Darwin) || canImport(Glibc)
+            guard try FileSystemSupport.Stamp(descriptor: opened.fileDescriptor) == original else { throw FMError.conflict }
+            #endif
+            guard try FileSystemSupport.Stamp(url) == original else { throw FMError.conflict }
+            let end = try opened.seekToEnd()
+            guard end <= 1 << 40 else { throw FMError.tooLarge }
+            written = Int64(end); handle = opened
+        } catch { try? opened.close(); throw error }
     }
     public func append(_ data: Data) throws {
         try lock.withLock {
-            guard handle != nil else { throw FMError.locked }
-            buffer.append(data)
-            if buffer.count >= 1_048_576 { try flush() }
+            guard let handle, !failed else { throw FMError.locked }
+            guard Int64(data.count) <= (1 << 40) - written - Int64(buffer.count) else { throw FMError.tooLarge }
+            guard !data.isEmpty else { return }
+            dirty = true
+            if data.count >= 1_048_576 {
+                try flush()
+                do { try handle.write(contentsOf: data) } catch { failed = true; throw error }
+                written += Int64(data.count)
+            } else {
+                buffer.append(data)
+                if buffer.count >= 1_048_576 { try flush() }
+            }
         }
     }
     private func flush() throws {
         guard let handle, !buffer.isEmpty else { return }
-        try handle.write(contentsOf: buffer)
+        do { try handle.write(contentsOf: buffer) } catch { failed = true; throw error }
         written += Int64(buffer.count)
-        buffer.removeAll(keepingCapacity: true)
+        let keep = buffer.count <= 1_048_576
+        buffer.removeAll(keepingCapacity: keep)
     }
     public func commit() throws -> Int64 {
         try lock.withLock {
-            guard let handle else { throw FMError.locked }
-            try flush()
-            try handle.synchronize()
+            guard let handle, !failed else { throw FMError.locked }
+            if dirty { try flush(); try FileSystemSupport.synchronizeCommit(handle); dirty = false }
+            if needsDirectorySync { try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent()); needsDirectorySync = false }
             return written
         }
     }
     public func truncate(to length: Int64) throws {
         try lock.withLock {
-            try flush()
-            guard let handle, length >= 0, length <= written else { throw FMError.invalidData }
-            try handle.truncate(atOffset: UInt64(length))
-            try handle.seek(toOffset: UInt64(length))
-            written = length
+            guard let handle, !failed else { throw FMError.locked }
+            guard length >= 0, length <= written + Int64(buffer.count) else { throw FMError.invalidData }
+            if length == written + Int64(buffer.count) { return }
+            dirty = true
+            if length >= written { buffer = Data(buffer.prefix(Int(length - written))); return }
+            buffer = Data()
+            do { try handle.truncate(atOffset: UInt64(length)); try handle.seek(toOffset: UInt64(length)); written = length }
+            catch { failed = true; throw error }
         }
     }
     public func reader() throws -> MediaByteSource {
         let limit = try commit()
         return LimitedSource(try FileByteSource(url: url), limit: limit)
     }
-    public func close() { lock.withLock { try? flush(); try? handle?.close(); handle = nil } }
+    public func close() { lock.withLock { buffer = Data(); try? handle?.close(); handle = nil } }
 }
 
-/// Encrypted spool: fixed slots of `4 + 12 + 1 MiB + 16` bytes, each `[plain length][AES-GCM box]`
-/// bound to the spool's identity and the slot number. The last slot may be partial and is
-/// rewritten (with a fresh nonce) as it grows.
+/// Full authenticated slots are immutable until rollback; the acknowledged partial
+/// slot lives in a separate atomically published checkpoint, never overwritten in place.
 public final class SealedSpool: TransferSpool, @unchecked Sendable {
     public static let block = 1_048_576
     static let slot = 4 + 12 + block + 16
-    private let url: URL
-    private let identity: Data
+    private static let maximumLength: Int64 = 1 << 40
+    private let url: URL, checkpoint: URL, identity: Data
     private let lock = NSLock()
-    private var key: SymmetricKey?
-    private var handle: FileHandle?
-    /// Complete slots written.
-    private var slots: Int64 = 0
-    /// Bytes after the last complete slot, in memory.
-    private var tail = Data()
-    private var dirty = false
-    public var length: Int64 { lock.withLock { slots * Int64(Self.block) + Int64(tail.count) } }
-
-    /// Opens or creates the spool. An existing file's committed length is read back.
-    public init(url: URL, key: SymmetricKey, identity: UUID) throws {
-        self.url = url; self.key = key
+    private var key: SymmetricKey?, handle: FileHandle?
+    private var slots: Int64 = 0, tail = Data()
+    private var dirty = false, failed = false
+    private var revision: UInt64 = 0
+    private var logicalLength: Int64 { slots * Int64(Self.block) + Int64(tail.count) }
+    public var length: Int64 { lock.withLock { logicalLength } }
+    public init(url: URL, key: SymmetricKey, identity: UUID, committedLength: Int64? = nil) throws {
+        self.url = url; self.checkpoint = url.appendingPathExtension("tail"); self.key = key
         var raw = identity.uuid
         self.identity = withUnsafeBytes(of: &raw) { Data($0) }
+        if let committedLength, !(0...Self.maximumLength).contains(committedLength) { throw FMError.invalidData }
         if !FileManager.default.fileExists(atPath: url.path) {
-            guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw FMError.invalidPath }
+            guard committedLength == nil || committedLength == 0,
+                  try FileSystemSupport.Stamp.existing(checkpoint) == nil,
+                  FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw FMError.invalidPath }
         }
-        _ = try FileSystemSupport.Stamp(url)
-        handle = try FileHandle(forUpdating: url)
-        let size = Int64(try handle?.seekToEnd() ?? 0)
-        let count = (size + Int64(Self.slot) - 1) / Int64(Self.slot)
-        if count > 0 {
-            let last = try readSlot(count - 1)
-            if last.count == Self.block { slots = count } else { slots = count - 1; tail = last }
-        }
+        let original = try FileSystemSupport.Stamp(url), opened = try FileHandle(forUpdating: url)
+        handle = opened
+        do {
+            #if canImport(Darwin) || canImport(Glibc)
+            guard try FileSystemSupport.Stamp(descriptor: opened.fileDescriptor) == original else { throw FMError.conflict }
+            #endif
+            guard try FileSystemSupport.Stamp(url) == original else { throw FMError.conflict }
+            let size = try opened.seekToEnd()
+            guard size <= UInt64(Self.maximumLength / Int64(Self.block) + 1) * UInt64(Self.slot) else { throw FMError.tooLarge }
+            if try FileSystemSupport.Stamp.existing(checkpoint) != nil {
+                let marker = try BoundedIO.read(checkpoint, limit: Self.block + 36)
+                guard marker.count >= 36 else { throw FMError.invalidData }
+                let index = marker.prefix(8).withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
+                guard index <= UInt64(Self.maximumLength / Int64(Self.block)), index * UInt64(Self.slot) <= size else { throw FMError.invalidData }
+                slots = Int64(index)
+                tail = try AES.GCM.open(AES.GCM.SealedBox(combined: Data(marker.dropFirst(8))), using: key, authenticating: markerAAD(slots))
+                guard tail.count < Self.block, logicalLength <= Self.maximumLength else { throw FMError.invalidData }
+                if slots > 0, try readSlot(slots - 1).count != Self.block { throw FMError.invalidData }
+            } else if committedLength != 0, size > 0 {
+                let count = Int64((size + UInt64(Self.slot) - 1) / UInt64(Self.slot))
+                let last = try readSlot(count - 1)
+                if last.count == Self.block { slots = count } else { slots = count - 1; tail = last }
+                guard logicalLength <= Self.maximumLength else { throw FMError.invalidData }
+                dirty = true
+            } else if size > 0 { dirty = true }
+            if let committedLength {
+                guard committedLength <= logicalLength else { throw FMError.invalidData }
+                if committedLength < logicalLength { try truncate(to: committedLength) }
+            }
+            if dirty { _ = try commit() }
+        } catch { try? opened.close(); handle = nil; throw error }
     }
-
     private func aad(_ index: Int64) -> Data {
-        var data = identity
-        var little = UInt64(index).littleEndian
+        var data = identity, little = UInt64(index).littleEndian
         withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
         return data
     }
+    private func markerAAD(_ index: Int64) -> Data { aad(index) + Data("FileManager/spool-tail/v2".utf8) }
     private func readSlot(_ index: Int64) throws -> Data {
-        guard let handle, let key else { throw FMError.locked }
+        guard let handle, let key, !failed else { throw FMError.locked }
         try handle.seek(toOffset: UInt64(index) * UInt64(Self.slot))
-        guard let head = try handle.read(upToCount: 4), head.count == 4 else { throw FMError.invalidData }
-        let length = Int(head[head.startIndex]) << 24 | Int(head[head.startIndex + 1]) << 16 | Int(head[head.startIndex + 2]) << 8 | Int(head[head.startIndex + 3])
-        guard (1...Self.block).contains(length), let box = try handle.read(upToCount: 28 + length), box.count == 28 + length else { throw FMError.invalidData }
+        let head = try BoundedIO.readUpTo(handle, count: 4)
+        guard head.count == 4 else { throw FMError.invalidData }
+        let length = Int(head[head.startIndex]) << 24 | Int(head[head.startIndex+1]) << 16 | Int(head[head.startIndex+2]) << 8 | Int(head[head.startIndex+3])
+        guard (1...Self.block).contains(length) else { throw FMError.invalidData }
+        let box = try BoundedIO.readUpTo(handle, count: 28+length)
+        guard box.count == 28+length else { throw FMError.invalidData }
         return try AES.GCM.open(AES.GCM.SealedBox(combined: box), using: key, authenticating: aad(index))
     }
     private func writeSlot(_ index: Int64, _ plain: Data) throws {
-        guard let handle, let key else { throw FMError.locked }
-        guard let combined = try AES.GCM.seal(plain, using: key, authenticating: aad(index)).combined else { throw FMError.invalidData }
+        guard let handle, let key, !failed else { throw FMError.locked }
+        guard plain.count == Self.block, let combined = try AES.GCM.seal(plain, using: key, authenticating: aad(index)).combined else { throw FMError.invalidData }
         var record = Data([UInt8(plain.count >> 24 & 0xFF), UInt8(plain.count >> 16 & 0xFF), UInt8(plain.count >> 8 & 0xFF), UInt8(plain.count & 0xFF)])
         record.append(combined)
         try handle.seek(toOffset: UInt64(index) * UInt64(Self.slot))
@@ -134,85 +176,88 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
     }
     public func append(_ data: Data) throws {
         try lock.withLock {
-            guard handle != nil, key != nil else { throw FMError.locked }
-            var position = data.startIndex
-            while position < data.endIndex {
-                let amount = min(Self.block - tail.count, data.endIndex - position)
-                tail.append(data[position..<(position + amount)])
-                dirty = true
-                position += amount
-                if tail.count == Self.block {
-                    try writeSlot(slots, tail)
-                    slots += 1
-                    tail.removeAll(keepingCapacity: true)
+            guard handle != nil, key != nil, !failed else { throw FMError.locked }
+            guard Int64(data.count) <= Self.maximumLength-logicalLength else { throw FMError.tooLarge }
+            guard !data.isEmpty else { return }
+            revision &+= 1
+            do {
+                var position = data.startIndex
+                while position < data.endIndex {
+                    let amount = min(Self.block-tail.count, data.endIndex-position)
+                    tail.append(data[position..<(position+amount)]); dirty = true; position += amount
+                    if tail.count == Self.block {
+                        try writeSlot(slots, tail); slots += 1; tail.removeAll(keepingCapacity: true)
+                    }
                 }
-            }
+            } catch { failed = true; throw error }
         }
     }
-    public func commit() throws -> Int64 {
-        try lock.withLock {
-            guard let handle, key != nil else { throw FMError.locked }
-            if dirty {
-                if !tail.isEmpty { try writeSlot(slots, tail) }
-                // Only a rollback needs to shorten the file.
-                let end = UInt64(slots) * UInt64(Self.slot) + UInt64(tail.isEmpty ? 0 : 32 + tail.count)
-                if try handle.seekToEnd() > end { try handle.truncate(atOffset: end) }
-                try handle.synchronize()
+    private func commitLocked() throws -> Int64 {
+        guard let handle, let key, !failed else { throw FMError.locked }
+        if dirty {
+            do {
+                try FileSystemSupport.synchronizeCommit(handle)
+                guard let sealed = try AES.GCM.seal(tail, using: key, authenticating: markerAAD(slots)).combined else { throw FMError.invalidData }
+                var index = UInt64(slots).littleEndian
+                var marker = withUnsafeBytes(of: &index) { Data($0) }; marker.append(sealed)
+                try FileSystemSupport.publish(marker, to: checkpoint, replacing: true, protection: .completeFileProtectionUntilFirstUserAuthentication)
+                try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent())
+                let end = UInt64(slots) * UInt64(Self.slot)
+                if try handle.seekToEnd() > end { try handle.truncate(atOffset: end); try FileSystemSupport.synchronizeCommit(handle) }
                 dirty = false
-            }
-            return slots * Int64(Self.block) + Int64(tail.count)
+            } catch { failed = true; throw error }
         }
+        return logicalLength
     }
+    public func commit() throws -> Int64 { try lock.withLock { try commitLocked() } }
     public func truncate(to length: Int64) throws {
         try lock.withLock {
-            guard handle != nil, key != nil else { throw FMError.locked }
-            let current = slots * Int64(Self.block) + Int64(tail.count)
-            guard length >= 0, length <= current else { throw FMError.invalidData }
-            if length == current { return }
-            let keep = length / Int64(Self.block), rest = Int(length % Int64(Self.block))
-            if keep < slots {
-                tail = rest > 0 ? try readSlot(keep).prefix(rest) : Data()
-                slots = keep
-            } else {
-                tail = tail.prefix(rest)
-            }
-            dirty = true
+            guard handle != nil, key != nil, !failed else { throw FMError.locked }
+            guard length >= 0, length <= logicalLength else { throw FMError.invalidData }
+            if length == logicalLength { return }
+            let keep = length/Int64(Self.block), rest = Int(length%Int64(Self.block))
+            if keep < slots { tail = rest > 0 ? Data(try readSlot(keep).prefix(rest)) : Data(); slots = keep }
+            else { tail = Data(tail.prefix(rest)) }
+            revision &+= 1; dirty = true
+            // Commit the rollback before overwriting any discarded full slot.
+            _ = try commitLocked()
         }
     }
     public func reader() throws -> MediaByteSource {
-        let size = try commit()
-        return Reader(self, slots: (size + Int64(Self.block) - 1) / Int64(Self.block))
+        try lock.withLock {
+            _ = try commitLocked()
+            return Reader(self, slots: slots, tail: tail, revision: revision)
+        }
     }
-    public func close() { lock.withLock { try? handle?.close(); handle = nil } }
-    /// Forgets the key: nothing more can be read or written.
+    public func close() { revoke() }
     public func revoke() { lock.withLock { key = nil; tail = Data(); try? handle?.close(); handle = nil } }
-
     private final class Reader: MediaByteSource {
-        private let spool: SealedSpool
-        private let count: Int64
-        private var index: Int64 = 0
-        private var buffer = Data()
-        init(_ spool: SealedSpool, slots: Int64) { self.spool = spool; count = slots }
+        private let spool: SealedSpool, count: Int64, revision: UInt64
+        private var lastTail: Data, index: Int64 = 0, buffer = Data(), cursor = 0
+        init(_ spool: SealedSpool, slots: Int64, tail: Data, revision: UInt64) {
+            self.spool = spool; count = slots; lastTail = tail; self.revision = revision
+        }
         func read(_ amount: Int) throws -> Data {
             guard amount >= 0 else { throw FMError.invalidData }
             return try spool.lock.withLock {
-                guard spool.key != nil, spool.handle != nil else { throw FMError.locked }
-                return try pull(amount)
-            }
-        }
-        private func pull(_ amount: Int) throws -> Data {
-            var result = Data()
-            while result.count < amount {
-                if buffer.isEmpty {
-                    guard index < count else { break }
-                    buffer = try spool.readSlot(index)
-                    index += 1
+                guard spool.key != nil, spool.handle != nil, !spool.failed else { lastTail = Data(); buffer = Data(); throw FMError.locked }
+                guard spool.revision == revision else { throw FMError.conflict }
+                var result = Data()
+                while result.count < amount {
+                    if cursor == buffer.count {
+                        cursor = 0
+                        if index < count {
+                            buffer = try spool.readSlot(index)
+                            guard buffer.count == SealedSpool.block else { throw FMError.invalidData }
+                            index += 1
+                        } else if !lastTail.isEmpty { buffer = lastTail; lastTail = Data() }
+                        else { break }
+                    }
+                    let take = min(amount-result.count, buffer.count-cursor)
+                    result.append(buffer[cursor..<(cursor+take)]); cursor += take
                 }
-                let take = min(amount - result.count, buffer.count)
-                result.append(buffer.prefix(take))
-                buffer.removeFirst(take)
+                return result
             }
-            return result
         }
     }
 }

@@ -4,6 +4,21 @@ import XCTest
 /// Thumbnail choices, live frame times, crop placement and the rendered-thumbnail cache.
 /// (Tests/Host/ExplorerChecks.swift and VaultChecks.swift fuzz the same code on the host.)
 final class ThumbnailTests: XCTestCase {
+    func testAllLiveFrameCountsRespectTileBudgetWithoutDroppingMoments() {
+        for side in [128, 256, 384, 512, 768, 1024] {
+            var previous = Int.max
+            for count in LiveFramePlan.minimumFrames...LiveFramePlan.maximumFrames {
+                let actual = ThumbnailPlan.liveBucket(pixels: Double(side), frames: count)
+                XCTAssertLessThanOrEqual(actual, min(side, 384))
+                XCTAssertLessThanOrEqual(actual, previous)
+                XCTAssertLessThanOrEqual(actual * actual * 4 * count, ThumbnailPlan.livePixelBudget)
+                previous = actual
+            }
+        }
+        XCTAssertEqual(ThumbnailPlan.liveBucket(pixels: 1024, frames: 16), 384)
+        XCTAssertEqual(ThumbnailPlan.liveBucket(pixels: 1024, frames: 60), 192)
+    }
+
     func testLiveFrameTimes() {
         XCTAssertEqual(LiveFramePlan.times(start: 0, end: 4, count: 5, duration: 60), [0, 1, 2, 3, 4], "first and last included, evenly spaced")
         XCTAssertEqual(LiveFramePlan.times(start: 2, end: 3, count: 1, duration: nil), [2, 3], "at least two frames")

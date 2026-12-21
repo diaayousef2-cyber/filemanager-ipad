@@ -524,7 +524,7 @@ extension UIResponder {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let entry = entry(at: indexPath) else { return }
         if collectionView.isEditing {
-            if painting { model.selection.insert(entry.id) }
+            if painting { model.addSelection(entry) }
             else { model.toggleSelection(entry); collectionView.deselectItem(at: indexPath, animated: false) }
         } else {
             // Spring-loaded folder while dragging.
@@ -534,7 +534,7 @@ extension UIResponder {
     }
     func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
         guard painting, let entry = entry(at: indexPath) else { return }
-        model.selection.remove(entry.id)
+        model.removeSelection(entry.id)
     }
     /// Two fingers select by moving together. On one media file, fingers moving apart (or back
     /// together) spread it into a picture instead, and once a spread opened one, nothing selects

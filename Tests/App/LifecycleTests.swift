@@ -124,7 +124,16 @@ import FileManagerCore
         let saved = try await backup.createText(name: "restored.txt", text: "restored bytes", parent: nil)
         await backup.lock()
         let progress = Progress(totalUnitCount: -1)
-        try await model.replaceVault(from: backup.root, passcode: "8642", progress: progress)
+        let oldSession = try XCTUnwrap(model.privateAlbumSession)
+        model.lock(); try await model.unlock("2468")
+        do {
+            try await model.replaceVault(from: backup.root, passcode: "8642", progress: progress, session: oldSession)
+            XCTFail("A stale Settings confirmation must never replace a reopened library")
+        } catch FMError.locked {}
+        let original = try await model.vault.allFiles()
+        XCTAssertEqual(original.map(\.name), ["old.txt"])
+        let currentSession = try XCTUnwrap(model.privateAlbumSession)
+        try await model.replaceVault(from: backup.root, passcode: "8642", progress: progress, session: currentSession)
         XCTAssertFalse(model.inVault)
         try await model.unlock("8642")
         let files = try await model.vault.allFiles()

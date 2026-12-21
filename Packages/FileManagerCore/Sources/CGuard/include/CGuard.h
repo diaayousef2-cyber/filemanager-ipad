@@ -14,6 +14,8 @@ int fm_item_xattr_remove(const char *path, const char *name);
 int fm_item_xattr_missing(int64_t result);
 // Exclusive same-volume publication of a file or directory. Returns 0 or errno.
 int fm_download_rename_exclusive(const char *from, const char *to);
+// Exchange two names in a single filesystem transaction; no destructive fallback.
+int fm_file_exchange(const char *first, const char *second);
 typedef struct {
     uint64_t device, inode;
     int64_t birth_seconds, bytes;

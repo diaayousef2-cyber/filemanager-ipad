@@ -145,6 +145,19 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var ext: String { folder ? "" : ExplorerArrangement.pathExtension(name) }
 }
 extension ExplorerEntry: ArrangeableItem {}
+
+/// A path is a location, not a selection. Files/Finder can replace its occupant
+/// while a menu is open or the next listing is being arranged.
+struct ExplorerSelectionWitness: Equatable {
+    let publicIdentity: PublicFileIdentity?
+    let storage: UUID?
+    let deleted: Date?
+    let fallback: Date?
+    init(_ entry: ExplorerEntry) {
+        publicIdentity = entry.publicIdentity; storage = entry.storage; deleted = entry.deleted
+        fallback = entry.publicIdentity == nil && entry.vaultID == nil && entry.trashedID == nil ? entry.modified : nil
+    }
+}
 struct OpenFile: Identifiable, Sendable {
     let id = UUID()
     var entry: ExplorerEntry
@@ -350,7 +363,9 @@ final class AppModel: ObservableObject {
 
     // Selection, clipboard and feedback
     @Published var selecting = false { didSet { if !selecting { selection = [] } } }
-    @Published var selection: Set<String> = []
+    @Published var selection: Set<String> = [] { didSet { if selection.isEmpty { selectionWitnesses.removeAll() } } }
+    private var selectionWitnesses: [String: ExplorerSelectionWitness] = [:]
+    var navigationRequest = UUID()
     @Published var clipboard: FileClipboard?
     @Published var toast: Toast?
     /// Closing a share sheet removes the temporary copies it was given.
@@ -360,10 +375,13 @@ final class AppModel: ObservableObject {
     /// dismissal, because an alert may clear its binding before running the chosen action.
     @Published var promptText = ""
     @Published var confirmation: ExplorerConfirmation?
-    @Published var importingPhotos = false
+    var photoImportContext: PhotoImportContext?
+    @Published var importingPhotos = false {
+        didSet { if importingPhotos && !oldValue { photoImportContext = PhotoImportContext(model: self) } }
+    }
     /// The Photos picker's selection; picked items are imported at once.
     @Published var pickedPhotos: [PhotosPickerItem] = [] {
-        didSet { if !pickedPhotos.isEmpty { let items = pickedPhotos; pickedPhotos = []; importPicked(items) } }
+        didSet { if !pickedPhotos.isEmpty { let items = pickedPhotos; pickedPhotos = []; if let context = photoImportContext { photoImportContext = nil; importPicked(items, context: context) } } }
     }
     @Published var paletteShown = false
     /// Bumped by ⌘F to focus the search field.
@@ -517,9 +535,9 @@ final class AppModel: ObservableObject {
     var selectedEntries: [ExplorerEntry] {
         guard !selection.isEmpty else { return [] }
         if selection.count * 8 < listing.items.count {
-            return selection.compactMap { listing.index[$0] }.sorted().map { listing.items[$0] }
+            return selection.compactMap { listing.index[$0] }.sorted().map { listing.items[$0] }.filter { selectionWitnesses[$0.id] == ExplorerSelectionWitness($0) }
         }
-        return listing.items.filter { selection.contains($0.id) }
+        return listing.items.filter { selection.contains($0.id) && selectionWitnesses[$0.id] == ExplorerSelectionWitness($0) }
     }
     var rootName: String { inVault ? "Private Library" : "My Files" }
     /// Recently Deleted and search results mix folders, so items show where they live.
@@ -573,7 +591,13 @@ final class AppModel: ObservableObject {
                 listingRevision += 1
                 var published = arranged; published.revision = listingRevision
                 listing = published
-                if !selection.isEmpty { selection = selection.filter { published.index[$0] != nil } }
+                if !selection.isEmpty {
+                    let kept = selection.filter { id in published.entry(id).map { selectionWitnesses[id] == ExplorerSelectionWitness($0) } ?? false }
+                    if kept.count != selection.count {
+                        selection = kept
+                        selectionWitnesses = selectionWitnesses.filter { kept.contains($0.key) }
+                    }
+                }
             } catch is CancellationError {} catch { if token == epoch { notice = error.localizedDescription } }
         }
     }
@@ -757,14 +781,27 @@ final class AppModel: ObservableObject {
         if collapsedSections.contains(id) { collapsedSections.remove(id) } else { collapsedSections.insert(id) }
     }
     func toggleSelection(_ entry: ExplorerEntry) {
-        if selection.contains(entry.id) { selection.remove(entry.id) } else { selection.insert(entry.id) }
+        if selection.contains(entry.id) { removeSelection(entry.id) } else { addSelection(entry) }
     }
-    func selectAll() { selecting = true; selection = Set(visible.map(\.id)) }
+    func addSelection(_ entry: ExplorerEntry) {
+        selectionWitnesses[entry.id] = ExplorerSelectionWitness(entry)
+        selection.insert(entry.id)
+    }
+    func removeSelection(_ id: String) {
+        selectionWitnesses[id] = nil
+        selection.remove(id)
+    }
+    func selectAll() {
+        selecting = true
+        selectionWitnesses = Dictionary(visible.lazy.map { ($0.id, ExplorerSelectionWitness($0)) }, uniquingKeysWith: { _, last in last })
+        selection = Set(selectionWitnesses.keys)
+    }
     /// The selection when selecting, otherwise the given item.
     func targets(_ entry: ExplorerEntry?) -> [ExplorerEntry] {
         if let entry, !selection.contains(entry.id) { return [entry] }
-        let selected = selectedEntries
-        return selected.isEmpty ? entry.map { [$0] } ?? [] : selected
+        // A stale selected path must never turn into a replacement row.
+        if !selection.isEmpty { return selectedEntries }
+        return entry.map { [$0] } ?? []
     }
 
     // MARK: Feedback
@@ -824,11 +861,12 @@ final class AppModel: ObservableObject {
     /// Quick work that is not a file operation (opening a file, starting a playlist): it is not
     /// listed with the jobs, and an error becomes a notice.
     func attempt(_ action: @escaping @MainActor () async throws -> Void) {
-        let token = epoch
+        let origin = fileInteractionSession
         Task {
+            guard origin == fileInteractionSession else { return }
             do { try await action() }
             catch is CancellationError {}
-            catch { if token == epoch { notice = FileJob.message(error) } }
+            catch { if origin == fileInteractionSession { notice = FileJob.message(error) } }
         }
     }
     /// A job without its own reporting (editor exports, saves).

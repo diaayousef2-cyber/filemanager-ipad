@@ -143,7 +143,7 @@ struct BrowserView: View {
 
     private var undoOffer: some View {
         ZStack {
-            if let batch = model.closedBatch, overview == nil {
+            if let batch = model.closedBatch, batch.session == model.selectedSession, overview == nil {
                 HStack(spacing: 14) {
                     Text("Closed \(batch.tabs.count) Tabs").font(.subheadline.weight(.medium))
                     Button { Design.Motion.run { model.undoClose() } } label: {

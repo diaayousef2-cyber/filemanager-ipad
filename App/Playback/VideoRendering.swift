@@ -48,6 +48,14 @@ enum VideoRendering {
         return AVVideoComposition(configuration: configuration)
     }
 
+    /// An ordinary export uses one enabled program; additional tracks can be translations
+    /// or commentary. Explicit Clip Studio mixes are handled separately.
+    static func defaultProgram(_ tracks: [AVAssetTrack]) async throws -> AVAssetTrack? {
+        guard tracks.count > 1 else { return tracks.first }
+        for track in tracks where try await track.load(.isEnabled) { return track }
+        return tracks.first
+    }
+
     static func trimmed(asset: AVAsset, edits: VideoEdits, audioOnly: Bool = false) async throws -> AVMutableComposition {
         let duration = try await asset.load(.duration).seconds; try edits.validate(duration: duration)
         let composition = AVMutableComposition()
@@ -56,7 +64,7 @@ enum VideoRendering {
             guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw FMError.invalidData }
             try track.insertTimeRange(range, of: source, at: .zero); track.preferredTransform = try await source.load(.preferredTransform)
         }
-        if audioOnly || !edits.muted, let source = try await asset.loadTracks(withMediaType: .audio).first {
+        if audioOnly || !edits.muted, let source = try await defaultProgram(asset.loadTracks(withMediaType: .audio)) {
             guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw FMError.invalidData }
             try track.insertTimeRange(range, of: source, at: .zero)
         }
@@ -67,12 +75,18 @@ enum VideoRendering {
 
     /// The same composition at another frame rate (an export's choice).
     static func retimed(_ base: AVVideoComposition, fps: Double) -> AVVideoComposition {
-        let duration = CMTime(value: 1, timescale: CMTimeScale(max(1, min(240, fps.rounded()))))
-        guard duration != base.frameDuration else { return base }
+        let duration = frameDuration(fps)
+        guard duration != base.frameDuration || base.sourceTrackIDForFrameTiming != kCMPersistentTrackID_Invalid else { return base }
         return AVVideoComposition(configuration: AVVideoComposition.Configuration(
             colorPrimaries: base.colorPrimaries, colorTransferFunction: base.colorTransferFunction, colorYCbCrMatrix: base.colorYCbCrMatrix,
             customVideoCompositorClass: base.customVideoCompositorClass, frameDuration: duration, instructions: base.instructions,
-            renderScale: base.renderScale, renderSize: base.renderSize, sourceTrackIDForFrameTiming: base.sourceTrackIDForFrameTiming))
+            renderScale: base.renderScale, renderSize: base.renderSize, sourceTrackIDForFrameTiming: kCMPersistentTrackID_Invalid))
+    }
+
+    /// Keep fractional media rates (e.g. 30000/1001 or 30.7) instead of rounding to a
+    /// different integer cadence. 600000 represents NTSC 24/30/60-derived periods exactly.
+    static func frameDuration(_ fps: Double) -> CMTime {
+        CMTime(seconds: 1 / (fps.isFinite && fps > 0 ? min(240, fps) : 30), preferredTimescale: 600_000)
     }
 
     /// An export of one file with the editor's changes: cut, re-timed, and (video and GIF) rotated,

@@ -93,6 +93,83 @@ import FileManagerCore
         await vault.release(reader); await vault.lock()
         XCTAssertThrowsError(try reader.read(offset: 0, count: 1))
     }
+    /// The reader must see the chosen cadence, not a 12 fps source overriding a 5 fps choice.
+    /// Also checks the real filter/reader/writer path rather than just a display estimate.
+    func testExplicitFrameRateControlsEncodedTimestamps() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("source.mp4"), output = root.appendingPathComponent("five.mp4")
+        try await makeVideo(input)
+        var choice = ExportChoice(); choice.video.codec = .h264; choice.video.frameRate = 5
+        let work = try await VideoRendering.editedJob(asset: AVURLAsset(url: input), edits: VideoEdits(), choice: choice)
+        try await MediaEncoder.export(work, to: output) { _ in }
+        let encoded = AVURLAsset(url: output)
+        let tracks = try await encoded.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: encoded)
+        let provider = reader.outputProvider(for: AVAssetReaderTrackOutput(track: track, outputSettings: nil))
+        try reader.start()
+        var times: [Double] = []
+        while let sample = try await provider.next() { times.append(sample.presentationTimeStamp.seconds) }
+        times.sort() // A compressed stream may contain reordered frames.
+        XCTAssertEqual(times.count, 10)
+        for (i, time) in times.enumerated() { XCTAssertEqual(time, Double(i) / 5, accuracy: 0.002) }
+        XCTAssertEqual(VideoRendering.frameDuration(30_000 / 1001.0).seconds, 1001.0 / 30_000, accuracy: 0.000001)
+        XCTAssertEqual(VideoRendering.frameDuration(30.7).seconds, 1 / 30.7, accuracy: 0.000001)
+    }
+
+    /// Two simultaneous, distinguishable programs. Without a mix, the result should contain only
+    /// the default program; Clip Studio's explicit mix must retain both.
+    func testAlternativeAudioProgramsAreNotMixedUnlessRequested() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let asset = AVMutableComposition()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        var stems: [AVAudioMixInputParameters] = []
+        for hz in [300, 1200] {
+            let url = root.appendingPathComponent("tone-\(hz).caf")
+            do {
+                let file = try AVAudioFile(forWriting: url, settings: format.settings)
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24_000))
+                buffer.frameLength = buffer.frameCapacity
+                let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+                for i in 0..<Int(buffer.frameLength) { samples[i] = Float(0.25 * sin(2 * .pi * Double(hz * i) / 48_000)) }
+                try file.write(from: buffer)
+            }
+            let original = AVURLAsset(url: url)
+            let audio = try await original.loadTracks(withMediaType: .audio)
+            let source = try XCTUnwrap(audio.first)
+            let track = try XCTUnwrap(asset.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
+            try track.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 2)), of: source, at: .zero)
+            let stem = AVMutableAudioMixInputParameters(track: track)
+            stem.setVolume(0.5, at: .zero); stems.append(stem)
+        }
+        for mixed in [false, true] {
+            var job = MediaEncoder.Job(asset: asset, format: .audio)
+            if mixed { let mix = AVMutableAudioMix(); mix.inputParameters = stems; job.audioMix = mix }
+            let output = root.appendingPathComponent("mixed-\(mixed).m4a")
+            try await MediaEncoder.export(job, to: output) { _ in }
+            let decoded = try AVAudioFile(forReading: output)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: decoded.processingFormat, frameCapacity: 32_000))
+            try decoded.read(into: buffer)
+            let channel = try XCTUnwrap(buffer.floatChannelData)[0], count = Int(buffer.frameLength)
+            XCTAssertGreaterThan(count, 12_000)
+            func magnitude(_ hz: Int) -> Double {
+                var r = 0.0, i = 0.0
+                for n in 0..<count {
+                    let phase = 2 * Double.pi * Double(hz * n) / decoded.processingFormat.sampleRate
+                    r += Double(channel[n]) * cos(phase); i += Double(channel[n]) * sin(phase)
+                }
+                return hypot(r, i) / Double(max(1, count))
+            }
+            let first = magnitude(300), alternate = magnitude(1200)
+            XCTAssertGreaterThan(first, 0.012)
+            if mixed { XCTAssertGreaterThan(alternate, first * 0.65) }
+            else { XCTAssertLessThan(alternate, first * 0.06) }
+        }
+    }
     private func makeVideo(_ url: URL) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 48])

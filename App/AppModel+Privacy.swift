@@ -45,17 +45,17 @@ extension AppModel {
             return (opened.session, opened.report)
         }
     }
-    func replaceVault(from source: URL, passcode: String, progress: Progress) async throws {
-        guard inVault, !operations.hasActive else { throw FMError.unsupported("Finish or pause current file operations first.") }
-        let token = epoch
+    func replaceVault(from source: URL, passcode: String, progress: Progress, session: UUID) async throws {
+        guard inVault, privateAlbumSession == session else { throw FMError.locked }
+        guard !operations.hasActive else { throw FMError.unsupported("Finish or pause current file operations first.") }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let replacement = try await vault.prepareReplacement(from: source, passcode: passcode) { done, total in
+        let replacement = try await vault.prepareReplacement(from: source, passcode: passcode, session: session) { done, total in
             progress.totalUnitCount = max(1, total)
             progress.completedUnitCount = done
         }
         try Task.checkCancellation()
-        guard token == epoch, inVault, !operations.hasActive else { throw FMError.locked }
+        guard inVault, privateAlbumSession == session, !operations.hasActive else { throw FMError.locked }
         lock()
         await pendingLock?.value
         do {
@@ -194,7 +194,7 @@ extension AppModel {
         // Read a few random chunks in the background to find damage early.
         Task { [weak self] in
             guard let self, token == self.epoch, self.privateAlbumSession == session else { return }
-            let sample = try? await self.vault.verifySample()
+            let sample = try? await self.vault.verifySample(session: session)
             guard let damaged = sample, !damaged.isEmpty, token == self.epoch, self.privateAlbumSession == session else { return }
             self.notice = "These files in the private library are damaged and cannot be read: " + damaged.prefix(5).joined(separator: ", ") + (damaged.count > 5 ? ", …" : "") + ". Restore them from a backup."
         }

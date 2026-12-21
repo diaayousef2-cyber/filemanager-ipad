@@ -161,8 +161,18 @@ public enum ThumbnailPlan {
         guard pixels.isFinite else { return buckets[3] }
         return buckets.first { Double($0) >= pixels - 0.5 } ?? buckets[buckets.count - 1]
     }
-    /// Live frames are drawn smaller: many of them stay in memory.
-    public static func liveBucket(pixels: Double) -> Int { min(bucket(pixels: pixels), 384) }
+    /// Keep all of the chosen moments, reducing spatial resolution instead of dropping
+    /// frames from long loops. At 60 frames this bounds a tile to 8.44 MiB rather
+    /// than 33.75 MiB of decoded pixels; shorter loops still get the full 384 px.
+    public static let livePixelBudget = 9 * 1_048_576
+    public static func liveBucket(pixels: Double, frames: Int) -> Int {
+        let requested = min(bucket(pixels: pixels), 384)
+        let count = LiveFramePlan.clampedCount(frames)
+        for side in [384, 320, 256, 192] where side <= requested && side * side * 4 * count <= livePixelBudget {
+            return side
+        }
+        return 128
+    }
 }
 
 /// Where a square crop box sits on a frame in the thumbnail editor. Lengths are in crop-box

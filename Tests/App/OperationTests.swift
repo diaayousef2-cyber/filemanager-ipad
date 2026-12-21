@@ -101,6 +101,66 @@ import FileManagerCore
         XCTAssertEqual(read(model, "Projects/a.txt"), "new")
     }
 
+    func testReplaceImportFromItselfDoesNotCopyOrTrashItsOnlyFile() async throws {
+        let model = try await model()
+        try write(model, "Documents/self.txt", "only original")
+        let source = try model.publicStore.fileURL("Documents/self.txt")
+        let identity = try XCTUnwrap(PublicFileIdentity.read(source))
+        model.importURLs([source], into: .publicFolder("Documents"))
+        try await answer(model, .replace); try await model.settled()
+        XCTAssertEqual(read(model, "Documents/self.txt"), "only original")
+        XCTAssertEqual(PublicFileIdentity.read(source), identity)
+        let trash = try await model.publicStore.trashedItems()
+        XCTAssertTrue(trash.isEmpty); XCTAssertNil(model.undoTitle)
+    }
+
+    func testFailedImportDoesNotRetireHealthyDestinationOrSiblings() async throws {
+        let model = try await model()
+        try write(model, "Documents/a.txt", "incoming A")
+        try write(model, "Projects/a.txt", "original A")
+        let source = try model.publicStore.fileURL("Documents/a.txt")
+        model.importURLs([source], into: .publicFolder("Projects"))
+        let deadline = Date().addingTimeInterval(10)
+        while model.conflict == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNotNil(model.conflict)
+        try FileManager.default.removeItem(at: source)
+        model.answerConflict(.replace); try await model.settled()
+        XCTAssertEqual(read(model, "Projects/a.txt"), "original A")
+        let trash = try await model.publicStore.trashedItems()
+        XCTAssertTrue(trash.isEmpty)
+    }
+
+    func testReplaceCannotRetireFinderReplacementMadeWhileAlertWasOpen() async throws {
+        let model = try await model()
+        try write(model, "Documents/a.txt", "candidate"); try write(model, "Projects/a.txt", "confirmed original")
+        model.transfer([entry(model, "Documents/a.txt")], to: .publicFolder("Projects"), copy: false)
+        let deadline = Date().addingTimeInterval(10)
+        while model.conflict == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNotNil(model.conflict)
+        let old = try model.publicStore.fileURL("Projects/a.txt")
+        try FileManager.default.moveItem(at: old, to: old.deletingLastPathComponent().appendingPathComponent("old.txt"))
+        try write(model, "Projects/a.txt", "Finder's unrelated file")
+        model.answerConflict(.replace); try await model.settled()
+        XCTAssertEqual(read(model, "Documents/a.txt"), "candidate")
+        XCTAssertEqual(read(model, "Projects/a.txt"), "Finder's unrelated file")
+        let trash = try await model.publicStore.trashedItems()
+        XCTAssertTrue(trash.isEmpty)
+    }
+
+    func testUndoImportWillNotTrashReplacementAtReusedPath() async throws {
+        let model = try await model()
+        try write(model, "Documents/new.txt", "import")
+        model.importURLs([try model.publicStore.fileURL("Documents/new.txt")], into: .publicFolder("Projects"))
+        try await model.settled()
+        XCTAssertEqual(model.undoTitle, "Undo Import")
+        let added = try model.publicStore.fileURL("Projects/new.txt")
+        try FileManager.default.moveItem(at: added, to: added.deletingLastPathComponent().appendingPathComponent("kept.txt"))
+        try write(model, "Projects/new.txt", "new occupant")
+        model.undo(); try await model.settled()
+        XCTAssertEqual(read(model, "Projects/new.txt"), "new occupant")
+        XCTAssertEqual(read(model, "Projects/kept.txt"), "import")
+    }
+
     func testConflictSkipAndKeepBoth() async throws {
         let model = try await model()
         try write(model, "Documents/a.txt", "a"); try write(model, "Documents/b.txt", "b"); try write(model, "Projects/a.txt", "kept")

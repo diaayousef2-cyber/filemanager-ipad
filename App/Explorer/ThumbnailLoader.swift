@@ -254,7 +254,7 @@ struct ThumbnailSeed {
     }
     func placeholder(_ entry: ExplorerEntry, session: UUID) -> UIImage? { placeholders.object(forKey: Self.placeholderKey(entry, session: session) as NSString) }
     func cachedFrames(_ entry: ExplorerEntry, bucket: Int, session: UUID) -> FrameSet? {
-        flipbooks.object(forKey: Self.memoryKey(entry, session: session, slot: Self.slot(live: true, bucket: ThumbnailPlan.liveBucket(pixels: Double(bucket)))) as NSString)
+        flipbooks.object(forKey: Self.memoryKey(entry, session: session, slot: Self.slot(live: true, bucket: ThumbnailPlan.liveBucket(pixels: Double(bucket), frames: entry.thumbnail?.frames ?? 1))) as NSString)
     }
     func seed(_ entry: ExplorerEntry, bucket: Int, session: UUID, allowLive: Bool) -> ThumbnailSeed {
         guard Self.supports(entry) else { return .empty }
@@ -278,7 +278,7 @@ struct ThumbnailSeed {
     /// The live frames of `entry` (nil when it has none or they cannot be made).
     func frames(for entry: ExplorerEntry, bucket: Int, model: AppModel, urgent: Bool = true) async -> FrameSet? {
         guard Self.live(entry), !ThumbnailPressure.shared.constrained else { return nil }
-        let session = model.presentationID, bucket = ThumbnailPlan.liveBucket(pixels: Double(bucket))
+        let session = model.presentationID, bucket = ThumbnailPlan.liveBucket(pixels: Double(bucket), frames: entry.thumbnail?.frames ?? 1)
         let slot = Self.slot(live: true, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
         if let set = flipbooks.object(forKey: key as NSString) { return set }
         let ticket = UUID()
@@ -288,32 +288,26 @@ struct ThumbnailSeed {
         }
     }
 
-    struct Token { let key: String; let requester: UUID; let live: Bool }
+    struct Token { let key: String; let requester: UUID }
     /// Starts work for items about to scroll into view (`pixels`: their side).
     func prefetch(_ entry: ExplorerEntry, bucket: Int, model: AppModel) -> Token? {
         guard !ThumbnailPressure.shared.constrained, Self.supports(entry) else { return nil }
         let session = model.presentationID, ticket = UUID()
         let promote: @MainActor () -> Void = { self.promote(ticket) }
-        if Self.live(entry) {
-            let bucket = ThumbnailPlan.liveBucket(pixels: Double(bucket))
-            let slot = Self.slot(live: true, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
-            guard flipbooks.object(forKey: key as NSString) == nil else { return nil }
-            let requester = frameJobs.start(key, owner: Self.owner(entry, session), promote: promote) { [weak self, weak model] in
-                guard let self, let model else { return nil }
-                return await self.makeFrames(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: false)
-            }
-            return requester.map { Token(key: key, requester: $0, live: true) }
-        }
+        // UIKit prefetch is speculative. Never decode a whole flipbook for a tile that
+        // might never appear. Its visible tile promotes the shared still request and
+        // displays that result before asking for the more expensive animation.
+        if Self.live(entry), cachedFrames(entry, bucket: bucket, session: session) != nil { return nil }
         let slot = Self.slot(live: false, bucket: bucket), key = Self.memoryKey(entry, session: session, slot: slot)
         guard images.object(forKey: key as NSString) == nil else { return nil }
         let requester = imageJobs.start(key, owner: Self.owner(entry, session), promote: promote) { [weak self, weak model] in
             guard let self, let model else { return nil }
             return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: false)
         }
-        return requester.map { Token(key: key, requester: $0, live: false) }
+        return requester.map { Token(key: key, requester: $0) }
     }
     func detach(_ token: Token) {
-        if token.live { frameJobs.detach(token.key, requester: token.requester) } else { imageJobs.detach(token.key, requester: token.requester) }
+        imageJobs.detach(token.key, requester: token.requester)
     }
 
     // MARK: Forgetting

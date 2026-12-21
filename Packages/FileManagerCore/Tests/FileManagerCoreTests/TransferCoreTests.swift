@@ -80,7 +80,7 @@ final class TransferCoreTests: XCTestCase {
 
     func testRepeatedCheckpointDoesNotRewriteAndRevocationStopsBufferedReads() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
+        defer { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: url.appendingPathExtension("tail")) }
         let spool = try SealedSpool(url: url, key: SymmetricKey(size: .bits256), identity: UUID())
         try spool.append(Data(repeating: 91, count: 3 * SealedSpool.block + 77))
         let first = try spool.commit()
@@ -97,7 +97,7 @@ final class TransferCoreTests: XCTestCase {
 
     func testSealedSpoolResumesFromItsCommittedLengthAndRefusesTampering() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
+        defer { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: url.appendingPathExtension("tail")) }
         let key = SymmetricKey(size: .bits256), id = UUID()
         var expected = Data()
         do {

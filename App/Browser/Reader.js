@@ -19,8 +19,14 @@ function fmReaderExtract(doc, baseHref) {
   const NEGATIVE = /comment|meta|footer|footnote|related|share|social|sidebar|sponsor|promo|advert|\bads?\b|ad-|banner|popup|cookie|consent|subscribe|newsletter|\bnav|menu|breadcrumb|widget|outbrain|taboola|recommend|signup|login|masthead|toolbar|modal/i;
   const POSITIVE = /article|body|content|entry|main|post|story|text|blog|prose|hentry/i;
 
-  let base;
-  try { base = new URL(baseHref || doc.baseURI || 'about:blank'); } catch (_) { base = null; }
+  // Resolve artwork/links like the originating page (including <base href>), but never
+  // attribute an article to a different site just because it uses a separate asset host.
+  const webURL = value => {
+    try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? url : null; }
+    catch (_) { return null; }
+  };
+  const page = webURL(baseHref) || webURL(doc.URL);
+  const base = webURL(doc.baseURI) || page;
   const absolute = (value, images) => {
     if (typeof value !== 'string') return null;
     const raw = value.trim();
@@ -149,7 +155,7 @@ function fmReaderExtract(doc, baseHref) {
   const title = meta('og:title') || (heading && textOf(heading).slice(0, 400)) || String(doc.title || '').trim().slice(0, 400);
   const bylineNode = doc.querySelector('[rel="author"], [itemprop="author"], .byline, .author');
   const byline = meta('author') || (bylineNode ? textOf(bylineNode).slice(0, 200) : '');
-  const site = meta('og:site_name') || (base && /^https?:$/.test(base.protocol) ? base.hostname : '');
+  const site = meta('og:site_name') || (page ? page.hostname : '');
   const html5 = doc.documentElement;
   const lang = html5 && html5.getAttribute('lang') ? html5.getAttribute('lang').slice(0, 35) : '';
   const dir = html5 && html5.getAttribute('dir') === 'rtl' ? 'rtl' : 'ltr';

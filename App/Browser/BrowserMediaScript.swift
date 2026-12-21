@@ -638,6 +638,7 @@ enum BrowserPagination {
       const tags = new Set('a article aside bdi cite del ins kbd label mark q s sub sup u var aside b blockquote br caption code dd div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img li ol p picture pre section small source span strong table tbody td th thead time tr ul'.split(' '));
       const plain = new Set('alt aria-label class colspan datetime dir height lang role rowspan sizes title width'.split(' '));
       let current = location.href, next, busy = false, failures = 0, allowed = false, dismissed = false, restUntil = 0, joined = 0;
+      let active, generation = 0, routeKey = globalThis.navigation?.currentEntry?.key;
       const guessed = new Set();
       let appended, imageGrid, scroller;
       let siteHeight = 0, siteScrolls = false, siteAsked = false;
@@ -1221,13 +1222,14 @@ enum BrowserPagination {
       }
       const pageHeight = () => (scroller?.deref() ?? document.scrollingElement ?? document.documentElement).scrollHeight;
       /** Whether the site is adding entries itself near its end; then this stays out of its way. */
-      async function siteLoads() {
+      async function siteLoads(owns) {
         // Settled once for a page: this one adds its pages here, so no later wait is needed.
         if (siteAsked && !siteScrolls) return false;
         siteAsked = true;
         const before = pageHeight();
         if (siteScrolls && before > siteHeight + 80) { siteHeight = before; return true; }
         await new Promise(done => setTimeout(done, globalThis.fmPagingPatience ?? 650));
+        if (!owns()) return false;
         const after = pageHeight();
         siteScrolls = after > before + 80;
         siteHeight = after;
@@ -1235,7 +1237,10 @@ enum BrowserPagination {
       }
       /** A site that changed its address without loading: start over. */
       function sync() {
-        if (current === location.href) return;
+        const key = globalThis.navigation?.currentEntry?.key;
+        if (current === location.href && key === routeKey) return;
+        generation++; routeKey = key; active?.abort(); active = undefined; busy = false;
+        allowed = false; dismissed = false; restUntil = 0; scroller = undefined;
         current = location.href; next = undefined; failures = 0; joined = 0; chunks.clear(); thumbnails.clear(); guessed.clear();
         appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteAsked = false; siteHeight = 0;
       }
@@ -1247,25 +1252,19 @@ enum BrowserPagination {
         const address = next === undefined ? nextLink(document, current) : next;
         return !!address && (imageSearch(address) || !!getRegion(document)[1]);
       };
-      /** The page about to join, for the button to show its number before it arrives. */
-      function announce() {
-        if (moreButton()) return;
-        const address = next === undefined ? nextLink(document, current) : next;
-        if (!address) return;
-        const number = pageNumber(address) ?? (pageNumber(current) ?? 1) + joined + 1;
-        globalThis.webkit?.messageHandlers.pagination?.postMessage({joined: number, address});
-      }
-      globalThis.fmPagingAllow = () => {
-        allowed = true; dismissed = false;
+      globalThis.fmPagingAllow = async () => {
         sync();
-        if (!busy && failures < 2) announce();
-        return globalThis.fmNextPage(true);
+        if (busy) return false;
+        allowed = true; dismissed = false;
+        const owner = generation, delivered = await globalThis.fmNextPage(true);
+        if (owner === generation && !delivered && !joined) allowed = false;
+        return delivered;
       };
       globalThis.fmPagingHide = () => { dismissed = true; };
       /** With `consent`, only once the overlay button was pressed on this page. */
       globalThis.fmNextPage = async (consent = false) => {
-        if (busy || document.hidden || (consent && !allowed)) return false;
         sync();
+        if (busy || document.hidden || (consent && !allowed)) return false;
         if (failures >= 2 || performance.now() < restUntil) return false;
         const more = moreButton();
         if (more) { const [button, height] = more; clicked.set(button, height); button.click(); return true; }
@@ -1274,16 +1273,20 @@ enum BrowserPagination {
         const images = imageSearch(address) && (imageSearch(current) || !!searchNextLink(document, current));
         if (!images && !getRegion(document)[1]) return false;
         busy = true;
-        const controller = new AbortController();
+        const controller = new AbortController(), owner = generation, origin = current, key = routeKey;
+        active = controller;
+        const owns = () => active === controller && owner === generation && origin === location.href &&
+          key === globalThis.navigation?.currentEntry?.key && !controller.signal.aborted;
         let timeout;
         try {
-          if (!images && await siteLoads()) return false;
-          if (location.href !== current) return false;
+          if (!images && await siteLoads(owns)) return false;
+          if (!owns()) return false;
           // A site that filled in some pages itself: pass over what is already here.
           for (let hop = 0; hop < 4 && address; hop++) {
             clearTimeout(timeout);
             timeout = setTimeout(() => controller.abort(), 8000);
             const response = await fetch(address, {credentials: 'same-origin', mode: 'same-origin', signal: controller.signal});
+            if (!owns()) { void response.body?.cancel().catch(() => {}); return false; }
             // Too many requests: wait as long as the site asks (3–60 s), then go on where it stopped.
             if (response.status === 429 || response.status === 503) {
               const asked = Number(response.headers.get('Retry-After'));
@@ -1296,7 +1299,7 @@ enum BrowserPagination {
               failures++; return false;
             }
             const html = await boundedHTML(response);
-            if (location.href !== current) return false;
+            if (!owns()) return false;
             if (!html) { failures++; return false; }
             const doc = new DOMParser().parseFromString(html, 'text/html');
             const before = describe(doc);
@@ -1320,9 +1323,14 @@ enum BrowserPagination {
           }
           failures++;
           return false;
-        } catch (error) { note({address: clip(address, 200), error: clip(error?.message ?? error, 200)}); failures++; return false; }
-        finally { clearTimeout(timeout); busy = false; }
+        } catch (error) {
+          if (owns()) { note({address: clip(address, 200), error: clip(error?.message ?? error, 200)}); failures++; }
+          return false;
+        } finally { clearTimeout(timeout); if (active === controller) { active = undefined; busy = false; } }
       };
+      globalThis.navigation?.addEventListener?.('currententrychange', sync);
+      addEventListener('popstate', sync);
+      addEventListener('pagehide', () => { generation++; active?.abort(); active = undefined; busy = false; });
       const positions = new WeakMap();
       let lastSignal = -Infinity, lower = false;
       const post = value => globalThis.webkit?.messageHandlers.pagination?.postMessage(value);

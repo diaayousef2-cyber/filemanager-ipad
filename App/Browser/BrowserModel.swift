@@ -1211,19 +1211,24 @@ private struct LibraryFile: Codable {
         close(tabs.filter { ids.contains($0.id) }, in: sessionIndex, remember: true)
     }
 
-    func closedTab(_ tab: BrowserTab, index: Int) -> ClosedTab { ClosedTab(tab: tab, index: index, history: pageHistory(tab.id)) }
+    func closedTab(_ tab: BrowserTab, index: Int, session: UUID) -> ClosedTab {
+        ClosedTab(tab: tab, index: index, history: pageHistory(tab.id), session: session)
+    }
 
     /// `keepingForward`: Forward will bring the tab back, with what lies ahead of it.
-    func close(_ closing: [BrowserTab], in session: Int, remember: Bool, keepingForward: Bool = false) {
+    func close(_ closing: [BrowserTab], in session: Int, remember: Bool, keepingForward: Bool = false, captured: ClosedTab? = nil) {
         guard !closing.isEmpty else { return }
         var group = sessions[session]
         let ids = Set(closing.map(\.id))
         let previous = group.tabs.firstIndex(where: { $0.id == group.selected }) ?? 0
-        if remember {
-            let kept = group.tabs.enumerated().filter { ids.contains($0.element.id) && $0.element.address != "about:blank" }.map { closedTab($0.element, index: $0.offset) }
-            if !kept.isEmpty { recentlyClosed[group.id] = Array(((recentlyClosed[group.id] ?? []) + kept).suffix(50)) }
-            if kept.count > 1 { offerUndo(ClosedBatch(tabs: kept.map(\.id), selected: group.selected.flatMap { ids.contains($0) ? $0 : nil })) }
-        }
+        let kept: [ClosedTab] = remember ? group.tabs.enumerated().compactMap { index, tab in
+            guard ids.contains(tab.id), tab.address != "about:blank" else { return nil }
+            if let captured, captured.id == tab.id, captured.session == group.id { return captured }
+            return closedTab(tab, index: index, session: group.id)
+        } : []
+        if !kept.isEmpty { recentlyClosed[group.id] = Array(((recentlyClosed[group.id] ?? []) + kept).suffix(50)) }
+        let previousSelection = group.selected.flatMap { ids.contains($0) ? $0 : nil }
+        var placeholder: BrowserTab?
         let order = group.tabs.map(\.id)
         let openers = Dictionary(uniqueKeysWithValues: group.tabs.compactMap { tab in tab.opener.map { (tab.id, $0) } })
         let shown = group.selected ?? order[previous]
@@ -1234,8 +1239,12 @@ private struct LibraryFile: Codable {
         }
         if group.tabs.isEmpty {
             group.tabs = [newTabEntry(privateBrowsing: group.incognito == true)]
+            placeholder = group.tabs[0]
             // The person closed the last tab: the browser gives way to the files.
             if remember { lastTabClosed &+= 1 }
+        }
+        if kept.count > 1 {
+            offerUndo(ClosedBatch(session: group.id, tabs: kept.map(\.event), placeholder: placeholder, selected: previousSelection))
         }
         if let split = group.split, ids.contains(split.leading) || ids.contains(split.trailing) {
             group.split = nil

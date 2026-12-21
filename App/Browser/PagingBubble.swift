@@ -53,12 +53,11 @@ extension BrowserModel {
     }
 
     /// The button was pressed: this page joins its next pages until it is loaded again.
-    /// The page tells the number of the page it is fetching at once, so the button turns into that number
-    /// without going away; a page whose own button loads more (no number) lets the button go when done.
+    /// Keep the offer retryable if fetching fails. Only a page actually appended earns a number.
     func allowPaging(_ tab: UUID) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        views[tab]?.callAsyncJavaScript("return (await globalThis.fmPagingAllow?.()) ?? false", arguments: [:], in: nil, in: BrowserPagination.world) { [weak self] _ in
-            self?.pagingOffers.offer(tab, false)
+        views[tab]?.callAsyncJavaScript("return (await globalThis.fmPagingAllow?.()) ?? false", arguments: [:], in: nil, in: BrowserPagination.world) { [weak self] result in
+            if (try? result.get() as? Bool) == true { self?.pagingOffers.offer(tab, false) }
         }
     }
 

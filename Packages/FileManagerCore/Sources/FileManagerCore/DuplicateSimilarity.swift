@@ -104,66 +104,76 @@ public struct DuplicateSampleGrid: Sendable, Equatable {
 }
 
 public struct VisualMediaSignature: Sendable {
-    fileprivate let grid: DuplicateSampleGrid?
-    fileprivate let frames: [VisualFingerprint?]
-    public var indexFrames: [VisualFingerprint] { frames.compactMap { $0 } }
-    public init(still: VisualFingerprint) { grid = nil; frames = [still] }
+    /// Photos dominate many large libraries. Store their one fingerprint inline
+    /// rather than allocating a separate one-element array for every photo.
+    fileprivate enum Storage: Sendable {
+        case still(VisualFingerprint)
+        case movie(DuplicateSampleGrid, [VisualFingerprint?])
+    }
+    fileprivate let storage: Storage
+    public var indexFrames: [VisualFingerprint] {
+        switch storage {
+        case .still(let frame): return [frame]
+        case .movie(_, let frames): return frames.compactMap { $0 }
+        }
+    }
+    public init(still: VisualFingerprint) { storage = .still(still) }
     public init?(movie grid: DuplicateSampleGrid, frames: [VisualFingerprint?]) {
         guard frames.count == grid.count, frames.lazy.compactMap({ $0 }).prefix(3).count == 3 else { return nil }
-        self.grid = grid; self.frames = frames
+        storage = .movie(grid, frames)
     }
 }
 
 public enum VisualSimilarity {
     public static let frameThreshold = 0.86
-    private struct Evidence { var count = 0, weight = 0.0, first = 0, last = 0 }
     public static func score(_ a: VisualMediaSignature, _ b: VisualMediaSignature) -> Double? {
-        switch (a.grid, b.grid) {
-        case (nil, nil): return a.frames[0].flatMap { first in b.frames[0].flatMap { first.match(to: $0) } }
-        case let (aGrid?, bGrid?):
-            if aGrid.interval >= bGrid.interval { return video(a, aGrid, b, bGrid) }
-            return video(b, bGrid, a, aGrid)
+        switch (a.storage, b.storage) {
+        case let (.still(left), .still(right)): return left.match(to: right)
+        case let (.movie(ag, af), .movie(bg, bf)):
+            if ag.interval >= bg.interval { return video(af, ag, bf, bg) }
+            return video(bf, bg, af, ag)
         default: return nil
         }
     }
 
-    /// Vote for a single temporal offset. Each source or excerpt frame can vote only
-    /// once per offset, even for repeated visuals. A shared intro or reordered slideshow
-    /// cannot earn credit from unrelated positions. Missing frames retain their time slots.
-    private static func video(_ coarse: VisualMediaSignature, _ cg: DuplicateSampleGrid,
-                              _ fine: VisualMediaSignature, _ fg: DuplicateSampleGrid) -> Double? {
-        let shorter = min(cg.duration, fg.duration)
-        let ratio = cg.interval / fg.interval
+    /// Evaluate one alignment at a time, using the same time grid, match
+    /// threshold, and coverage rules as exhaustive pairwise voting. Only
+    /// geometric impossibilities are skipped; no perceptual evidence is lost.
+    private static func video(_ coarse: [VisualFingerprint?], _ cg: DuplicateSampleGrid,
+                              _ fine: [VisualFingerprint?], _ fg: DuplicateSampleGrid) -> Double? {
+        let shorter = min(cg.duration, fg.duration), ratio = cg.interval / fg.interval
         guard shorter / cg.interval >= 2, ratio.isFinite, ratio <= 32 else { return nil }
         let expected = max(3, min(cg.count, fg.count, Int((shorter / cg.interval).rounded())))
-        // An alignment can only cover the required fraction if the fine timeline
-        // starts between these times. Limit the inner loop before expensive spatial
-        // comparisons, not after them. One extra bin at each end handles rounding.
-        let overlapNeeded = shorter * 0.65 - fg.interval / 2
-        let origin = cg.first - fg.first
-        let lo = Int(floor((overlapNeeded - fg.duration - origin) / fg.interval)) - 1
-        let hi = Int(ceil((cg.duration - overlapNeeded - origin) / fg.interval)) + 1
-        var evidence: [Int: Evidence] = [:]
-        for (i, frame) in coarse.frames.enumerated() {
-            guard let frame else { continue }
-            let coarseBin = Int((Double(i) * ratio).rounded())
-            let first = max(0, coarseBin - hi), last = min(fine.frames.count - 1, coarseBin - lo)
-            guard first <= last else { continue }
-            for j in first...last {
-                let bucket = coarseBin - j
+        let origin = cg.first - fg.first, minSpan = shorter * 0.65
+        let required = max(3, Int(ceil(0.65 * Double(expected))))
+        return withUnsafeTemporaryAllocation(of: Int.self, capacity: coarse.count) { bins in
+            for i in coarse.indices { bins[i] = Int((Double(i) * ratio).rounded()) }
+            let lo = max(-(fine.count - 1), Int(floor((minSpan - fg.interval / 2 - fg.duration - origin) / fg.interval)) - 1)
+            let hi = min(bins[coarse.count - 1], Int(ceil((cg.duration - minSpan + fg.interval / 2 - origin) / fg.interval)) + 1)
+            guard lo <= hi else { return nil }
+            var best = 0.0, begin = 0, end = 0
+            for bucket in lo...hi {
+                while begin < coarse.count && bins[begin] < bucket { begin += 1 }
+                while end < coarse.count && bins[end] < bucket + fine.count { end += 1 }
+                let count = end - begin
+                guard count >= required, Double(count) * cg.interval >= minSpan else { continue }
                 let offset = origin + Double(bucket) * fg.interval
                 let overlap = min(cg.duration, offset + fg.duration) - max(0, offset)
-                guard overlap + fg.interval / 2 >= shorter * 0.65,
-                      let other = fine.frames[j], let score = frame.match(to: other) else { continue }
-                var hit = evidence[bucket] ?? Evidence(first: i, last: i)
-                hit.count += 1; hit.weight += score; hit.last = i; evidence[bucket] = hit
+                guard overlap + fg.interval / 2 >= minSpan else { continue }
+                var hits = 0, first = 0, last = 0, weight = 0.0
+                for i in begin..<end {
+                    if hits + end - i < required { break }
+                    guard let frame = coarse[i], let other = fine[bins[i] - bucket],
+                          let score = frame.match(to: other) else { continue }
+                    if hits == 0 { first = i }
+                    hits += 1; last = i; weight += score
+                }
+                guard hits >= required, Double(last - first + 1) * cg.interval >= minSpan else { continue }
+                best = max(best, weight / Double(max(expected, hits)))
+                if best == 1 { return best }
             }
+            return best >= 0.65 ? best : nil
         }
-        var best = 0.0
-        for hit in evidence.values where hit.count >= 3 && Double(hit.last - hit.first + 1) * cg.interval >= shorter * 0.65 {
-            best = max(best, hit.weight / Double(max(expected, hit.count)))
-        }
-        return best >= 0.65 ? best : nil
     }
 }
 

@@ -52,8 +52,9 @@ extension VideoRendering {
         struct Placed { var range: CMTimeRange; var lane: Int; var transform: CGAffineTransform; var upright: CGSize; var fadeIn: CMTime; var sound: Bool }
         var placed: [Placed] = []
         var cursor = CMTime.zero
-        var fps = 24.0
+        var fps = 0.0
         for (index, clip) in clips.enumerated() {
+            try Task.checkCancellation()
             guard clip.start.isFinite, clip.end.isFinite, clip.end - clip.start >= 0.05, (0.25...4).contains(clip.speed),
                   let source = try await clip.asset.loadTracks(withMediaType: .video).first else { throw FMError.unsupported("Every clip needs a video track Apple's editor supports.") }
             let range = CMTimeRange(start: CMTime(seconds: clip.start, preferredTimescale: 600), end: CMTime(seconds: clip.end, preferredTimescale: 600))
@@ -67,7 +68,7 @@ extension VideoRendering {
             try videos[lane].insertTimeRange(range, of: source, at: start)
             if clip.speed != 1 { videos[lane].scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: length) }
             var sound = false
-            if !clip.muted, soundtrack == nil || style.keepClipSound, let audio = try await clip.asset.loadTracks(withMediaType: .audio).first {
+            if !clip.muted, soundtrack == nil || style.keepClipSound, let audio = try await defaultProgram(clip.asset.loadTracks(withMediaType: .audio)) {
                 try sounds[lane].insertTimeRange(range, of: audio, at: start)
                 if clip.speed != 1 { sounds[lane].scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: length) }
                 sound = true
@@ -82,13 +83,21 @@ extension VideoRendering {
         }
         let total = cursor
         var mixes: [AVMutableAudioMixInputParameters] = []
-        if let soundtrack, let music = try await soundtrack.loadTracks(withMediaType: .audio).first {
+        if let soundtrack {
+            guard let music = try await defaultProgram(soundtrack.loadTracks(withMediaType: .audio)) else {
+                throw FMError.unsupported("The soundtrack has no readable audio.")
+            }
+            let available = try await music.load(.timeRange)
+            guard available.isValid, available.duration.seconds.isFinite, available.duration.seconds >= 0.1,
+                  ceil(total.seconds / available.duration.seconds) <= 16_384 else {
+                throw FMError.unsupported("Choose a longer soundtrack for a project of this length.")
+            }
             let track = try track(.audio)
-            let length = try await soundtrack.load(.duration)
             var at = CMTime.zero
-            while at < total, length.seconds > 0.1 {
-                let piece = CMTimeMinimum(length, total - at)
-                try track.insertTimeRange(CMTimeRange(start: .zero, duration: piece), of: music, at: at)
+            while at < total {
+                try Task.checkCancellation()
+                let piece = CMTimeMinimum(available.duration, total - at)
+                try track.insertTimeRange(CMTimeRange(start: available.start, duration: piece), of: music, at: at)
                 at = at + piece
             }
             let mix = AVMutableAudioMixInputParameters(track: track)
@@ -160,7 +169,7 @@ extension VideoRendering {
         }
         let video = AVMutableVideoComposition()
         video.renderSize = render
-        video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps.rounded()))
+        video.frameDuration = frameDuration(fps)
         video.instructions = instructions
         let audioMix: AVMutableAudioMix? = mixes.isEmpty ? nil : { let mix = AVMutableAudioMix(); mix.inputParameters = mixes; return mix }()
         return (composition, video, audioMix)

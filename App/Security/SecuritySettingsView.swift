@@ -4,6 +4,8 @@ import FileManagerCore
 /// Settings → Passcode & Security, shown while the private library is open.
 struct SecuritySettingsView: View {
     @EnvironmentObject private var model: AppModel
+    let session: UUID
+    private var current: Bool { model.inVault && model.privateAlbumSession == session }
     @State private var security: VaultSecurity?
     @State private var sheet: SecuritySheet?
     @State private var message: String?
@@ -28,7 +30,7 @@ struct SecuritySettingsView: View {
             if let security, security.biometricKind != .none {
                 Section {
                     Toggle(isOn: Binding(get: { security.biometrics }, set: { value in
-                        if value { sheet = .enableBiometrics } else { run { try await model.vault.disableBiometrics() } }
+                        if value { sheet = .enableBiometrics } else { run { try await model.vault.disableBiometrics(session: session) } }
                     })) { Label(biometricTitle(security.biometricKind), systemImage: security.biometricKind == .touchID ? "touchid" : "faceid") }
                     .accessibilityIdentifier("security.biometrics")
                 } footer: {
@@ -47,7 +49,7 @@ struct SecuritySettingsView: View {
                     Button(security.secondPasscode ? "Change Second Passcode…" : "Set Up Second Passcode…", systemImage: "rectangle.on.rectangle") { sheet = .secondPasscode }
                         .accessibilityIdentifier("security.second")
                     if security.secondPasscode {
-                        Button("Turn Off Second Passcode", systemImage: "lock.slash") { run { try await model.vault.removeSecondPasscode(erasingContents: false) } }
+                        Button("Turn Off Second Passcode", systemImage: "lock.slash") { run { try await model.vault.removeSecondPasscode(erasingContents: false, session: session) } }
                     }
                     Button("Erase Second Library…", systemImage: "trash", role: .destructive) { confirmEraseSecond = true }
                 } header: { Text("Second Library") } footer: {
@@ -67,7 +69,7 @@ struct SecuritySettingsView: View {
         .task { await reload() }
         .sheet(item: $sheet, onDismiss: { Task { await reload() } }) { route in sheetContent(route) }
         .alert("Erase the second library?", isPresented: $confirmEraseSecond) {
-            Button("Erase", role: .destructive) { run { try await model.vault.removeSecondPasscode(erasingContents: true) } }
+            Button("Erase", role: .destructive) { run { try await model.vault.removeSecondPasscode(erasingContents: true, session: session) } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Every file in the second library is deleted and its passcode stops working. This cannot be undone.") }
         .alert("Passcode & Security", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -78,14 +80,14 @@ struct SecuritySettingsView: View {
     @ViewBuilder private func sheetContent(_ route: SecuritySheet) -> some View {
         switch route {
         case .changePasscode:
-            PasscodeSheet(mode: .change) { current, new in try await model.vault.changePasscode(current: current, new: new) }
+            PasscodeSheet(mode: .change) { current, new in try await model.vault.changePasscode(current: current, new: new, session: session) }
         case .enableBiometrics:
             PasscodeSheet(mode: .verify(title: "Turn On " + biometricTitle(security?.biometricKind ?? .faceID))) { current, _ in
-                try await model.vault.enableBiometrics(passcode: current)
+                try await model.vault.enableBiometrics(passcode: current, session: session)
             }
         case .secondPasscode:
             PasscodeSheet(mode: .new(title: "Second Passcode", note: "Choose a passcode that differs from your main one. It opens the second library.")) { _, new in
-                try await model.vault.setSecondPasscode(new)
+                try await model.vault.setSecondPasscode(new, session: session)
             }
         }
     }
@@ -93,32 +95,42 @@ struct SecuritySettingsView: View {
     private func biometricTitle(_ kind: BiometricKind) -> String {
         switch kind { case .touchID: return "Touch ID"; case .opticID: return "Optic ID"; default: return "Face ID" }
     }
-    private func reload() async { security = try? await model.vault.security() }
+    private func reload() async {
+        guard current else { return }
+        let info = try? await model.vault.security()
+        if current { security = info }
+    }
     private func run(_ action: @escaping () async throws -> Void) {
+        guard current else { return }
         Task {
-            do { try await action() } catch { message = error.localizedDescription }
+            guard current else { return }
+            do { try await action() } catch { if current { message = error.localizedDescription } }
             await reload()
         }
     }
     private func findLostFiles() {
+        guard current, !checking else { return }
         checking = true; integrity = nil
         Task {
             do {
-                let found = try await model.vault.recoverLostFiles()
+                let found = try await model.vault.recoverLostFiles(session: session)
+                guard current else { return }
                 integrity = found == 0 ? "No lost files: every file has its record." : AppModel.count(found, "file") + " put back in “Recovered Files” or in their folders."
                 if found > 0 { await model.refresh() }
-            } catch { integrity = error.localizedDescription }
-            checking = false
+            } catch { if current { integrity = error.localizedDescription } }
+            if current { checking = false }
         }
     }
     private func checkIntegrity() {
+        guard current, !checking else { return }
         checking = true; integrity = nil
         Task {
             do {
-                let damaged = try await model.vault.verifySample(files: 400)
+                let damaged = try await model.vault.verifySample(files: 400, session: session)
+                guard current else { return }
                 integrity = damaged.isEmpty ? "Checked up to 400 files at random: no damage found." : "Damaged: " + damaged.joined(separator: ", ")
-            } catch { integrity = error.localizedDescription }
-            checking = false
+            } catch { if current { integrity = error.localizedDescription } }
+            if current { checking = false }
         }
     }
 }

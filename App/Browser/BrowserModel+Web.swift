@@ -658,7 +658,7 @@ extension BrowserModel {
     /// Clears the current session's history from `since` on (nil: all of it).
     func clearHistory(since: Date? = nil) {
         history.remove(session: selectedSession, since: since)
-        if since == nil { clearRecentlyClosed(selectedSession) }
+        clearRecentlyClosed(selectedSession, since: since)
         if !incognito { save(.history) }
     }
 
@@ -673,7 +673,7 @@ extension BrowserModel {
         for profile in profiles {
             if clearHistory {
                 history.remove(session: profile, since: since)
-                if since == nil { clearRecentlyClosed(profile) }
+                clearRecentlyClosed(profile, since: since)
             }
             if siteData {
                 trustExceptions[profile] = nil

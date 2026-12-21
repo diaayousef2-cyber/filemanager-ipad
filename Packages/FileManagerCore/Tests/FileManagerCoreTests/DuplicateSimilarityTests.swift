@@ -63,6 +63,60 @@ final class DuplicateSimilarityTests: XCTestCase {
         let gapScore = VisualSimilarity.score(source, VisualMediaSignature(movie: grid, frames: withGap)!) ?? 0
         XCTAssertEqual(gapScore, 5.0 / 6, accuracy: 0.0001, "a failed decode must not shift later times")
     }
+    func testOffsetSearchEqualsIndependentPairwiseVotes() throws {
+        // Deliberately enumerate EVERY pair, aggregate votes by offset, and
+        // apply the coverage tests only at the end: independent of the
+        // production geometry pruning, early exit, and inline photo storage.
+        func exhaustive(_ a: [VisualFingerprint?], _ ag: DuplicateSampleGrid,
+                        _ b: [VisualFingerprint?], _ bg: DuplicateSampleGrid) -> Double? {
+            if ag.interval < bg.interval { return exhaustive(b, bg, a, ag) }
+            let short = min(ag.duration, bg.duration), ratio = ag.interval / bg.interval
+            guard short / ag.interval >= 2, ratio <= 32 else { return nil }
+            let expected = max(3, min(ag.count, bg.count, Int((short / ag.interval).rounded())))
+            var groups: [Int: (n: Int, first: Int, last: Int, weight: Double)] = [:]
+            for i in a.indices {
+                guard let left = a[i] else { continue }
+                for j in b.indices {
+                    guard let right = b[j], let weight = VisualSimilarity.score(.init(still: left), .init(still: right)) else { continue }
+                    let bucket = Int((Double(i) * ratio).rounded()) - j
+                    var e = groups[bucket] ?? (0, i, i, 0)
+                    e.n += 1; e.last = i; e.weight += weight; groups[bucket] = e
+                }
+            }
+            var best = 0.0
+            for (bucket, hit) in groups {
+                let offset = ag.first - bg.first + Double(bucket) * bg.interval
+                let overlap = min(ag.duration, offset + bg.duration) - max(0, offset)
+                if hit.n >= 3 && overlap + bg.interval / 2 >= short * 0.65 &&
+                    Double(hit.last - hit.first + 1) * ag.interval >= short * 0.65 {
+                    best = max(best, hit.weight / Double(max(expected, hit.n)))
+                }
+            }
+            return best >= 0.65 ? best : nil
+        }
+        var rng: UInt64 = 0xD15E_A5E0
+        func next(_ count: Int) -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 32) % UInt64(count))
+        }
+        let durations = [0.22, 0.96, 1.5, 1.51, 2.3, 3.5, 6, 8, 12, 16, 16.1, 24, 31.5, 64, 130, 560]
+        let pool = (0..<12).map { pattern(UInt64($0 + 1)) }
+        for iteration in 0..<360 {
+            let ag = try XCTUnwrap(DuplicateSampleGrid(duration: durations[next(durations.count)]))
+            let bg = try XCTUnwrap(DuplicateSampleGrid(duration: iteration % 4 == 0 ? ag.duration : durations[next(durations.count)]))
+            func frames(_ grid: DuplicateSampleGrid, invert: Bool) -> [VisualFingerprint?] {
+                (0..<grid.count).map { i in
+                    if i >= 3, next(9) == 0 { return nil }
+                    let index = Int((grid.time(at: i) * 4).rounded())
+                    return pool[iteration % 3 == 0 ? 0 : (iteration % 3 == 1 ? (invert ? 300_000 - index : index) % pool.count : next(pool.count))]
+                }
+            }
+            let a = frames(ag, invert: false), b = frames(bg, invert: iteration % 5 == 0)
+            let asig = try XCTUnwrap(VisualMediaSignature(movie: ag, frames: a))
+            let bsig = try XCTUnwrap(VisualMediaSignature(movie: bg, frames: b))
+            XCTAssertEqual(VisualSimilarity.score(asig, bsig), exhaustive(a, ag, b, bg), "trial \(iteration)")
+        }
+    }
     func testSampleBudgetsAndSeededTrimmedClips() {
         for duration: Double in [0, -1, .nan, .infinity, 0.00001, Double.greatestFiniteMagnitude] {
             XCTAssertNil(DuplicateSampleGrid(duration: duration))

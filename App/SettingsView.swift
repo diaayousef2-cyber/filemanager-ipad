@@ -4,20 +4,6 @@ import FileManagerCore
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var instructions = false
-    @State private var libraryMessage: String?
-    @State private var exporting = false
-    @State private var confirmExport = false
-    @State private var backingUp = false
-    @State private var mainLibrary = false
-    @State private var confirmRestore = false
-    @State private var choosingRestore = false
-    @State private var restoreSource: RestoreSource?
-    private struct RestoreSource: Identifiable {
-        let id = UUID()
-        let url: URL
-        let progress = Progress(totalUnitCount: -1)
-    }
     var body: some View {
         Form {
             Section("Browsing") {
@@ -37,21 +23,8 @@ struct SettingsView: View {
             Section("Library Tools") {
                 NavigationLink { DuplicateFinderView() } label: { Label("Find Duplicates", systemImage: "doc.on.doc.magnifyingglass") }
             }
-            if model.inVault {
-                Section {
-                    NavigationLink { SecuritySettingsView() } label: { Label("Passcode & Security", systemImage: "lock.shield") }
-                        .accessibilityIdentifier("settings.security")
-                    Button("Back Up Private Library…", systemImage: "externaldrive.badge.plus") { backingUp = true }
-                        .accessibilityIdentifier("settings.backup")
-                    if mainLibrary {
-                        Button("Restore from a Backup…", systemImage: "arrow.counterclockwise", role: .destructive) { confirmRestore = true }
-                            .accessibilityIdentifier("settings.restore")
-                    }
-                    Button("Backup & Recovery Guide", systemImage: "questionmark.circle") { instructions = true }
-                    Button("Export Entire Library Without Encryption…", systemImage: "lock.open") { confirmExport = true }
-                } header: { Text("Private Library") } footer: {
-                    Text("A backup stays encrypted. It opens with your passcode on any iPad and in the Windows recovery tool.")
-                }
+            if model.inVault, let session = model.privateAlbumSession {
+                PrivateLibrarySettings(session: session).id(session)
             }
             Section("Browser") {
                 if !model.inVault || model.privateBrowser != nil {
@@ -72,58 +45,74 @@ struct SettingsView: View {
                 Text("Built for iPad. No analytics, account, or server. Websites and downloads connect directly to the addresses you open.").font(.caption).foregroundStyle(.secondary)
             }
         }.navigationTitle("Settings")
-        .task(id: model.presentationID) {
-            mainLibrary = false
-            if model.inVault { mainLibrary = (try? await model.vault.security())?.mainLibrary == true }
+    }
+}
+
+/// Give delayed file pickers, alerts and passcode prompts immutable ownership of
+/// the unlock they came from; a new Settings tree must never adopt an old reply.
+private struct PrivateLibrarySettings: View {
+    @EnvironmentObject private var model: AppModel
+    let session: UUID
+    private var current: Bool { model.inVault && model.privateAlbumSession == session }
+    @State private var instructions = false
+    @State private var libraryMessage: String?
+    private enum FolderPurpose { case backup, restore, export }
+    @State private var folderPurpose: FolderPurpose = .backup
+    @State private var choosingFolder = false
+    @State private var confirmExport = false
+    @State private var mainLibrary = false
+    @State private var confirmRestore = false
+    @State private var restoreSource: RestoreSource?
+    private struct RestoreSource: Identifiable {
+        let id = UUID()
+        let url: URL
+        let progress = Progress(totalUnitCount: -1)
+    }
+    var body: some View {
+        Section {
+            NavigationLink { SecuritySettingsView(session: session) } label: { Label("Passcode & Security", systemImage: "lock.shield") }
+                .accessibilityIdentifier("settings.security")
+            Button("Back Up Private Library…", systemImage: "externaldrive.badge.plus") { choose(.backup) }
+                .accessibilityIdentifier("settings.backup")
+            if mainLibrary {
+                Button("Restore from a Backup…", systemImage: "arrow.counterclockwise", role: .destructive) { confirmRestore = true }
+                    .accessibilityIdentifier("settings.restore")
+            }
+            Button("Backup & Recovery Guide", systemImage: "questionmark.circle") { instructions = true }
+            Button("Export Entire Library Without Encryption…", systemImage: "lock.open") { confirmExport = true }
+        } header: { Text("Private Library") } footer: {
+            Text("A backup stays encrypted. It opens with your passcode on any iPad and in the Windows recovery tool.")
+        }
+        .task {
+            let info = try? await model.vault.security()
+            if current, !Task.isCancelled { mainLibrary = info?.mainLibrary == true }
         }
         .alert("Reset both private libraries?", isPresented: $confirmRestore) {
-            Button("Choose Backup…", role: .destructive) { choosingRestore = true }
+            Button("Choose Backup…", role: .destructive) { choose(.restore) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Restoring replaces everything in both private libraries, including files, Recently Deleted, passcodes and unfinished transfers. This cannot be undone. Public files and app preferences stay. Keep a separate backup first. Enough free space for the restored copy is required.")
         }
-        .background {
-            Color.clear.fileImporter(isPresented: $choosingRestore, allowedContentTypes: [.folder]) { result in
-                do { restoreSource = RestoreSource(url: try result.get()) }
-                catch { libraryMessage = error.localizedDescription }
-            }
-        }
         .sheet(item: $restoreSource) { source in
             PasscodeSheet(mode: .verify(title: "Restore Private Library"), restoreProgress: source.progress) { code, _ in
-                try await model.replaceVault(from: source.url, passcode: code, progress: source.progress)
-            }
-        }
-        .fileImporter(isPresented: $backingUp, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case .success(let parent):
-                model.run("Backing up library", onError: { libraryMessage = $0.localizedDescription }) {
-                    let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
-                    let app = model
-                    let report = try await app.vault.backup(into: parent) { done, total in app.report(Int(done / 1_048_576), Int(total / 1_048_576)) }
-                    var text = "Saved “\(report.folder.lastPathComponent)”. Every chunk was checked while copying. It opens with your passcode."
-                    if !report.damaged.isEmpty {
-                        text += " " + AppModel.count(report.damaged.count, "file") + " in the library " + (report.damaged.count == 1 ? "is" : "are") + " damaged and could not be copied: " + report.damaged.prefix(5).joined(separator: ", ") + "."
-                    }
-                    libraryMessage = text
-                }
-            case .failure(let error): libraryMessage = error.localizedDescription
+                try await model.replaceVault(from: source.url, passcode: code, progress: source.progress, session: session)
             }
         }
         .confirmationDialog("Create an unencrypted copy of the entire library?", isPresented: $confirmExport, titleVisibility: .visible) {
-            Button("Choose export location") { exporting = true }
+            Button("Choose export location") { choose(.export) }
         } message: { Text("Every file and folder will be copied to a new folder you choose. The exported files will be readable without a passcode. The encrypted originals stay in your library.") }
-        .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case .success(let parent):
-                model.run("Exporting library", onError: { libraryMessage = $0.localizedDescription }) {
-                    let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
-                    let destination = parent.appendingPathComponent("File Manager Export " + UUID().uuidString.prefix(8), isDirectory: true)
-                    let app = model
-                    try await app.vault.exportDecrypted(to: destination) { done, total in app.report(done, total) }
-                    libraryMessage = "The complete decrypted library was exported to " + destination.lastPathComponent + "."
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+            guard current else { return }
+            do {
+                let folder = try result.get()
+                switch folderPurpose {
+                case .backup: backUp(to: folder)
+                case .restore: restoreSource = RestoreSource(url: folder)
+                case .export: export(to: folder)
                 }
-            case .failure(let error): libraryMessage = error.localizedDescription
-            }
+            } catch let error as CocoaError where error.code == .userCancelled {
+                // Dismissing Files is not a failed backup.
+            } catch { libraryMessage = error.localizedDescription }
         }
         .alert("Private Library", isPresented: Binding(get: { libraryMessage != nil }, set: { if !$0 { libraryMessage = nil } })) { Button("OK") { libraryMessage = nil } } message: { Text(libraryMessage ?? "") }
         .sheet(isPresented: $instructions) {
@@ -140,6 +129,36 @@ struct SettingsView: View {
                     }.padding(28)
                 }.navigationTitle("Backup & Recovery").toolbar { Button("Done") { instructions = false } }
             }
+        }
+    }
+    private func choose(_ purpose: FolderPurpose) {
+        guard current else { return }
+        folderPurpose = purpose
+        choosingFolder = true
+    }
+    private func backUp(to parent: URL) {
+        model.run("Backing up library", onError: { if current { libraryMessage = $0.localizedDescription } }) {
+            guard current else { throw CancellationError() }
+            let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
+            let app = model
+            let report = try await app.vault.backup(into: parent, session: session) { done, total in app.report(Int(done / 1_048_576), Int(total / 1_048_576)) }
+            guard current else { return }
+            var text = "Saved “\(report.folder.lastPathComponent)”. Every chunk was checked while copying. It opens with your passcode."
+            if !report.damaged.isEmpty {
+                text += " " + AppModel.count(report.damaged.count, "file") + " in the library " + (report.damaged.count == 1 ? "is" : "are") + " damaged and could not be copied: " + report.damaged.prefix(5).joined(separator: ", ") + "."
+            }
+            libraryMessage = text
+        }
+    }
+    private func export(to parent: URL) {
+        model.run("Exporting library", onError: { if current { libraryMessage = $0.localizedDescription } }) {
+            guard current else { throw CancellationError() }
+            let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
+            let destination = parent.appendingPathComponent("File Manager Export " + UUID().uuidString.prefix(8), isDirectory: true)
+            let app = model
+            try await app.vault.exportDecrypted(to: destination, session: session) { done, total in app.report(done, total) }
+            guard current else { return }
+            libraryMessage = "The complete decrypted library was exported to " + destination.lastPathComponent + "."
         }
     }
 }

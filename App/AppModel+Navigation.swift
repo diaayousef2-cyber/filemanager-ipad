@@ -17,22 +17,22 @@ extension AppModel {
         }
         // Next and previous move through the same kind of media in the current listing.
         let queue = entry.kind.media ? visible.filter { $0.kind == entry.kind } : []
+        guard ofOpenLibrary(entry) else { return }
         previewWorkspace = PreviewWorkspace()
+        let origin = fileInteractionSession, request = UUID(); navigationRequest = request
         attempt {
-            let token = self.epoch
             let file = try await self.open(entry)
-            guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            guard origin == self.fileInteractionSession, request == self.navigationRequest else { if let reader = file.reader { await self.vault.release(reader) }; return }
             self.present(file, queue: queue)
         }
     }
     /// Opens a video, photo, GIF or audio file straight into a floating picture.
     func openPicture(_ entry: ExplorerEntry) {
-        guard MediaStage.supported(entry), !entry.inTrash else { return }
-        let queue = visible.filter { $0.kind == entry.kind }
+        guard MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else { return }
+        let queue = visible.filter { $0.kind == entry.kind }, origin = fileInteractionSession
         attempt {
-            let token = self.epoch
             let file = try await self.open(entry)
-            guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            guard origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
             self.stage.open(file, queue: queue, asPicture: true)
         }
     }
@@ -45,10 +45,10 @@ extension AppModel {
             if let id { stage.endSpread(id, close: true) }
             return
         }
+        let origin = fileInteractionSession
         attempt {
-            let token = self.epoch
             let file = try await self.open(entry)
-            guard token == self.epoch else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            guard origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
             var state = PreviewWorkspace.fresh; state.repeatMode = .one
             self.stage.open(file, queue: [entry], state: state, asPicture: true, dock: side, position: position, id: id)
         }
@@ -65,6 +65,7 @@ extension AppModel {
     }
     func openFolder(_ entry: ExplorerEntry) {
         guard entry.folder, !unlockPrompt, ofOpenLibrary(entry), !entry.inTrash else { return }
+        let origin = fileInteractionSession, request = UUID(); navigationRequest = request
         let direct = destination == .files && !searchingEverywhere && Self.isDirectChild(entry, of: openFolderTarget)
         remember()
         highlighted = nil
@@ -79,30 +80,31 @@ extension AppModel {
             breadcrumbs.append(entry); Task { await refresh() }; return
         }
         // Opened from a collection or search: rebuild the full folder path.
-        Task { await openChain(to: entry, highlighting: nil) }
+        Task { await openChain(to: entry, highlighting: nil, origin: origin, request: request) }
     }
     /// Shows the folder that contains an item and highlights it.
     func reveal(_ entry: ExplorerEntry) {
         guard !entry.inTrash, ofOpenLibrary(entry) else { return }
         remember()
         clearSearch(); selecting = false
-        let token = epoch
+        let origin = fileInteractionSession, request = UUID(); navigationRequest = request
         Task {
+            guard origin == fileInteractionSession, request == navigationRequest else { return }
             if let path = entry.publicPath {
                 breadcrumbs = publicBreadcrumbs(PublicStore.parent(of: path)); destination = .files
             } else if let id = entry.vaultID {
-                guard let chain = try? await vault.ancestors(of: id), token == epoch, inVault else { return }
+                guard let chain = try? await vault.ancestors(of: id), origin == fileInteractionSession, request == navigationRequest, inVault else { return }
                 breadcrumbs = chain.map { Self.entry($0) }; destination = .files
             }
             highlighted = entry.id
             await refresh()
         }
     }
-    private func openChain(to folder: ExplorerEntry, highlighting: String?) async {
-        let token = epoch
+    private func openChain(to folder: ExplorerEntry, highlighting: String?, origin: FileInteractionSession, request: UUID) async {
+        guard origin == fileInteractionSession, request == navigationRequest else { return }
         if let path = folder.publicPath { breadcrumbs = publicBreadcrumbs(path) }
         else if let id = folder.vaultID {
-            guard let chain = try? await vault.ancestors(of: id), token == epoch, inVault else { return }
+            guard let chain = try? await vault.ancestors(of: id), origin == fileInteractionSession, request == navigationRequest, inVault else { return }
             breadcrumbs = chain.map { Self.entry($0) } + [folder]
         }
         destination = .files; highlighted = highlighting
@@ -117,18 +119,18 @@ extension AppModel {
         }
         return chain
     }
-    func goRoot() { remember(); settingsShown = false; destination = .files; breadcrumbs = []; clearSearch(); Task { await refresh() } }
+    func goRoot() { navigationRequest = UUID(); remember(); settingsShown = false; destination = .files; breadcrumbs = []; clearSearch(); Task { await refresh() } }
     func up() {
         guard destination == .files, !breadcrumbs.isEmpty else { return }
         remember()
-        breadcrumbs.removeLast(); highlighted = nil
+        navigationRequest = UUID(); breadcrumbs.removeLast(); highlighted = nil
         Task { await refresh() }
     }
     /// Jumps to a breadcrumb; `index` -1 is the library root.
     func goToBreadcrumb(_ index: Int) {
         guard index < breadcrumbs.count - 1 || destination != .files else { return }
         remember()
-        breadcrumbs = index < 0 ? [] : Array(breadcrumbs.prefix(index + 1))
+        navigationRequest = UUID(); breadcrumbs = index < 0 ? [] : Array(breadcrumbs.prefix(index + 1))
         destination = .files; clearSearch()
         Task { await refresh() }
     }
@@ -168,7 +170,7 @@ extension AppModel {
     /// and forth. Completing it clears the picks and asks for the passcode.
     func pickHeld(_ entry: ExplorerEntry) {
         guard holdPicks, entry.folder, !entry.inTrash else { return }
-        selection.insert(entry.id)
+        addSelection(entry)
         guard entry.anchor, sequence.tap(entry.name) else { return }
         selection = []
         unlockPrompt = true
@@ -198,6 +200,7 @@ extension AppModel {
         backStack.append(location); apply(target)
     }
     private func apply(_ target: ExplorerLocation) {
+        navigationRequest = UUID()
         selecting = false; clearSearch()
         if destination != target.destination || breadcrumbs != target.breadcrumbs { entries = [] }
         breadcrumbs = target.breadcrumbs; destination = target.destination
@@ -209,6 +212,7 @@ extension AppModel {
     /// Switches between My Files, Recently Deleted and the browser. Leaving for the browser and
     /// coming back keeps the open folder; showing the current place again goes to the top.
     func show(_ value: Destination) {
+        navigationRequest = UUID()
         if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         selecting = false; settingsShown = false
         guard value != destination else { if value == .files { goRoot() }; return }
@@ -219,13 +223,19 @@ extension AppModel {
     /// Settings, pushed over the explorer from anywhere.
     func openSettings() {
         guard !unlockPrompt else { return }
+        navigationRequest = UUID()
         if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         selecting = false
         if destination == .browser { destination = .files; Task { await refresh() } }
         settingsShown = true
     }
     func open(_ entry: ExplorerEntry) async throws -> OpenFile {
-        if let id = entry.vaultID { return OpenFile(entry: entry, reader: try await vault.reader(for: id)) }
+        if let id = entry.vaultID {
+            guard inVault, let session = privateAlbumSession else { throw FMError.locked }
+            let reader = try await vault.reader(for: id, session: session)
+            guard inVault, privateAlbumSession == session else { await vault.release(reader); throw FMError.locked }
+            return OpenFile(entry: entry, reader: reader)
+        }
         if let id = entry.trashedID, entry.vaultID == nil { return OpenFile(entry: entry, url: try publicStore.trashedURL(id)) }
         guard let path = entry.publicPath else { throw FMError.invalidData }
         let url = try publicStore.fileURL(path)

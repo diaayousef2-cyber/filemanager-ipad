@@ -12,10 +12,11 @@ extension AppModel {
         var archive = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if archive.isEmpty { archive = items.count == 1 ? items[0].name : "Archive" }
         if ExplorerArrangement.pathExtension(archive) != "zip" { archive += ".zip" }
-        let privateMode = inVault, encrypted = items[0].vaultID != nil, parent = items[0].parentID, name = archive
+        let privateMode = inVault, encrypted = items[0].vaultID != nil, parent = items[0].parentID, name = archive, session = privateAlbumSession
         startJob("Compressing " + Self.count(items.count, "item"), symbol: "archivebox") { job in
             let change: ReversibleChange
             if encrypted {
+                guard let session else { throw FMError.locked }
                 // Plaintext exists only in protected, app-private staging for the
                 // duration of the zip, then the archive is encrypted into the library.
                 let staging = try StagingArea.freshURL()
@@ -26,7 +27,7 @@ extension AppModel {
                 try FileManager.default.createDirectory(at: container, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
                 try await self.materializeVault(items, into: container)
                 let zip = try await BackgroundWork.run { try PublicStore.zip(container, into: staging) }
-                let made = try await self.vault.importFile(zip, name: name, parent: parent)
+                let made = try await self.vault.importFile(zip, name: name, parent: parent, session: session)
                 change = .vaultAdded([made.id]); self.reveal(made.id.uuidString, of: job)
             } else {
                 let paths = items.compactMap(\.publicPath)
@@ -42,15 +43,16 @@ extension AppModel {
     func extract(_ entry: ExplorerEntry, into target: FolderTarget? = nil) {
         guard entry.kind == .archive, !entry.inTrash else { return }
         let stem = (entry.name as NSString).deletingPathExtension
-        let name = stem.isEmpty ? "Archive" : stem, privateMode = inVault
+        let name = stem.isEmpty ? "Archive" : stem, privateMode = inVault, session = privateAlbumSession
         startJob("Extracting “" + entry.name + "”", symbol: "archivebox") { job in
             let change: ReversibleChange
             if let id = entry.vaultID {
+                guard let session else { throw FMError.locked }
                 let staging = try StagingArea.freshURL()
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
                 defer { try? FileManager.default.removeItem(at: staging) }
                 let source = staging.appendingPathComponent("Source." + entry.ext)
-                let reader = try await self.vault.reader(for: id)
+                let reader = try await self.vault.reader(for: id, session: session)
                 do { try await BackgroundWork.run { try Self.write(reader, to: source) } }
                 catch { await self.vault.release(reader); throw error }
                 await self.vault.release(reader)
@@ -58,7 +60,7 @@ extension AppModel {
                 try await BackgroundWork.run { try ArchiveEngine.extract(url: source, destination: output) }
                 var parent = entry.parentID
                 if case .vaultFolder(let chosen)? = target { parent = chosen }
-                let folder = try await self.importVaultFolder(output, parent: parent)
+                let folder = try await self.importVaultFolder(output, parent: parent, session: session)
                 change = .vaultAdded(UUID(uuidString: folder).map { [$0] } ?? []); self.reveal(folder, of: job)
             } else if let path = entry.publicPath {
                 let url = try self.publicStore.fileURL(path)

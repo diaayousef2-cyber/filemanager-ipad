@@ -102,6 +102,53 @@ import XCTest
         XCTAssertEqual(restored.preferences, browser.preferences)
     }
 
+    func testRecentlyClosedCannotCrossProfilesOrResurrectAfterAHistoryClear() throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = browser.selectedSession
+        browser.newTab(url: URL(string: "https://example.test/private-path"))
+        browser.closeTab(browser.selectedTab)
+        let stale = try XCTUnwrap(browser.recentlyClosedTabs.first)
+        browser.newSession("Other")
+        browser.reopen(stale)
+        XCTAssertFalse(browser.tabs.contains { $0.id == stale.id })
+        browser.switchSession(first)
+        browser.reopen(stale)
+        XCTAssertTrue(browser.tabs.contains { $0.id == stale.id })
+        browser.closeTab(stale.id)
+        browser.reopen(stale) // A second close is a new event, not the old row.
+        XCTAssertFalse(browser.tabs.contains { $0.id == stale.id })
+        let latest = try XCTUnwrap(browser.recentlyClosedTabs.first)
+        browser.clearHistory(since: .distantFuture)
+        XCTAssertEqual(browser.recentlyClosedTabs.count, 1)
+        browser.clearHistory(since: latest.date)
+        XCTAssertFalse(browser.canReopenTab)
+        browser.reopen(latest)
+        XCTAssertFalse(browser.tabs.contains { $0.id == stale.id })
+    }
+
+    func testCloseAllUndoRestoresAllFortyTabsAndNeverConsumesDifferentEmptyTab() throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let initial = browser.selectedTab
+        browser.newTab(url: URL(string: "https://example.test/0"))
+        browser.closeTab(initial)
+        for n in 1..<BrowserModel.tabLimit { browser.newTab(url: URL(string: "https://example.test/\(n)")) }
+        let original = browser.tabs
+        browser.closeTabs(named: browser.selectedTab, scope: .all)
+        let firstPlaceholder = browser.selectedTab
+        browser.undoClose()
+        XCTAssertEqual(browser.tabs, original)
+        XCTAssertFalse(browser.tabs.contains { $0.id == firstPlaceholder })
+        browser.closeTabs(named: browser.selectedTab, scope: .all)
+        browser.closeTab(browser.selectedTab) // User replaced the automatic placeholder.
+        let newBlank = browser.selectedTab
+        browser.undoClose()
+        XCTAssertTrue(browser.tabs.contains { $0.id == newBlank })
+        XCTAssertEqual(browser.tabs.count, BrowserModel.tabLimit)
+        XCTAssertEqual(browser.recentlyClosedTabs.count, 1)
+    }
+
     func testWebKitAppendsAnExplicitNextPageWithoutReplacingTheDocument() async throws {
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }

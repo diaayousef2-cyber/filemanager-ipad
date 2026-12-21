@@ -137,7 +137,11 @@ final class VaultLedger {
             #endif
             throw error
         }
-        guard Set(items.map(\.id)).count == items.count else { return nil }
+        var seen = Set<UUID>(minimumCapacity: items.count)
+        for (index, item) in items.enumerated() {
+            if index & 4095 == 0 { try Task.checkCancellation() }
+            guard seen.insert(item.id).inserted else { return nil }
+        }
         return (items, id)
     }
     /// Consume each authenticated change immediately instead of retaining a second
@@ -216,8 +220,26 @@ final class VaultLedger {
                 journal = (input, UUID(uuid: raw))
             }
         }
+        func confirmFilesUnchanged() throws {
+            try Task.checkCancellation()
+            guard try FileSystemSupport.Stamp.existing(snapshotURL) == snapshotStamp,
+                  try FileSystemSupport.Stamp.existing(journalURL) == journalStamp else { throw FMError.conflict }
+        }
         var usedPrevious = false, rebuilt = false
         var base = try readSnapshot(directory.appendingPathComponent(snapshotName), master: master)
+        // A freshly created or compacted inventory has no changes to replay. Reuse
+        // the decoded array rather than constructing a second full inventory map
+        // and an unordered copy of its values, especially on large cold opens.
+        if let base, let journal, let snapshotStamp, let journalStamp, journal.id == base.id,
+           journalStamp.length == UInt64(headerLength), journal.input.remaining == 0 {
+            try journal.input.handle.close()
+            try confirmFilesUnchanged()
+            let ledger = VaultLedger(directory: directory, master: master, snapshotID: base.id,
+                                     snapshotBytes: snapshotStamp.length, sequence: 0, journalBytes: journalStamp.length)
+            ledger.snapshotStamp = snapshotStamp
+            ledger.journalStamp = journalStamp
+            return Loaded(ledger: ledger, items: base.items, repaired: false, damaged: false, rebuilt: false, hints: [:])
+        }
         if base == nil, let previous = try readSnapshot(directory.appendingPathComponent(previousName), master: master) {
             // An interrupted compaction leaves exactly this: the previous snapshot with its journal.
             base = previous; usedPrevious = true
@@ -268,10 +290,8 @@ final class VaultLedger {
             }
         }
         try journal?.input.handle.close()
-        try Task.checkCancellation()
+        try confirmFilesUnchanged()
         var ledger = VaultLedger(directory: directory, master: master, snapshotID: snapshot.id, snapshotBytes: snapshotStamp?.length ?? 0, sequence: sequence, journalBytes: good)
-        guard try FileSystemSupport.Stamp.existing(snapshotURL) == snapshotStamp,
-              try FileSystemSupport.Stamp.existing(journalURL) == journalStamp else { throw FMError.conflict }
         if readOnly {
             ledger.snapshotStamp = snapshotStamp
             ledger.journalStamp = journalStamp

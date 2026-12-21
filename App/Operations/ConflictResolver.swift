@@ -5,7 +5,7 @@ import FileManagerCore
 enum ConflictPolicy: Sendable {
     /// Both stay; the new one gets a numbered name.
     case keepBoth
-    /// The existing item moves to Recently Deleted first (never deleted outright).
+    /// Publish a completed replacement atomically and retain the previous item in Recently Deleted.
     case replace
     /// The conflicting items are left where they are.
     case skip
@@ -18,21 +18,23 @@ struct ConflictQuestion: Identifiable {
     let names: [String]
     let folder: String
     let verb: String
+    let canReplace: Bool
     fileprivate let answer: CheckedContinuation<ConflictPolicy?, Never>
     var title: String {
         names.count == 1 ? "“" + names[0] + "” already exists in “" + folder + "”" : AppModel.count(names.count, "item") + " already exist in “" + folder + "”"
     }
     var message: String {
         let listed = names.count > 1 ? "\n\n" + names.prefix(4).joined(separator: "\n") + (names.count > 4 ? "\n…" : "") : ""
+        if !canReplace { return "Keep both or skip the conflicting items. Resumable transfers between libraries never remove an existing destination." + listed }
         return "Keep both, replace the existing " + (names.count == 1 ? "item" : "items") + " (moved to Recently Deleted), or skip " + (names.count == 1 ? "it." : "them.") + listed
     }
 }
 
 extension AppModel {
     /// Asks once and waits for the answer; nil means Cancel. Questions are asked one at a time.
-    func askConflict(names: [String], folder: String, verb: String) async -> ConflictPolicy? {
+    func askConflict(names: [String], folder: String, verb: String, canReplace: Bool = true) async -> ConflictPolicy? {
         await withCheckedContinuation { continuation in
-            let question = ConflictQuestion(names: names, folder: folder, verb: verb, answer: continuation)
+            let question = ConflictQuestion(names: names, folder: folder, verb: verb, canReplace: canReplace, answer: continuation)
             if conflict == nil && conflictPresentation == nil { conflict = question } else { conflictQueue.append(question) }
         }
     }
@@ -40,7 +42,7 @@ extension AppModel {
     func answerConflict(_ policy: ConflictPolicy?) {
         guard let question = conflict else { return }
         conflict = nil
-        question.answer.resume(returning: policy)
+        question.answer.resume(returning: policy == .replace && !question.canReplace ? nil : policy)
         guard !conflictQueue.isEmpty else { return }
         // Leave the continuation in the queue until the previous alert has finished
         // dismissing. A lock can then cancel *every* question, including this one.
@@ -59,33 +61,30 @@ extension AppModel {
         for question in pending { question.answer.resume(returning: nil) }
     }
 
-    /// The names among `names` already used in `target`, ignoring items that are themselves
-    /// part of the operation (`moving`).
-    func conflictingNames(_ names: [String], in target: FolderTarget, moving: Set<String> = []) async throws -> [String] {
-        switch target {
-        case .publicFolder(let folder):
-            let taken = try await publicStore.existingNames(names, in: folder)
-            return names.filter { name in taken[name].map { !moving.contains(PublicStore.join(folder, $0)) } ?? false }
-        case .vaultFolder(let parent):
-            let owners = try await vault.owners(ofNames: names, in: parent)
-            return names.filter { name in owners[name].map { !moving.contains($0.uuidString) } ?? false }
-        }
+    /// Capture the destination owners *before* showing the conflict alert.
+    /// Finder can replace a file at the same path while that alert is open.
+    enum ReplacementOwner {
+        case publicItem(path: String, id: PublicFileIdentity)
+        case privateItem(FileManagerCore.LibraryItem)
     }
-    /// Moves the items that use `names` in `target` to Recently Deleted, for Replace. Returns the
-    /// change to record for Undo.
-    func trashExisting(_ names: [String], in target: FolderTarget) async throws -> ReversibleChange {
+    func replacementOwners(_ names: [String], in target: FolderTarget, moving: Set<String> = []) async throws -> [String: ReplacementOwner] {
+        var result: [String: ReplacementOwner] = [:]
         switch target {
         case .publicFolder(let folder):
-            // The existing items under their own names, so Recently Deleted restores them exactly.
-            let actual = try await publicStore.existingNames(names, in: folder)
-            let ids = try await publicStore.moveToTrash(names.compactMap { actual[$0] }.map { PublicStore.join(folder, $0) })
-            return .publicTrashed(ids)
+            for (name, actual) in try await publicStore.existingNames(names, in: folder) {
+                let path = PublicStore.join(folder, actual)
+                guard !moving.contains(path) else { continue }
+                guard let id = PublicFileIdentity.read(try publicStore.fileURL(path)) else { throw FMError.conflict }
+                result[name] = .publicItem(path: path, id: id)
+            }
         case .vaultFolder(let parent):
-            let owners = try await vault.owners(ofNames: names, in: parent)
-            let ids = names.compactMap { owners[$0] }
-            try await vault.moveToTrash(ids)
-            return .vaultTrashed(ids)
+            for (name, id) in try await vault.owners(ofNames: names, in: parent) where !moving.contains(id.uuidString) {
+                let item = try await vault.item(id)
+                guard item.parent == parent, item.trashed == nil else { throw FMError.conflict }
+                result[name] = .privateItem(item)
+            }
         }
+        return result
     }
     /// The display name of a folder target.
     func folderName(_ target: FolderTarget) async -> String {
@@ -105,7 +104,7 @@ struct ConflictAlert: ViewModifier {
         content.alert(Text(model.conflict?.title ?? ""), isPresented: Binding(get: { model.conflict != nil }, set: { if !$0, model.conflict != nil { model.answerConflict(nil) } }),
                       presenting: model.conflict) { question in
             Button("Keep Both") { model.answerConflict(.keepBoth) }.accessibilityIdentifier("conflict.keepBoth")
-            Button("Replace", role: .destructive) { model.answerConflict(.replace) }.accessibilityIdentifier("conflict.replace")
+            if question.canReplace { Button("Replace", role: .destructive) { model.answerConflict(.replace) }.accessibilityIdentifier("conflict.replace") }
             Button("Skip") { model.answerConflict(.skip) }.accessibilityIdentifier("conflict.skip")
             Button("Cancel", role: .cancel) { model.answerConflict(nil) }
         } message: { question in

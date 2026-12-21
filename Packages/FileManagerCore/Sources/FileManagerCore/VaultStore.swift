@@ -115,8 +115,13 @@ public actor VaultStore {
     /// whichever library is active afterwards.
     private var accessGeneration = UUID()
     /// Writers and spools of unfinished private downloads; they lose their keys at lock.
-    var transferCredentials: [TransferCredential] = []
-    private var readers: [(storage: UUID, reader: CryptoReader)] = []
+    var transferCredentials: [WeakTransferCredential] = []
+    private final class ReaderLease {
+        let storage: UUID
+        weak var reader: CryptoReader?
+        init(storage: UUID, reader: CryptoReader) { self.storage = storage; self.reader = reader }
+    }
+    private var readers: [ReaderLease] = []
     /// Crossings running now (see `VaultCrossing.swift`), and the readers they decrypt with.
     var activeCrossings = Set<UUID>()
     var crossingReaders: [CryptoReader] = []
@@ -277,8 +282,8 @@ public actor VaultStore {
 
     public func lock() {
         accessGeneration = UUID()
-        readers.forEach { $0.reader.revoke() }; readers.removeAll()
-        transferCredentials.forEach { $0.revoke() }; transferCredentials.removeAll()
+        readers.forEach { $0.reader?.revoke() }; readers.removeAll()
+        transferCredentials.forEach { $0.value?.revoke() }; transferCredentials.removeAll()
         crossingReaders.forEach { $0.revoke() }; crossingReaders.removeAll()
         if let open = session {
             // Housekeeping happens here, after the person has left the library.
@@ -437,8 +442,8 @@ public actor VaultStore {
         }
         return (try? VaultCatalog.read(root))?.open(digits) != nil
     }
-    public func changePasscode(current: String, new: String) throws {
-        let s = try self.current()
+    public func changePasscode(current: String, new: String, session token: UUID? = nil) throws {
+        let s = try self.current(session: token)
         guard let digits = Passcode.normalize(new) else { throw FMError.unsupported("Use a passcode of 4 to 16 digits.") }
         _ = try verify(current, s)
         guard !opensOtherLibrary(digits, s) else { throw FMError.unsupported(s.main ? "Choose a passcode that is different from your second passcode." : "Choose a different passcode.") }
@@ -449,24 +454,24 @@ public actor VaultStore {
         if keys.hasBiometricKey(for: catalog.vaultID) { try? keys.saveBiometricKey(KeyDerivation.bytes(key), for: catalog.vaultID) }
     }
     /// Face ID releases this library's passcode key. Only one library uses Face ID.
-    public func enableBiometrics(passcode: String) throws {
-        let s = try current()
+    public func enableBiometrics(passcode: String, session token: UUID? = nil) throws {
+        let s = try current(session: token)
         let key = try verify(passcode, s)
         try keys.saveBiometricKey(KeyDerivation.bytes(key), for: s.catalog.vaultID)
         // Face ID opens one library: the one it was turned on in last.
         if s.main, let spare = s.spare { keys.deleteBiometricKey(for: spare.vault) }
         if !s.main { keys.deleteBiometricKey(for: s.mainID) }
     }
-    public func disableBiometrics() throws {
-        let s = try current()
+    public func disableBiometrics(session token: UUID? = nil) throws {
+        let s = try current(session: token)
         keys.deleteBiometricKey(for: s.catalog.vaultID)
     }
 
     // MARK: Second passcode (main library only)
 
     /// Sets or changes the passcode that opens the second library.
-    public func setSecondPasscode(_ passcode: String) throws {
-        let s = try current()
+    public func setSecondPasscode(_ passcode: String, session token: UUID? = nil) throws {
+        let s = try current(session: token)
         guard s.main, let spare = s.spare else { throw FMError.unsupported("Open the main library to change this setting.") }
         guard let digits = Passcode.normalize(passcode) else { throw FMError.unsupported("Use a passcode of 4 to 16 digits.") }
         guard s.catalog.open(digits) == nil else { throw FMError.unsupported("The second passcode must be different from your passcode.") }
@@ -479,8 +484,8 @@ public actor VaultStore {
     /// Turns the second passcode off; the second library's files stay and come back with
     /// a new second passcode. With `erasingContents`, they are deleted and a new empty
     /// second library takes their place.
-    public func removeSecondPasscode(erasingContents: Bool) throws {
-        let s = try current()
+    public func removeSecondPasscode(erasingContents: Bool, session token: UUID? = nil) throws {
+        let s = try current(session: token)
         guard s.main, let spare = s.spare else { throw FMError.unsupported("Open the main library to change this setting.") }
         let directory = spare.directory(in: root)
         var catalog = try VaultCatalog.read(directory)
@@ -508,6 +513,12 @@ public actor VaultStore {
     func current() throws -> Session {
         guard let session else { throw FMError.locked }
         return session
+    }
+    /// Validate the initiating unlock generation in the same actor turn as mutation.
+    func current(session token: UUID?) throws -> Session {
+        let s = try current()
+        if let token, s.albumSession != token { throw FMError.locked }
+        return s
     }
     private var inventory: Inventory { get throws { try current().inventory } }
 
@@ -620,8 +631,8 @@ public actor VaultStore {
     }
     public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:],
                             keeping: [UUID: (id: UUID, storage: UUID)] = [:],
-                            scanStamps: [UUID: DuplicateFileStamp] = [:]) throws {
-        let state = try current(), inventory = state.inventory
+                            scanStamps: [UUID: DuplicateFileStamp] = [:], session token: UUID? = nil) throws {
+        let state = try current(session: token), inventory = state.inventory
         // Check retained copies in the same actor transaction as the trash mutation.
         let requested = keeping.isEmpty ? Set<UUID>() : Set(ids)
         var checkedStorage: Set<UUID> = [], packageCache: [UUID?: Bool] = [:]
@@ -661,8 +672,8 @@ public actor VaultStore {
     /// Puts items back in their original folder, or the top level when that folder is gone.
     /// A name taken in the meantime receives a numbered suffix.
     @discardableResult
-    public func restoreFromTrash(_ ids: [UUID]) throws -> [LibraryItem] {
-        let inventory = try inventory
+    public func restoreFromTrash(_ ids: [UUID], session token: UUID? = nil) throws -> [LibraryItem] {
+        let inventory = try current(session: token).inventory
         // Folders restored in the same request receive their own children.
         let ordered = Set(ids).sorted { inventory.ancestors(of: $0).count < inventory.ancestors(of: $1).count }
         var restored: [UUID: LibraryItem] = [:], order: [UUID] = [], taken: [UUID?: Set<String>] = [:]
@@ -691,6 +702,15 @@ public actor VaultStore {
         try commit(InventoryChange(upserts: result))
         return result
     }
+    /// A restored or re-trashed item is not the tombstone the user confirmed.
+    public func deleteFromTrash(_ ids: [UUID], expectedDeleted: [UUID: Date], session token: UUID) throws {
+        let s = try current(session: token)
+        for id in Set(ids) {
+            guard let deleted = expectedDeleted[id], s.inventory[id]?.trashed == deleted else { throw FMError.conflict }
+        }
+        try deletePermanently(ids)
+    }
+
     /// Removes items and all of their contents, including their encrypted data.
     public func deletePermanently(_ ids: [UUID]) throws {
         let s = try current(), inventory = s.inventory
@@ -703,7 +723,7 @@ public actor VaultStore {
         try commit(InventoryChange(removals: order), discarding: storages, in: s.directory)
         revokeReaders(storages)
     }
-    public func emptyTrash() throws { try deletePermanently(inventory.items.values.filter { $0.trashed != nil }.map(\.id)) }
+    public func emptyTrash(session token: UUID? = nil) throws { try deletePermanently(current(session: token).inventory.items.values.filter { $0.trashed != nil }.map(\.id)) }
     /// Automatic cleanup, as in Files: items deleted before `date` are removed.
     @discardableResult
     public func purgeTrash(olderThan date: Date) throws -> Int {
@@ -716,29 +736,44 @@ public actor VaultStore {
 
     /// Encrypted file data that no record references: files of an import interrupted by a
     /// crash, or of changes lost to damage.
-    public func unreferencedData() throws -> FolderStatistics {
-        try orphanBlobs().reduce(into: FolderStatistics()) { $0.files += 1; $0.bytes += $1.size }
+    public func unreferencedData(session token: UUID? = nil) throws -> FolderStatistics {
+        _ = try current(session: token)
+        var result = FolderStatistics()
+        try forEachOrphanBlob { _, _, size in result.files += 1; result.bytes += size }
+        return result
+    }
+    /// Reuse the inventory's authenticated storage index; stream directory entries.
+    private func forEachOrphanBlob(_ visit: (URL, UUID, Int64) throws -> Void) throws {
+        let s = try current()
+        let crossing = Self.crossingClaims(in: transferDirectory(s), master: s.master)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        var enumerationError: Error?
+        guard let entries = fm.enumerator(at: s.directory, includingPropertiesForKeys: keys, options: [.skipsSubdirectoryDescendants], errorHandler: { _, error in
+            enumerationError = error; return false
+        }) else { throw FMError.invalidPath }
+        var count = 0
+        for case let url as URL in entries {
+            count += 1
+            if count & 255 == 0 { try Task.checkCancellation() }
+            let name = url.lastPathComponent
+            guard name.hasSuffix(".dat"), name == name.lowercased(), let id = UUID(uuidString: String(name.dropLast(4))),
+                  !s.inventory.ownsStorage(id), !crossing.contains(id) else { continue }
+            let values = try url.resourceValues(forKeys: Set(keys))
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            try visit(url, id, Int64(values.fileSize ?? 0))
+        }
+        if let enumerationError { throw enumerationError }
     }
     private func orphanBlobs() throws -> [(url: URL, id: UUID, size: Int64)] {
-        let s = try current()
-        // Data an unfinished crossing moved in belongs to that crossing until it is recorded.
-        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID)).union(Self.crossingClaims(in: transferDirectory(s), master: s.master))
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-        var result: [(url: URL, id: UUID, size: Int64)] = []
-        for url in try fm.contentsOfDirectory(at: s.directory, includingPropertiesForKeys: Array(keys), options: []) {
-            let name = url.lastPathComponent
-            guard name.hasSuffix(".dat"), name == name.lowercased(), let id = UUID(uuidString: String(name.dropLast(4))), !referenced.contains(id) else { continue }
-            let values = try url.resourceValues(forKeys: keys)
-            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            result.append((url: url, id: id, size: Int64(values.fileSize ?? 0)))
-        }
+        var result: [(URL, UUID, Int64)] = []
+        try forEachOrphanBlob { result.append(($0, $1, $2)) }
         return result
     }
     /// Gives every authentic file without a record a record again, in "Recovered Files"
     /// (or back in its folder, under its name, when a surviving change record says where
     /// it was). Nothing is deleted. Returns how many files were recovered.
     @discardableResult
-    public func recoverLostFiles() throws -> Int { try rescueFiles(hints: [:]) }
+    public func recoverLostFiles(session token: UUID? = nil) throws -> Int { _ = try current(session: token); return try rescueFiles(hints: [:]) }
     private func rescueFiles(hints: [UUID: LibraryItem]) throws -> Int {
         let s = try current(), inventory = s.inventory
         var upserts: [LibraryItem] = [], rescued = 0
@@ -840,13 +875,13 @@ public actor VaultStore {
     }
     /// Reads random chunks of random files to find damage early. Returns the names of
     /// files that failed authentication.
-    public func verifySample(files limit: Int = 24) async throws -> [String] {
-        let s = try current()
+    public func verifySample(files limit: Int = 24, session token: UUID? = nil) async throws -> [String] {
+        let s = try current(session: token)
         guard limit > 0 else { return [] }
         var damaged: [String] = []
         // Reservoir sampling: one pass, no copy of a 2,000,000-item inventory.
         var files: [LibraryItem] = [], seen = 0
-        for item in s.inventory.items.values where !item.folder && item.size > 0 {
+        for item in s.inventory.items.values where !item.folder {
             seen += 1
             if seen & 4095 == 0 { try Task.checkCancellation() }
             if files.count < limit { files.append(item) }
@@ -862,8 +897,10 @@ public actor VaultStore {
                 let opened = try reader(for: item.id)
                 defer { release(opened) }
                 guard opened.size == UInt64(item.size) else { throw FMError.invalidData }
-                _ = try await BackgroundWork.run {
-                    try opened.read(offset: UInt64.random(in: 0..<opened.size), count: 1)
+                if opened.size > 0 {
+                    _ = try await BackgroundWork.run {
+                        try opened.read(offset: UInt64.random(in: 0..<opened.size), count: 1)
+                    }
                 }
             } catch is CancellationError { throw CancellationError() }
             catch {
@@ -919,12 +956,11 @@ public actor VaultStore {
     private func settleSetAside(uncertain: Bool) throws {
         let s = try current()
         let names = try fm.contentsOfDirectory(atPath: s.directory.path)
-        let referenced = Set(s.inventory.items.values.lazy.filter { !$0.folder }.map(\.storageID))
         for name in names where name.hasSuffix(".deleted") {
             guard let id = UUID(uuidString: String(name.dropLast(8))) else { continue }
             let file = s.directory.appendingPathComponent(name)
             _ = try FileSystemSupport.Stamp(file)
-            if referenced.contains(id) || uncertain {
+            if s.inventory.ownsStorage(id) || uncertain {
                 try fm.moveItem(at: file, to: blob(id, in: s.directory))
             } else { try fm.removeItem(at: file) }
         }
@@ -1306,37 +1342,71 @@ public actor VaultStore {
         return url
     }
 
-    public func reader(for id: UUID) throws -> CryptoReader {
-        let s = try current()
+    public func reader(for id: UUID, session token: UUID? = nil) throws -> CryptoReader {
+        let s = try current(session: token)
         guard let item = s.inventory[id], !item.folder else { throw FMError.invalidPath }
         let result = try CryptoReader(url: blob(item.storageID, in: s.directory), master: s.master, expectedID: item.storageID)
         guard result.size == UInt64(item.size) else { result.revoke(); throw FMError.invalidData }
-        readers.append((storage: item.storageID, reader: result)); return result
+        readers.removeAll { $0.reader == nil }
+        readers.append(ReaderLease(storage: item.storageID, reader: result)); return result
     }
-    public func release(_ reader: CryptoReader) { reader.revoke(); readers.removeAll { $0.reader === reader } }
+    public func release(_ reader: CryptoReader) { reader.revoke(); readers.removeAll { $0.reader == nil || $0.reader === reader } }
     /// Only readers of removed content lose access; other open files keep playing.
     private func revokeReaders(_ storages: Set<UUID>) {
         guard !storages.isEmpty else { return }
         readers.removeAll { entry in
+            guard let reader = entry.reader else { return true }
             guard storages.contains(entry.storage) else { return false }
-            entry.reader.revoke(); return true
+            reader.revoke(); return true
         }
     }
 
     // MARK: Creating
 
     @discardableResult
-    public func createFolder(name: String, parent: UUID?, uniquing: Bool = false) throws -> LibraryItem {
+    public func createFolder(name: String, parent: UUID?, uniquing: Bool = false, session token: UUID? = nil) throws -> LibraryItem {
+        _ = try current(session: token)
         let name = uniquing ? try uniqueName(name, folder: true, parent: parent) : name
         try check(name: name, parent: parent)
         let folder = LibraryItem(parent: parent, name: name, folder: true)
         try commit(InventoryChange(upserts: [folder]))
         return folder
     }
+    /// Publish a complete candidate and retire the original in one journal transaction.
+    public func commitImportReplacement(candidate: UUID, replacing original: UUID, named name: String,
+                                        parent: UUID?, session token: UUID, expectedOriginalStorage: UUID? = nil) throws {
+        try publishReplacement(candidate: candidate, replacing: original, named: name, from: parent, to: parent,
+                               session: token, expectedOriginalStorage: expectedOriginalStorage, expectedCandidateStorage: nil)
+    }
+    public func commitMoveReplacement(candidate: UUID, replacing original: UUID, named name: String,
+                                      from sourceParent: UUID?, to parent: UUID?, session token: UUID,
+                                      expectedOriginalStorage: UUID? = nil, expectedCandidateStorage: UUID? = nil) throws {
+        try publishReplacement(candidate: candidate, replacing: original, named: name, from: sourceParent, to: parent,
+                               session: token, expectedOriginalStorage: expectedOriginalStorage, expectedCandidateStorage: expectedCandidateStorage)
+    }
+    private func publishReplacement(candidate: UUID, replacing original: UUID, named name: String,
+                                    from sourceParent: UUID?, to parent: UUID?, session token: UUID,
+                                    expectedOriginalStorage: UUID?, expectedCandidateStorage: UUID?) throws {
+        let s = try current(session: token), inventory = s.inventory
+        try PathPolicy.filename(name)
+        guard candidate != original, inventory.isLiveFolder(parent),
+              var replacement = inventory[candidate], var previous = inventory[original],
+              inventory.isVisible(candidate), inventory.isVisible(original),
+              replacement.parent == sourceParent, previous.parent == parent,
+              expectedOriginalStorage == nil || previous.storageID == expectedOriginalStorage,
+              expectedCandidateStorage == nil || replacement.storageID == expectedCandidateStorage,
+              inventory.owner(ofName: FileNaming.key(name), in: parent) == original else { throw FMError.conflict }
+        guard !inventory.ancestors(of: candidate).contains(where: { $0.id == original }),
+              parent != candidate,
+              parent.map({ !inventory.ancestors(of: $0).contains(where: { $0.id == candidate }) }) ?? true else { throw FMError.invalidPath }
+        replacement.name = name; replacement.parent = parent
+        previous.trashed = Date()
+        try commit(InventoryChange(upserts: [previous, replacement]))
+    }
     /// Encrypts a file into the library. A name already in use receives a numbered suffix.
     @discardableResult
-    public func importFile(_ source: URL, name: String? = nil, parent: UUID?) async throws -> LibraryItem {
-        let result = try await importBatch([(url: source, name: name)], parent: parent, progress: { _, _ in })
+    public func importFile(_ source: URL, name: String? = nil, parent: UUID?, session token: UUID? = nil) async throws -> LibraryItem {
+        let result = try await importBatch([(url: source, name: name)], parent: parent, session: token, progress: { _, _ in })
         if let failure = result.failures.first { throw FMError.unsupported(failure.message) }
         guard let item = result.items.first else { throw FMError.invalidData }
         return item
@@ -1345,14 +1415,14 @@ public actor VaultStore {
     /// is reported in the result and the rest go on; files that finished before a cancellation
     /// or a lock stay in the library.
     @discardableResult
-    public func importFiles(_ sources: [URL], parent: UUID?, progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> VaultImport {
-        try await importBatch(sources.map { (url: $0, name: String?.none) }, parent: parent, progress: progress)
+    public func importFiles(_ sources: [URL], parent: UUID?, session token: UUID? = nil, progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> VaultImport {
+        try await importBatch(sources.map { (url: $0, name: String?.none) }, parent: parent, session: token, progress: progress)
     }
     /// Encryption runs off the actor, one file at a time, so the library stays responsive;
     /// records are committed on the actor in groups of up to 32 files or once a second, each
     /// time choosing names against the folder as it is then.
-    private func importBatch(_ sources: [(url: URL, name: String?)], parent: UUID?, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> VaultImport {
-        let s = try current()
+    private func importBatch(_ sources: [(url: URL, name: String?)], parent: UUID?, session token: UUID?, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> VaultImport {
+        let s = try current(session: token)
         guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
         let directory = s.directory, master = s.master
         var pending: [(item: LibraryItem, wanted: String, stage: URL)] = [], result = VaultImport()
@@ -1447,13 +1517,14 @@ public actor VaultStore {
         } catch { try? FileManager.default.removeItem(at: destination); throw error }
     }
     @discardableResult
-    public func createText(name: String, text: String, parent: UUID?, uniquing: Bool = false) throws -> LibraryItem {
+    public func createText(name: String, text: String, parent: UUID?, uniquing: Bool = false, session token: UUID? = nil) throws -> LibraryItem {
+        _ = try current(session: token)
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
-        return try importData(Data(text.utf8), name: name, parent: parent, uniquing: uniquing)
+        return try importData(Data(text.utf8), name: name, parent: parent, uniquing: uniquing, session: token)
     }
     @discardableResult
-    public func importData(_ data: Data, name: String, parent: UUID?, uniquing: Bool = false, itemID: UUID? = nil) throws -> LibraryItem {
-        let s = try current()
+    public func importData(_ data: Data, name: String, parent: UUID?, uniquing: Bool = false, itemID: UUID? = nil, session token: UUID? = nil) throws -> LibraryItem {
+        let s = try current(session: token)
         if let id = itemID, let committed = try committedTransfer(id, in: s) { return committed }
         let name = uniquing ? try uniqueName(name, folder: false, parent: parent) : name
         try check(name: name, parent: parent)
@@ -1478,8 +1549,8 @@ public actor VaultStore {
 
     // MARK: Changing
 
-    public func rename(_ id: UUID, name: String) throws {
-        let inventory = try inventory
+    public func rename(_ id: UUID, name: String, session token: UUID? = nil) throws {
+        let inventory = try current(session: token).inventory
         guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
         guard item.name != name else { return }
         try check(name: name, parent: item.parent, excluding: id)
@@ -1487,8 +1558,8 @@ public actor VaultStore {
         try commit(InventoryChange(upserts: [item]))
     }
     /// Renames many items in one change. Swapping two names in one folder works.
-    public func rename(_ changes: [UUID: String]) throws {
-        let inventory = try inventory
+    public func rename(_ changes: [UUID: String], session token: UUID? = nil) throws {
+        let inventory = try current(session: token).inventory
         var upserts: [LibraryItem] = []
         for (id, name) in changes {
             guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
@@ -1498,8 +1569,8 @@ public actor VaultStore {
         }
         try commit(InventoryChange(upserts: upserts))
     }
-    public func saveText(_ id: UUID, text: String, expectedDigest: Data? = nil) throws {
-        let s = try current()
+    public func saveText(_ id: UUID, text: String, expectedDigest: Data? = nil, session token: UUID? = nil) throws {
+        let s = try current(session: token)
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
         guard var item = s.inventory[id], !item.folder, item.kind == .text else { throw FMError.invalidPath }
         let data = Data(text.utf8), contentID = UUID(), old = item.storageID
@@ -1535,8 +1606,9 @@ public actor VaultStore {
     /// Moves or copies items, keeping both when a name is taken. Copying into the same
     /// folder produces "Name copy". Selected items inside another selected folder travel with it.
     @discardableResult
-    public func transfer(_ ids: [UUID], to parent: UUID?, copy: Bool) async throws -> [LibraryItem] {
-        copy ? try await copyItems(ids, to: parent) : try move(ids, to: parent)
+    public func transfer(_ ids: [UUID], to parent: UUID?, copy: Bool, session token: UUID? = nil) async throws -> [LibraryItem] {
+        let s = try current(session: token)
+        return copy ? try await copyItems(ids, to: parent, session: s.albumSession) : try move(ids, to: parent)
     }
     /// Moves are record changes only: one journal entry for the whole selection.
     private func move(_ ids: [UUID], to parent: UUID?) throws -> [LibraryItem] {
@@ -1559,8 +1631,8 @@ public actor VaultStore {
     }
     /// Copies are planned on the actor, re-encrypted off it (each copy is bound to its own
     /// record), and committed at the end against the folder as it is then.
-    private func copyItems(_ ids: [UUID], to parent: UUID?) async throws -> [LibraryItem] {
-        let s = try current(), inventory = s.inventory
+    private func copyItems(_ ids: [UUID], to parent: UUID?, session token: UUID) async throws -> [LibraryItem] {
+        let s = try current(session: token), inventory = s.inventory
         guard inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
         let directory = s.directory, master = s.master
         var upserts: [LibraryItem] = [], roots: [(index: Int, wanted: String, style: FileNaming.Style)] = []
@@ -1637,8 +1709,8 @@ public actor VaultStore {
         return roots.map { upserts[$0.index] }
     }
     @discardableResult
-    public func duplicate(_ ids: [UUID]) async throws -> [LibraryItem] {
-        let inventory = try inventory
+    public func duplicate(_ ids: [UUID], session token: UUID? = nil) async throws -> [LibraryItem] {
+        let s = try current(session: token), inventory = s.inventory
         var results: [LibraryItem] = []
         // Group by folder so every duplicate lands beside its original.
         var groups: [UUID?: [UUID]] = [:], order: [UUID?] = []
@@ -1647,7 +1719,7 @@ public actor VaultStore {
             if groups[item.parent] == nil { order.append(item.parent) }
             groups[item.parent, default: []].append(id)
         }
-        for parent in order { results += try await copyItems(groups[parent] ?? [], to: parent) }
+        for parent in order { results += try await copyItems(groups[parent] ?? [], to: parent, session: s.albumSession) }
         return results
     }
     public func delete(_ id: UUID) throws { try deletePermanently([id]) }
@@ -1655,8 +1727,8 @@ public actor VaultStore {
     // MARK: Export, backup and restore
 
     /// A new, complete plaintext tree. The encrypted store is never changed.
-    public func exportDecrypted(to destination: URL, progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws {
-        let s = try current()
+    public func exportDecrypted(to destination: URL, session token: UUID? = nil, progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws {
+        let s = try current(session: token)
         let parent = destination.deletingLastPathComponent()
         let canonicalParent = parent.resolvingSymlinksInPath().standardizedFileURL.path
         let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
@@ -1733,8 +1805,8 @@ public actor VaultStore {
     /// and in the Windows recovery tool. A damaged file does not stop the backup: it is
     /// left out and named in the report, and everything else is copied.
     @discardableResult
-    public func backup(into parent: URL, progress: @Sendable (Int64, Int64) -> Void = { _, _ in }) throws -> BackupReport {
-        let s = try current()
+    public func backup(into parent: URL, session token: UUID? = nil, progress: @Sendable (Int64, Int64) -> Void = { _, _ in }) throws -> BackupReport {
+        let s = try current(session: token)
         let canonicalParent = parent.resolvingSymlinksInPath().standardizedFileURL.path
         let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
         guard canonicalParent != canonicalRoot, !canonicalParent.hasPrefix(canonicalRoot + "/") else { throw FMError.invalidPath }
@@ -1917,8 +1989,8 @@ public actor VaultStore {
 
     /// Settings only. Verify into a separate library while the original remains
     /// usable. A partial salvage is acceptable only for a fresh installation.
-    public func prepareReplacement(from chosen: URL, passcode: String, progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws -> Replacement {
-        let s = try current()
+    public func prepareReplacement(from chosen: URL, passcode: String, session token: UUID? = nil, progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws -> Replacement {
+        let s = try current(session: token)
         guard s.main, activeCrossings.isEmpty else { throw FMError.unsupported("Open the main library and pause transfers before restoring.") }
         try s.ledger.checkFiles()
         let source = try Self.indexFolder(in: chosen).resolvingSymlinksInPath().standardizedFileURL

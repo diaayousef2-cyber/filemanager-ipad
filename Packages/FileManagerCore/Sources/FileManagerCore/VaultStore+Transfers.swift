@@ -11,6 +11,10 @@ public protocol TransferCredential: AnyObject, Sendable {
 }
 extension CryptoBlobWriter: TransferCredential {}
 extension SealedSpool: TransferCredential {}
+final class WeakTransferCredential {
+    weak var value: (any TransferCredential)?
+    init(_ value: any TransferCredential) { self.value = value }
+}
 
 /// Private downloads (A10). Unfinished data stays encrypted in the open library's `Incoming`
 /// folder: a direct file is written in place as a vault file (adopted with one record when
@@ -19,7 +23,7 @@ extension SealedSpool: TransferCredential {}
 extension VaultStore {
     static let incomingName = "Incoming"
 
-    private func incoming(_ s: Session, create: Bool = true) throws -> URL {
+    func incoming(_ s: Session, create: Bool = true) throws -> URL {
         let folder = s.directory.appendingPathComponent(Self.incomingName, isDirectory: true)
         if create, !FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
@@ -31,7 +35,7 @@ extension VaultStore {
         return folder
     }
 
-    private static func incomingFile(_ id: UUID, _ suffix: String) -> String { id.uuidString.lowercased() + "." + suffix }
+    static func incomingFile(_ id: UUID, _ suffix: String) -> String { id.uuidString.lowercased() + "." + suffix }
 
     /// The identity bound into each record of a download's spool `track`.
     public static func spoolIdentity(_ id: UUID, track: Int) -> UUID {
@@ -41,36 +45,38 @@ extension VaultStore {
     }
 
     /// Where a private download's encrypted data lives (`suffix`: "dat" for a file, "t0"… for spools).
-    public func incomingLocation(_ id: UUID, suffix: String) throws -> URL {
+    public func incomingLocation(_ id: UUID, suffix: String, session token: UUID? = nil) throws -> URL {
         guard suffix.count <= 8, suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { throw FMError.invalidPath }
-        return try incoming(try current()).appendingPathComponent(Self.incomingFile(id, suffix))
+        return try incoming(try current(session: token)).appendingPathComponent(Self.incomingFile(id, suffix))
     }
 
     /// The keys of the library file a private download becomes.
-    public func blobKeys(_ id: UUID) throws -> CryptoBlobKeys {
-        let s = try current()
+    public func blobKeys(_ id: UUID, session token: UUID? = nil) throws -> CryptoBlobKeys {
+        let s = try current(session: token)
         var raw = id.uuid
         let salt = withUnsafeBytes(of: &raw) { Data($0) }
         return CryptoBlobKeys(id: id, payload: CryptoReader.derive(s.master, salt: salt), header: CryptoReader.derive(s.master, salt: salt, purpose: "header"))
     }
 
     /// The key of a private download's spools (sealed spools of unknown-length files and streams).
-    public func spoolKey(_ id: UUID) throws -> SymmetricKey {
-        KeyDerivation.hkdf(try current().master, salt: KeyDerivation.uuidBytes(id), info: "FileManager/transfer-spool/v1")
+    public func spoolKey(_ id: UUID, session token: UUID? = nil) throws -> SymmetricKey {
+        KeyDerivation.hkdf(try current(session: token).master, salt: KeyDerivation.uuidBytes(id), info: "FileManager/transfer-spool/v1")
     }
 
     /// An encrypted spool for one track of a private stream download.
-    public func sealedSpool(for id: UUID, track: Int) throws -> SealedSpool {
-        let s = try current()
-        let url = try incoming(s).appendingPathComponent(Self.incomingFile(id, "t\(max(0, min(track, 99)))"))
-        let spool = try SealedSpool(url: url, key: try spoolKey(id), identity: Self.spoolIdentity(id, track: track))
-        transferCredentials.append(spool)
+    public func sealedSpool(for id: UUID, track: Int, committedLength: Int64? = nil, session token: UUID? = nil) throws -> SealedSpool {
+        let s = try current(session: token)
+        guard (0..<256).contains(track) else { throw FMError.invalidPath }
+        let url = try incoming(s).appendingPathComponent(Self.incomingFile(id, "t\(track)"))
+        let spool = try SealedSpool(url: url, key: try spoolKey(id), identity: Self.spoolIdentity(id, track: track), committedLength: committedLength)
+        transferCredentials.removeAll { $0.value == nil }
+        transferCredentials.append(WeakTransferCredential(spool))
         return spool
     }
 
     /// Saves a download's state (sealed; memory and the encrypted folder only).
-    public func saveTransferState(_ id: UUID, _ data: Data) throws {
-        let s = try current()
+    public func saveTransferState(_ id: UUID, _ data: Data, session token: UUID? = nil) throws {
+        let s = try current(session: token)
         try writeMetadata(data, filename: Self.incomingFile(id, "state"),
                           domain: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id),
                           limit: 32 * 1_048_576, in: s, directory: try incoming(s),
@@ -115,8 +121,8 @@ extension VaultStore {
 
     /// A stable output from an interrupted download. Existing user-edited
     /// files remain their own items and must not be recreated or overwritten.
-    public func completedTransferItem(_ id: UUID) throws -> LibraryItem? {
-        try committedTransfer(id, in: current())
+    public func completedTransferItem(_ id: UUID, session token: UUID? = nil) throws -> LibraryItem? {
+        try committedTransfer(id, in: current(session: token))
     }
 
     /// Deterministic, independent identities for outputs belonging to one
@@ -132,8 +138,8 @@ extension VaultStore {
 
     /// A fallback stream folder belongs to this transfer, not any unrelated
     /// folder with the same display name.
-    public func transferFolder(_ id: UUID, name: String, under parent: UUID?) throws -> LibraryItem {
-        let s = try current()
+    public func transferFolder(_ id: UUID, name: String, under parent: UUID?, session token: UUID? = nil) throws -> LibraryItem {
+        let s = try current(session: token)
         if let old = s.inventory[id] {
             guard old.folder, s.inventory.isVisible(id) else { throw FMError.conflict }
             return old
@@ -149,8 +155,8 @@ extension VaultStore {
     /// The caller has explicitly cancelled or verified every requested
     /// output. Remove the resumable state last, so a failed cleanup never
     /// hides leftover encrypted data or leaves it multiplying silently.
-    public func discardTransfer(_ id: UUID) throws {
-        let s = try current(), fm = FileManager.default
+    public func discardTransfer(_ id: UUID, session token: UUID? = nil) throws {
+        let s = try current(session: token), fm = FileManager.default
         let base = s.directory.appendingPathComponent(Self.incomingName, isDirectory: true)
         guard fm.fileExists(atPath: base.path) else { return }
         let folder = try incoming(s, create: false)
@@ -166,7 +172,8 @@ extension VaultStore {
     }
 
     /// The folder `names` under `parent`, made where missing (for "Downloads/Videos").
-    public func folder(_ names: [String], under parent: UUID?) throws -> UUID? {
+    public func folder(_ names: [String], under parent: UUID?, session token: UUID? = nil) throws -> UUID? {
+        _ = try current(session: token)
         var location = parent
         for name in names {
             try PathPolicy.filename(name)
@@ -179,8 +186,8 @@ extension VaultStore {
 
     /// Makes a finished private download a library item: every record is authenticated, then
     /// the file moves into place and one record is written. Nothing is copied.
-    public func adoptBlob(_ id: UUID, name: String, parent: UUID?) async throws -> LibraryItem {
-        let s = try current()
+    public func adoptBlob(_ id: UUID, name: String, parent: UUID?, session token: UUID? = nil) async throws -> LibraryItem {
+        let s = try current(session: token)
         if let existing = try committedTransfer(id, in: s) { return existing }
         let source = try incoming(s).appendingPathComponent(Self.incomingFile(id, "dat"))
         let master = s.master
@@ -219,8 +226,8 @@ extension VaultStore {
     }
 
     /// Encrypts `length` bytes read in order from `source` into a new library file.
-    public func importStream(length: Int64, name: String, parent: UUID?, source: MediaByteSource, itemID: UUID? = nil) async throws -> LibraryItem {
-        let s = try current()
+    public func importStream(length: Int64, name: String, parent: UUID?, source: MediaByteSource, itemID: UUID? = nil, session token: UUID? = nil) async throws -> LibraryItem {
+        let s = try current(session: token)
         if let id = itemID, let existing = try committedTransfer(id, in: s) {
             guard existing.size == length else { throw FMError.conflict }
             return existing
@@ -263,8 +270,8 @@ extension VaultStore {
         guard let s = session else { return nil }
         return try? readMetadata("downloads.dat", domain: Data("FileManager/downloads/v1".utf8), limit: 1_048_000, in: s)
     }
-    public func saveDownloadSettings(_ data: Data) throws {
-        let s = try current()
+    public func saveDownloadSettings(_ data: Data, session token: UUID? = nil) throws {
+        let s = try current(session: token)
         try writeMetadata(data, filename: "downloads.dat", domain: Data("FileManager/downloads/v1".utf8), limit: 1_048_000, in: s)
     }
 }

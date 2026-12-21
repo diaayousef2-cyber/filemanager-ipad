@@ -16,6 +16,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(process.env.JSDOM_PATH || join(root, '.tools/node-shield/package.json'));
 const { JSDOM, VirtualConsole } = require('jsdom');
 const source = readFileSync(join(root, 'App/Browser/Reader.js'), 'utf8');
+const run = new vm.Script(source + '\nfmReaderExtract(document, pageURL)');
+const sandbox = vm.createContext({ URL, document: undefined, pageURL: '' });
 const seed = Number(process.argv[2] || 0x5eed2026) >>> 0;
 const cases = Number(process.argv[3] || 600);
 
@@ -37,11 +39,23 @@ const ALLOWED = new Set(['P', 'BR', 'HR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'U
   'A', 'IMG', 'FIGURE', 'FIGCAPTION', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'CAPTION']);
 const ATTRS = new Set(['href', 'title', 'src', 'alt', 'width', 'height', 'colspan', 'rowspan', 'scope', 'start', 'reversed', 'value', 'cite', 'datetime']);
 
+// jsdom can leave named frame slots sparse after parsing malformed, deeply nested frame markup.
+// Remove the frame elements first, then release the normal window listeners and timers.
+function dispose(window) {
+  for (const frame of window.document.querySelectorAll('iframe, frame')) frame.remove();
+  if (window.length && !window.document.querySelector('iframe, frame')) Object.defineProperty(window, 'length', {value: 0, configurable: true});
+  window.close();
+}
 function extract(html, url) {
   const dom = new JSDOM(html, { url, virtualConsole: new VirtualConsole() });
-  const context = vm.createContext({ URL, document: dom.window.document });
-  vm.runInContext(source + '\nthis.result = fmReaderExtract(document, ' + JSON.stringify(url) + ');', context, { timeout: 5000 });
-  return { result: context.result, window: dom.window };
+  try {
+    sandbox.document = dom.window.document;
+    sandbox.pageURL = url;
+    return { result: run.runInContext(sandbox, { timeout: 5000 }), window: dom.window };
+  } catch (error) {
+    dispose(dom.window);
+    throw error;
+  } finally { sandbox.document = undefined; }
 }
 
 function verify(result, window, label) {
@@ -75,10 +89,20 @@ function verify(result, window, label) {
   check(result && result.html.includes('https://example.com/lazy.jpg'), 'lazy image resolved');
   check(result && result.html.includes('href="https://example.com/ok"') && !result.html.includes('javascript'), 'links absolutized, javascript dropped');
   verify(result, window, 'fixed');
+  dispose(window);
 }
 {
-  const { result } = extract('<html><body><p>Too short.</p></body></html>', 'https://example.com/');
+  const { result, window } = extract('<html><body><p>Too short.</p></body></html>', 'https://example.com/');
   check(result === null, 'short page has no article');
+  dispose(window);
+}
+{
+  const html = '<base href="https://assets.example/media/"><article><p>' + 'A reader can follow links. '.repeat(14)
+    + '<a href="next">Next</a></p><img src="cover.jpg"></article>';
+  const { result, window } = extract(html, 'https://publisher.example/articles/one');
+  check(result?.site === 'publisher.example' && result?.html.includes('https://assets.example/media/cover.jpg') &&
+    result?.html.includes('https://assets.example/media/next'), 'document base is not the publisher URL');
+  dispose(window);
 }
 
 const rand = random(seed);
@@ -108,6 +132,7 @@ function element(depth) {
   return open + inner + `</${tag}>`;
 }
 for (let index = 0; index < cases; index++) {
+  if (index % 8 === 0) await new Promise(resolve => setImmediate(resolve));
   let body = '';
   for (let i = 0; i < 1 + Math.floor(rand() * 8); i++) body += element(0);
   if (rand() < 0.4) body += '<article>' + Array.from({ length: 6 }, () => `<p>${text()} ${text()}</p>`).join('') + '</article>';
@@ -115,8 +140,7 @@ for (let index = 0; index < cases; index++) {
   const html = `<!doctype html><html ${rand() < 0.3 ? 'lang="' + pick(['en', '"><script>', 'ar']) + '"' : ''}><head><title>${text()}</title></head><body>${body}</body></html>`;
   try {
     const { result, window } = extract(html, pick(['https://example.com/a/b', 'http://site.test/', 'about:blank']));
-    verify(result, window, 'case ' + index);
-    try { window.close(); } catch (_) {}
+    try { verify(result, window, 'case ' + index); } finally { dispose(window); }
   } catch (error) {
     check(false, 'case ' + index + ' threw ' + (error && error.stack || error));
   }

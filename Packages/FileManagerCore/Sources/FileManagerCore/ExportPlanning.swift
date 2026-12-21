@@ -103,35 +103,68 @@ public enum ExportPlanning {
     public static func videoBytes(duration: Double, videoBitrate: Int, audioKbps: Int?) -> Int64 {
         guard duration.isFinite, duration > 0 else { return 0 }
         let bits = Double(max(0, videoBitrate)) + Double(max(0, audioKbps ?? 0)) * 1000
-        return Int64(duration * bits / 8 * 1.015)
+        return boundedBytes(duration * bits / 8 * 1.015)
     }
 
-    /// Source times (seconds) of every GIF frame: `fps` frames a second of the GIF, `speed` times
-    /// the source's pace, then backward for a boomerang (its ends not repeated). At most
-    /// `gifFrameLimit` frames.
-    public static func gifTimes(duration: Double, settings: GIFExportSettings) -> [Double] {
-        guard duration.isFinite, duration > 0 else { return [] }
-        let fps = min(60, max(1, settings.frameRate.isFinite ? settings.frameRate : 15))
-        let speed = min(8, max(0.125, settings.speed.isFinite ? settings.speed : 1))
-        let step = speed / fps
-        let count = max(1, Int((duration / step).rounded(.up)))
-        var times = (0..<min(count, gifFrameLimit)).map { min(duration, Double($0) * step) }
-        if settings.boomerang, times.count > 2 {
-            times += times.dropFirst().dropLast().reversed()
-            if times.count > gifFrameLimit { times.removeSubrange(gifFrameLimit...) }
+    /// A zero-allocation plan samples the *whole* clip in either direction, even when the
+    /// source contains more frames than the budget. GIF stores integer hundredths of a
+    /// second: distribute remainders across frames, rather than losing 10% at 30 fps.
+    public struct GIFFramePlan: RandomAccessCollection, Sendable {
+        public struct Frame: Equatable, Sendable {
+            public let sourceTime: Double
+            public let hundredths: Int
         }
-        return times
+        public let startIndex = 0
+        public let endIndex: Int
+        public let forwardCount: Int
+        private let sourceStep: Double
+        private let duration: Double
+        private let forwardTicks: Int
+        public init?(duration: Double, settings: GIFExportSettings) {
+            guard duration.isFinite, duration > 0 else { return nil }
+            let speed = Swift.min(8, Swift.max(0.125, settings.speed.isFinite ? settings.speed : 1))
+            // A 1-centisecond frame is treated as 10 cs by common viewers. The picker goes
+            // up to 30 fps; keep even programmatic rates within GIF's usable range.
+            let fps = Swift.min(50, Swift.max(1, settings.frameRate.isFinite ? settings.frameRate : 15))
+            let budget = settings.boomerang ? (ExportPlanning.gifFrameLimit + 2) / 2 : ExportPlanning.gifFrameLimit
+            let playback = duration / speed
+            // Beyond this the frame budget and GIF's 16-bit hold cannot represent the length.
+            guard playback.isFinite, playback * 100 <= Double(budget * 65_535) else { return nil }
+            let originalCount = Swift.max(1, Int(ceil(playback * fps)))
+            let forward = Swift.min(originalCount, budget)
+            forwardCount = forward
+            endIndex = settings.boomerang && forward > 2 ? 2 * forward - 2 : forward
+            self.duration = duration
+            let step = speed / fps
+            sourceStep = forward > 1 && originalCount > forward
+                ? Double(originalCount - 1) * step / Double(forward - 1) : step
+            forwardTicks = Swift.max(forward * 2, Int((playback * 100).rounded()))
+        }
+        public subscript(index: Int) -> Frame {
+            precondition(index >= 0 && index < endIndex)
+            let i = index < forwardCount ? index : 2 * forwardCount - 2 - index
+            func boundary(_ n: Int) -> Int { (n * forwardTicks + forwardCount / 2) / forwardCount }
+            return Frame(sourceTime: Swift.min(duration.nextDown, Double(i) * sourceStep), hundredths: boundary(i + 1) - boundary(i))
+        }
     }
 
-    /// A GIF's size, as the estimate shown before making it.
+    /// Bytes of the GIF without allocating or walking a list of up to 1,800 sample times.
     public static func gifBytes(duration: Double, width: Int, height: Int, settings: GIFExportSettings) -> Int64 {
-        let frames = gifTimes(duration: duration, settings: settings).count
-        return Int64(Double(frames) * Double(max(0, width)) * Double(max(0, height)) * settings.compression.bytesPerPixel)
+        let frames = GIFFramePlan(duration: duration, settings: settings)?.count ?? 0
+        return boundedBytes(Double(frames) * Double(max(0, width)) * Double(max(0, height)) * settings.compression.bytesPerPixel)
     }
 
-    /// The GIF frame delay: one frame of the GIF's own rate, in hundredths (what GIF stores), at least 2.
+    private static func boundedBytes(_ value: Double) -> Int64 {
+        guard value > 0 else { return 0 }
+        return value < Double(Int64.max) ? Int64(value) : .max
+    }
+
+    // Kept while the encoder migrates to the lazy plan in the next change.
+    public static func gifTimes(duration: Double, settings: GIFExportSettings) -> [Double] {
+        GIFFramePlan(duration: duration, settings: settings)?.map(\.sourceTime) ?? []
+    }
     public static func gifDelay(settings: GIFExportSettings) -> Double {
-        let fps = min(60, max(1, settings.frameRate.isFinite ? settings.frameRate : 15))
-        return max(2, (100 / fps).rounded()) / 100
+        let fps = min(50, max(1, settings.frameRate.isFinite ? settings.frameRate : 15))
+        return (100 / fps).rounded() / 100
     }
 }

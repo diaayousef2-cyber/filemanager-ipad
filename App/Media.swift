@@ -165,14 +165,19 @@ struct MediaTileImage: View {
             frames = seed.frames; image = seed.image; shown = wanted; return
         }
         if let preview = seed.image { image = preview; frames = nil }
-        if wantsLive, let set = await loader.frames(for: entry, bucket: style.bucket, model: model) {
+        // A cold movie used to stay blank until every requested frame was decoded.
+        // Show its chosen poster first and let the live upgrade happen independently.
+        // A warm poster is already the right frame; do not load it twice.
+        if !(wantsLive && seed.image != nil && loader.cached(entry, bucket: style.bucket, session: style.session) != nil),
+           let made = await loader.image(for: entry, bucket: style.bucket, model: model) {
             guard !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
-            frames = set; image = nil; shown = wanted
-            return
+            image = made; frames = nil
+            if !wantsLive { shown = wanted; return }
         }
-        guard !Task.isCancelled, let made = await loader.image(for: entry, bucket: style.bucket, model: model),
+        guard wantsLive, !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID,
+              let set = await loader.frames(for: entry, bucket: style.bucket, model: model),
               !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
-        image = made; frames = nil; shown = wanted
+        frames = set; image = nil; shown = wanted
     }
 }
 

@@ -58,6 +58,8 @@ struct VaultChecks {
         defer { try? FileManager.default.removeItem(at: base) }
         await interopChecks(base.appendingPathComponent("interop"))
         await vaultFlows(base.appendingPathComponent("flows"))
+        await recoveryGuardChecks(base.appendingPathComponent("session-guards"))
+        spoolRecoveryChecks(base.appendingPathComponent("spool-crash"), seed: seed)
         await journalCrashChecks(base.appendingPathComponent("journal"))
         await safetyChecks(base.appendingPathComponent("safety"))
         await crashFuzz(base.appendingPathComponent("crash"), seed: seed &+ 5, rounds: max(16, cases / 1_500))
@@ -417,6 +419,115 @@ struct VaultChecks {
         try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         do { try FileManager.default.copyItem(at: source, to: target) } catch { expect(false, "copy \(source.lastPathComponent): \(error)") }
     }
+    static func recoveryGuardChecks(_ base: URL) async {
+        let store = VaultStore(root: base, keys: MemoryDeviceKeyStore())
+        do {
+            let old = try await store.setupSession(passcode: "2468")
+            let note = try await store.importData(Data("keep".utf8), name: "keep.txt", parent: nil, session: old)
+            weak var dropped: CryptoReader?
+            do {
+                let reader = try await store.reader(for: note.id, session: old)
+                dropped = reader
+                _ = try reader.read(offset: 0, count: 1)
+            }
+            expect(dropped == nil, "registry does not retain dropped readers")
+            let live = try await store.reader(for: note.id, session: old)
+            try await store.moveToTrash([note.id], session: old)
+            guard let tomb = try await store.item(note.id).trashed else { throw FMError.invalidData }
+            _ = try await store.restoreFromTrash([note.id], session: old)
+            await expectError("restored file cannot be permanently deleted by old confirmation", { ($0 as? FMError) == .conflict }) {
+                try await store.deleteFromTrash([note.id], expectedDeleted: [note.id: tomb], session: old)
+            }
+            expect(await contents(store, note.id) == Data("keep".utf8), "restored content intact")
+            let transfer = UUID()
+            let a = try await store.sealedSpool(for: transfer, track: 99, session: old)
+            let b = try await store.sealedSpool(for: transfer, track: 100, session: old)
+            let c = try await store.sealedSpool(for: transfer, track: 255, session: old)
+            try a.append(Data([1])); try b.append(Data([2])); try c.append(Data([3]))
+            _ = try a.commit(); _ = try b.commit(); _ = try c.commit()
+            let aa = try a.reader().read(1), bb = try b.reader().read(1), cc = try c.reader().read(1)
+            expect(aa == Data([1]) && bb == Data([2]) && cc == Data([3]), "high distinct track numbers")
+            await expectError("track 256 is invalid", { ($0 as? FMError) == .invalidPath }) { _ = try await store.sealedSpool(for: transfer, track: 256, session: old) }
+            await store.lock()
+            do { _ = try live.read(offset: 0, count: 1); expect(false, "active reader not revoked") }
+            catch { expect((error as? FMError) == .locked, "active reader revoked") }
+            let fresh = try await store.unlockSession(passcode: "2468")
+            await expectError("retired session cannot import", { ($0 as? FMError) == .locked }) {
+                _ = try await store.importData(Data([0]), name: "late.bin", parent: nil, session: old)
+            }
+            await expectError("retired session cannot discard", { ($0 as? FMError) == .locked }) {
+                try await store.discardTransfer(transfer, session: old)
+            }
+            let original = try await store.importData(Data("original".utf8), name: "replace.txt", parent: nil, session: fresh)
+            let candidate = try await store.importData(Data("candidate".utf8), name: "replace.txt", parent: nil, uniquing: true, session: fresh)
+            await expectError("wrong original witness", { ($0 as? FMError) == .conflict }) {
+                try await store.commitImportReplacement(candidate: candidate.id, replacing: original.id, named: original.name, parent: nil, session: fresh, expectedOriginalStorage: UUID())
+            }
+            let before = try await store.item(original.id)
+            expect(before.trashed == nil, "failed replace leaves old destination")
+            try await store.commitImportReplacement(candidate: candidate.id, replacing: original.id, named: original.name, parent: nil, session: fresh, expectedOriginalStorage: original.storageID)
+            let after = try await store.item(original.id), published = try await store.item(candidate.id)
+            expect(after.trashed != nil && published.name == original.name, "replace publishes atomically")
+            _ = try await store.restoreFromTrash([original.id])
+            expect(await contents(store, original.id) == Data("original".utf8), "replaced original recoverable")
+            let folder = try await store.createFolder(name: "Move source", parent: nil, session: fresh)
+            let moving = try await store.importData(Data([8]), name: published.name, parent: folder.id, session: fresh)
+            try await store.commitMoveReplacement(candidate: moving.id, replacing: candidate.id, named: published.name, from: folder.id, to: nil, session: fresh, expectedOriginalStorage: candidate.storageID, expectedCandidateStorage: moving.storageID)
+            let moved = try await store.item(moving.id), retired = try await store.item(candidate.id)
+            expect(moved.parent == nil && retired.trashed != nil, "atomic move replace")
+            try await store.discardTransfer(transfer, session: fresh)
+            await store.lock()
+            print("SESSION_TOMBSTONE_AND_TRACKS passed")
+        } catch { expect(false, "session/tombstone guards: " + String(describing: error)) }
+    }
+    static func spoolRecoveryChecks(_ base: URL, seed: UInt64) {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: base, withIntermediateDirectories: true)
+            var random = Random(state: seed)
+            for round in 0..<24 {
+                let url = base.appendingPathComponent("track-\(round)")
+                let key = SymmetricKey(size: .bits256), id = UUID()
+                let first = Data(repeating: UInt8(round), count: random.int(1...SealedSpool.block-1))
+                let second = Data(repeating: UInt8(round+42), count: random.int(SealedSpool.block...2*SealedSpool.block))
+                let spool = try SealedSpool(url: url, key: key, identity: id, committedLength: 0)
+                try spool.append(first); _ = try spool.commit()
+                let marker = url.appendingPathExtension("tail"), before = try FileSystemSupport.Stamp(url.appendingPathExtension("tail"))
+                _ = try spool.commit()
+                let after = try FileSystemSupport.Stamp(marker)
+                expect(before == after, "unchanged checkpoint no write")
+                try spool.append(second); spool.close()
+                let file = try FileHandle(forUpdating: url)
+                try file.seek(toOffset: 40); try file.write(contentsOf: Data([0xDE,0xAD])); try file.close()
+                let resumed = try SealedSpool(url: url, key: key, identity: id, committedLength: Int64(first.count))
+                let recovered = try resumed.reader().read(first.count+10)
+                expect(recovered == first, "torn new record preserves previous tail")
+                try resumed.append(second); _ = try resumed.commit(); resumed.close()
+                let rolled = try SealedSpool(url: url, key: key, identity: id, committedLength: Int64(first.count))
+                let prefix = try rolled.reader().read(first.count+10)
+                expect(prefix == first, "rollback to old control preserves tail")
+                try rolled.append(second); _ = try rolled.commit(); rolled.close()
+                let completed = try SealedSpool(url: url, key: key, identity: id, committedLength: Int64(first.count+second.count))
+                let output = try completed.reader().read(first.count+second.count+10)
+                expect(output == first+second, "exact resumed output")
+                completed.close()
+                try fm.removeItem(at: url); try fm.removeItem(at: marker)
+            }
+            let path = base.appendingPathComponent("public"), plain = try PlainSpool(url: path)
+            try plain.append(Data([1,2,3])); try plain.truncate(to: 2)
+            let stamp = try FileSystemSupport.Stamp(path)
+            expect(stamp.length == 0, "public rollback without disk flush")
+            _ = try plain.commit(); try plain.append(Data([4,5])); plain.close()
+            let data = try Data(contentsOf: path)
+            expect(data == Data([1,2]), "uncommitted tail stays in RAM")
+            let direct = try PlainSpool(url: path), large = Data(repeating: 7, count: 2*SealedSpool.block+123)
+            try direct.append(Data([3])); try direct.append(large); try direct.append(Data([4])); _ = try direct.commit(); direct.close()
+            let finalData = try Data(contentsOf: path)
+            expect(finalData == Data([1,2,3])+large+Data([4]), "direct large append ordered")
+            print("SPOOL_RECOVERY passed 24 tears and rollback/replay")
+        } catch { expect(false, "spool recovery: " + String(describing: error)) }
+    }
+
     static func vaultFlows(_ base: URL) async {
         let keys = MemoryDeviceKeyStore()
         let root = base.appendingPathComponent("Index", isDirectory: true)

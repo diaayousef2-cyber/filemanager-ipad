@@ -41,6 +41,8 @@ struct UndoStep: Identifiable {
     let action: String
     let privateLibrary: Bool
     var changes: [ReversibleChange]
+    /// Public paths can be reused by Files, even while an Undo toast is visible.
+    var publicIDs: [String: PublicFileIdentity] = [:]
 }
 
 /// The last 50 operations per library, memory only. Private steps leave at lock.
@@ -96,9 +98,24 @@ extension AppModel {
         // changes to the public area (made through its Public folder).
         let kept = changes.filter { !$0.isEmpty }
         guard !kept.isEmpty else { return nil }
-        let step = UndoStep(action: action, privateLibrary: privateLibrary, changes: kept)
+        let step = witnessedStep(action: action, privateLibrary: privateLibrary, changes: kept)
         history.record(step)
         return step.id
+    }
+    private func witnessedStep(action: String, privateLibrary: Bool, changes: [ReversibleChange]) -> UndoStep {
+        var ids: [String: PublicFileIdentity] = [:]
+        for change in changes {
+            let paths: [String]
+            switch change {
+            case .publicAdded(let values): paths = values
+            case .publicMoved(let pairs), .publicRenamed(let pairs): paths = pairs.map(\.to)
+            default: continue
+            }
+            for path in paths where ids[path] == nil {
+                ids[path] = (try? publicStore.fileURL(path)).flatMap(PublicFileIdentity.read)
+            }
+        }
+        return UndoStep(action: action, privateLibrary: privateLibrary, changes: changes, publicIDs: ids)
     }
     /// ⌘Z: reverses the newest operation in the open library.
     func undo() {
@@ -117,7 +134,7 @@ extension AppModel {
         replay(step, undoing: true)
     }
     private func replay(_ step: UndoStep, undoing: Bool) {
-        let privateMode = step.privateLibrary
+        let privateMode = step.privateLibrary, session = privateAlbumSession, origin = fileInteractionSession
         startJob((undoing ? "Undo " : "Redo ") + step.action, symbol: undoing ? "arrow.uturn.backward" : "arrow.uturn.forward", weight: .light, onError: { [weak self] error in
             self?.notice = "“" + (undoing ? "Undo " : "Redo ") + step.action + "” could not be completed. " + FileJob.message(error)
         }) { job in
@@ -125,22 +142,27 @@ extension AppModel {
             // Later changes are reversed first.
             for change in step.changes.reversed() {
                 try Task.checkCancellation()
-                opposite.append(try await self.reverse(change, job: job))
+                opposite.append(try await self.reverse(change, job: job, identities: step.publicIDs, session: session))
             }
-            let next = UndoStep(action: step.action, privateLibrary: privateMode, changes: opposite)
+            guard origin == self.fileInteractionSession else { return }
+            let next = self.witnessedStep(action: step.action, privateLibrary: privateMode, changes: opposite)
             if undoing { self.history.pushRedo(next) } else { self.history.pushUndo(next) }
             job.outcome = undoing ? "Undone" : "Done again"
             self.showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
         }
     }
     /// Performs the opposite of `change` and returns the change that reverses that.
-    private func reverse(_ change: ReversibleChange, job: FileJob) async throws -> ReversibleChange {
+    private func reverse(_ change: ReversibleChange, job: FileJob, identities: [String: PublicFileIdentity], session: UUID?) async throws -> ReversibleChange {
+        func checked(_ path: String) throws -> PublicFileIdentity {
+            guard let id = identities[path], PublicFileIdentity.read(try publicStore.fileURL(path)) == id else { throw FMError.conflict }
+            return id
+        }
         switch change {
         case .publicMoved(let pairs):
             var back: [ReversibleChange.PathPair] = []
             for pair in pairs {
                 try Task.checkCancellation()
-                let returned = try await publicStore.transfer(pair.to, to: PublicStore.parent(of: pair.from), copy: false)
+                let returned = try await publicStore.transfer(pair.to, to: PublicStore.parent(of: pair.from), copy: false, expectedIdentity: checked(pair.to))
                 try await relocatePublicReferences(from: pair.to, to: returned)
                 back.append(.init(from: pair.to, to: returned))
             }
@@ -155,31 +177,33 @@ extension AppModel {
                 if groups[place.from] == nil { order.append(place.from) }
                 groups[place.from, default: []].append(place.id)
             }
-            for folder in order { try await vault.transfer(groups[folder] ?? [], to: folder, copy: false) }
+            for folder in order { try await vault.transfer(groups[folder] ?? [], to: folder, copy: false, session: session) }
             return .vaultMoved(back)
         case .publicRenamed(let pairs):
             let changes = pairs.map { (path: $0.to, name: ($0.from as NSString).lastPathComponent) }
-            let renamed = try await publicStore.rename(changes)
+            for pair in pairs { _ = try checked(pair.to) }
+            let renamed = try await publicStore.rename(changes, identities: identities)
             try await relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.to, Optional($0.1)) })
             return .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.to, to: $0.1) })
         case .vaultRenamed(let names):
             var map: [UUID: String] = [:]
             for name in names { map[name.id] = name.from }
-            try await vault.rename(map)
+            try await vault.rename(map, session: session)
             return .vaultRenamed(names.map { .init(id: $0.id, from: $0.to, to: $0.from) })
         case .publicTrashed(let ids):
             let restored = try await publicStore.restoreFromTrash(ids)
             return .publicAdded(restored)
         case .vaultTrashed(let ids):
-            let restored = try await vault.restoreFromTrash(ids)
+            let restored = try await vault.restoreFromTrash(ids, session: session)
             return .vaultAdded(restored.map(\.id))
         case .publicAdded(let paths):
-            let ids = try await publicStore.moveToTrash(paths)
+            for path in paths { _ = try checked(path) }
+            let ids = try await publicStore.moveToTrash(paths, identities: identities)
             if let opened, paths.contains(where: { opened.entry.publicPath == $0 }) { closePreview() }
             stage.close(showing: Set(paths))
             return .publicTrashed(ids)
         case .vaultAdded(let ids):
-            try await vault.moveToTrash(ids)
+            try await vault.moveToTrash(ids, session: session)
             if let opened, let id = opened.entry.vaultID, ids.contains(id) { closePreview() }
             stage.close(showing: Set(ids.map(\.uuidString)))
             return .vaultTrashed(ids)

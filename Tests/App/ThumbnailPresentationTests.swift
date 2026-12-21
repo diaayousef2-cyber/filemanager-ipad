@@ -14,6 +14,38 @@ import FileManagerCore
         }
     }
 
+    func testPhotosStagingBoundAndAdoptionNeverConsumeTheOriginal() async throws {
+        var pending = 0, bytes = 0
+        let budget = PhotoBatchBudget.bytes
+        for input in [1, budget - 1, 4, budget + 1, 0, Int.max] + Array(repeating: 1, count: 100) {
+            if PhotoBatchBudget.mustFlush(pending: pending, used: bytes, incoming: input) { pending = 0; bytes = 0 }
+            pending += 1; bytes += input
+            XCTAssertTrue(pending == 1 || bytes <= budget)
+            XCTAssertLessThanOrEqual(pending, PhotoBatchBudget.count)
+            if bytes >= budget || pending >= PhotoBatchBudget.count { pending = 0; bytes = 0 }
+        }
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Public"), store = PublicStore(root: root, trash: base.appendingPathComponent("Trash"))
+        try await store.prepare()
+        let source = base.appendingPathComponent("Photo.png"), content = Data([12, 34, 56])
+        try content.write(to: source)
+        _ = try await store.save(Data([99]), named: "Photo.png", in: "")
+        var received: PickedMedia? = try PickedMedia(staging: source)
+        let staged = try XCTUnwrap(received?.url), dir = staged.deletingLastPathComponent()
+        let adopted = try await store.adopt(staged, named: staged.lastPathComponent, in: "")
+        received = nil
+        XCTAssertNotEqual(adopted, "Photo.png")
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Photo.png")), Data([99]))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(adopted)), content)
+        XCTAssertEqual(try Data(contentsOf: source), content)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        var cancelled: PickedMedia? = try PickedMedia(staging: source)
+        let discarded = try XCTUnwrap(cancelled?.url)
+        cancelled = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: discarded.path))
+    }
+
     func testChoosingUnchangedDefaultActuallyAttachesCoverWithoutWritingOriginal() {
         var delivered: [ThumbnailChoice?] = [], written: [ThumbnailChoice?] = []
         ThumbnailEdit.commit(nil, previous: nil, owner: { delivered.append($0) }, write: { written.append($0) })

@@ -7,14 +7,13 @@ import FileManagerCore
 /// locks or the app ends, and is offered again (Resume or Cancel) the next time the library opens.
 extension AppModel {
     /// Plans and runs a transfer of `items` (all from the other side of `target`).
-    func startCrossing(_ items: [ExplorerEntry], to target: FolderTarget, copy: Bool, replacing replaced: [String], destination: String) {
+    func startCrossing(_ items: [ExplorerEntry], to target: FolderTarget, copy: Bool, destination: String) {
         let intoVault: Bool
         if case .vaultFolder = target { intoVault = true } else { intoVault = false }
         let verb = intoVault ? (copy ? "Encrypting a copy of " : "Moving ") : (copy ? "Decrypting a copy of " : "Moving ")
         let title = verb + (items.count == 1 ? "“" + items[0].name + "”" : Self.count(items.count, "item")) + " to “" + destination + "”"
         let job = FileJob(title: title, symbol: intoVault ? "lock.doc" : "lock.open", privateLibrary: true, weight: .heavy)
         runCrossingJob(job) {
-            if !replaced.isEmpty { _ = try await self.trashExisting(replaced, in: target) }
             switch target {
             case .vaultFolder(let parent):
                 return try await self.vault.planIntoVault(PublicStore.topLevel(items.compactMap(\.publicPath)), publicRoot: self.publicStore.root,

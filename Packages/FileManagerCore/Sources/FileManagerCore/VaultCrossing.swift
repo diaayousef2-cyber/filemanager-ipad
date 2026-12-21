@@ -655,8 +655,8 @@ extension VaultStore {
         let keys = try blobKeys(target)
         let master = s.master, journal = run.journal
         let opened: OpenedWriter? = size > 0 ? try Self.openWriter(partial, keys: keys, size: UInt64(size), durable: durable) : nil
-        if let opened { transferCredentials.append(opened.writer) }
-        defer { if let opened { opened.writer.revoke(); transferCredentials.removeAll { $0 === opened.writer } } }
+        if let opened { transferCredentials.removeAll { $0.value == nil }; transferCredentials.append(WeakTransferCredential(opened.writer)) }
+        defer { if let opened { opened.writer.revoke(); transferCredentials.removeAll { $0.value == nil || $0.value === opened.writer } } }
         let checkpoint = opened?.resumeChunk ?? 0
         try await BackgroundWork.run {
             if let writer = opened?.writer {

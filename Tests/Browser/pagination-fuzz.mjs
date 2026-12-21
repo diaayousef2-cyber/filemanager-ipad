@@ -404,7 +404,7 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   assert.equal(added[0].dataset.fmSrc, undefined);
   window.close();
 }
-// Pressing the button names the page being fetched at once, before it arrives.
+// A joined indicator is a receipt for an actual append, never a promise for an outstanding request.
 {
   const messages = [];
   let release;
@@ -414,12 +414,38 @@ for (const [from, to] of [['/blog', '/blog/page/2'], ['/blog/', '/blog/page/2/']
   });
   window.fetch = address => new Promise(done => { release = () => { const reply = new Response(shop(7, 12), { headers: { 'Content-Type': 'text/html' } }); Object.defineProperty(reply, 'url', { value: address }); done(reply); }; });
   const loading = window.fmPagingAllow();
-  assert.deepEqual(JSON.parse(JSON.stringify(messages.filter(value => value && 'joined' in value))), [{ joined: 2, address: 'https://fixture.example/list?page=2' }], 'named before it arrives');
+  assert.equal(messages.filter(value => value && 'joined' in value).length, 0, 'no false receipt while fetching');
   await new Promise(done => setTimeout(done, 0));
   release();
   assert.equal(await loading, true);
-  assert.equal(messages.filter(value => value && 'joined' in value).length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(messages.filter(value => value && 'joined' in value))), [{ joined: 2, address: 'https://fixture.example/list?page=2' }]);
   window.close();
+}
+// Old responses (even on a fetch implementation that ignores abort) cannot populate another SPA
+// route. A 503 from that old route must not impose its Retry-After delay on the new route either.
+for (const status of [200, 503]) {
+  const { window } = await browse(shop(1, 6, '/list?page=2'), {}, {calls: 0});
+  try {
+    let resolveFetch, started;
+    const fetching = new Promise(res => { started = res; });
+    window.fetch = address => new Promise(res => { resolveFetch = () => {
+      const response = new Response(shop(7, 12), {status, headers: {'Content-Type': 'text/html', 'Retry-After': '60'}});
+      Object.defineProperty(response, 'url', {value: address}); res(response);
+    }; started(); });
+    const old = window.fmPagingAllow(); await fetching;
+    window.history.pushState({}, '', '/other');
+    window.document.body.innerHTML = shop(101, 106, '/other?page=2');
+    assert.equal(window.fmPagingOffer(), true);
+    resolveFetch();
+    assert.equal(await old, false);
+    assert.equal(window.document.querySelectorAll('.card').length, 6);
+    window.fetch = async address => {
+      const response = new Response(shop(107, 112), {headers: {'Content-Type': 'text/html'}});
+      Object.defineProperty(response, 'url', {value: address}); return response;
+    };
+    assert.equal(await window.fmPagingAllow(), true);
+    assert.equal(window.document.querySelectorAll('.card').length, 12);
+  } finally { window.close(); }
 }
 // Other ways Google's script versions carry the pictures: double quotes, ids before the picture, a call
 // with both, escaped addresses. Whatever the form, each id gets its picture.

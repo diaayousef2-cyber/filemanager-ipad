@@ -89,6 +89,7 @@ public final class Inventory {
     // MARK: Queries
 
     public subscript(id: UUID) -> LibraryItem? { items[id] }
+    func ownsStorage(_ id: UUID) -> Bool { storage[id] != nil }
     public func isHidden(_ id: UUID) -> Bool { hidden.contains(id) }
     public func isVisible(_ id: UUID) -> Bool { items[id] != nil && !hidden.contains(id) }
     public func childIDs(of parent: UUID?) -> Set<UUID> { parent.map { children[$0] ?? [] } ?? roots }
