@@ -177,14 +177,20 @@ private func expectedFile(_ size: Int, seed: Int) -> Data {
         let model = AppModel.testing(root)
         await model.start()
         try await model.openTestVault()
+        // Rate is per connection; several connections can finish before the
+        // first UI progress callback. Make the interruption deterministic.
+        model.downloads.change { $0.connections = 1; $0.activeDownloads = 1 }
         let browser = try XCTUnwrap(model.privateBrowser)
         XCTAssertTrue(browser.privateLibrary)
         let size = 24 * 1_048_576
-        let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(size)&seed=23&slow=6000000&name=secret-video.mp4&ctype=video/mp4")!
+        let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(size)&seed=23&slow=2000000&name=secret-video.mp4&ctype=video/mp4")!
         let id = try XCTUnwrap(browser.startDownload(url, page: nil, tab: nil, mediaIntent: true))
         XCTAssertEqual(model.downloads.item(id)?.isPrivate, true)
         let deadline = Date().addingTimeInterval(30)
         while (model.downloads.item(id)?.received ?? 0) < 5 * 1_048_576, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        let interrupted = try XCTUnwrap(model.downloads.item(id))
+        XCTAssertTrue(interrupted.state.active, "The fixture must be in flight before locking")
+        XCTAssertGreaterThanOrEqual(interrupted.received, 5 * 1_048_576)
         model.lock()
         await model.pendingLock?.value
         XCTAssertNil(model.downloads.item(id))

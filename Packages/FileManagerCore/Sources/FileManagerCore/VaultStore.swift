@@ -284,14 +284,15 @@ public actor VaultStore {
         uptimeLock = (ProcessInfo.processInfo.systemUptime + UnlockAttempts.delay(afterFailures: attempts.failures), attempts.failures)
         throw FMError.wrongPasscode
     }
-    private func openMain(master: SymmetricKey, catalog: VaultCatalog) throws {
+    private func openMain(master: SymmetricKey, catalog: VaultCatalog, recoveryHints: [UUID: LibraryItem] = [:]) throws {
         // Validate the sealed spare reference before installing any session.
         // A shared catalog's unauthenticated retired list must never authorize deletion.
         let spare = try catalog.openSpare(using: master)
-        try openSession(directory: root, master: master, catalog: catalog, main: true, mainID: catalog.vaultID)
+        try openSession(directory: root, master: master, catalog: catalog, main: true, mainID: catalog.vaultID, recoveryHints: recoveryHints)
         session?.spare = spare
     }
-    private func openSession(directory: URL, master: SymmetricKey, catalog: VaultCatalog, main: Bool, mainID: UUID) throws {
+    private func openSession(directory: URL, master: SymmetricKey, catalog: VaultCatalog, main: Bool, mainID: UUID,
+                             recoveryHints: [UUID: LibraryItem] = [:]) throws {
         let marker = directory.appendingPathComponent(Self.sessionMarker)
         let unclean = try FileSystemSupport.Stamp.existing(marker) != nil
         var loaded = try VaultLedger.load(from: directory, master: master)
@@ -320,7 +321,7 @@ public actor VaultStore {
             if opened.marked || pendingRepair { try settleSetAside(uncertain: pendingRepair || rebuilt || loaded.damaged || loaded.repaired) }
             if rebuilt || loaded.damaged || loaded.repaired || unclean || pendingRepair {
                 try beginBlobChanges(opened)
-                result.recoveredFiles = try rescueFiles(hints: loaded.hints)
+                result.recoveredFiles = try rescueFiles(hints: loaded.hints.merging(recoveryHints, uniquingKeysWith: { _, newer in newer }))
                 if pendingRepair {
                     try FileSystemSupport.synchronizeDirectory(directory)
                     try fm.removeItem(at: directory.appendingPathComponent(VaultLedger.repairMarker))
@@ -1900,18 +1901,42 @@ public actor VaultStore {
                 done += item.size; update(done)
             }
             if !lost.isEmpty { items.removeAll { lost.contains($0.id) } }
-            if damagedList {
-                // The list was damaged: bring along every authentic file without a record,
-                // so the library can rescue it after opening.
-                let referenced = Set(items.lazy.filter { !$0.folder }.map(\.storageID))
-                for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasSuffix(".dat") {
-                    guard let id = UUID(uuidString: String(name.dropLast(4))), !referenced.contains(id) else { continue }
-                    try? CryptoReader.verifiedCopy(from: directory.appendingPathComponent(name), to: target.appendingPathComponent(name.lowercased()), master: master, id: id)
+            var needsRescue = false
+            if !strict {
+                // Even a *healthy* journal can have an unpublished blob from
+                // an interrupted import. Fresh restore must bring it along.
+                // Only consider unreferenced set-aside deletions if the
+                // inventory itself was damaged; otherwise the journal says
+                // those files were intentionally removed.
+                var referenced = Set(items.lazy.filter { !$0.folder }.map(\.storageID))
+                let names = try fm.contentsOfDirectory(atPath: directory.path)
+                for name in names {
+                    try Task.checkCancellation()
+                    let suffixLength: Int
+                    if name.hasSuffix(".dat") { suffixLength = 4 }
+                    else if damagedList && name.hasSuffix(".deleted") { suffixLength = 8 }
+                    else { continue }
+                    guard let id = UUID(uuidString: String(name.dropLast(suffixLength))), !referenced.contains(id) else { continue }
+                    let input = directory.appendingPathComponent(name), output = Self.blob(id, in: target)
+                    do {
+                        try CryptoReader.verifiedCopy(from: input, to: output, master: master, id: id)
+                        referenced.insert(id); needsRescue = true
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        // A bad or foreign blob is not salvageable. Disk-full,
+                        // protection and other transport errors must not be
+                        // mistaken for an invalid blob and silently skipped.
+                        guard Self.isDamagedSource(error) || (error as? FMError) == .invalidPath else { throw error }
+                    }
                 }
             }
+            if needsRescue { report.incomplete = true }
             if counted { report.bytes = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) } }
             if strict { try loaded.ledger.checkFiles(); completedLibraries += total }
             try VaultLedger.create(in: target, master: master, items: items)
+            // Mark every library that still has orphan ciphertext, including
+            // the second one. A crash after publication cannot strand it.
+            if needsRescue { try VaultLedger.markRecovery(in: target, repair: true) }
             if strict {
                 // An existing but invalid sidecar must not silently disappear in a reset.
                 for name in ["playlists.dat", "groups.dat", "resume.dat", "order.dat", "downloads.dat", Self.annotationFile] + VaultBrowserPart.allCases.map(\.filename) {
@@ -2015,8 +2040,14 @@ public actor VaultStore {
         try publish(staged)
         try? keys.saveAttempts(UnlockAttempts(), for: restoredCatalog.vaultID)
         lock()
-        try openMain(master: master, catalog: restoredCatalog)
-        if report.incomplete { report.files += try rescueFiles(hints: hints) }
+        try openMain(master: master, catalog: restoredCatalog, recoveryHints: hints)
+        if report.incomplete {
+            // Opening reconciles pending orphan files, including a retry
+            // after interruption. Report the final authenticated inventory.
+            let restored = try current().inventory.items.values
+            report.files = restored.reduce(0) { $0 + ($1.folder ? 0 : 1) }
+            report.bytes = restored.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) }
+        }
         return report
     }
 

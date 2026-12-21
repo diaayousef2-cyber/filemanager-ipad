@@ -505,6 +505,9 @@ final class RecordWriter: @unchecked Sendable {
 
     /// The private library is locking: its downloads stop and are saved (sealed) before it closes.
     func closePrivate() async {
+        // Stop admitting new private jobs before waiting on cancelled ones.
+        // Their completion callbacks call drain(), including during this wait.
+        vaultOpen = false
         let privateIDs = Set(items.filter(\.isPrivate).map(\.id))
         // Stopped by the lock, not by the person: they continue when the library opens again.
         for id in privateIDs where running[id] != nil { suspended.insert(id); running[id]?.task.cancel() }
@@ -513,7 +516,6 @@ final class RecordWriter: @unchecked Sendable {
         for id in privateIDs { records[id] = nil; initialCookies[id] = nil; forgetFound(id); suspended.remove(id); meters[id] = nil; selections[id] = nil }
         items.removeAll(where: \.isPrivate)
         if let refreshing, privateIDs.contains(refreshing) { self.refreshing = nil }
-        vaultOpen = false
         vaultFolder = nil
         updateTicker()
         drain()

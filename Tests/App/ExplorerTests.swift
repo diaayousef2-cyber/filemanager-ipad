@@ -153,7 +153,7 @@ import FileManagerCore
         // The target names the listing the collection keeps a picture of.
         XCTAssertEqual(model.swipeBackTarget?.name, "Documents"); XCTAssertEqual(model.swipeBackTarget?.context, documents)
         model.swipeBack(); try await settle(model)
-        XCTAssertEqual(model.publicFolder, "Documents"); XCTAssertEqual(model.highlighted, inner.id)
+        XCTAssertEqual(model.publicFolder, "Documents"); XCTAssertNil(model.highlighted, "Returning to a folder no longer highlights the old selection")
         XCTAssertEqual(model.swipeBackTarget?.name, "My Files"); XCTAssertEqual(model.swipeBackTarget?.context, top)
         model.selecting = true; XCTAssertNil(model.swipeBackTarget, "selecting keeps the fingers"); model.selecting = false
         model.swipeBack(); try await settle(model)

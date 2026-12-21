@@ -591,6 +591,40 @@ final class SecurityTests: XCTestCase {
         XCTAssertFalse(HTTPPolicy.allowed(URL(string: "file:///etc/passwd")!))
         XCTAssertFalse(HTTPPolicy.allowed(URL(string: "https://name:password@example.com/")!))
     }
+    func testFreshRestoreRecoversUnlistedBlobEvenWithHealthyJournal() async throws {
+        let source = scratch.appendingPathComponent("Source")
+        let target = scratch.appendingPathComponent("Target")
+        let vault = VaultStore(root: source, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        try await vault.setSecondPasscode("9876")
+        let listed = try await vault.createText(name: "kept.txt", text: "listed", parent: nil)
+        await vault.lock()
+        let catalog = try VaultCatalog.read(source)
+        let master = try XCTUnwrap(catalog.open("2468"))
+        let spare = try XCTUnwrap(catalog.openSpare(using: master))
+        let unlisted = UUID(), deleted = UUID(), secondary = UUID()
+        try CryptoReader.write(data: Data("interrupted import".utf8), to: VaultStore.blob(unlisted, in: source), master: master, id: unlisted)
+        // An unreferenced set-aside with a healthy journal is a completed delete.
+        try CryptoReader.write(data: Data("already deleted".utf8), to: source.appendingPathComponent(deleted.uuidString.lowercased() + ".deleted"), master: master, id: deleted)
+        try CryptoReader.write(data: Data("second import".utf8), to: VaultStore.blob(secondary, in: spare.directory(in: source)), master: spare.master, id: secondary)
+        let restored = VaultStore(root: target, keys: MemoryDeviceKeyStore())
+        let report = try await restored.restore(from: source, passcode: "2468")
+        XCTAssertTrue(report.incomplete)
+        XCTAssertEqual(report.files, 2)
+        XCTAssertEqual(report.bytes, Int64("listed".utf8.count + "interrupted import".utf8.count))
+        let files = try await restored.allFiles()
+        XCTAssertEqual(Set(files.map(\.storageID)), Set([listed.storageID, unlisted]))
+        let file = try XCTUnwrap(files.first { $0.storageID == unlisted })
+        let reader = try await restored.reader(for: file.id)
+        XCTAssertEqual(try reader.all(), Data("interrupted import".utf8))
+        await restored.release(reader)
+        await restored.lock()
+        try await restored.unlock(passcode: "9876")
+        let second = try await restored.allFiles()
+        XCTAssertEqual(second.map(\.storageID), [secondary])
+        await restored.lock()
+    }
+
     func testFreshRestoreRecoversReferencedSetAsideAndDownloadSettings() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
