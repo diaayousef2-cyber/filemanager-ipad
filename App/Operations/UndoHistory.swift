@@ -93,6 +93,12 @@ struct UndoStep: Identifiable {
         guard !step.changes.isEmpty else { return }
         undoSteps.append(step); trim(&undoSteps, privateLibrary: step.privateLibrary)
     }
+    /// Publish just the successfully reversed part, on the history's own actor.
+    func pushOpposite(of step: UndoStep, undoing: Bool, changes: [ReversibleChange], publicIDs: [String: PublicFileIdentity]) {
+        guard !changes.isEmpty else { return }
+        let next = UndoStep(action: step.action, privateLibrary: step.privateLibrary, changes: changes, publicIDs: publicIDs)
+        if undoing { pushRedo(next) } else { pushUndo(next) }
+    }
     func forget(privateLibrary: Bool) {
         undoSteps.removeAll { $0.privateLibrary == privateLibrary }
         redoSteps.removeAll { $0.privateLibrary == privateLibrary }
@@ -144,11 +150,6 @@ extension AppModel {
             var opposite: [ReversibleChange] = [], receipts: [String: PublicFileIdentity] = [:]
             let units = step.changes.reversed().flatMap(\.replayUnits)
             var completed = 0
-            func publishOpposite() {
-                guard !opposite.isEmpty else { return }
-                let next = UndoStep(action: step.action, privateLibrary: privateMode, changes: opposite, publicIDs: receipts)
-                if undoing { self.history.pushRedo(next) } else { self.history.pushUndo(next) }
-            }
             do {
                 for change in units {
                     try Task.checkCancellation()
@@ -157,7 +158,7 @@ extension AppModel {
                 }
             } catch {
                 if origin == self.fileInteractionSession {
-                    publishOpposite()
+                    self.history.pushOpposite(of: step, undoing: undoing, changes: opposite, publicIDs: receipts)
                     let pending = UndoStep(action: step.action, privateLibrary: privateMode,
                                            changes: Array(units[completed...].reversed()), publicIDs: step.publicIDs)
                     if undoing { self.history.pushUndo(pending) } else { self.history.pushRedo(pending) }
@@ -165,7 +166,7 @@ extension AppModel {
                 throw error
             }
             guard origin == self.fileInteractionSession else { return }
-            publishOpposite()
+            self.history.pushOpposite(of: step, undoing: undoing, changes: opposite, publicIDs: receipts)
             job.outcome = undoing ? "Undone" : "Done again"
             self.showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
         }

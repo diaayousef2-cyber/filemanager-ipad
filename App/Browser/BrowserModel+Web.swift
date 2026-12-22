@@ -664,7 +664,7 @@ extension BrowserModel {
         if !incognito { save(.history) }
     }
 
-    static let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeOfflineWebApplicationCache]
+    static let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache]
 
     /// Clears what the person picked in the chosen profiles, from `since` on. Bookmarks are never touched.
     func clearBrowsingData(profiles: [UUID], since: Date?, history clearHistory: Bool, siteData: Bool, cache: Bool) async {

@@ -284,13 +284,13 @@ public actor PublicStore {
     public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000, kinds: Set<FileKind>? = nil) async throws -> [PublicEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, limit > 0, kinds?.isEmpty != true else { return [] }
-        return try walk(root: folder, files: true, folders: true, limit: limit, kinds: kinds, annotationQuery: needle) { $0.localizedStandardContains(needle) }
+        return try walk(root: folder, files: true, folders: true, limit: limit, kinds: kinds, annotationQuery: needle, nameFilter: { $0.localizedStandardContains(needle) })
     }
     /// Folders whose names contain the query, for the destination picker.
     public nonisolated func searchFolders(_ query: String, limit: Int = 300) async throws -> [PublicFolder] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, limit > 0 else { return [] }
-        return try walk(root: "", files: false, folders: true, limit: limit) { $0.localizedStandardContains(needle) }
+        return try walk(root: "", files: false, folders: true, limit: limit, nameFilter: { $0.localizedStandardContains(needle) })
             .map { PublicFolder(path: $0.path, name: $0.name) }
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
@@ -598,7 +598,7 @@ public actor PublicStore {
     @discardableResult
     public func writeText(_ text: String, path: String, expectedDigest: Data? = nil, expectedIdentity: PublicFileIdentity? = nil) throws -> (PublicFileIdentity?, PublicFileIdentity?) {
         try writeText(text, path: path, expectedDigest: expectedDigest, expectedIdentity: expectedIdentity,
-                      synchronizingParent: FileSystemSupport.synchronizeDirectory)
+                      synchronizingParent: { try FileSystemSupport.synchronizeDirectory($0) })
     }
     func writeText(_ text: String, path: String, expectedDigest: Data? = nil, expectedIdentity: PublicFileIdentity? = nil,
                    synchronizingParent: @Sendable (URL) throws -> Void) throws -> (PublicFileIdentity?, PublicFileIdentity?) {
