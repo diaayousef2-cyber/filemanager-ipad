@@ -69,7 +69,7 @@ final class ExplorerUICollectionView: UICollectionView {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
         case #selector(copy(_:)), #selector(cut(_:)), #selector(delete(_:)): return coordinator?.hasTargets == true
-        case #selector(paste(_:)): return coordinator?.model.canPaste == true || coordinator?.model.canPasteFromSystem == true
+        case #selector(paste(_:)): return coordinator?.model.acceptsExplorerPaste == true
         case #selector(selectAll(_:)): return coordinator?.model.visible.isEmpty == false
         default: return super.canPerformAction(action, withSender: sender)
         }
@@ -77,9 +77,9 @@ final class ExplorerUICollectionView: UICollectionView {
     override func copy(_ sender: Any?) { coordinator?.copyTargets(cut: false) }
     override func cut(_ sender: Any?) { coordinator?.copyTargets(cut: true) }
     override func paste(_ sender: Any?) {
-        guard let model = coordinator?.model else { return }
+        guard let model = coordinator?.model, model.acceptsExplorerPaste else { return }
         // In-app items first; otherwise an image, link or text from another app becomes a file.
-        if model.canPaste { model.paste() } else if model.canPasteFromSystem { model.pasteFromClipboard() }
+        if model.canPaste { model.paste() } else { model.pasteFromClipboard() }
     }
     /// ⌘Z and ⇧⌘Z for file operations, only while the explorer has the keyboard: a text field
     /// keeps its own Undo.

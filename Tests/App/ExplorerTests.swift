@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import FileManager
 import FileManagerCore
 
@@ -26,6 +27,42 @@ import FileManagerCore
     private func entry(_ name: String, kind: FileKind? = nil, size: Int64 = 0, modified: Date = .distantPast) -> ExplorerEntry {
         let resolved = kind ?? FileKind(extension: ExplorerArrangement.pathExtension(name))
         return ExplorerEntry(id: name, name: name, kind: resolved, size: size, modified: modified, publicPath: name)
+    }
+
+    func testSystemClipboardIsReadOnlyByIntentionalPasteIntoAnAvailableExplorer() async throws {
+        let model = AppModel.testing(root)
+        var reads = 0
+        var payload: (data: Data, name: String)?
+        model.readSystemPastePayload = { reads += 1; return payload }
+        await model.start()
+        let coordinator = ExplorerCoordinator(model: model), container = coordinator.makeView()
+        defer { coordinator.tearDown() }
+        let list = try XCTUnwrap(container.subviews.compactMap { $0 as? ExplorerUICollectionView }.first)
+        let action = #selector(ExplorerUICollectionView.paste(_:))
+        // UIKit queries menu/keyboard command availability repeatedly, including at launch.
+        for _ in 0..<16 { XCTAssertTrue(list.canPerformAction(action, withSender: nil)) }
+        XCTAssertEqual(reads, 0)
+        model.show(.trash)
+        XCTAssertFalse(list.canPerformAction(action, withSender: nil))
+        list.paste(nil); XCTAssertEqual(reads, 0)
+        model.show(.files); model.openStandardFolder("Projects"); try await settle(model)
+        model.unlockPrompt = true
+        XCTAssertFalse(list.canPerformAction(action, withSender: nil))
+        list.paste(nil); XCTAssertEqual(reads, 0); model.unlockPrompt = false
+        list.paste(nil)
+        XCTAssertEqual(reads, 1); XCTAssertEqual(model.toast?.text, "Nothing to paste.")
+        let bytes = Data("explicit paste".utf8)
+        payload = (bytes, "From Clipboard.txt")
+        list.paste(nil); try await settle(model)
+        XCTAssertEqual(reads, 2)
+        let original = try XCTUnwrap(model.entries.first { $0.name == "From Clipboard.txt" })
+        XCTAssertEqual(try Data(contentsOf: model.publicStore.fileURL("Projects/From Clipboard.txt")), bytes)
+        model.copyToClipboard([original], cut: false)
+        model.openStandardFolder("Documents"); try await settle(model)
+        XCTAssertTrue(list.canPerformAction(action, withSender: nil))
+        list.paste(nil); try await settle(model)
+        XCTAssertEqual(reads, 2, "In-app Copy/Paste must not reach the system clipboard")
+        XCTAssertEqual(try Data(contentsOf: model.publicStore.fileURL("Documents/From Clipboard.txt")), bytes)
     }
 
     func testReplacingPublicItemAtSamePathDropsOldSelection() async throws {

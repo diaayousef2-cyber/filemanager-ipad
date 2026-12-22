@@ -401,6 +401,9 @@ final class AppModel: ObservableObject {
     var exportPresentation = UUID()
     private var searchRequest = UUID()
     @Published var clipboard: FileClipboard?
+    /// The only route from an explorer Paste action to the system clipboard.
+    /// Keeping it lazy also lets tests exercise the responder without touching a user's clipboard.
+    var readSystemPastePayload: @MainActor () -> (data: Data, name: String)? = { AppModel.systemPastePayload() }
     @Published var toast: Toast?
     /// Closing a share sheet removes the temporary copies it was given.
     @Published var sheet: ExplorerSheet? { didSet { if let oldValue, oldValue.id != sheet?.id { Self.discardTemporaryCopies(oldValue) } } }

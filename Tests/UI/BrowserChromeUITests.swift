@@ -440,6 +440,48 @@ import XCTest
         XCTAssertTrue(web.buttons["Reached bottom"].exists, "the lower part is rendered and interactive after resuming")
     }
 
+    func testBlockingAnOpenedPopupUsesItsFirstRedirectAddressAndWebsiteScope() {
+        continueAfterFailure = false
+        let app = launch("browser-controls/first")
+        let windows = app.buttons.matching(identifier: "browser.tab")
+        let first = app.webViews.links["Open redirected fixture"]
+        XCTAssertTrue(first.waitForExistence(timeout: 25))
+        first.tap()
+        let landing = windows.matching(NSPredicate(format: "label == %@", "Ad landing")).firstMatch
+        XCTAssertTrue(landing.waitForExistence(timeout: 15), "the real link opened, then followed both server redirects")
+        landing.tap()
+        app.buttons["browser.actions"].tap()
+        let block = app.buttons["Block This Pop-up…"]
+        XCTAssertTrue(block.waitForExistence(timeout: 5))
+        block.tap()
+
+        // Discover actual editable values, rather than relying on the localized
+        // accessibility layout of a Form row or a truncated display-only label.
+        let base = "http://127.0.0.1:8765"
+        func field(withValue value: String) -> XCUIElement {
+            app.textFields.matching(NSPredicate(format: "value == %@", value)).firstMatch
+        }
+        let original = field(withValue: base + "/browser-shield/first-hop?nonce=one")
+        XCTAssertTrue(original.waitForExistence(timeout: 6), "did not prefill the landing URL")
+        XCTAssertTrue(field(withValue: base + "/browser-controls/first").exists, "the rule is scoped to the originating website")
+        let save = app.buttons["Save Rule"]
+        for _ in 0..<3 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isHittable)
+        save.tap()
+        XCTAssertTrue(original.waitForNonExistence(timeout: 5), "saving clears the draft")
+        app.buttons["Done"].tap()
+
+        let opener = windows.matching(NSPredicate(format: "label == %@", "First browser fixture")).firstMatch
+        opener.tap()
+        let again = app.webViews.links["Try redirected fixture again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 5))
+        let before = windows.count
+        again.tap()
+        XCTAssertTrue(app.buttons["shield.banner.open"].waitForExistence(timeout: 6),
+                      "the saved rule rejects the first address even with a different query")
+        XCTAssertEqual(windows.count, before, "a denied popup must not create another tab")
+    }
+
     func testBookmarkLiftMovesPageAndFolderAndDropToParent() {
         continueAfterFailure = false
         let app = launch("browser-controls/first")

@@ -164,6 +164,8 @@ class Handler(SimpleHTTPRequestHandler):
             <ins class="adsbygoogle" id="ad" data-ad-client="ca-pub-0000000000000000" data-ad-slot="1">Test advertisement</ins>
             <a href="/browser-controls/second">Second page</a>
             <a href="/browser-controls/popup" target="_blank">Open a new tab</a>
+            <a href="/browser-shield/first-hop?nonce=one" target="_blank" rel="opener">Open redirected fixture</a>
+            <a href="/browser-shield/first-hop?nonce=two" target="_blank" rel="opener">Try redirected fixture again</a>
             </body></html>"""
         elif name == "popup-test":
             page = """<!doctype html><title>Popup test</title><body><p>Checking pop-ups</p>
