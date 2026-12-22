@@ -64,25 +64,31 @@ import FileManagerCore
             AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false, AVNumberOfChannelsKey: 1, AVSampleRateKey: rate,
         ])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return [] }
-        reader.add(output)
-        guard reader.startReading() else { return [] }
+        guard reader.canAdd(output), !Task.isCancelled else { return [] }
+        let provider = reader.outputProvider(for: output)
+        do { try reader.start() } catch { return [] }
+        defer { if reader.status == .reading { reader.cancelReading() } }
         var samples: [Int16] = []
-        while reader.status == .reading, let buffer = output.copyNextSampleBuffer() {
-            if Task.isCancelled { reader.cancelReading(); return [] }
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            // Copy out: a block buffer need not be contiguous, so its first pointer may not
-            // cover all of it.
-            let length = CMBlockBufferGetDataLength(block)
-            guard length >= 2 else { continue }
-            if samples.count < length / 2 { samples = [Int16](repeating: 0, count: length / 2) }
-            let copied = samples.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length / 2 * 2, destination: $0.baseAddress!) }
-            guard copied == kCMBlockBufferNoErr else { reader.cancelReading(); return [] }
-            samples.withUnsafeBufferPointer {
-                envelope.append(UnsafeBufferPointer(rebasing: $0.prefix(length / 2)))
+        do {
+            while let sample = try await provider.next() {
+                try Task.checkCancellation()
+                let ok = sample.withUnsafeSampleBuffer { buffer -> Bool in
+                    guard let block = CMSampleBufferGetDataBuffer(buffer) else { return true }
+                    // Multi-segment blocks are not necessarily contiguous. Reuse the
+                    // same small PCM scratch buffer and only consume samples present.
+                    let count = CMBlockBufferGetDataLength(block) / 2
+                    guard count > 0 else { return true }
+                    if samples.count < count { samples = [Int16](repeating: 0, count: count) }
+                    let copied = samples.withUnsafeMutableBytes {
+                        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * 2, destination: $0.baseAddress!)
+                    }
+                    guard copied == kCMBlockBufferNoErr else { return false }
+                    samples.withUnsafeBufferPointer { envelope.append(UnsafeBufferPointer(rebasing: $0.prefix(count))) }
+                    return true
+                }
+                guard ok else { return [] }
             }
-        }
+        } catch { return [] }
         guard !Task.isCancelled, reader.status == .completed else { return [] }
         return envelope.normalized()
     }

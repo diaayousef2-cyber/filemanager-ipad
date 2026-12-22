@@ -28,7 +28,6 @@ enum ShortLoopAudio {
             AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false, AVNumberOfChannelsKey: channels, AVSampleRateKey: rate
         ])
-        output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { return nil }
         let provider = reader.outputProvider(for: output)
         try reader.start()

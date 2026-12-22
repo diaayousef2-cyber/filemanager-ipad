@@ -86,26 +86,32 @@ import FileManagerCore
         else { await audioUpdate?.value }
     }
 
+    func systemInterruptionBegan() {
+        guard !interrupted else { return }
+        interrupted = true; audioEpoch &+= 1; mixingNow = nil
+        audio(.unavailable)
+        for player in live { player.interruptionBegan() }
+    }
+
+    func systemInterruptionEnded(shouldResume: Bool) {
+        guard interrupted else { return }
+        interrupted = false; audio(.available)
+        for player in live { player.interruptionEnded(shouldResume: shouldResume) }
+    }
+
     private func observeAudio() {
         guard audioObservers.isEmpty else { return }
         let center = NotificationCenter.default
-        audioObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
-            let flags = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if type == AVAudioSession.InterruptionType.began.rawValue {
-                    guard !self.interrupted else { return }
-                    self.interrupted = true; self.audioEpoch &+= 1; self.mixingNow = nil
-                    self.audio(.unavailable)
-                    for player in self.live { player.interruptionBegan() }
-                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
-                    guard self.interrupted else { return }
-                    self.interrupted = false; self.audio(.available)
-                    let resume = AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume)
-                    for player in self.live { player.interruptionEnded(shouldResume: resume) }
-                }
-            }
+        let session = AVAudioSession.sharedInstance()
+        audioObservers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: session, queue: .main) { [weak self] note in
+            guard let context = note.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext,
+                  context.source == .system else { return } // App-requested idle must not pause a new player.
+            MainActor.assumeIsolated { self?.systemInterruptionBegan() }
+        })
+        audioObservers.append(center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification, object: session, queue: .main) { [weak self] note in
+            guard let context = note.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext else { return }
+            let shouldResume = context.recommendation == .shouldResume
+            MainActor.assumeIsolated { self?.systemInterruptionEnded(shouldResume: shouldResume) }
         })
         audioObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue

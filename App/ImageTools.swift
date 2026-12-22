@@ -177,7 +177,20 @@ enum ImageTools {
         return true
     }
     static func hasPrivateMetadata(_ properties: [CFString: Any]) -> Bool {
-        for key in privateDictionaries where properties[key] != nil { return true }
+        // Probe ImageIO keys directly: no shared non-Sendable CF objects or per-frame bridging.
+        if properties[kCGImagePropertyGPSDictionary] != nil ||
+            properties[kCGImagePropertyIPTCDictionary] != nil ||
+            properties[kCGImagePropertyMakerAppleDictionary] != nil ||
+            properties[kCGImagePropertyExifAuxDictionary] != nil ||
+            properties[kCGImagePropertyMakerCanonDictionary] != nil ||
+            properties[kCGImagePropertyMakerNikonDictionary] != nil ||
+            properties[kCGImagePropertyMakerFujiDictionary] != nil ||
+            properties[kCGImagePropertyMakerOlympusDictionary] != nil ||
+            properties[kCGImagePropertyMakerPentaxDictionary] != nil ||
+            properties[kCGImagePropertyMakerMinoltaDictionary] != nil ||
+            properties[kCGImageProperty8BIMDictionary] != nil ||
+            properties[kCGImagePropertyCIFFDictionary] != nil ||
+            properties[kCGImagePropertyDNGDictionary] != nil { return true }
         if let exif = properties[kCGImagePropertyExifDictionary] as? [String: Any],
            exif.keys.contains(where: { privateExifKeys.contains($0) }) { return true }
         if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [String: Any],
@@ -186,12 +199,6 @@ enum ImageTools {
            png.keys.contains(where: { privatePNGKeys.contains($0) }) { return true }
         return false
     }
-    private static let privateDictionaries: [CFString] = [
-        kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyMakerAppleDictionary,
-        kCGImagePropertyExifAuxDictionary, kCGImagePropertyMakerCanonDictionary, kCGImagePropertyMakerNikonDictionary,
-        kCGImagePropertyMakerFujiDictionary, kCGImagePropertyMakerOlympusDictionary, kCGImagePropertyMakerPentaxDictionary,
-        kCGImagePropertyMakerMinoltaDictionary, kCGImageProperty8BIMDictionary, kCGImagePropertyCIFFDictionary, kCGImagePropertyDNGDictionary
-    ]
     private static let privateExifKeys: Set<String> = Set([
         kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized, kCGImagePropertyExifSubsecTime,
         kCGImagePropertyExifSubsecTimeOriginal, kCGImagePropertyExifSubsecTimeDigitized, kCGImagePropertyExifOffsetTime,

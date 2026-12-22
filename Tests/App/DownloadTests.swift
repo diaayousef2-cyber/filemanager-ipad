@@ -935,12 +935,12 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         while playback.player == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(30)) }
         XCTAssertTrue(playback.player?.isMuted == true); XCTAssertFalse(playback.edits.muted)
         model.muteAllMedia = false; XCTAssertTrue(playback.player?.isMuted == false)
-        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        MediaSession.shared.systemInterruptionBegan()
         let interrupted = Date().addingTimeInterval(3)
         while playback.playing, Date() < interrupted { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(playback.playing)
         playback.pause() // An explicit user pause cancels interruption auto-resume.
-        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue, AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        MediaSession.shared.systemInterruptionEnded(shouldResume: true)
         try await Task.sleep(for: .milliseconds(150)); XCTAssertFalse(playback.playing)
     }
 }

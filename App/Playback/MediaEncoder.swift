@@ -54,7 +54,6 @@ enum MediaEncoder {
             let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
             output.videoComposition = (job.video.frameRate != nil || sourceRate > 60)
                 ? VideoRendering.retimed(composition, fps: fps) : composition
-            output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else { throw FMError.unsupported("This video cannot be read for export.") }
             let width = Int(composition.renderSize.width), height = Int(composition.renderSize.height)
             var compression: [String: Any] = [
@@ -68,7 +67,6 @@ enum MediaEncoder {
             let settings: [String: Any] = [AVVideoCodecKey: job.video.codec == .h264 ? AVVideoCodecType.h264 : AVVideoCodecType.hevc,
                                            AVVideoWidthKey: width, AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: compression]
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-            input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input) else { throw FMError.unsupported("This size or codec is not available on this iPad.") }
             pumps.append(Pump(reader: reader, output: output, writer: writer, input: input))
         }
@@ -91,7 +89,6 @@ enum MediaEncoder {
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                     AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: kbps * 1000,
                 ])
-                input.expectsMediaDataInRealTime = false
                 guard writer.canAdd(input) else { throw FMError.unsupported("The selected audio cannot be written. No silent substitute was made.") }
                 pumps.append(Pump(reader: reader, output: output, writer: writer, input: input))
             }
@@ -161,7 +158,9 @@ enum MediaEncoder {
             lock.lock(); defer { lock.unlock() }
             guard !cancelling else { return }
             cancelling = true
-            cancellationQueue.async { [reader, writer] in
+            // Keep one synchronized owner alive until its cancellation barrier drains;
+            // do not send individual AVFoundation handles to another queue.
+            cancellationQueue.async { [self] in
                 if reader.status == .reading { reader.cancelReading() }
                 if writer.status == .writing { writer.cancelWriting() }
             }
