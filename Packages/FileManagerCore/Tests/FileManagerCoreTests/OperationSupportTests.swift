@@ -82,7 +82,7 @@ final class OperationSupportTests: XCTestCase {
         let sources = try (0..<24).map { try file("big-\($0).bin", bytes: 2 * 1_048_576, seed: UInt8($0)) }
         let state = ImportProbe()
         let importing = Task { () -> Int in
-            let result = try await store.importFiles(sources, parent: nil) { done, _ in state.progress(done) }
+            let result = try await store.importFiles(sources, parent: nil, progress: { done, _ in state.progress(done) })
             state.finish()
             return result.items.count
         }

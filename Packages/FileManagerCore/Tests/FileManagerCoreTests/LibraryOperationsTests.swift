@@ -88,10 +88,10 @@ final class LibraryOperationsTests: XCTestCase {
             try Data("payload \(index)".utf8).write(to: url); return url
         }
         let task = Task {
-            try await store.importFiles(sources, parent: nil) { done, _ in
+            try await store.importFiles(sources, parent: nil, progress: { done, _ in
                 // Called on the importing task: cancel it after 20 files.
                 if done == 20 { withUnsafeCurrentTask { $0?.cancel() } }
-            }
+            })
         }
         do { _ = try await task.value; XCTFail("The import should stop when cancelled") }
         catch is CancellationError {}
