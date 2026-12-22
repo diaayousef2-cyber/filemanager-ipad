@@ -4,6 +4,28 @@ import FileManagerCore
 /// Whether the open library's picture groups have been read.
 enum PictureGroupsState: Equatable { case unread, loading, loaded, failed }
 
+/// A slow, corrupt or evicted disk cache must not hold up opening a group. Reads already
+/// in progress remain shareable by visible cells until they finish or their session is revoked.
+enum DockFirstFrame {
+    @MainActor static func prime(within budget: Duration = .milliseconds(80), _ read: @escaping @MainActor @Sendable () async -> Void) async {
+        guard !Task.isCancelled else { return }
+        let (finished, signal) = AsyncStream<Void>.makeStream()
+        let worker = Task { @MainActor in
+            defer { signal.finish() }
+            guard !Task.isCancelled else { return }
+            await read()
+        }
+        let deadline = Task {
+            do { try await Task.sleep(for: budget) } catch { return }
+            signal.finish()
+        }
+        await withTaskCancellationHandler {
+            for await _ in finished {}
+        } onCancel: { worker.cancel(); deadline.cancel(); signal.finish() }
+        deadline.cancel()
+    }
+}
+
 struct PictureGroupWrite {
     let groups: [PictureGroup]
     let privateMode: Bool
@@ -135,27 +157,40 @@ extension AppModel {
             }
             await self.pictureGroupSave?.value
             guard token == self.epoch, self.pictureGroupsState == .loaded, self.pictureGroups.first(where: { $0.id == group.id }) == group else { return }
-            self.warmPictureGroup(group)
+            await self.warmPictureGroup(group)
+            guard token == self.epoch, self.pictureGroups.first(where: { $0.id == group.id }) == group else { return }
             self.showToast((existing == nil ? "Saved" : "Updated") + " “" + group.name + "” · " + Self.count(members.count, "picture"), symbol: "pip.swap")
         }
     }
 
-    /// Warm saved member icons once on explicit save. Resolve unique files as one batch; don't
-    /// retain a whole-library metadata cache or scan every saved playback queue for each icon.
-    private func warmPictureGroup(_ group: PictureGroup) {
-        let token = epoch
-        Task(priority: .utility) { [weak self] in
-            guard let self, token == self.epoch else { return }
-            guard let sources = try? await self.resolveGroupReferences(PictureGroups.references(in: group, includingQueues: false)) else { return }
-            for member in group.members {
-                guard !Task.isCancelled, token == self.epoch,
-                      let current = self.pictureGroups.first(where: { $0.id == group.id }) else { return }
-                guard member.kind != "audio", let source = sources[member.source],
-                      current.members.contains(where: { $0.id == member.id && $0.source == member.source && $0.playback.seconds == member.playback.seconds }) else { continue }
-                let icon = source.savedGroupIcon(group: group.id, member: member)
-                await ThumbnailLoader.shared.persistPoster(for: icon, bucket: 128, model: self)
+    /// Explicit save/duplicate only. Resolve at most the group's source files once.
+    /// A cold launch, lock or merely opening the manager never scans all saved groups.
+    private func warmPictureGroup(_ group: PictureGroup, copyingFrom original: PictureGroup? = nil) async {
+        let origin = fileInteractionSession
+        guard let sources = try? await resolveGroupReferences(PictureGroups.references(in: group, includingQueues: false)) else { return }
+        for (index, member) in group.members.enumerated() {
+            guard !Task.isCancelled, origin == fileInteractionSession, pictureGroupsState == .loaded,
+                  let current = pictureGroups.first(where: { $0.id == group.id }) else { return }
+            guard member.kind != "audio", let source = sources[member.source],
+                  current.members.contains(where: { $0.id == member.id && $0.source == member.source && $0.playback.seconds == member.playback.seconds && $0.photoArtwork == member.photoArtwork }) else { continue }
+            var donor: ExplorerEntry?
+            if let original, original.members.indices.contains(index) {
+                let prior = original.members[index]
+                if prior.source == member.source, prior.kind == member.kind, prior.playback.seconds == member.playback.seconds, prior.photoArtwork == member.photoArtwork {
+                    donor = source.savedGroupIcon(group: original.id, member: prior)
+                }
             }
+            await ThumbnailLoader.shared.persistPoster(for: source.savedGroupIcon(group: group.id, member: member),
+                                                      bucket: ThumbnailLoader.dockSide, model: self, copyingFrom: donor)
         }
+    }
+
+    /// The closed stack shows its last three members; its open list has room for six.
+    /// Warm only the union (up to nine 128px icons), not all members or playback queues.
+    static func firstDockPosters(in members: [PictureGroupMember], deferred: Set<UUID>) -> [PictureGroupMember] {
+        let hidden = members.filter { deferred.contains($0.id) }
+        var seen: Set<UUID> = []
+        return (Array(hidden.suffix(3).reversed()) + hidden.prefix(6)).filter { $0.kind != "audio" && seen.insert($0.id).inserted }
     }
 
     // The album and picture-group resolvers perform exactly the same path, identity and vault
@@ -201,6 +236,20 @@ extension AppModel {
             // A temporary decode/permission/identity failure is not a request
             // to delete a saved group or its member. Keep the group intact.
             guard !files.isEmpty else { throw FMError.unsupported("None of the saved pictures are available right now. The group was kept.") }
+            // Seed the first visible overlay before publishing it, so warm cache hits appear
+            // on its very first frame after a process restart. Cache misses remain file icons.
+            let icons = Self.firstDockPosters(in: group.members, deferred: deferred).compactMap { member in
+                files[member.id]?.file.entry.savedGroupIcon(group: group.id, member: member)
+            }
+            if !icons.isEmpty {
+                await DockFirstFrame.prime {
+                    for icon in icons {
+                        guard current() else { return }
+                        _ = await ThumbnailLoader.shared.savedDockPoster(for: icon, model: self)
+                    }
+                }
+            }
+            guard current() else { await releaseAll(); throw CancellationError() }
             self.stage.openGroup(group, files: files, replacing: replacing, shelf: shelf, deferredSources: deferred, deferQueues: true)
             if !missing.isEmpty { self.showToast(Self.count(missing.count, "picture") + " unavailable. Their group entries were kept.", symbol: "exclamationmark.triangle") }
         }
@@ -208,7 +257,8 @@ extension AppModel {
 
     func duplicatePictureGroup(_ id: UUID) {
         guard let index = pictureGroups.firstIndex(where: { $0.id == id }) else { return }
-        var copy = pictureGroups[index]
+        let original = pictureGroups[index], origin = fileInteractionSession
+        var copy = original
         let members = copy.members.map { member -> PictureGroupMember in var member = member; member.id = UUID(); return member }
         let map = Dictionary(uniqueKeysWithValues: zip(copy.members.map(\.id), members.map(\.id)))
         copy.id = UUID(); copy.created = Date(); copy.members = members
@@ -222,6 +272,12 @@ extension AppModel {
         }
         var next = pictureGroups; next.insert(copy, at: index + 1)
         savePictureGroups(next)
+        let savedCopy = copy
+        attempt {
+            await self.pictureGroupSave?.value
+            guard self.fileInteractionSession == origin, self.pictureGroupsState == .loaded, self.pictureGroups.contains(savedCopy) else { return }
+            await self.warmPictureGroup(savedCopy, copyingFrom: original)
+        }
     }
 
     /// Preserve group references after a verified atomic edit by the app. An open

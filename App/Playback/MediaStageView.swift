@@ -1101,7 +1101,7 @@ private struct ShelfPoster: View {
             if let poster = item.poster { Image(uiImage: poster).resizable().scaledToFill() }
             else if item.kind != .audio {
                 TileImage(entry: item.groupPosterEntry ?? item.file.entry, style: TileStyle(obscured: model.obscured, session: model.presentationID,
-                    pictureSide: 64, allowLiveThumbnails: false), model: model, symbolSize: 15)
+                    pictureSide: 64, allowLiveThumbnails: false, savedDockIconOnly: item.groupPosterEntry != nil), model: model, symbolSize: 15)
             } else { Image(systemName: item.kind.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
         }
     }

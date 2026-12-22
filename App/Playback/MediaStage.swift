@@ -7,6 +7,7 @@ struct StageGroupPoster: Codable {
     var group: UUID
     var member: UUID
     var seconds: Double
+    var photoArtwork: Data? = nil
 }
 
 struct MediaItemSnapshot: Codable {
@@ -76,7 +77,7 @@ struct MediaStageSnapshot: Codable {
     fileprivate var groupSourceTask: Task<Void, Never>?
     fileprivate var groupQueueTask: Task<Void, Never>?
     fileprivate var queuedAdvance: (direction: Int, automatic: Bool)?
-    var groupPosterEntry: ExplorerEntry? { groupPoster.map { file.entry.savedGroupIcon(group: $0.group, memberID: $0.member, at: $0.seconds) } }
+    var groupPosterEntry: ExplorerEntry? { groupPoster.map { file.entry.savedGroupIcon(group: $0.group, memberID: $0.member, at: $0.seconds, photoArtwork: $0.photoArtwork) } }
     fileprivate var stageConnected = false
     var displayStarted: Bool { task != nil }
     /// Was playing when the stage hid it: plays again when it is back on screen.
@@ -664,9 +665,10 @@ enum SleepTimer: Hashable {
             let eligible = item.eligibleQueue(album: true)
             let range = PictureGroups.queueRange(count: eligible.count, position: item.queuePosition(album: true))
             let queue = item.deferredQueue ?? (eligible.count > 1 ? eligible[range].compactMap(Self.reference) : [])
-            let member = PictureGroupMember(id: window.id, source: reference, name: item.name, kind: item.kind.rawValue, placement: window.mode.placement ?? .floating,
+            var member = PictureGroupMember(id: window.id, source: reference, name: item.name, kind: item.kind.rawValue, placement: window.mode.placement ?? .floating,
                                             minimized: window.mode.minimized, frame: window.frame, opacity: window.opacity, passThrough: window.passThrough,
                                             fill: item.fill, viewport: item.viewport.bounded, playback: playback, queue: queue, playlistID: item.playlistID)
+            if item.kind == .image, item.playlistID != nil { member.photoArtwork = item.file.entry.thumbnail?.encoded() ?? Data() }
             members.append(member)
             if self.synced.contains(window.id) { synced.append(member.id) }
         }
@@ -719,7 +721,10 @@ enum SleepTimer: Hashable {
             let item = MediaItem(file: file, state: playback, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: member.playlistID)
             item.needsGroupSource = deferredSources.contains(member.id)
             if deferQueues && !member.queue.isEmpty { item.deferredQueue = member.queue }
-            item.groupPoster = StageGroupPoster(group: group.id, member: member.id, seconds: member.playback.seconds)
+            // New album-origin photos carry their saved framing. For a group predating
+            // that field, its saved dock slot used the library photo, not today's album crop.
+            let recipe = member.photoArtwork ?? (member.kind == "image" && member.playlistID != nil ? (source.file.entry.thumbnail?.encoded() ?? Data()) : nil)
+            item.groupPoster = StageGroupPoster(group: group.id, member: member.id, seconds: member.playback.seconds, photoArtwork: recipe)
             item.viewport = member.viewport.bounded; item.fill = member.fill
             item.imagePaused = !member.playback.playing || hidden
             item.resumeWhenShown = hidden && member.playback.playing

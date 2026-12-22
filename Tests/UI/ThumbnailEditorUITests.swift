@@ -57,6 +57,22 @@ import XCTest
             open()
             let restored = NSPredicate(format: "exists == true AND selected == true")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: black)], timeout: 15), .completed)
+            if video {
+                // Dismissing a custom (non-automatic) editor must be a native gesture and
+                // must discard an uncommitted crop/matte rather than silently saving it.
+                let edges = app.buttons["Match Edges"].firstMatch
+                if !edges.isHittable { app.scrollViews.firstMatch.swipeUp() }
+                edges.tap()
+                let cancel = app.buttons["Cancel"].firstMatch
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let handle = origin.withOffset(CGVector(dx: (save.frame.midX + cancel.frame.midX) / 2,
+                                                       dy: max(2, cancel.frame.minY - 7)))
+                handle.press(forDuration: 0.12, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 12)))
+                let gone = NSPredicate(format: "exists == false")
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: cancel)], timeout: 5), .completed)
+                open()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: black)], timeout: 12), .completed)
+            }
             app.buttons["Cancel"].firstMatch.tap()
         }
     }

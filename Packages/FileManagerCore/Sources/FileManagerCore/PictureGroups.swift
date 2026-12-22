@@ -39,6 +39,9 @@ public struct PictureGroupMember: Codable, Equatable, Identifiable, Sendable {
     /// What the picture plays through after this file (its folder or playlist), the file included.
     public var queue: [PlaylistReference]
     public var playlistID: UUID?
+    /// Optional framing for a photo taken from an album (the actual image file is never copied).
+    /// Empty means explicitly uncropped; nil follows the ordinary library thumbnail.
+    public var photoArtwork: Data?
     public init(id: UUID = UUID(), source: PlaylistReference, name: String, kind: String, placement: StagePlacement = .floating, minimized: Bool = false,
                 frame: StageRect = StageState.defaultFrame, opacity: Double = 1, passThrough: Bool = false, fill: Bool = false,
                 viewport: MediaViewport = MediaViewport(), playback: PictureGroupPlayback = PictureGroupPlayback(), queue: [PlaylistReference] = [], playlistID: UUID? = nil) {
@@ -190,6 +193,9 @@ public enum PictureGroups {
             guard group.synced.count <= memberLimit, group.synced.allSatisfy(ids.contains) else { throw FMError.invalidData }
             for member in group.members {
                 try reference(member.source)
+                if let photo = member.photoArtwork {
+                    guard member.kind == "image", photo.isEmpty || ThumbnailChoice(encoded: photo)?.mode == .still else { throw FMError.invalidData }
+                }
                 guard ["video", "audio", "image"].contains(member.kind), member.name.utf8.count <= 1024, member.queue.count <= queueLimit,
                       member.frame.finite, member.opacity.isFinite, member.viewport.zoom.isFinite, member.viewport.x.isFinite, member.viewport.y.isFinite else { throw FMError.invalidData }
                 for entry in member.queue { try reference(entry) }

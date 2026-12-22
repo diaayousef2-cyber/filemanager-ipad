@@ -7,13 +7,15 @@ import FileManagerCore
 /// The same stable cache slot is used by saved group rows and their shelf icons.
 extension ExplorerEntry {
     func savedGroupIcon(group: UUID, member: PictureGroupMember) -> ExplorerEntry {
-        savedGroupIcon(group: group, memberID: member.id, at: member.playback.seconds)
+        savedGroupIcon(group: group, memberID: member.id, at: member.playback.seconds, photoArtwork: member.photoArtwork)
     }
-    func savedGroupIcon(group: UUID, memberID: UUID, at seconds: Double) -> ExplorerEntry {
+    func savedGroupIcon(group: UUID, memberID: UUID, at seconds: Double, photoArtwork: Data? = nil) -> ExplorerEntry {
         var entry = self
         entry.thumbnailIdentity = "group-member-\(group.uuidString)-\(memberID.uuidString)"
         if kind == .video {
             entry.thumbnail = ThumbnailChoice(mode: .still, revision: memberID, start: seconds.isFinite ? max(0, seconds) : 0)
+        } else if kind == .image, let photoArtwork {
+            entry.thumbnail = photoArtwork.isEmpty ? nil : ThumbnailChoice(encoded: photoArtwork)
         }
         return entry
     }

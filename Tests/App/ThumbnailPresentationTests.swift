@@ -76,6 +76,96 @@ import FileManagerCore
         XCTAssertEqual(ThumbnailCodec.decode(try XCTUnwrap(poster.pngData()), side: 32)?.width, 32)
     }
 
+    func testColdGroupDockIsCacheOnlyAndDuplicateCopiesVerifiedPosterBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root), loader = ThumbnailLoader.shared, side = ThumbnailLoader.dockSide
+        await model.start(); await model.loadPictureGroups()
+        // No original image can be decoded. A cached frame must still appear on the first
+        // stage publication, and a duplicate must preserve it without reopening the file.
+        let path = try await model.publicStore.save(Data([1, 2, 3]), named: "Cold.png", in: "Projects")
+        let listed = try await model.publicStore.list("Projects")
+        let entry = AppModel.entry(try XCTUnwrap(listed.first { $0.path == path }))
+        var member = PictureGroupMember(source: PlaylistReference(path: path, identity: entry.publicIdentity), name: entry.name, kind: "image", playlistID: UUID())
+        let framed = ThumbnailChoice.still(at: 0, crop: .init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        member.photoArtwork = framed.encoded()
+        let unused = PictureGroupMember(source: member.source, name: entry.name, kind: "image")
+        let group = PictureGroup(name: "Cached", members: [member, unused])
+        try PictureGroups.validate([group], privateMode: false)
+        let roundTrip = try JSONDecoder().decode(PictureGroup.self, from: JSONEncoder().encode(group))
+        XCTAssertEqual(roundTrip.members[0].photoArtwork, member.photoArtwork)
+        var bad = group; bad.members[0].photoArtwork = Data([0, 1])
+        XCTAssertThrowsError(try PictureGroups.validate([bad], privateMode: false))
+        let icon = entry.savedGroupIcon(group: group.id, member: member)
+        let absent = entry.savedGroupIcon(group: group.id, member: unused)
+        func key(_ value: ExplorerEntry) -> ThumbnailSlot {
+            ThumbnailSlot(item: ThumbnailLoader.item(value), slot: "s128", variant: ThumbnailLoader.variant(value))
+        }
+        let bytes = try XCTUnwrap(image(.red, width: side, height: side).pngData())
+        let packet = ThumbnailPacket(frames: [bytes], duration: nil).parts
+        loader.store.write(packet, key: key(icon), in: .shared)
+        var cleanup = [icon, absent]
+        defer {
+            for value in cleanup { loader.store.forget(item: ThumbnailLoader.item(value), in: .shared) }
+            model.stage.closeAll(); loader.purge(); try? FileManager.default.removeItem(at: root)
+        }
+        model.savePictureGroups([group]); await model.pictureGroupSave?.value
+        loader.purge()
+        XCTAssertNil(loader.cached(icon, bucket: side, session: model.presentationID))
+        model.openPictureGroup(group.id, replacing: true, shelf: true)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while model.stage.items.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.stage.items.count, 2)
+        let styled = try XCTUnwrap(model.stage.items.values.first { $0.groupPoster?.member == member.id }?.groupPosterEntry)
+        XCTAssertEqual(styled.thumbnail, framed)
+        XCTAssertNil(entry.thumbnail, "A group must not change the source or album to save its own poster")
+        XCTAssertEqual(key(styled), key(icon))
+        XCTAssertTrue(model.stage.items.values.allSatisfy { $0.needsGroupSource && !$0.displayStarted && $0.file.reader == nil })
+        XCTAssertNotNil(loader.cached(icon, bucket: side, session: model.presentationID), "Cached before the first shelf is published")
+        XCTAssertNil(loader.cached(absent, bucket: side, session: model.presentationID))
+        XCTAssertEqual(loader.store.read(key(icon), in: .shared), packet)
+        XCTAssertNil(loader.store.read(key(absent), in: .shared), "Restoring a shelf must never generate missing cache files")
+        model.duplicatePictureGroup(group.id)
+        let copy = try XCTUnwrap(model.pictureGroups.first { $0.id != group.id })
+        let duplicate = entry.savedGroupIcon(group: copy.id, member: copy.members[0])
+        cleanup.append(contentsOf: copy.members.map { entry.savedGroupIcon(group: copy.id, member: $0) })
+        let copyDeadline = ContinuousClock.now + .seconds(8)
+        while loader.store.read(key(duplicate), in: .shared) == nil, ContinuousClock.now < copyDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(loader.store.read(key(duplicate), in: .shared), packet,
+                       "A duplicate copies the validated encoded packet rather than re-encoding the source")
+        XCTAssertEqual(loader.store.read(key(icon), in: .shared), packet)
+    }
+
+    func testSlowDockCacheCannotPreventPresentation() async {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let read = expectation(description: "background cache reader finishes")
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            release.finish()
+        }
+        defer { watchdog.cancel() }
+        var finished = false
+        await DockFirstFrame.prime(within: .milliseconds(10)) {
+            for await _ in gate {}
+            finished = true; read.fulfill()
+        }
+        XCTAssertFalse(finished, "Publishing the group must not wait for a stalled disk read")
+        release.finish()
+        await fulfillment(of: [read], timeout: 2)
+    }
+
+    func testGroupRestorePrimesOnlyVisibleShelfRowsAndStack() {
+        let members = (0..<64).map { i in
+            PictureGroupMember(source: PlaylistReference(path: "Projects/f\(i).mp4"), name: "f\(i).mp4", kind: i == 2 ? "audio" : "video")
+        }
+        let limited = AppModel.firstDockPosters(in: members, deferred: Set(members.map(\.id)))
+        XCTAssertEqual(limited.map(\.id), [63, 62, 61, 0, 1, 3, 4, 5].map { members[$0].id })
+        let two = AppModel.firstDockPosters(in: members, deferred: [members[7].id, members[11].id])
+        XCTAssertEqual(two.map(\.id), [members[11].id, members[7].id])
+        XCTAssertTrue(AppModel.firstDockPosters(in: members, deferred: []).isEmpty)
+    }
+
     func testOneFingerPreviewHitBelongsToScrollAndOnlyEditorRegistersTwoTouchRecognizers() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 650))
         let controller = UIViewController(); window.rootViewController = controller; window.isHidden = false

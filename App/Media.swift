@@ -49,6 +49,8 @@ struct TileStyle: Equatable {
     /// A presentation can freeze a live thumbnail without changing its
     /// stored choice or forcing a different on-disk cache variant.
     var allowLiveThumbnails = true
+    /// A minimized saved group must never open the original just to draw its dock.
+    var savedDockIconOnly = false
     /// Separate from whether this folder wants live thumbnails: covering a
     /// presentation pauses them without changing cache variants.
     var presentationVisible = true
@@ -171,7 +173,10 @@ struct MediaTileImage: View {
         // A cold movie used to stay blank until every requested frame was decoded.
         // Show its chosen poster first and let the live upgrade happen independently.
         // A warm poster returns immediately from RAM without touching the source or disk.
-        if let made = await loader.image(for: entry, bucket: style.bucket, model: model) {
+        let poster: UIImage?
+        if style.savedDockIconOnly { poster = await loader.savedDockPoster(for: entry, model: model) }
+        else { poster = await loader.image(for: entry, bucket: style.bucket, model: model) }
+        if let made = poster {
             guard !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
             image = made; frames = nil
             if !wantsLive { shown = wanted; return }

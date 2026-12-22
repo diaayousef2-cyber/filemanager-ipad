@@ -105,7 +105,7 @@ struct ThumbnailEditor: View {
         .presentationDetents([.large])
         .presentationSizing(.page)
         .presentationContentInteraction(.scrolls)
-        .interactiveDismissDisabled(playback.ready && mode != .automatic)
+        .presentationDragIndicator(.visible)
         .task { await open() }
         .task(id: previewPlan) { await loadPreview(previewPlan) }
         .task(id: stripKey) { await makeStrip() }

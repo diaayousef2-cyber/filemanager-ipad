@@ -143,7 +143,8 @@ struct ThumbnailSeed {
     private let flipbooks = NSCache<NSString, FrameSet>()
     private let imageJobs = SharedJobs<UIImage>()
     private let frameJobs = SharedJobs<FrameSet>()
-    private let pinnedJobs = SharedJobs<Bool>()
+    private let pinnedJobs = SharedJobs<Void>()
+    private let dockReads = SharedJobs<UIImage>()
     private let pinnedGate = ThumbnailAdmission(bytes: 2, jobs: 2)
     private var sealer: (session: UUID, value: ThumbnailSealer)?
     /// Disk encoding is useful only as a bounded background job. During a fast
@@ -277,39 +278,93 @@ struct ThumbnailSeed {
             return await self.makeImage(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, ticket: ticket, urgent: urgent)
         }
     }
+    /// Saved dock icons are always exactly 128 pixels. Restoring an overlay can read
+    /// these tiny packets, but must never open source files, start players or rewrite a cache.
+    static let dockSide = 128
+
+    func savedDockPoster(for entry: ExplorerEntry, model: AppModel) async -> UIImage? {
+        let session = model.presentationID, side = Self.dockSide
+        guard !Task.isCancelled, !ThumbnailPressure.shared.constrained, Self.supports(entry),
+              entry.vaultID == nil || model.inVault else { return nil }
+        if let image = cached(entry, bucket: side, session: session) { return image }
+        let slot = Self.slot(live: false, bucket: side), store = store
+        let key = Self.memoryKey(entry, session: session, slot: slot)
+        let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry))
+        return await dockReads.value(key, owner: Self.owner(entry, session)) { [weak self, weak model] in
+            guard let self, let model, session == model.presentationID,
+                  let space = await self.space(private: entry.vaultID != nil, model: model),
+                  !Task.isCancelled, session == model.presentationID else { return nil }
+            let hit: Poster? = try? await self.decodeGate.run(ticket: UUID(), bytes: ThumbnailAdmission.pixelBytes(side: side, frames: 1), urgent: true) {
+                try await BackgroundWork.run(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    guard let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: side, frames: 1)),
+                          let packet = ThumbnailPacket(parts: parts, expectedFrames: 1) else { return nil as Poster? }
+                    return Poster(ThumbnailCodec.decode(packet.frames[0], side: side), packet.duration)
+                }
+            }
+            guard let hit, !Task.isCancelled, session == model.presentationID, !ThumbnailPressure.shared.constrained else { return nil }
+            let image = UIImage(cgImage: hit.picture)
+            self.images.setObject(image, forKey: key as NSString, cost: hit.picture.bytesPerRow * hit.picture.height)
+            if let seconds = hit.duration { DurationStore.shared.record(seconds, for: entry, session: session) }
+            return image
+        }
+    }
+
     /// A saved group explicitly requested a persisted dock icon. Ordinary speculative writes
     /// may be declined under load, and a RAM hit says nothing about the disk. Admit at most
     /// two explicit saves, coalesce identical requests and never rewrite a valid cache hit.
-    func persistPoster(for entry: ExplorerEntry, bucket: Int, model: AppModel) async {
+    func persistPoster(for entry: ExplorerEntry, bucket: Int, model: AppModel, copyingFrom donor: ExplorerEntry? = nil) async {
         let session = model.presentationID, slot = Self.slot(live: false, bucket: bucket)
         let key = Self.memoryKey(entry, session: session, slot: slot)
         let owner = Self.owner(entry, session), gate = pinnedGate
         _ = await pinnedJobs.value(key, owner: owner, urgent: false) { [weak self, weak model] in
             guard let self, let model else { return nil }
             return try? await gate.run(ticket: UUID(), bytes: 1, urgent: false) {
-                await self.persistOne(entry, bucket: bucket, slot: slot, key: key, model: model, session: session)
+                await self.persistOne(entry, bucket: bucket, slot: slot, key: key, model: model, session: session, donor: donor)
             }
         }
     }
-    private func persistOne(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, session: UUID) async -> Bool {
+    private func persistOne(_ entry: ExplorerEntry, bucket: Int, slot: String, key: String, model: AppModel, session: UUID, donor: ExplorerEntry?) async {
         guard !Task.isCancelled, session == model.presentationID,
               let space = await space(private: entry.vaultID != nil, model: model),
-              !Task.isCancelled, session == model.presentationID else { return false }
+              !Task.isCancelled, session == model.presentationID else { return }
         let disk = ThumbnailSlot(item: Self.item(entry), slot: slot, variant: Self.variant(entry)), store = store
-        guard let picture = await image(for: entry, bucket: bucket, model: model, urgent: false)?.cgImage else { return false }
+        // A duplicate may reuse its parent's verified encoded packet, not its original movie.
+        // The caller supplies a donor only when source, selected instant and presentation match.
+        let prior = donor.map { ThumbnailSlot(item: Self.item($0), slot: slot, variant: Self.variant($0)) }
+        let handled: Bool = (try? await BackgroundWork.run(priority: .utility) {
+            try Task.checkCancellation()
+            func valid(_ key: ThumbnailSlot) -> [Data]? {
+                guard let parts = store.read(key, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: 1)),
+                      let packet = ThumbnailPacket(parts: parts, expectedFrames: 1),
+                      ThumbnailCodec.decode(packet.frames[0], side: bucket) != nil else { return nil }
+                return parts
+            }
+            if valid(disk) != nil { return true }
+            guard let prior, prior != disk, let verified = valid(prior) else { return false }
+            try Task.checkCancellation()
+            // Low disk space/eviction never invalidates saved metadata or justifies
+            // reopening the original and retrying the same cache write.
+            store.write(verified, key: disk, in: space)
+            return true
+        }) ?? false
+        guard !handled, !Task.isCancelled, session == model.presentationID else { return }
+        let picture: CGImage
+        if let donor, let inMemory = cached(donor, bucket: bucket, session: session)?.cgImage { picture = inMemory }
+        else if let decoded = await image(for: entry, bucket: bucket, model: model, urgent: false)?.cgImage { picture = decoded }
+        else { return }
         if let pending = diskJobs[key] { await pending.task.value }
-        guard !Task.isCancelled, session == model.presentationID else { return false }
+        guard !Task.isCancelled, session == model.presentationID else { return }
         let seconds = DurationStore.shared.cached(entry, session: session)
-        return (try? await BackgroundWork.run(priority: .utility) {
+        _ = try? await BackgroundWork.run(priority: .utility) {
             try Task.checkCancellation()
             if let parts = store.read(disk, in: space, byteLimit: ThumbnailAdmission.encodedLimit(side: bucket, frames: 1)),
                let packet = ThumbnailPacket(parts: parts, expectedFrames: 1),
-               ThumbnailCodec.decode(packet.frames[0], side: bucket) != nil { return true }
-            guard let data = ThumbnailCodec.encode(picture) else { return false }
+               ThumbnailCodec.decode(packet.frames[0], side: bucket) != nil { return }
+            guard let data = ThumbnailCodec.encode(picture) else { return }
             try Task.checkCancellation()
             store.write(ThumbnailPacket(frames: [data], duration: seconds).parts, key: disk, in: space)
-            return true
-        }) ?? false
+        }
     }
 
     /// The live frames of `entry` (nil when it has none or they cannot be made).
@@ -353,7 +408,7 @@ struct ThumbnailSeed {
     /// private library's sealing key. The disk keeps its (sealed) files.
     func memoryWarning() { ThumbnailPressure.shared.received(); purge() }
     func purge() {
-        imageJobs.cancelAll(); frameJobs.cancelAll(); pinnedJobs.cancelAll()
+        imageJobs.cancelAll(); frameJobs.cancelAll(); pinnedJobs.cancelAll(); dockReads.cancelAll()
         images.removeAllObjects(); placeholders.removeAllObjects(); flipbooks.removeAllObjects()
         cancelDiskJobs(); sealer = nil
     }
@@ -362,7 +417,7 @@ struct ThumbnailSeed {
     /// race the newly selected choice by deleting its entire directory.
     func choiceChanged(_ entry: ExplorerEntry, session: UUID) {
         let owner = Self.owner(entry, session)
-        cancelDiskJobs { $0 == owner }; imageJobs.cancel { $0 == owner }; frameJobs.cancel { $0 == owner }; pinnedJobs.cancel { $0 == owner }
+        cancelDiskJobs { $0 == owner }; imageJobs.cancel { $0 == owner }; frameJobs.cancel { $0 == owner }; pinnedJobs.cancel { $0 == owner }; dockReads.cancel { $0 == owner }
     }
     /// A permanent deletion retires all variants of only those items.
     func forget(_ entries: [ExplorerEntry], model: AppModel) async {
@@ -371,7 +426,7 @@ struct ThumbnailSeed {
         let session = model.presentationID
         let owners = Set(wanted.map { Self.owner($0, session).identity })
         let matches: (ThumbnailOwner) -> Bool = { owners.contains($0.identity) }
-        cancelDiskJobs(where: matches); imageJobs.cancel(where: matches); frameJobs.cancel(where: matches); pinnedJobs.cancel(where: matches)
+        cancelDiskJobs(where: matches); imageJobs.cancel(where: matches); frameJobs.cancel(where: matches); pinnedJobs.cancel(where: matches); dockReads.cancel(where: matches)
         let sealed = wanted.contains { $0.vaultID != nil } ? await space(private: true, model: model) : nil
         let store = store
         let work = wanted.compactMap { entry -> (String, ThumbnailSpace)? in
@@ -404,7 +459,7 @@ struct ThumbnailSeed {
     }
     /// Memory only, keeping the sealing key.
     private func purgeImages() {
-        imageJobs.cancelAll(); frameJobs.cancelAll(); pinnedJobs.cancelAll()
+        imageJobs.cancelAll(); frameJobs.cancelAll(); pinnedJobs.cancelAll(); dockReads.cancelAll()
         images.removeAllObjects(); placeholders.removeAllObjects(); flipbooks.removeAllObjects()
     }
     func diskSize() async -> Int64 {
