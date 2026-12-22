@@ -103,9 +103,8 @@ import XCTest
         XCTAssertTrue(third.waitForExistence(timeout: 10))
         let listReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.exists && third.exists && third.frame.minY > first.frame.maxY }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [listReady], timeout: 8), .completed, "list layout finished before dragging")
-        let grip = app.descendants(matching: .any)["album.reorder.Clip 3.mp4"].firstMatch
-        XCTAssertTrue(grip.waitForExistence(timeout: 5))
-        grip.press(forDuration: 0.05, thenDragTo: first)
+        XCTAssertFalse(app.descendants(matching: .any)["album.reorder.Clip 3.mp4"].exists)
+        third.press(forDuration: 0.8, thenDragTo: first)
         let reordered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in third.exists && first.exists && third.frame.minY < first.frame.minY }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [reordered], timeout: 12), .completed)
         first.press(forDuration: 1.0)
@@ -120,9 +119,8 @@ import XCTest
         third.press(forDuration: 1.0); app.buttons["Remove from Album"].tap()
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: third)
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
-        app.navigationBars[name].buttons["Albums"].tap()
-        app.navigationBars["Albums"].buttons["Done"].tap()
-        tile("Projects", app).tap(); tile("Workspace fixtures", app).tap()
+        first.press(forDuration: 1.0)
+        let show = app.buttons["Show in Folder"]; XCTAssertTrue(show.waitForExistence(timeout: 6)); show.tap()
         XCTAssertTrue(tile("Clip 1.mp4", app).waitForExistence(timeout: 10), "original name remains unchanged")
         XCTAssertTrue(tile("Clip 3.mp4", app).exists, "removed album item did not delete the original")
     }
@@ -192,13 +190,15 @@ import XCTest
         XCTAssertTrue(position.waitForExistence(timeout: 5))
         func seconds() -> Double { Double((position.value as? String ?? "").split(separator: " ").first ?? "") ?? -1 }
         let before = seconds()
-        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).doubleTap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).doubleTap()
         let deadline = Date().addingTimeInterval(5)
         while seconds() < before + 9, Date() < deadline { usleep(100_000) }
         XCTAssertGreaterThanOrEqual(seconds(), before + 9, "double tap skipped forward")
         attach("Double-tap skip", app)
+        // At 75% of the canvas a double-tap must play, not skip again.
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).doubleTap()
+        XCTAssertLessThan(seconds(), before + 15, "middle double tap did not seek")
         // Playing, the bars fade after a few seconds; a tap brings them back.
-        play.tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: play); waitForExpectations(timeout: 10)
         attach("Player without bars", app)
         canvas.tap()
@@ -208,6 +208,55 @@ import XCTest
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
         XCTAssertFalse(canvas.exists)
     }
+    func testPrivateSearchUsesLeftToolbarAndLockRemainsIndependentAcrossSettingsAndBrowser() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launch()
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 15)); unlock(app)
+        let lock = app.buttons["library.lock"].firstMatch
+        XCTAssertTrue(lock.waitForExistence(timeout: 10))
+        let searchField = app.searchFields.firstMatch, searchButton = app.buttons["Search"].firstMatch
+        let search = searchField.exists ? searchField : searchButton
+        XCTAssertTrue(search.waitForExistence(timeout: 6)); XCTAssertTrue(search.isHittable)
+        XCTAssertLessThan(search.frame.midX, lock.frame.midX)
+        XCTAssertFalse(search.frame.intersects(lock.frame))
+        let settings = app.descendants(matching: .any)["place.settings"].firstMatch
+        settings.tap()
+        let bar = app.navigationBars["Settings"]
+        let settingsLock = bar.buttons["library.lock"].firstMatch
+        XCTAssertTrue(settingsLock.waitForExistence(timeout: 5))
+        XCTAssertTrue(settingsLock.isHittable)
+        XCTAssertFalse(app.buttons["Global Pop-up Rules"].exists)
+        bar.buttons.element(boundBy: 0).tap()
+        app.buttons["explorer.browser"].tap()
+        let browserLock = app.buttons["browser.lock"].firstMatch, newTab = app.buttons["browser.newTab"]
+        XCTAssertTrue(browserLock.waitForExistence(timeout: 8)); XCTAssertTrue(newTab.isHittable)
+        XCTAssertFalse(newTab.frame.intersects(browserLock.frame))
+        newTab.tap(); XCTAssertTrue(browserLock.isHittable)
+        browserLock.tap()
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
+    }
+
+    func testHiddenPrivateMovieChromeStillAcceptsLockTapButNeverOverMoreButton() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
+        _ = pausedPlayer(app); app.buttons["player.close"].tap()
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10)); unlock(app)
+        for name in ["Public", "Projects", "Workspace fixtures", "Clip 1.mp4"] {
+            let target = tile(name, app); XCTAssertTrue(target.waitForExistence(timeout: 12)); target.tap()
+        }
+        let canvas = pausedPlayer(app)
+        let more = app.buttons["player.more"], lock = app.buttons["player.lock"].firstMatch
+        XCTAssertTrue(lock.isHittable); XCTAssertFalse(lock.frame.intersects(more.frame))
+        canvas.tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: more)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        // Exercise the exact physical target, independently of VoiceOver activation.
+        XCTAssertTrue(lock.isHittable)
+        lock.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["library.lock"].exists)
+    }
+
     func testPrivateAlbumsToolbarActionsAndSceneLockHaveSeparateHitTargets() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launch()

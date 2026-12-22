@@ -193,7 +193,7 @@ struct PictureGroupsPanel: View {
                     ContentUnavailableView("No Picture Groups", systemImage: "rectangle.on.rectangle.angled", description: Text("Saved groups open their pictures where they were, playing as they were."))
                 }
             }
-            .navigationTitle("Picture Groups").navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle("Picture Groups").navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Find a group")
             .navigationDestination(for: UUID.self) { id in PictureGroupDetailView(id: id, opening: $opening) }
             .toolbar {
@@ -231,7 +231,7 @@ struct PictureGroupsPanel: View {
         HStack(spacing: 12) {
             Button { opening = group } label: {
                 HStack(spacing: 14) {
-                    PictureGroupCoverView(group: group).frame(width: 96, height: 60)
+                    PictureGroupCoverView(group: group).frame(width: group.cover.member == nil ? 96 : 60, height: 60)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(group.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
                         Text(PictureGroupSummary.line(group)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -337,7 +337,11 @@ struct PictureGroupDetailView: View {
         List {
             if let group {
                 Section {
-                    PictureGroupCoverView(group: group, corner: Design.Radius.tile).frame(height: 200).listRowInsets(EdgeInsets())
+                    // The saved cover is a square, exactly as framed in the editor.
+                    // A mosaic has no chosen crop and can use the full banner.
+                    PictureGroupCoverView(group: group, corner: Design.Radius.tile)
+                        .frame(width: group.cover.member == nil ? nil : 200, height: 200)
+                        .frame(maxWidth: .infinity, alignment: .center).listRowInsets(EdgeInsets())
                     TextField("Name", text: $name).font(.headline)
                         .onSubmit { commitName() }
                         .accessibilityIdentifier("pictureGroup.name")
@@ -392,7 +396,7 @@ struct PictureGroupDetailView: View {
             }
         }
         .sensoryFeedback(.selection, trigger: selectedMember)
-        .navigationTitle(group?.name ?? "Group").navigationBarTitleDisplayMode(.inline)
+        .appNavigationTitle(group?.name ?? "Group").navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .onAppear { name = group?.name ?? ""; selectedMember = group?.cover.member }
         .onDisappear { commitName() }

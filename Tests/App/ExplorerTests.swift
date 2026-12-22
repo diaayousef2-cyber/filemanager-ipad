@@ -180,6 +180,52 @@ import FileManagerCore
         XCTAssertEqual(model.destination, .files); XCTAssertEqual(model.listingContext, top)
     }
 
+    func testParentPreviewUsesRealPrivateEntriesAfterColdNavigationAndNeverCrossesLock() async throws {
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let category = try await model.vault.createFolder(name: "Clips", parent: nil)
+        _ = try await model.vault.createFolder(name: "Portraits", parent: nil)
+        await model.refresh(); try await settle(model)
+        model.openFolder(AppModel.entry(category)); try await settle(model)
+        let key = try XCTUnwrap(model.parentPageKey)
+        let warm = try XCTUnwrap(model.folderBackPages.page(key))
+        XCTAssertTrue(warm.contains { $0.name == "Portraits" })
+        // A previously unseen parent, for example after a restore or from a deep link.
+        model.folderBackPages.clear(); await model.prepareParentPage(key)
+        let cold = try XCTUnwrap(model.folderBackPages.page(key))
+        XCTAssertEqual(Set(cold.map(\.name)), Set(warm.map(\.name)))
+        XCTAssertTrue(cold.contains { $0.id == AppModel.publicMirrorID })
+        let oldLock = try XCTUnwrap(model.vaultLockCommand)
+        model.lock()
+        XCTAssertNil(model.folderBackPages.page(key))
+        await model.prepareParentPage(key)
+        XCTAssertNil(model.folderBackPages.page(key))
+        XCTAssertNil(model.vaultLockCommand)
+        try await model.unlock("2468")
+        oldLock()
+        XCTAssertTrue(model.inVault, "An old sheet must not lock a subsequent session")
+        model.lock()
+    }
+
+    func testParentPreviewIsBoundedAndDoesNotRecurseOrWriteToPublicFolder() async throws {
+        let model = AppModel.testing(root); await model.start()
+        let top = model.publicStore.root
+        for n in 0..<75 {
+            try Data().write(to: top.appendingPathComponent("Sample_\(n).txt"))
+        }
+        let marker = top.appendingPathComponent("Projects/nested-marker.txt")
+        try Data().write(to: marker)
+        let before = try Set(FileManager.default.contentsOfDirectory(atPath: top.path))
+        model.openStandardFolder("Projects"); try await settle(model)
+        let key = try XCTUnwrap(model.parentPageKey)
+        model.folderBackPages.clear(); await model.prepareParentPage(key)
+        let page = try XCTUnwrap(model.folderBackPages.page(key))
+        XCTAssertEqual(page.count, FolderBackPages.entryLimit)
+        XCTAssertEqual(Set(page.map(\.id)).count, page.count)
+        XCTAssertTrue(page.allSatisfy { before.contains($0.name) && $0.publicPath == $0.name })
+        XCTAssertFalse(page.contains { $0.name == "nested-marker.txt" })
+        XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath: top.path)), before)
+    }
+
     func testHeldTapsPickFoldersInOrderAndOpenThePasscode() async throws {
         let model = AppModel.testing(root); await model.start()
         defer { model.lock() }

@@ -40,6 +40,7 @@ struct PlayerScreen: View {
     @State private var flattening = false
     @State private var hud: PlayerHUD?
     @State private var hudTask: Task<Void, Never>?
+    @AppStorage(TapSeekAccumulator.preferenceKey) private var doubleTapSeconds = TapSeekAccumulator.defaultSeconds
     @State private var taps = TapSeekAccumulator()
     /// Where a sideways swipe is seeking to.
     @State private var swipeTarget = 0.0
@@ -79,6 +80,14 @@ struct PlayerScreen: View {
                     bottomBar
                 }
                 .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !live.controlsVisible {
+                // Only a bare movie gets the invisible target. Sheets and visible controls
+                // instead get a normal button in their own layout.
+                VaultChromeButton(id: "player.lock", concealed: true)
+                    .padding(.trailing, insets.trailing + 10).padding(.top, insets.top + 6)
             }
         }
         .environment(\.colorScheme, .dark)
@@ -127,6 +136,9 @@ struct PlayerScreen: View {
             BarButton(symbol: expanded ? "arrow.down.right.and.arrow.up.left" : "chevron.down", label: expanded ? "Back to picture" : "Close player", id: "player.close") { close() }
             VStack(alignment: .leading, spacing: 1) {
                 Text((item.name as NSString).deletingPathExtension).font(.headline).lineLimit(1)
+                if let note = item.file.entry.annotation?.note {
+                    FileDescriptionLine(text: note)
+                }
                 if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
             }
             .padding(.leading, 4)
@@ -158,9 +170,7 @@ struct PlayerScreen: View {
             }
             moreMenu
             // As in the browser and the explorer: closes every window and locks the library.
-            if model.inVault {
-                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
-            }
+            VaultChromeButton(id: "player.lock")
         }
         .foregroundStyle(.white)
         .padding(.top, insets.top + 6).padding(.leading, insets.leading + 10).padding(.trailing, insets.trailing + 10).padding(.bottom, 24)
@@ -380,20 +390,7 @@ struct PlayerScreen: View {
                     model.playlistCandidate = AlbumDestinationRequest(entries: [entry])
                 }
                 Button("Open Albums…", systemImage: "rectangle.stack") { model.showAlbums(fromPlayer: true) }
-                Button("Share Original…", systemImage: "square.and.arrow.up") { model.share([item.file.entry]) }
-                if item.privateMedia && !item.file.entry.inTrash {
-                    Button {
-                        let entry = item.file.entry
-                        model.attempt { try await model.shareEncryptedCopy(entry) }
-                    } label: {
-                        Label {
-                            Text("Share Encrypted Copy…")
-                            Text("Needs the matching vault; not playable on its own.")
-                        } icon: { Image(systemName: "lock.doc") }
-                    }
-                    .accessibilityIdentifier("player.shareEncrypted")
-                    .accessibilityHint("Shares only the encrypted file, without its vault or keys.")
-                }
+                ShareOpenedFileButton(entry: item.file.entry)
                 if item.kind == .image {
                     Button("Share Without Location", systemImage: "location.slash") { model.share([item.file.entry], stripMetadata: true) }
                 }
@@ -453,7 +450,7 @@ struct PlayerScreen: View {
             switch side {
             case .center: playback.toggle(); show(.playPause(playback.playing), for: 0.5)
             case .leading, .trailing:
-                let step = taps.tap(direction: side == .leading ? -1 : 1, at: Date.timeIntervalSinceReferenceDate)
+                let step = taps.tap(direction: side == .leading ? -1 : 1, at: CACurrentMediaTime(), seconds: doubleTapSeconds)
                 playback.jump(step); show(.skip(taps.total, side))
                 UISelectionFeedbackGenerator().selectionChanged()
             }
@@ -890,7 +887,7 @@ struct MediaInfoPanel: View {
     var body: some View {
         NavigationStack {
             List(playback.info, id: \.self) { row in LabeledContent(row.label) { Text(row.value).textSelection(.enabled).multilineTextAlignment(.trailing) } }
-                .navigationTitle("Information").navigationBarTitleDisplayMode(.inline)
+                .appNavigationTitle("Information").navigationBarTitleDisplayMode(.inline)
                 .overlay { if playback.info.isEmpty { ProgressView() } }
         }
         .frame(minWidth: 360, minHeight: 360).presentationCompactAdaptation(.popover)
@@ -950,7 +947,7 @@ private struct UpNextList: View {
                 }
                 .onAppear { queue = stage.queueContext(for: item).0; proxy.scrollTo(item.file.entry.id, anchor: .center) }
             }
-            .navigationTitle("Up Next").navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle("Up Next").navigationBarTitleDisplayMode(.inline)
             .toolbar { if reorderable { EditButton() } }
         }
         .frame(minWidth: 340, minHeight: 420).presentationCompactAdaptation(.popover)

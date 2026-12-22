@@ -527,7 +527,7 @@ struct ClipEditorView: View {
                     }
                 }
             }
-            .navigationTitle("Clip Studio").navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle("Clip Studio").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) { EditButton() }

@@ -27,7 +27,7 @@ struct BrowserPanelRequest: Equatable, Identifiable {
 struct BrowserView: View {
     @ObservedObject var model: BrowserModel
     var showFiles: (() -> Void)?
-    var lock: (() -> Void)?
+    @Environment(\.vaultLock) private var lock
     @StateObject private var lift = TabLift()
     @State private var sheet: BrowserPanelRequest?
     @State private var panel: BrowserPanelRequest?
@@ -62,7 +62,7 @@ struct BrowserView: View {
                 Button("OK") { model.error = nil }
             } message: { Text(model.error ?? "") }
             .background { BrowserKeyCommands(model: model, focusAddress: { focusedAddress = model.selectedTab }, present: present, showOverview: showOverview) }
-            .onChange(of: focusedAddress != nil || panel != nil || lift.held != nil) { _, inUse in model.bars.pin(inUse) }
+            .onChange(of: lock != nil || focusedAddress != nil || panel != nil || lift.held != nil, initial: true) { _, inUse in model.bars.pin(inUse) }
             .onChange(of: lift.held != nil) { _, held in if held { focusedAddress = nil } }
             .onChange(of: model.selectedTab) { _, _ in
                 model.stopZapper()
@@ -120,7 +120,7 @@ struct BrowserView: View {
     private func topBar(_ split: BrowserSplit?, style: BrowserPageBar.Style, inset: CGFloat) -> some View {
         BrowserBarReveal(bars: model.bars, distance: inset, measured: { topBarHeight = $0 }) {
             VStack(spacing: 0) {
-                BrowserTabStrip(model: model, lift: lift, style: style, context: context, showFiles: showFiles, lock: lock)
+                BrowserTabStrip(model: model, lift: lift, style: style, context: context, showFiles: showFiles)
                 if split == nil { paneBar(model.selectedTab, style: style) }
             }
             .background(.bar)

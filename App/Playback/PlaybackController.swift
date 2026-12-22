@@ -1552,10 +1552,15 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if player.minimalTimePeriod != 100_000 { player.minimalTimePeriod = 100_000 }
     }
 
-    nonisolated private static func buildRepeatMovie(_ source: OpenFile, length: Double, silent: Bool) -> RepeatMovie? {
-        guard let bytes = try? source.data(limit: RepeatMovie.byteLimit), !Task.isCancelled else { return nil }
-        return (try? RepeatMovie.build(bytes, expectedDuration: length)) ??
-            (silent ? try? RepeatMovie.build(bytes, expectedDuration: length, omitAudio: true) : nil)
+    nonisolated private static func buildRepeatMovie(_ source: OpenFile, asset: AVURLAsset?, length: Double, silent: Bool) async -> RepeatMovie? {
+        guard !Task.isCancelled, let bytes = try? source.data(limit: RepeatMovie.byteLimit), !Task.isCancelled else { return nil }
+        if let exact = try? RepeatMovie.build(bytes, expectedDuration: length) { return exact }
+        if silent { return try? RepeatMovie.build(bytes, expectedDuration: length, omitAudio: true) }
+        // Encoder priming/padding must not replay every 1–3 seconds. Decode just
+        // this one short audio pass; VLC still decodes the original video and
+        // plays both tracks from one continuous input, without a per-pass seek.
+        guard let asset, let pcm = try? await ShortLoopAudio.read(asset: asset, length: length), !Task.isCancelled else { return nil }
+        return try? RepeatMovie.build(bytes, expectedDuration: length, replacingAudio: pcm)
     }
 
     private func initialRepeatMovie(for asset: AVURLAsset) async -> RepeatMovie? {
@@ -1571,7 +1576,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         let source = file, silent = muted
         // The pure builder is detached, but its work must not survive a
         // cancelled opening or a vault lock.
-        let build = Task.detached(priority: .userInitiated) { Self.buildRepeatMovie(source, length: length, silent: silent) }
+        let build = Task.detached(priority: .userInitiated) { await Self.buildRepeatMovie(source, asset: asset, length: length, silent: silent) }
         let movie = await withTaskCancellationHandler { await build.value } onCancel: { build.cancel() }
         if movie == nil, !Task.isCancelled, !stopped, muted == silent {
             repeatBuildAttempted = true; repeatBuildMuted = silent
@@ -1587,15 +1592,21 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
               (UserDefaults.standard.object(forKey: Self.seamlessVLCKey) as? Bool ?? true),
               ["mp4", "m4v", "mov"].contains((file.entry.name as NSString).pathExtension.lowercased()) else { return }
         repeatBuildAttempted = true; repeatBuildMuted = muted
-        let source = file, length = duration, generation = repeatGeneration, silent = muted
+        let source = file, sourceAsset = asset, length = duration, generation = repeatGeneration, silent = muted
         repeatBuild = Task.detached(priority: .userInitiated) { [weak self] in
-            let movie = Self.buildRepeatMovie(source, length: length, silent: silent)
+            let movie = await Self.buildRepeatMovie(source, asset: sourceAsset, length: length, silent: silent)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, !self.stopped, self.repeatGeneration == generation else { return }
                 self.repeatBuild = nil
-                guard let movie, self.isShortVideoRepeat, !movie.omitsAudio || self.muted,
+                guard self.isShortVideoRepeat,
                       (UserDefaults.standard.object(forKey: Self.seamlessVLCKey) as? Bool ?? true) else { return }
+                guard let movie, !movie.omitsAudio || self.muted else {
+                    // A mute toggle can race the detached preparation. Do not latch
+                    // "already tried" for a different audio configuration.
+                    if self.muted != silent { self.repeatBuildAttempted = false; self.syncLoop() }
+                    return
+                }
                 self.repeatMovie = movie
                 // Do not interrupt the visible pass; prepare this source for
                 // its next boundary. A single-player fallback remains available.
@@ -1643,7 +1654,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
             if vlc.minimalTimePeriod != 500_000 { vlc.minimalTimePeriod = 500_000 }
         }
         if eligible {
-            if muted, !repeatBuildMuted, repeatMovie == nil, repeatBuild == nil { repeatBuildAttempted = false }
+            if muted != repeatBuildMuted, repeatMovie == nil, repeatBuild == nil { repeatBuildAttempted = false }
             prepareRepeatMovie()
         }
         if let wanted, !wanted.full, needsFreshLoopInput, let spare = vlcSpare,

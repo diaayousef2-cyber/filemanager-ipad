@@ -102,7 +102,8 @@ private struct LibraryFile: Codable {
 
     @Published private(set) var sessions: [BrowserSession] = [BrowserSession(name: "Everyday")]
     @Published private(set) var selectedSession = UUID()
-    @Published var bookmarks = BookmarkTree() { didSet { bookmarkCounts = nil } }
+    @Published var bookmarks = BookmarkTree() { didSet { bookmarkCounts = nil; bookmarkRevision &+= 1 } }
+    private(set) var bookmarkRevision: UInt64 = 0
     private var bookmarkCounts: [UUID: Int]?
     /// Folder badges share one lightweight projection, rebuilt only when bookmarks
     /// change, not once per row on every WebKit progress or animation update.
@@ -192,8 +193,6 @@ private struct LibraryFile: Codable {
     var landingTimer: Task<Void, Never>?
     /// Counts the times the person closed a session's last tab; the browser view leaves on each.
     @Published private(set) var lastTabClosed = 0
-    /// Pages that were in the background while the app was away: woken when next shown.
-    var asleep: Set<UUID> = []
     /// The iPad's dark mode, which pages set to match the iPad follow.
     private(set) var systemDark = UITraitCollection.current.userInterfaceStyle == .dark
     private var viewRecency: [UUID] = []
@@ -791,9 +790,7 @@ private struct LibraryFile: Codable {
         installScripts(config.userContentController, tab: tab.id)
         let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
-        view.backgroundColor = .systemBackground
-        view.scrollView.backgroundColor = .clear
-        view.underPageBackgroundColor = .systemBackground
+        applyAppearance(options.appearance, to: view, initial: true) // before restoring state, loading or exposing the first canvas
         view.navigationDelegate = delegate
         view.uiDelegate = delegate
         view.allowsLinkPreview = true
@@ -1024,16 +1021,23 @@ private struct LibraryFile: Codable {
         for (id, view) in views { if let current = options(for: id) { applyOptions(current, to: view, tab: id) } }
     }
 
-    private func applyOptions(_ options: BrowserResolvedOptions, to view: WKWebView, tab: UUID) {
-        let style: UIUserInterfaceStyle = switch options.appearance {
+    private func applyAppearance(_ appearance: BrowserAppearance, to view: WKWebView, initial: Bool = false) {
+        let style: UIUserInterfaceStyle = switch appearance {
         case .system: systemDark ? .dark : .light
         case .light: .light
         case .dark: .dark
         }
-        if view.overrideUserInterfaceStyle != style {
+        if initial || view.overrideUserInterfaceStyle != style {
             view.overrideUserInterfaceStyle = style
-            view.underPageBackgroundColor = UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            let canvas = UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            view.backgroundColor = canvas
+            view.scrollView.backgroundColor = canvas
+            view.underPageBackgroundColor = canvas
         }
+    }
+
+    private func applyOptions(_ options: BrowserResolvedOptions, to view: WKWebView, tab: UUID) {
+        applyAppearance(options.appearance, to: view)
         let zoom = CGFloat(options.zoom) / 100
         if view.pageZoom != zoom { view.pageZoom = zoom }
         delegates[tab]?.setPullToRefresh(wanted: options.pullToRefresh)
@@ -1160,6 +1164,9 @@ private struct LibraryFile: Codable {
         readerArticles[id] = nil
         userNavigations.insert(id)
         markExpected(id, url: url)
+        // Apply the destination's theme before even provisional navigation. Early inline
+        // matchMedia clients must not see the previous site's preference.
+        if let intended = options(for: id, destination: url) { applyAppearance(intended.appearance, to: view) }
         view.load(URLRequest(url: url))
         if sessions[session].incognito != true { save() }
     }

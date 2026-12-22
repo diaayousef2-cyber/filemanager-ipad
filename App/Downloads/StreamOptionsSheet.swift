@@ -37,7 +37,7 @@ struct StreamOptionsSheet: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .navigationTitle(request.record ? "Record Live Stream" : "Download Video")
+            .appNavigationTitle(request.record ? "Record Live Stream" : "Download Video")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

@@ -542,12 +542,17 @@ enum BrowserWebAppearance {
 
     private static let source = #"""
     (() => {
-      const root = document.documentElement;
-      if (!root || root.localName !== 'html' || document.contentType !== 'text/html') return;
+      if (!['text/html','application/xhtml+xml'].includes(document.contentType)) return;
       const scheme = matchMedia('(prefers-color-scheme: dark)');
-      const flag = 'data-fm-dark-page';
+      const flag = 'data-fm-dark-page', ready = 'data-fm-appearance-ready';
       const sheet = new CSSStyleSheet();
+      // Paint the initial canvas dark even when document-start precedes <html>, <head> or <body>.
+      // This is provisional, never a dark-mode claim on behalf of the site.
       sheet.replaceSync(`
+        @media (prefers-color-scheme: dark) {
+          :root:not([${ready}]) { color-scheme: dark; background-color: #161616 !important; }
+          :root:not([${ready}]) > body { background-color: transparent !important; }
+        }
         :root[${flag}] { filter: invert(1) hue-rotate(180deg) !important; }
         :root[${flag}="canvas"] { background-color: #fff !important; }
         :root[${flag}] :is(img, video, canvas, iframe, input[type=image], object, embed) {
@@ -556,46 +561,58 @@ enum BrowserWebAppearance {
         :root[${flag}] :is(video, iframe):fullscreen { filter: none; }
       `);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-      const prefersDark = color => {
-        if (color === 'transparent') return undefined;
-        const values = color.match(/[\d.]+/g)?.map(Number);
-        if (!values || values.length < 3 || values[3] === 0) return undefined;
-        return values[0] * .2126 + values[1] * .7152 + values[2] * .0722 < 115;
-      };
-      let frame;
-      function update() {
-        frame = undefined;
-        // Measure the original colors, including a site's response to the color-scheme media query.
-        root.removeAttribute(flag);
-        if (!scheme.matches) return;
-        if (!document.body) { root.setAttribute(flag, 'canvas'); return; }
-        const page = getComputedStyle(root), body = getComputedStyle(document.body || root);
-        const canvas = prefersDark(page.backgroundColor), surface = prefersDark(body.backgroundColor);
-        if ((surface ?? canvas) === true) return;
-        if (surface === undefined && canvas === undefined && [body.colorScheme, page.colorScheme]
-            .some(value => value.split(/\s+/).includes('dark'))) return;
-        root.setAttribute(flag, canvas === undefined && surface === undefined ? 'canvas' : 'page');
+      function install(root) {
+        if (root.localName !== 'html') return;
+        const prefersDark = color => {
+          if (color === 'transparent') return undefined;
+          const wide = /^color\((srgb|display-p3)\s+(.+)\)$/.exec(color);
+          if (!wide && !color.startsWith('rgb')) return undefined;
+          const values = (wide ? wide[2] : color).match(/-?[\d.]+/g)?.map(Number);
+          if (!values || values.length < 3 || values[3] === 0) return undefined;
+          return (values[0] * 2126 + values[1] * 7152 + values[2] * 722) * (wide ? 255 : 1) < 1150000;
+        };
+        let frame, observedBody;
+        const theme = {attributes:true, attributeFilter:['class','style','data-theme','data-color-mode','data-bs-theme']};
+        const observer = new MutationObserver(schedule);
+        function update() {
+          frame = undefined;
+          const body = document.body;
+          if (!body) return;
+          if (body !== observedBody) {
+            observer.disconnect(); observer.observe(root, {...theme, childList:true}); observer.observe(body, theme); observedBody = body;
+          }
+          // Inspect and decide in one callback, without painting between the two.
+          // Our bootstrap must not be mistaken for an author's own dark palette.
+          if (!root.hasAttribute(ready)) root.setAttribute(ready, '');
+          root.removeAttribute(flag);
+          if (!scheme.matches) return;
+          const page = getComputedStyle(root), surfaceStyle = getComputedStyle(body);
+          const canvas = prefersDark(page.backgroundColor), surface = prefersDark(surfaceStyle.backgroundColor);
+          if ((surface ?? canvas) === true) return;
+          if (surface === undefined && canvas === undefined) {
+            const declared = [surfaceStyle.colorScheme, page.colorScheme,
+              document.querySelector('meta[name="color-scheme" i]')?.content || ''];
+            if (declared.some(value => value.split(/\s+/).includes('dark'))) return;
+          }
+          root.setAttribute(flag, canvas === undefined && surface === undefined ? 'canvas' : 'page');
+        }
+        function schedule() { if (frame === undefined) frame = requestAnimationFrame(update); }
+        observer.observe(root, {...theme, childList:true});
+        scheme.addEventListener('change', schedule);
+        addEventListener('pageshow', schedule);
+        document.addEventListener('DOMContentLoaded', schedule, {once:true});
+        addEventListener('load', event => {
+          if (event.target === document || event.target === window || event.target?.rel === 'stylesheet') schedule();
+        }, true);
+        update();
       }
-      function schedule() { if (frame === undefined) frame = requestAnimationFrame(update); }
-      scheme.addEventListener('change', schedule);
-      addEventListener('pageshow', schedule);
-      addEventListener('load', event => {
-        if (event.target === document || event.target === window || event.target?.rel === 'stylesheet') schedule();
-      }, true);
-      const observer = new MutationObserver(schedule);
-      const options = {attributes:true, attributeFilter:['class','style','data-theme','data-color-mode','data-bs-theme']};
-      observer.observe(root, options);
-      if (document.body) observer.observe(document.body, options);
+      if (document.documentElement) install(document.documentElement);
       else {
-        const parser = new MutationObserver(() => {
-          if (!document.body) return;
-          parser.disconnect();
-          observer.observe(document.body, options);
-          update();
+        const firstElement = new MutationObserver(() => {
+          if (document.documentElement) { firstElement.disconnect(); install(document.documentElement); }
         });
-        parser.observe(root, {childList:true});
+        firstElement.observe(document, {childList:true});
       }
-      update();
     })();
     """#
 }

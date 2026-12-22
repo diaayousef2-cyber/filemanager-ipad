@@ -224,10 +224,35 @@ struct FolderArtworkTile: View {
     }
 }
 
+/// Long-press a visual file, choose any real folder in its own library, then
+/// use the same editor as Folder Picture. Only the folder's metadata changes.
+struct FolderCoverDestination: View {
+    let source: ExplorerEntry
+    @State private var folder: ExplorerEntry?
+    var body: some View {
+        Group {
+            if let folder {
+                FolderThumbnailEditor(folder: folder, initialSource: source)
+            } else {
+                LibraryFilePicker(title: "Choose Folder for Cover", mode: .foldersOnly,
+                                  identifierPrefix: "folderCover", privateLibrary: source.vaultID != nil,
+                                  dismissOnSelection: false) { entries in
+                    guard let target = entries.first, target.folder, !target.inTrash else { return }
+                    Design.Motion.run(Design.Motion.move) { folder = target }
+                }
+            }
+        }.presentationSizing(.page)
+    }
+}
+
 struct FolderThumbnailEditor: View {
     @EnvironmentObject private var model: AppModel
     let folder: ExplorerEntry
     @State private var source: ExplorerEntry?
+    init(folder: ExplorerEntry, initialSource: ExplorerEntry? = nil) {
+        self.folder = folder
+        _source = State(initialValue: initialSource)
+    }
     var body: some View {
         Group {
             if let source {
@@ -246,17 +271,21 @@ struct FolderThumbnailEditor: View {
         }.presentationSizing(.page)
     }
     private func save(_ choice: ThumbnailChoice?) {
-        guard let source else { return }
+        guard let source, let artwork = Self.cover(for: folder, from: source, thumbnail: choice) else { return }
+        model.updateAnnotation(folder, patch: .folderArtwork(artwork))
+    }
+    nonisolated static func cover(for folder: ExplorerEntry, from source: ExplorerEntry, thumbnail: ThumbnailChoice?) -> AlbumCover? {
+        guard folder.folder, !folder.inTrash, !source.inTrash, source.kind == .image || source.kind == .video else { return nil }
         let ref: PlaylistReference
         if let id = source.vaultID {
-            guard folder.vaultID != nil else { return }
+            guard folder.vaultID != nil else { return nil }
             ref = PlaylistReference(item: id)
-        } else if let path = source.publicPath, folder.vaultID == nil {
+        } else if let path = source.publicPath, !path.isEmpty, folder.vaultID == nil, folder.publicPath?.isEmpty == false {
             ref = PlaylistReference(path: path, identity: source.publicIdentity)
-        } else { return }
-        var artwork = AlbumCover(source: ref, thumbnail: choice)
-        artwork.automaticThumbnail = choice == nil ? true : nil
-        model.updateAnnotation(folder, patch: .folderArtwork(artwork))
+        } else { return nil }
+        var artwork = AlbumCover(source: ref, thumbnail: thumbnail)
+        artwork.automaticThumbnail = thumbnail == nil ? true : nil
+        return artwork
     }
 }
 
@@ -277,7 +306,7 @@ struct FileDescriptionEditor: View {
                     Text(valid ? "Description is searchable anywhere in the library." : "Description is too long (maximum 4 KB).")
                         .foregroundStyle(valid ? Color.secondary : Color.red)
                 })
-            }.navigationTitle("Description").navigationBarTitleDisplayMode(.inline)
+            }.appNavigationTitle("Description").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {

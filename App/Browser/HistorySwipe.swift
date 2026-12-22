@@ -9,7 +9,12 @@ final class WebPageContainer: UIView {
     /// The pane changed size: a swipe in progress can no longer line up.
     var resized: (() -> Void)?
     private var following: AnyCancellable?
-    private var inset: CGFloat = -1
+    private weak var bars: BrowserBars?
+    private weak var observedScene: UIWindowScene?
+    private var inset: CGFloat = 0
+    private var barsShown = true
+    private var needsForegroundRestore = false
+    private var priorSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -18,56 +23,110 @@ final class WebPageContainer: UIView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func show(_ view: WKWebView) {
-        guard web !== view || view.superview !== self else { return }
-        for child in subviews { child.removeFromSuperview() }
-        web = view
-        view.autoresizingMask = []
-        view.transform = .identity
-        view.frame = bounds
+        guard view.fullscreenState == .notInFullscreen, web !== view || view.superview !== self else { return }
+        resized?()
+        subviews.forEach { $0.removeFromSuperview() }
+        following = nil; bars = nil
+        web = view; view.autoresizingMask = []
+        view.transform = .identity; view.frame = bounds
         addSubview(view)
-        following = nil
+        priorSize = bounds.size
+        setNeedsLayout()
     }
 
-    /// The web view keeps its size while the bars come and go. The page learns how much room they take at
-    /// most, and where they end once they are whole or gone, so what a page pins to its top stays in sight.
+    /// Only the two settled bar states update WebKit; never reflow the page on every drag frame.
     func follow(_ bars: BrowserBars, inset: CGFloat) {
-        guard let web, following == nil || self.inset != inset else { return }
-        self.inset = inset
-        let scroll = web.scrollView, atTop = scroll.contentOffset.y + scroll.adjustedContentInset.top <= 2
-        tellViewport()
-        scroll.contentInsetAdjustmentBehavior = .never
-        scroll.contentInset.top = inset
-        if atTop { scroll.contentOffset.y = -inset }
-        following = bars.$visibility.sink { [weak web] visibility in
-            // Only once the bars are whole or gone: each change makes WebKit lay out what the page pins,
-            // which on a long page, frame after frame, made the page and the bars stutter.
-            guard visibility <= 0.001 || visibility >= 0.999 else { return }
-            let visible = visibility >= 0.999 ? inset : 0
-            guard let web, web.obscuredContentInsets.top != visible else { return }
-            web.obscuredContentInsets = UIEdgeInsets(top: visible, left: 0, bottom: 0, right: 0)
-            web.scrollView.verticalScrollIndicatorInsets.top = visible
-        }
+        guard web != nil else { return }
+        let newHeight = inset.isFinite ? max(0, inset) : 0
+        if self.bars !== bars {
+            self.bars = bars; self.inset = newHeight
+            // An already half-collapsed bar may not publish a settled value until the next drag.
+            barsShown = bars.visibility >= 0.5
+            applyInsets()
+            following = bars.$visibility.sink { [weak self] visibility in
+                guard let self, visibility <= 0.001 || visibility >= 0.999 else { return }
+                barsShown = visibility >= 0.999
+                applyInsets()
+            }
+        } else if self.inset != newHeight { self.inset = newHeight; applyInsets() }
     }
 
-    /// WebKit refuses insets larger than the view, so this waits until it has its size.
-    private func tellViewport() {
-        guard let web, window != nil, inset >= 0, web.bounds.height > inset * 2, web.maximumViewportInset.top != inset else { return }
-        web.setMinimumViewportInset(.zero, maximumViewportInset: UIEdgeInsets(top: inset, left: 0, bottom: 0, right: 0))
+    private func applyInsets() {
+        guard let web, web.superview === self, window != nil, !bounds.isEmpty, web.fullscreenState == .notInFullscreen else { return }
+        // Transient app-switcher / split-view sizes can be smaller than the toolbar. Don't
+        // publish impossible values or leave an earlier keyboard-sized viewport installed.
+        let top = min(inset, floor(web.bounds.height * 0.5))
+        guard top >= 0 else { return }
+        let maximum = UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+        let obscured = barsShown ? maximum : .zero
+        let scroll = web.scrollView
+        if scroll.contentInsetAdjustmentBehavior != .never { scroll.contentInsetAdjustmentBehavior = .never }
+        if web.maximumViewportInset != maximum {
+            if web.obscuredContentInsets.top > top { web.obscuredContentInsets = obscured }
+            web.setMinimumViewportInset(.zero, maximumViewportInset: maximum)
+        }
+        if scroll.contentInset.top != top {
+            let atTop = scroll.contentOffset.y + scroll.adjustedContentInset.top <= 2
+            scroll.contentInset.top = top
+            if atTop { scroll.contentOffset.y = -top }
+        }
+        if web.obscuredContentInsets != obscured { web.obscuredContentInsets = obscured }
+        if scroll.verticalScrollIndicatorInsets.top != obscured.top { scroll.verticalScrollIndicatorInsets.top = obscured.top }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        tellViewport()
+        let scene = window?.windowScene
+        if scene !== observedScene {
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: UIScene.didEnterBackgroundNotification, object: observedScene)
+            center.removeObserver(self, name: UIScene.didActivateNotification, object: observedScene)
+            observedScene = scene
+            if let scene {
+                center.addObserver(self, selector: #selector(backgrounded), name: UIScene.didEnterBackgroundNotification, object: scene)
+                center.addObserver(self, selector: #selector(activated), name: UIScene.didActivateNotification, object: scene)
+                if scene.activationState == .background { needsForegroundRestore = true }
+            }
+        }
+        setNeedsLayout()
+    }
+
+    @objc private func backgrounded() { needsForegroundRestore = true }
+    @objc private func activated() {
+        guard needsForegroundRestore else { return }
+        // Wait for the scene's final geometry rather than using the keyboard/app-switcher snapshot.
+        setNeedsLayout()
+        DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        defer { tellViewport() }
-        guard let web, web.superview === self, web.bounds.size != bounds.size else { return }
-        resized?()
-        web.transform = .identity
-        web.frame = bounds
+        guard let web, web.superview === self, window != nil, !bounds.isEmpty, web.fullscreenState == .notInFullscreen else { return }
+        let restoring = needsForegroundRestore && observedScene?.activationState == .foregroundActive
+        let changed = priorSize != bounds.size || web.bounds.size != bounds.size || (web.transform.isIdentity && web.frame != bounds)
+        if changed || restoring {
+            resized?()
+            web.transform = .identity
+            priorSize = bounds.size
+            if restoring {
+                needsForegroundRestore = false
+                // The native view can have correct bounds but stale backing tiles after suspension.
+                // Remount the existing WebKit surface once, not the tab/document (forms, history,
+                // scroll and JS state survive). Don't steal focus from an active page text field.
+                if !web.containsFirstResponder {
+                    web.removeFromSuperview()
+                    insertSubview(web, at: 0)
+                }
+            }
+            if web.frame != bounds { web.frame = bounds }
+            if restoring { web.setNeedsLayout(); web.scrollView.setNeedsLayout(); web.setNeedsDisplay() }
+        }
+        applyInsets()
     }
+}
+
+private extension UIView {
+    var containsFirstResponder: Bool { isFirstResponder || subviews.contains(where: \.containsFirstResponder) }
 }
 
 /// Pictures of the pages in every tab's back and forward list, as they looked when they were left.

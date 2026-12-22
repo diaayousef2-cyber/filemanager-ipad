@@ -326,7 +326,7 @@ struct EditorView: View {
                 exportSection
                 Section { Button("Reset all adjustments", role: .destructive) { edits = VideoEdits() } }
             }
-            .navigationTitle(file.entry.kind == .audio ? "Audio tools" : "Edit video").navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle(file.entry.kind == .audio ? "Audio tools" : "Edit video").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 if file.entry.kind == .video, preview.source != nil {

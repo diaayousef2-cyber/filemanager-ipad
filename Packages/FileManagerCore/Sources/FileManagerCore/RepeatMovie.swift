@@ -17,6 +17,20 @@ public struct RepeatMovie: Sendable {
     public let omitsAudio: Bool
     public var length: UInt64 { UInt64(header.count) + UInt64(payload.count) * UInt64(repeats) }
 
+    /// One decoded, edit-applied audio pass. Only used when compressed audio's
+    /// encoder priming or trailing padding would otherwise force a per-pass seek.
+    public struct PCM: Sendable {
+        public let bytes: Data
+        public let rate: Int
+        public let channels: Int
+        public init?(bytes: Data, rate: Int, channels: Int) {
+            guard (8_000...48_000).contains(rate), (1...2).contains(channels),
+                  !bytes.isEmpty, bytes.count % (channels * 2) == 0,
+                  bytes.count <= (3 * rate + 1) * channels * 2 else { return nil }
+            self.bytes = bytes; self.rate = rate; self.channels = channels
+        }
+    }
+
     public static let byteLimit = 32 * 1_048_576
     private static let maxSamples = 1_000_000
     private static let headerLimit = 16 * 1_048_576
@@ -99,9 +113,9 @@ public struct RepeatMovie: Sendable {
     /// Builds up to an hour of uninterrupted timestamps, bounded by sample count.
     /// The original duration must agree with VLC's duration; each track must
     /// have the same exact pass length (otherwise audio drift or edits can occur).
-    public static func build(_ data: Data, expectedDuration: Double, maximumRepeats: Int = 1800, omitAudio: Bool = false) throws -> RepeatMovie {
+    public static func build(_ data: Data, expectedDuration: Double, maximumRepeats: Int = 1800, omitAudio: Bool = false, replacingAudio pcm: PCM? = nil) throws -> RepeatMovie {
         guard data.startIndex == 0, data.count <= byteLimit, expectedDuration.isFinite, expectedDuration > 0, expectedDuration <= 3,
-              maximumRepeats >= 2 else { throw invalid() }
+              maximumRepeats >= 2, !(omitAudio && pcm != nil) else { throw invalid() }
         let root = try boxes(data)
         guard !root.contains(where: { ["moof", "mfra", "mvex"].contains($0.type) }) else { throw invalid() }
         let ftyp = try one(root, "ftyp"), moov = try one(root, "moov"), mdat = try one(root, "mdat")
@@ -117,12 +131,17 @@ public struct RepeatMovie: Sendable {
         guard !tracks.isEmpty, tracks.count <= 8 else { throw invalid() }
         var totalSamples = 0, videos = 0, omittedAudio = false
         var videoPeriod: Double?
+        var pcmTrack: Int?
         var omittedTracks = Set<Int>()
         for track in tracks {
             let mdia = try boxes(one(boxes(track.body), "mdia").body)
             let handler = try one(mdia, "hdlr").body
             guard handler.count >= 12 else { throw invalid() }
             let kind = String(decoding: handler[8..<12], as: UTF8.self)
+            // A timecode track is not audio, picture or captions.
+            // Common camera MOV/MP4 files carry these alongside the real tracks.
+            // Never discard a subtitle, alternate picture or an unknown track.
+            if kind == "tmcd" { omittedTracks.insert(track.offset); continue }
             guard kind == "vide" || kind == "soun" else { throw invalid() }
             if kind == "vide" {
                 videos += 1
@@ -131,6 +150,10 @@ public struct RepeatMovie: Sendable {
                 guard trackScale > 0, trackTicks > 0, trackTicks <= trackScale * 3 else { throw invalid() }
                 videoPeriod = Double(trackTicks) / Double(trackScale)
             }
+            if kind == "soun", pcm != nil {
+                guard pcmTrack == nil else { throw invalid() } // alternate tracks must survive
+                pcmTrack = track.offset; continue
+            }
             if kind == "soun", omitAudio { omittedAudio = true; omittedTracks.insert(track.offset); continue }
             let tables = try boxes(one(boxes(one(mdia, "minf").body), "stbl").body)
             let sizes = try one(tables, "stsz").body
@@ -138,7 +161,7 @@ public struct RepeatMovie: Sendable {
             guard count > 0, count <= 10_000, count <= maxSamples - totalSamples else { throw invalid() }
             totalSamples += count
         }
-        guard videos == 1, totalSamples > 0, let period = videoPeriod else { throw invalid() }
+        guard videos == 1, totalSamples > 0, let period = videoPeriod, pcm == nil || pcmTrack != nil else { throw invalid() }
         // Movie headers are commonly rounded to milliseconds, and an AAC
         // track may extend a muted video by a partial packet. The visual
         // period is the exact video-track clock, not the rounded movie length.
@@ -147,11 +170,21 @@ public struct RepeatMovie: Sendable {
         movie.removeAll { $0.type == "trak" && omittedTracks.contains($0.offset) }
         let repeatCount = min(maximumRepeats, maxSamples / totalSamples, Int(3600 / period))
         guard repeatCount >= 2 else { throw invalid() }
-        let context = Context(repeats: repeatCount, period: period, movieScale: scale, payloadOffset: mdat.offset, payloadCount: mdat.body.count)
+        var payload = mdat.body
+        if let pcm {
+            // The same stored chunk supplies each pass. Fractional sample boundaries
+            // alternate floor/ceil lengths to keep the A/V clocks together indefinitely.
+            let frames = Int(ceil(period * Double(pcm.rate)))
+            let bytes = frames * pcm.channels * 2
+            guard frames > 0, pcm.bytes.count >= bytes else { throw invalid() }
+            payload.append(pcm.bytes.prefix(bytes))
+        }
+        let context = Context(repeats: repeatCount, period: period, movieScale: scale, payloadOffset: mdat.offset,
+                              payloadCount: mdat.body.count, passBytes: payload.count)
         let prefix = try box(ftyp.type, ftyp.body)
         var fixups: [ChunkFixup] = []
         var header = prefix
-        header.append(try rewriteMovie(movie, context: context, bodyStart: prefix.count + 8, fixups: &fixups))
+        header.append(try rewriteMovie(movie, context: context, bodyStart: prefix.count + 8, pcmTrack: pcmTrack, pcm: pcm, fixups: &fixups))
         let base = header.count + 16
         guard base <= headerLimit else { throw invalid() }
         // The compressed payload address is known only after moov is complete. Do not parse,
@@ -160,9 +193,9 @@ public struct RepeatMovie: Sendable {
             for fixup in fixups { try fixup.fill(raw, base: base, context: context) }
         }
         try append(1, to: &header); header.append(contentsOf: "mdat".utf8)
-        try append(UInt64(mdat.body.count) * UInt64(repeatCount) + 16, width: 8, to: &header)
+        try append(UInt64(payload.count) * UInt64(repeatCount) + 16, width: 8, to: &header)
         guard header.count == base else { throw invalid() }
-        return RepeatMovie(header: header, payload: mdat.body, duration: period, sourceDuration: declared, repeats: repeatCount, omitsAudio: omittedAudio)
+        return RepeatMovie(header: header, payload: payload, duration: period, sourceDuration: declared, repeats: repeatCount, omitsAudio: omittedAudio)
     }
 
     private struct Context {
@@ -175,10 +208,11 @@ public struct RepeatMovie: Sendable {
         }
         let payloadOffset: Int
         let payloadCount: Int
+        let passBytes: Int
         /// Include the largest legal header as a conservative address bound. A large virtual
         /// movie still uses co64 even though its single physical payload is at most 32 MiB.
         var chunkWidth: Int {
-            UInt64(payloadCount) * UInt64(repeats) + UInt64(headerLimit) <= UInt64(UInt32.max) ? 4 : 8
+            UInt64(passBytes) * UInt64(repeats) + UInt64(headerLimit) <= UInt64(UInt32.max) ? 4 : 8
         }
     }
 
@@ -191,7 +225,7 @@ public struct RepeatMovie: Sendable {
             guard start >= 0, start <= raw.count, count <= (raw.count - start) / width else { throw invalid() }
             var pointer = raw.baseAddress!.advanced(by: start)
             for pass in 0..<context.repeats {
-                let passBase = UInt64(base) + UInt64(pass) * UInt64(context.payloadCount)
+                let passBase = UInt64(base) + UInt64(pass) * UInt64(context.passBytes)
                 for relative in offsets {
                     let address = passBase + UInt64(relative)
                     // ISO boxes need not be word-aligned.
@@ -215,18 +249,69 @@ public struct RepeatMovie: Sendable {
         var copy = body; try patch(&copy, field, value, width); return copy
     }
 
-    private static func rewriteMovie(_ movie: [Box], context c: Context, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
+    private static func rewriteMovie(_ movie: [Box], context c: Context, bodyStart: Int, pcmTrack: Int?, pcm: PCM?, fixups: inout [ChunkFixup]) throws -> Data {
         var result = Data()
         for child in movie {
             var body = child.body
             if child.type == "mvhd" {
                 let f = try timeFields(body)
                 try patch(&body, f.duration, c.movieDuration, f.width)
+            } else if child.type == "trak", child.offset == pcmTrack, let pcm {
+                body = try pcmTrackBody(child.body, pcm: pcm, context: c, bodyStart: bodyStart + result.count + 8, fixups: &fixups)
             } else if child.type == "trak" { body = try rewriteTrack(body, context: c, bodyStart: bodyStart + result.count + 8, fixups: &fixups) }
             else if child.type != "udta" { continue } // metadata is not needed for decoding
             result.append(try box(child.type, body))
         }
         return try box("moov", result)
+    }
+
+    /// A real seekable interleaved s16le audio track in the same input as the original video.
+    /// No independent sound player to synchronize. Preserve the original audio identity,
+    /// flags, volume and language; the decoded PCM has already had its source edits applied.
+    private static func pcmTrackBody(_ input: Data, pcm: PCM, context c: Context, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
+        let track = try boxes(input), media = try boxes(one(track, "mdia").body)
+        var tkhd = try one(track, "tkhd").body, mdhd = try one(media, "mdhd").body
+        let t = try timeFields(tkhd, track: true), m = try timeFields(mdhd)
+        let units = c.period * Double(pcm.rate), count = Int((units * Double(c.repeats)).rounded())
+        guard count > 0, count <= Int(UInt32.max) else { throw invalid() }
+        try patch(&tkhd, t.duration, c.movieDuration, t.width)
+        try patch(&mdhd, m.scale, UInt64(pcm.rate))
+        try patch(&mdhd, m.duration, UInt64(count), m.width)
+        var out = try box("tkhd", tkhd), mdia = try box("mdhd", mdhd)
+        mdia.append(try box("hdlr", one(media, "hdlr").body))
+        var minf = try box("smhd", Data(count: 8))
+        var dref = Data(count: 4); try append(1, to: &dref)
+        dref.append(try box("url ", Data([0, 0, 0, 1])))
+        minf.append(try box("dinf", box("dref", dref)))
+        var entry = Data(count: 6); try append(1, width: 2, to: &entry)
+        entry.append(Data(count: 8)) // QuickTime audio sample entry, version zero
+        try append(UInt64(pcm.channels), width: 2, to: &entry); try append(16, width: 2, to: &entry)
+        entry.append(Data(count: 4)); try append(UInt64(pcm.rate) << 16, to: &entry)
+        var stsd = Data(count: 4); try append(1, to: &stsd); stsd.append(try box("sowt", entry))
+        var stbl = try box("stsd", stsd), times = Data(count: 4)
+        try append(1, to: &times); try append(UInt64(count), to: &times); try append(1, to: &times)
+        stbl.append(try box("stts", times))
+        var chunks = Data(count: 8), last = 0, lastCount = 0, runs = 0
+        for pass in 1...c.repeats {
+            let end = Int((units * Double(pass)).rounded()), n = end - last
+            guard n > 0, n <= Int(ceil(units)) else { throw invalid() }
+            if n != lastCount {
+                try append(UInt64(pass), to: &chunks); try append(UInt64(n), to: &chunks); try append(1, to: &chunks)
+                lastCount = n; runs += 1
+            }
+            last = end
+        }
+        try patch(&chunks, 4, UInt64(runs)); stbl.append(try box("stsc", chunks))
+        var sizes = Data(count: 4); try append(UInt64(2 * pcm.channels), to: &sizes); try append(UInt64(count), to: &sizes)
+        stbl.append(try box("stsz", sizes))
+        // mdia, minf, stbl and chunk box headers, then chunk table version/count.
+        let start = bodyStart + out.count + mdia.count + minf.count + stbl.count + 40
+        var offsets = Data(count: 4); try append(UInt64(c.repeats), to: &offsets)
+        offsets.append(Data(count: c.repeats * c.chunkWidth))
+        fixups.append(ChunkFixup(start: start, offsets: [c.payloadCount]))
+        stbl.append(try box(c.chunkWidth == 4 ? "stco" : "co64", offsets))
+        minf.append(try box("stbl", stbl)); mdia.append(try box("minf", minf)); out.append(try box("mdia", mdia))
+        return out
     }
 
     private static func rewriteTrack(_ data: Data, context c: Context, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {

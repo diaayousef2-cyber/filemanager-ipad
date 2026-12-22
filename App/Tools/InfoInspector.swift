@@ -33,7 +33,7 @@ struct ItemInfoView: View {
                 if let item = single, !item.folder { checksums(item) }
                 Section { actions }
             }
-            .navigationTitle(single == nil ? AppModel.count(items.count, "item") : "Info")
+            .appNavigationTitle(single == nil ? AppModel.count(items.count, "item") : "Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await load() }

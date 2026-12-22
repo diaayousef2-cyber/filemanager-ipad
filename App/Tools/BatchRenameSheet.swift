@@ -70,7 +70,7 @@ struct BatchRenameSheet: View {
                     else { Text(AppModel.count(plan.changed, "item") + " will be renamed. Undo reverses all of them at once.") }
                 }
             }
-            .navigationTitle("Rename " + AppModel.count(items.count, "Item"))
+            .appNavigationTitle("Rename " + AppModel.count(items.count, "Item"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

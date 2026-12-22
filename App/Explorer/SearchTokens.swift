@@ -158,7 +158,7 @@ struct KindOrderEditor: View {
             }
         }
         .environment(\.editMode, .constant(.active))
-        .navigationTitle("Kind Order")
+        .appNavigationTitle("Kind Order")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

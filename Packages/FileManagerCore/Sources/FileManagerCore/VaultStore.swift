@@ -561,7 +561,7 @@ public actor VaultStore {
     private var inventory: Inventory { get throws { try current().inventory } }
 
     /// Visible children of a folder. Deleted items and their contents are excluded.
-    public func list(parent: UUID?, session token: UUID? = nil) throws -> [LibraryItem] { try current(session: token).inventory.visibleChildren(of: parent) }
+    public func list(parent: UUID?, session token: UUID? = nil, limit: Int? = nil) throws -> [LibraryItem] { try current(session: token).inventory.visibleChildren(of: parent, limit: limit) }
     /// Comparison keys (`FileNaming.key`) of the visible names in a folder.
     public func nameKeys(in parent: UUID?) throws -> Set<String> { try inventory.liveNameKeys(in: parent) }
     /// The visible items in `parent` that already use one of `names`, by name.
@@ -759,6 +759,11 @@ public actor VaultStore {
         let storages = Set(order.compactMap { inventory[$0] }.filter { !$0.folder }.map(\.storageID))
         try commit(InventoryChange(removals: order), discarding: storages, in: s.directory)
         revokeReaders(storages)
+        // The physical deletion succeeded. Metadata is secondary: never
+        // undo a committed purge or overwrite an unreadable album snapshot.
+        if let albums = try? playlists(), let next = FileAlbum.removingSources(albums, matching: { $0.item.map(doomed.contains) == true }) {
+            try? savePlaylists(next, session: s.albumSession)
+        }
     }
     public func emptyTrash(session token: UUID? = nil) throws {
         try deletePermanently(Array(current(session: token).inventory.directlyTrashed))
@@ -1384,21 +1389,6 @@ public actor VaultStore {
     }
 
     // MARK: Reading
-
-    /// An explicitly requested encrypted-file export. This is the original
-    /// authenticated container, not a plaintext stream or a vault key/catalog.
-    /// The caller may present it as a file URL; never delete the returned URL.
-    public func encryptedFileURL(for id: UUID, session token: UUID? = nil, expectedStorage: UUID? = nil) throws -> URL {
-        let s = try current(session: token)
-        guard let item = s.inventory[id], !item.folder, s.inventory.isVisible(id) else { throw FMError.invalidPath }
-        guard expectedStorage == nil || item.storageID == expectedStorage else { throw FMError.conflict }
-        let url = blob(item.storageID, in: s.directory)
-        let stamp = try FileSystemSupport.Stamp(url)
-        let reader = try CryptoReader(url: url, master: s.master, expectedID: item.storageID)
-        defer { reader.revoke() }
-        guard reader.size == UInt64(item.size), try FileSystemSupport.Stamp(url) == stamp else { throw FMError.invalidData }
-        return url
-    }
 
     public func reader(for id: UUID, session token: UUID? = nil, expectedStorage: UUID? = nil) throws -> CryptoReader {
         let s = try current(session: token)

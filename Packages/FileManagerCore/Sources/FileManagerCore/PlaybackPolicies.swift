@@ -321,20 +321,36 @@ public struct LoopTimeline: Equatable, Sendable {
     }
 }
 
-/// Double-tap seeking on the left or right of a video: taps in quick succession add up.
+/// Physical screen edges seek even in a right-to-left interface. The middle always
+/// toggles playback, including while zoomed; two-finger gestures control the viewport.
+public enum VideoTapZone: Equatable, Sendable {
+    case leading, center, trailing
+    public static func at(_ fraction: Double) -> Self {
+        guard fraction.isFinite else { return .center }
+        return fraction <= 0.15 ? .leading : (fraction >= 0.85 ? .trailing : .center)
+    }
+}
+
+/// Double-tap seeking on a video edge. Repeated skips are accumulated for the HUD only.
 public struct TapSeekAccumulator: Sendable {
     public static let window = 0.8
-    public static let step = 10.0
+    public static let preferenceKey = "videoDoubleTapSeekSeconds"
+    public static let defaultSeconds = 10
+    public static let validSeconds = 1...60
+    public static func boundedSeconds(_ value: Int) -> Int {
+        min(validSeconds.upperBound, max(validSeconds.lowerBound, value))
+    }
     public private(set) var direction = 0
     public private(set) var total = 0.0
     private var last = -Double.infinity
     public init() {}
     /// Registers a tap; returns the seconds to seek now (one step) — `total` is the running label.
-    public mutating func tap(direction value: Int, at time: Double) -> Double {
+    public mutating func tap(direction value: Int, at time: Double, seconds: Int = Self.defaultSeconds) -> Double {
         let sign = value >= 0 ? 1 : -1
         if sign != direction || !(time - last <= Self.window && time >= last) { total = 0 }
-        direction = sign; last = time; total += Self.step * Double(sign)
-        return Self.step * Double(sign)
+        let delta = Double(Self.boundedSeconds(seconds) * sign)
+        direction = sign; last = time; total += delta
+        return delta
     }
     /// True while a following tap would still add up.
     public func active(at time: Double) -> Bool { time >= last && time - last <= Self.window }

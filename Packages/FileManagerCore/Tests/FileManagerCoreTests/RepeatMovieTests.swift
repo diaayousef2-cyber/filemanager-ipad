@@ -33,6 +33,26 @@ final class RepeatMovieTests: XCTestCase {
         let videoClock = try RepeatMovie.build(source, expectedDuration: 1.986953, maximumRepeats: 2, omitAudio: true)
         XCTAssertEqual(videoClock.duration, movie.duration)
     }
+    func testTimecodeDoesNotForceSeeksAndPCMStaysBounded() throws {
+        let data = try fixture("hevc-17")
+        let silent = try RepeatMovie.build(data, expectedDuration: 1.7, maximumRepeats: 8, omitAudio: true)
+        XCTAssertTrue(silent.omitsAudio)
+        let bytes = Data(repeating: 0x55, count: 81_600 * 2)
+        let pcm = try XCTUnwrap(RepeatMovie.PCM(bytes: bytes, rate: 48_000, channels: 1))
+        let both = try RepeatMovie.build(data, expectedDuration: 1.7, maximumRepeats: 8, replacingAudio: pcm)
+        XCTAssertFalse(both.omitsAudio)
+        XCTAssertEqual(both.payload.count, silent.payload.count + bytes.count)
+        XCTAssertEqual(both.payload.suffix(bytes.count), bytes)
+        XCTAssertEqual(both.duration, 1.7)
+        XCTAssertThrowsError(try RepeatMovie.build(data, expectedDuration: 1.7, omitAudio: true, replacingAudio: pcm))
+        XCTAssertThrowsError(try RepeatMovie.build(fixture("2s"), expectedDuration: 2, replacingAudio: pcm))
+        let short = try XCTUnwrap(RepeatMovie.PCM(bytes: Data(count: 2), rate: 48_000, channels: 1))
+        XCTAssertThrowsError(try RepeatMovie.build(data, expectedDuration: 1.7, replacingAudio: short))
+        XCTAssertNil(RepeatMovie.PCM(bytes: bytes, rate: 0, channels: 1))
+        XCTAssertNil(RepeatMovie.PCM(bytes: bytes, rate: 48_000, channels: 7))
+        XCTAssertNil(RepeatMovie.PCM(bytes: Data(count: 7), rate: 48_000, channels: 1))
+    }
+
     private enum InvalidFixture: Error { case invalid }
 
     /// Independent 32-bit box walk. Only the moov tree is traversed; the final, potentially

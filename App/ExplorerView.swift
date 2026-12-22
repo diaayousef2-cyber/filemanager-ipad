@@ -32,6 +32,7 @@ extension AppModel {
 
 struct ExplorerView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.thumbnailPlaybackVisible) private var presentationVisible
     @FocusState private var searchFocused: Bool
     @State private var suggestions: [SearchToken] = []
     var body: some View {
@@ -44,7 +45,7 @@ struct ExplorerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Design.canvas)
-        .navigationTitle(model.title)
+        .appNavigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $model.search, tokens: $model.searchTokens, suggestedTokens: $suggestions, prompt: prompt) { token in
             Label(token.title, systemImage: token.symbol)
@@ -64,6 +65,9 @@ struct ExplorerView: View {
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .toolbar { toolbar }
+        .task(id: presentationVisible ? model.parentPageKey : nil) {
+            if presentationVisible, let key = model.parentPageKey { await model.prepareParentPage(key) }
+        }
         .sensoryFeedback(.selection, trigger: model.selection.count)
         .task(id: model.highlighted) {
             // The highlight after "Show in Enclosing Folder" fades after a moment.
@@ -97,12 +101,13 @@ struct ExplorerView: View {
         return state
     }
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        // Keep the real native search field, including tokens, scopes and Command-F.
+        DefaultToolbarItem(kind: .search, placement: .topBarLeading)
         if model.selecting {
             ToolbarItemGroup(placement: .primaryAction) {
                 let all = !model.visible.isEmpty && model.selection.count == model.visible.count
                 Button(all ? "Deselect All" : "Select All") { if all { model.selection = [] } else { model.selectAll() } }
                 Button("Done") { model.selecting = false }.fontWeight(.semibold).accessibilityIdentifier("explorer.done")
-                if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
             }
             ToolbarItemGroup(placement: .bottomBar) { SelectionActions() }
         } else {
@@ -118,7 +123,6 @@ struct ExplorerView: View {
                 Button("Select") { model.selecting = true }.disabled(model.visible.isEmpty).accessibilityIdentifier("explorer.select")
                 AlbumToolbarButton()
                 PictureGroupsToolbarButton()
-                if model.inVault { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
             }
         }
     }

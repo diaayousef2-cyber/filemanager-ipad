@@ -65,7 +65,7 @@ struct SecuritySettingsView: View {
                 Text("Files are encrypted with AES-256-GCM in authenticated 1 MB chunks. Find Lost Files puts back any file whose record was lost, for example to a crash during an import; nothing is ever deleted.")
             }
         }
-        .navigationTitle("Passcode & Security")
+        .appNavigationTitle("Passcode & Security")
         .task { await reload() }
         .sheet(item: $sheet, onDismiss: { Task { await reload() } }) { route in sheetContent(route) }
         .alert("Erase the second library?", isPresented: $confirmEraseSecond) {
@@ -174,7 +174,7 @@ struct PasscodeSheet: View {
                 .padding(.vertical, compact ? 8 : 24).padding(.horizontal, 20)
             }
             .background(Design.canvas.ignoresSafeArea())
-            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { running?.cancel(); dismiss() }.disabled(working && !restoring) } }
         }
         .interactiveDismissDisabled(working)

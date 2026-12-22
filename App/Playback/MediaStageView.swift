@@ -560,6 +560,7 @@ struct PictureChrome: View {
         Menu {
             Group {
                 Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { stage.expand(window.id) }
+                ShareOpenedFileButton(entry: item.file.entry)
                 Menu {
                     ForEach([1.0, 0.85, 0.7, 0.5, 0.35, 0.2], id: \.self) { value in
                         Button { stage.setOpacity(window.id, value) } label: {

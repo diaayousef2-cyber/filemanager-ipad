@@ -81,7 +81,7 @@ def recovery(quick: bool):
     python = python_with("cryptography")
     if not python:
         return "skipped (pip install -r WindowsRecovery/requirements.txt)", 0
-    status, elapsed = run("Recovery tool v2", [python, "Tests/Recovery/recovery_v2_tests.py"])
+    status, elapsed = run("Known-passcode recovery v2", [python, "scripts/recovery-release-tests.py"])
     if quick or status != "passed":
         return status + (" (v1 suite skipped)" if quick else ""), elapsed
     second, more = run("Recovery tool v1", [python, "Tests/Recovery/recovery_host_tests.py"])

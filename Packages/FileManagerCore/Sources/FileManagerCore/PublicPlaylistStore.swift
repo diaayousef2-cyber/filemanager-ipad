@@ -69,6 +69,10 @@ public actor PublicPlaylistStore {
         guard let next = FileAlbum.relocated(try load(), using: map) else { return nil }
         try save(next); return next
     }
+    public func removeSources(_ refs: Set<PlaylistReference>) throws {
+        guard !refs.isEmpty, let next = FileAlbum.removingSources(try load(), matching: refs.contains) else { return }
+        try save(next)
+    }
     public func rebind(path: String, from old: PublicFileIdentity, to new: PublicFileIdentity) throws -> [FileAlbum]? {
         guard let next = FileAlbum.rebind(try load(), path: path, from: old, to: new) else { return nil }
         try save(next); return next

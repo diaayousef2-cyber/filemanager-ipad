@@ -19,7 +19,7 @@ struct RootView: View {
                     .transition(.move(edge: .bottom))
             }
         }
-        .background { AppHUD(stage: model.stage, live: model.stage.live) }
+        .background { AppHUD(monitoring: model.hardwareMonitor).frame(width: 0, height: 0).accessibilityHidden(true) }
         .animation(Design.Motion.resolved(Design.Motion.move), value: model.opened?.id)
         .alert("File Manager", isPresented: noticeShown) {
             Button("OK", role: .cancel) { model.notice = nil }
@@ -46,8 +46,7 @@ struct RootView: View {
             AlbumLibraryView()
         } else if model.destination == .browser {
             NavigationStack {
-                let lockAction: (() -> Void)? = model.inVault ? { model.lock() } : nil
-                BrowserView(model: model.activeBrowser, showFiles: { model.show(.files) }, lock: lockAction)
+                BrowserView(model: model.activeBrowser, showFiles: { model.show(.files) })
                     .id(model.inVault)
             }
         } else {
@@ -80,6 +79,7 @@ struct ShareView: UIViewControllerRepresentable {
     var completed: () -> Void = {}
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.view.accessibilityIdentifier = "share.activityPanel"
         controller.completionWithItemsHandler = { _, _, _, _ in completed() }
         return controller
     }

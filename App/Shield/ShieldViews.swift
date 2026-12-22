@@ -348,7 +348,7 @@ struct ShieldRequestsView: View {
                                        description: Text("Requests the filter lists block on this page appear here. Reload the page to see all of them."))
             }
         }
-        .navigationTitle("Blocked on This Page")
+        .appNavigationTitle("Blocked on This Page")
     }
 
     private func path(_ address: String) -> String {
@@ -382,7 +382,7 @@ struct ShieldHiddenInspector: View {
             }
         }
         .searchable(text: $filter, prompt: "Filter selectors")
-        .navigationTitle("Hidden on This Page")
+        .appNavigationTitle("Hidden on This Page")
         .task(id: model.shield.applying) { if !model.shield.applying { items = await model.inspectHiddenElements() } }
         .refreshable { items = await model.inspectHiddenElements() }
     }
@@ -462,7 +462,7 @@ struct ShieldFixesView: View {
             }
         }
         .overlay { if fixes.isEmpty { ContentUnavailableView("No page fixes here", systemImage: "wrench.and.screwdriver") } }
-        .navigationTitle("Page Fixes")
+        .appNavigationTitle("Page Fixes")
         .sheet(item: $adding) { draft in ShieldRuleEditor(model: model, scopes: scopes, draft: draft) }
     }
 }
@@ -581,7 +581,7 @@ struct ShieldRuleEditor: View {
                     }
                 }
             }
-            .navigationTitle("New Rule")
+            .appNavigationTitle("New Rule")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -639,7 +639,7 @@ struct ShieldScopeRulesView: View {
                 Text("Rules use the website, domain or page you pick. Advanced filters in uBlock Origin syntax go in Settings › Shields › My Filters.")
             }
         }
-        .navigationTitle("Rules for This Site")
+        .appNavigationTitle("Rules for This Site")
         .sheet(item: $adding) { draft in ShieldRuleEditor(model: model, scopes: scopes, draft: draft) }
     }
 
@@ -948,7 +948,7 @@ struct ShieldDefaultsView: View {
                 Text("Methods: " + ShieldAntiAdblockMethod.allCases.map { $0.title + " — " + $0.detail }.joined(separator: " ") + " When a page still asks you to disable the ad blocker, the shield reloads it with the next method (once each, for this session) and offers to keep the one that works, remove the wall or relax the site.")
             }
         }
-        .navigationTitle("Shield Components")
+        .appNavigationTitle("Shield Components")
     }
 
     private func label(_ field: ShieldEffectiveSettings.Switch) -> some View {
@@ -1000,7 +1000,7 @@ struct ShieldMyFiltersView: View {
                 Text("Saving compiles your filters with the lists in the background; open pages pick them up when they reload.")
             }
         }
-        .navigationTitle("My Filters")
+        .appNavigationTitle("My Filters")
         .onAppear { if !loaded { text = model.preferences.shield.myFilters; loaded = true } }
         .task(id: text) {
             try? await Task.sleep(for: .milliseconds(400))
@@ -1068,7 +1068,7 @@ struct ShieldListsView: View {
                 Text("Adblock Plus, uBlock Origin and AdGuard lists work. Unsupported rules are skipped; lists never run their own code.")
             }
         }
-        .navigationTitle("Filter Lists")
+        .appNavigationTitle("Filter Lists")
     }
 
     @ViewBuilder private var status: some View {
@@ -1164,7 +1164,7 @@ struct ShieldSitesView: View {
             }
         }
         .searchable(text: $filter, prompt: "Find a site")
-        .navigationTitle("Site Settings")
+        .appNavigationTitle("Site Settings")
     }
 
     private func summary(_ settings: ShieldScopeSettings) -> String {
@@ -1218,7 +1218,7 @@ struct ShieldScopeDetailView: View {
                 Button("Reset \(scope.kindTitle)", role: .destructive) { model.resetScope(scope, privately: false) }.frame(minHeight: 44)
             }
         }
-        .navigationTitle(scope.title)
+        .appNavigationTitle(scope.title)
         .sheet(item: $adding) { draft in ShieldRuleEditor(model: model, scopes: [scope], draft: draft, privately: false) }
     }
 

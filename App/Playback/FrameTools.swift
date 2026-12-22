@@ -92,7 +92,7 @@ struct FrameRangeSheet: View {
                     Button("Whole Video, One per Second") { start = 0; end = last; every = max(1, Int(playback.fps.rounded())) }
                 }
             }
-            .navigationTitle("Save Frames").navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle("Save Frames").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

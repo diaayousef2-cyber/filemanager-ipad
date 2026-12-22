@@ -12,19 +12,16 @@ import FileManagerCore
     func testDelayedShareCompletionCannotCloseASecondShareOfTheSameURLOrDeleteItsOriginal() async throws {
         try withModel { model, root in
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let file = root.appendingPathComponent("vault-blob.dat"), bytes = Data([8, 7, 6])
+            let file = root.appendingPathComponent("original.mp4"), bytes = Data([8, 7, 6])
             try bytes.write(to: file)
-            let builders: [(URL) -> ExplorerSheet] = [{ .share([$0]) }, { .shareEncrypted($0) }]
-            for build in builders {
-                let old = build(file), current = build(file)
-                XCTAssertNotEqual(old.id, current.id)
-                model.sheet = old; model.sheet = current
-                model.finishShare(presentation: old.id)
-                XCTAssertEqual(model.sheet?.id, current.id)
-                model.finishShare(presentation: current.id)
-                XCTAssertNil(model.sheet)
-                XCTAssertEqual(try Data(contentsOf: file), bytes)
-            }
+            let first = ExplorerSheet.share([file]), current = ExplorerSheet.share([file])
+            XCTAssertNotEqual(first.id, current.id)
+            model.sheet = first; model.sheet = current
+            model.finishShare(presentation: first.id)
+            XCTAssertEqual(model.sheet?.id, current.id)
+            model.finishShare(presentation: current.id)
+            XCTAssertNil(model.sheet)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
             let old = ExplorerSheet.share([file])
             model.sheet = old; model.sheet = .destination(DestinationRequest(items: [], mode: .choose))
             let replacement = model.sheet?.id

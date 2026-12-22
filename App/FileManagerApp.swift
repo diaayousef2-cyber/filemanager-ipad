@@ -9,6 +9,7 @@ struct FileManagerApp: App {
     var body: some Scene {
         WindowGroup {
             RootView().id(model.presentationID).environmentObject(model)
+                .environment(\.vaultLock, model.vaultLockCommand)
                 .modifier(StatusBarClearance())
                 .focusedSceneObject(model)
                 .tint(Design.accent)
@@ -185,6 +186,8 @@ enum ExplorerLayout: String, CaseIterable, Sendable {
 /// The arranged listing, published as one value so views see items, sections and the
 /// identifier index change together. Built off the main actor.
 struct ExplorerListing: Sendable {
+    /// The location that supplied the entries, independent of a newer navigation intent.
+    var context: String? = nil
     var items: [ExplorerEntry] = []
     var sections: [ExplorerSection] = []
     /// Position of each item in `items`.
@@ -237,8 +240,13 @@ final class AppModel: ObservableObject {
     @Published var settingsShown = false
     /// Items in the open library's Recently Deleted, for its tile below the root listing.
     @Published var trashCount: Int?
-    @Published var entries: [ExplorerEntry] = [] { didSet { updateVisible() } }
+    private var entriesContext: String?
+    @Published var entries: [ExplorerEntry] = [] { didSet {
+        entriesContext = Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: false)
+        updateVisible()
+    } }
     /// Filtered, sorted and grouped `entries` (or search results).
+    let folderBackPages = FolderBackPages()
     @Published private(set) var listing = ExplorerListing()
     var visible: [ExplorerEntry] { listing.items }
     @Published var inVault = false
@@ -294,6 +302,7 @@ final class AppModel: ObservableObject {
     var albumSourceRevisions: [UUID: UUID] = [:]
     var albumRowRevisions: [UUID: UUID] = [:]
     @Published var albumFilesystemRevision = UUID()
+    let albumMoveIndex = AlbumPublicMoveIndex()
     @Published var obscured = false
     @Published var hardwareMonitor = UserDefaults.standard.bool(forKey: "hardwareMonitor") {
         didSet { if hardwareMonitor != oldValue { UserDefaults.standard.set(hardwareMonitor, forKey: "hardwareMonitor") } }
@@ -566,11 +575,12 @@ final class AppModel: ObservableObject {
         visibilityTask?.cancel()
         let request = UUID(); visibilityID = request
         let sortKey = effectiveSort
+        let sourceContext = searchResults == nil ? entriesContext : listingContext
         var source = searchResults ?? entries
         if sortKey == .length { source = withLengths(source) } else { stopReadingLengths() }
         guard !source.isEmpty else {
             listingRevision += 1
-            listing = ExplorerListing(revision: listingRevision); filtering = false; selection = []; return
+            listing = ExplorerListing(context: sourceContext, revision: listingRevision); filtering = false; selection = []; return
         }
         filtering = true
         var filter = itemQuery
@@ -593,7 +603,7 @@ final class AppModel: ObservableObject {
                         if position & 4095 == 4095 { try Task.checkCancellation() }
                         index[item.id] = position
                     }
-                    return ExplorerListing(items: result.items, sections: result.sections, index: index)
+                    return ExplorerListing(context: sourceContext, items: result.items, sections: result.sections, index: index)
                 }
                 try Task.checkCancellation(); guard epoch == token, visibilityID == request else { return }
                 listingRevision += 1
@@ -686,7 +696,9 @@ final class AppModel: ObservableObject {
         do {
             try await publicStore.prepare(); hasVault = await vault.exists; await refresh()
             await loadPlaylists()
-            _ = try? await publicStore.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention))
+            _ = try? await publicStore.purgeTrash(olderThan: Date().addingTimeInterval(-Self.trashRetention), albums: await publicAlbumsForPurge()) { [weak self] refs in
+                await self?.prunePublicAlbumSources(refs)
+            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") {
                 browser.navigate("http://127.0.0.1:8765/browser-controls/first")

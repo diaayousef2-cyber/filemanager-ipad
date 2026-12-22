@@ -291,11 +291,12 @@ extension ExplorerChecks {
                 let segment = LiveFramePlan.segment(start: start, end: end, duration: duration)
                 check(segment.start >= 0 && segment.end <= duration + 1e-9 && segment.end - segment.start >= min(duration, LiveFramePlan.minimumLength) - 1e-9, "segment inside the video")
             }
-            // Crop placement: any gesture leaves the box covered, and a crop survives the editor.
+            // The long axis still spans the box; only the short axis may be padded.
             let aspect = random.chance(3) ? [Double.nan, 0, -2][random.int(0...2)] : Double(random.int(1...4000)) / 1000
             let placement = CropPlacement(zoom: value(-100...2000, 100), offsetX: value(-5000...5000, 100), offsetY: value(-5000...5000, 100)).clamped(aspect: aspect)
-            let crop = placement.crop(aspect: aspect)
-            check(crop.valid, "crop inside the frame: \(crop)")
+            let crop = placement.crop(aspect: aspect, matte: random.chance(50) ? .black : .adaptive)
+            check(min(crop.width, crop.height) <= 1 + 1e-8, "at least one axis fills the square")
+            check(crop.valid, "crop or letterbox inside its pan bounds: \(crop)")
             if aspect.isFinite, aspect > 0 {
                 check(abs(crop.width * aspect - crop.height) < 1e-6, "crop square in pixels: \(crop) at \(aspect)")
                 let back = CropPlacement(crop: crop, aspect: aspect).crop(aspect: aspect)

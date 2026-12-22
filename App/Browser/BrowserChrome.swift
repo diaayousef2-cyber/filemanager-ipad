@@ -43,6 +43,7 @@ struct BrowserPanelHeader<Controls: View>: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             controls
+            VaultChromeButton(id: "browser.lock")
         }
         .buttonStyle(.press)
         .padding(.horizontal, 8)
@@ -169,8 +170,8 @@ struct BrowserPageBar: View {
             discardIndex()
             if enabled && focused { suggest(entry) }
         }
-        .onReceive(Publishers.Merge3(model.$bookmarks.dropFirst().map { _ in () }, model.$history.dropFirst().map { _ in () },
-                                     model.$sessions.dropFirst().map { _ in () })) { _ in
+        .onReceive(Publishers.Merge3(model.$bookmarks.dropFirst().map(\.count), model.$history.dropFirst().map(\.entries.count),
+                                     model.$sessions.dropFirst().map(\.count))) { _ in
             guard focused, indexBuild != nil else { return }
             discardIndex()
             suggest(entry)

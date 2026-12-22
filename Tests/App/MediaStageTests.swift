@@ -307,12 +307,18 @@ import FileManagerCore
         try await runContinuousRepeatFixture(name: "hevc-vfr", passes: 6, verifySound: true, direct: true)
     }
 
+    func testVLCSeventeenTenthsHEVCWithCameraTimecodeAndAAC() async throws {
+        try await runContinuousRepeatFixture(name: "hevc-17", passes: 6, verifySound: false, direct: true)
+    }
+
     private func runContinuousRepeatFixture(name: String, passes: Int, verifySound: Bool, direct: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
         let stage = model.stage
         defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
-        model.muteAllMedia = true
+        let audible = name == "hevc-17"
+        model.muteAllMedia = !audible
+        let originalLength = audible ? 1.7 : 2.0
         let url = try model.publicStore.fileURL("Projects/short.mp4")
         try WorkspaceDebugFixture.copyLoopVideo(url, name: name)
         let entry = ExplorerEntry(id: "Projects/short.mp4", name: "short.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/short.mp4")
@@ -339,7 +345,11 @@ import FileManagerCore
         let decoder = try XCTUnwrap(p.vlc)
         try await waitUntil("first accepted clock sample") { (p.confirmedContinuousTime ?? -1) >= 0.1 && !p.waiting }
         let period = p.duration
-        XCTAssertEqual(period, name == "hevc-vfr" ? 1.986953 : 2, accuracy: 0.001)
+        XCTAssertEqual(period, name == "hevc-vfr" ? 1.986953 : originalLength, accuracy: 0.001)
+        if audible {
+            try await waitUntil("retained audio on continuous input") { !(decoder.audioTracks.isEmpty) }
+            XCTAssertFalse(p.muted)
+        }
         var lastPass = -1, cuts = 0, previousCut: CFTimeInterval?
         var previousRaw = -1.0
         let deadline = CACurrentMediaTime() + 25
@@ -392,8 +402,13 @@ import FileManagerCore
         if verifySound {
             XCTAssertTrue(p.muted)
             p.unmute()
-            try await waitUntil("original VLC audio and duration restored") {
-                !p.continuousRepeat && p.vlc !== decoder && !(p.vlc?.audioTracks.isEmpty ?? true) && abs(p.duration - 2) < 0.01
+            try await waitUntil("VLC audio and original duration restored") {
+                p.vlc !== decoder && !(p.vlc?.audioTracks.isEmpty ?? true) && abs(p.duration - originalLength) < 0.01
+            }
+            if name == "fallback" {
+                try await waitUntil("audible AAC padding no longer requires a seek on every pass") {
+                    p.continuousRepeat && !(p.vlc?.audioTracks.isEmpty ?? true)
+                }
             }
             XCTAssertFalse(p.muted)
             XCTAssertEqual(p.repeatMode, .one)
@@ -401,10 +416,15 @@ import FileManagerCore
             p.repeatMode = .off
             try await waitUntil("original VLC input restored") { !p.continuousRepeat && p.vlc !== decoder }
         }
-        XCTAssertEqual(p.duration, 2, accuracy: 0.01)
+        XCTAssertEqual(p.duration, originalLength, accuracy: 0.01)
     }
 
     func testVLCTwoSecondRepeatFallback() async throws {
+        // An explicit opt-out still uses ordinary VLC. AAC priming alone is no longer
+        // sufficient to force this path when seamless repeats are enabled.
+        let key = PlaybackController.seamlessVLCKey, prior = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(false, forKey: key)
+        defer { if let prior { UserDefaults.standard.set(prior, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
         let stage = model.stage

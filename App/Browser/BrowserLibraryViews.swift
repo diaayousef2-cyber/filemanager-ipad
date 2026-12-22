@@ -8,11 +8,9 @@ extension UTType {
 }
 
 /// A bookmark or folder carried by the finger inside the bookmarks; nothing outside the browser takes it.
-struct BookmarkDrag: Codable, Transferable, Identifiable {
+struct BookmarkDrag: Identifiable, Sendable {
     let owner: UUID
     let id: UUID
-
-    static var transferRepresentation: some TransferRepresentation { CodableRepresentation(contentType: .browserBookmark) }
 }
 
 extension BrowserModel {
@@ -25,16 +23,23 @@ extension BrowserModel {
 
 // MARK: Bookmarks
 
-/// Bookmarks by folder, with search across all of them, editing, and drag and drop: hold an item to lift it,
-/// drop it on a folder or between rows; a folder or Back opens while it is held (hover, or a tap with
-/// another finger), and letting go anywhere else puts it back where it was.
+/// A real navigation path preserves ancestry even when a folder is opened from search.
 struct BrowserBookmarksPanel: View {
     @ObservedObject var model: BrowserModel
     var close: () -> Void
+    @State private var path: [UUID] = []
 
     var body: some View {
-        NavigationStack {
-            BookmarkFolderView(model: model, folder: nil, close: close)
+        NavigationStack(path: $path) {
+            contents(nil)
+                .navigationDestination(for: UUID.self) { contents($0) }
+        }
+    }
+
+    private func contents(_ folder: UUID?) -> some View {
+        BookmarkFolderView(model: model, folder: folder, close: close) { target in
+            guard model.bookmarks.item(target)?.isFolder == true else { return }
+            path = model.bookmarks.path(to: target).map(\.id)
         }
     }
 }
@@ -43,60 +48,39 @@ private struct BookmarkFolderView: View {
     @ObservedObject var model: BrowserModel
     let folder: UUID?
     var close: () -> Void
+    var openFolder: (UUID) -> Void
     @State private var query = ""
     @State private var editing: BrowserBookmark?
     @State private var adding = false
     @State private var newFolder = false
     @State private var folderName = ""
-    @State private var removing: [BrowserBookmark] = []
-    @State private var targeted: UUID?
-    @State private var dragged: Set<UUID> = []
-    @Environment(\.dismiss) private var dismiss
-
-    private var title: String { folder.flatMap { model.bookmarks.item($0)?.title } ?? "Bookmarks" }
+    @State private var removing: BrowserBookmark?
 
     var body: some View {
-        List {
+        VStack(spacing: 0) {
             BrowserPanelError(model: model)
-            if !query.isEmpty {
-                let found = model.bookmarks.search(query)
-                ForEach(found) { item in draggableRow(item) }
-                if found.isEmpty { ContentUnavailableView.search(text: query) }
-            } else {
-                if folder == nil, model.currentPageURL != nil, !model.incognito {
-                    let saved = model.bookmark(for: model.selectedTab)
-                    Button(saved == nil ? "Add This Page…" : "Edit This Page’s Bookmark…", systemImage: saved == nil ? "bookmark" : "bookmark.fill") {
-                        if let saved { editing = saved } else { adding = true }
-                    }
-                    .frame(minHeight: 44).accessibilityIdentifier("bookmarks.page")
+            if folder == nil, query.isEmpty, model.currentPageURL != nil, !model.incognito {
+                let saved = model.bookmark(for: model.selectedTab)
+                Button(saved == nil ? "Add This Page…" : "Edit This Page’s Bookmark…", systemImage: saved == nil ? "bookmark" : "bookmark.fill") {
+                    if let saved { editing = saved } else { adding = true }
                 }
-                Section {
-                    let items = model.bookmarks.listed(in: folder)
-                    ForEach(items) { item in
-                        draggableRow(item)
-                    }
-                    // Dropped between rows: exactly there, also within this folder.
-                    .onInsert(of: [.browserBookmark]) { index, providers in receive(providers, at: index) }
-                    .onDelete { offsets in requestDelete(offsets.map { items[$0] }) }
-                    if items.isEmpty {
-                        ContentUnavailableView(folder == nil ? "No bookmarks yet" : "This folder is empty", systemImage: "book",
-                                               description: Text("Use Add Bookmark… in a page’s menu, or ⌘D."))
-                    }
-                }
+                .frame(minHeight: 44).accessibilityIdentifier("bookmarks.page")
             }
+            BookmarkShelf(model: model, folder: folder, query: query,
+                          open: { item in
+                              if item.isFolder { openFolder(item.id) }
+                              else if let url = item.address.flatMap(URL.init(string:)) { model.loadPage(url); close() }
+                          }, edit: { editing = $0 }, remove: { item in
+                              if item.isFolder { removing = item } else { model.deleteBookmark(item.id) }
+                          }, close: close)
         }
         .searchable(text: $query, prompt: "Search all bookmarks")
-        .navigationTitle(title)
-        // Back is the browser's own here: a held item can be dropped on it, or opens the folder above
-        // when it rests there (or Back is tapped with another finger).
-        .navigationBarBackButtonHidden(folder != nil)
+        .appNavigationTitle(folder.flatMap { model.bookmarks.item($0)?.title } ?? "Bookmarks")
         .toolbar {
             if folder == nil { ToolbarItem(placement: .topBarLeading) { Button("Done", action: close) } }
-            else { ToolbarItem(placement: .topBarLeading) { backButton } }
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("New Folder", systemImage: "folder.badge.plus") { folderName = ""; newFolder = true }
                     .accessibilityIdentifier("bookmarks.newFolder")
-                EditButton()
             }
         }
         .alert("New Folder", isPresented: $newFolder) {
@@ -106,137 +90,10 @@ private struct BookmarkFolderView: View {
         }
         .sheet(item: $editing) { item in BookmarkEditor(model: model, existing: item) { editing = nil } }
         .sheet(isPresented: $adding) { BookmarkEditor(model: model) { adding = false } }
-        .confirmationDialog(removing.count == 1 ? "Delete “\(removing[0].title)”?" : "Delete these items?",
-                            isPresented: Binding(get: { !removing.isEmpty }, set: { if !$0 { removing = [] } }),
-                            titleVisibility: .visible, presenting: removing.isEmpty ? nil : removing) { items in
-            Button(items.count == 1 ? "Delete Folder" : "Delete Items", role: .destructive) {
-                model.deleteBookmarks(Set(items.map(\.id)))
-            }
-        } message: { _ in Text("Any folders and all bookmarks inside them will be removed.") }
-        .onDisappear { dragged.removeAll(); targeted = nil }
-    }
-
-    private func requestDelete(_ items: [BrowserBookmark]) {
-        if items.contains(where: \.isFolder) { removing = items }
-        else { model.deleteBookmarks(Set(items.map(\.id))) }
-    }
-
-    /// Where Back leads: the folder above, or the top level.
-    private var parentTitle: String {
-        folder.flatMap { model.bookmarks.item($0)?.parent }.flatMap { model.bookmarks.item($0)?.title } ?? "Bookmarks"
-    }
-
-    private var backButton: some View {
-        Button { dismiss() } label: {
-            Label(parentTitle, systemImage: "chevron.backward").labelStyle(.titleAndIcon)
-                .padding(.horizontal, 6).frame(minHeight: 36)
-                .background(Design.accent.opacity(targeted == BookmarkFolderView.upTarget ? 0.18 : 0), in: Capsule())
-        }
-        .springLoadingBehavior(.enabled)
-        .dropDestination(for: BookmarkDrag.self) { drops, _ in
-            let parent = folder.flatMap { model.bookmarks.item($0)?.parent }
-            return model.dropBookmarks(drops, in: parent, atListed: nil)
-        } isTargeted: { targeted = $0 ? BookmarkFolderView.upTarget : (targeted == BookmarkFolderView.upTarget ? nil : targeted) }
-        .accessibilityLabel("Back to \(parentTitle)")
-        .accessibilityIdentifier("bookmarks.back")
-    }
-
-    private static let upTarget = UUID()
-
-    private func receive(_ providers: [NSItemProvider], at index: Int) {
-        // Decode in gesture order, not completion order. A multi-item drop
-        // publishes once, and a cancelled or unreadable item moves nothing.
-        guard !providers.isEmpty, providers.count <= 20 else { return }
-        Task { @MainActor in
-            var drags: [BookmarkDrag] = []
-            for provider in providers {
-                let drag = await withCheckedContinuation { (resume: CheckedContinuation<BookmarkDrag?, Never>) in
-                    _ = provider.loadTransferable(type: BookmarkDrag.self) { resume.resume(returning: try? $0.get()) }
-                }
-                guard let drag else { return }
-                drags.append(drag)
-            }
-            model.dropBookmarks(drags, in: folder, atListed: index)
-        }
-    }
-
-    private func draggableRow(_ item: BrowserBookmark) -> some View {
-        Group { if item.isFolder { folderRow(item) } else { bookmarkRow(item) } }
-            .opacity(dragged.contains(item.id) ? 0 : 1)
-            .draggable(BookmarkDrag(owner: model.tabDragToken, id: item.id)) { dragPreview(item) }
-            .dragConfiguration(DragConfiguration(allowMove: true))
-            .onDragSessionUpdated { session in
-                // Native drag session, including a cancelled drop. Keep the
-                // row's layout as a gap, while its custom preview follows the finger.
-                if case .ended = session.phase {
-                    if dragged.contains(item.id) { dragged.remove(item.id) }
-                } else if case .active = session.phase, !dragged.contains(item.id) {
-                    dragged.insert(item.id)
-                }
-            }
-            .animation(Design.Motion.resolved(Design.Motion.quick), value: dragged.contains(item.id))
-    }
-
-    private func dragPreview(_ item: BrowserBookmark) -> some View {
-        HStack(spacing: 10) {
-            if item.isFolder { Image(systemName: "folder.fill").foregroundStyle(Design.accent) }
-            else { SiteIcon(icons: model.icons, address: item.address ?? "", title: item.title, size: 20) }
-            Text(item.title).font(.subheadline.weight(.medium)).lineLimit(1)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.regularMaterial, in: Capsule())
-    }
-
-    private func folderRow(_ item: BrowserBookmark) -> some View {
-        NavigationLink { BookmarkFolderView(model: model, folder: item.id, close: close) } label: {
-            Label {
-                LabeledContent(item.title, value: model.bookmarkChildCount(item.id).formatted())
-            } icon: {
-                Image(systemName: targeted == item.id ? "folder.fill" : "folder").foregroundStyle(Design.accent)
-            }
-            .frame(minHeight: 44)
-        }
-        // A held item opens the folder when it rests on it, and drops into it.
-        .springLoadingBehavior(.enabled)
-        .dropDestination(for: BookmarkDrag.self) { drops, _ in
-            model.dropBookmarks(drops, in: item.id, atListed: nil)
-        } isTargeted: { targeted = $0 ? item.id : (targeted == item.id ? nil : targeted) }
-        .listRowBackground(targeted == item.id ? Design.accent.opacity(0.14) : nil)
-        .contextMenu {
-            Button("Rename or Move…", systemImage: "pencil") { editing = item }
-            Button("Delete Folder", systemImage: "trash", role: .destructive) { requestDelete([item]) }
-            Button("Open All in New Tabs", systemImage: "plus.square.on.square") {
-                for child in model.bookmarks.children(of: item.id).prefix(20) {
-                    if let url = child.address.flatMap(URL.init(string:)) { model.openInNewTab(url, background: true) }
-                }
-            }
-        }
-    }
-
-    private func bookmarkRow(_ item: BrowserBookmark) -> some View {
-        let url = item.address.flatMap(URL.init(string:))
-        return Button { if let url { model.loadPage(url); close() } } label: {
-            HStack(spacing: 12) {
-                SiteIcon(icons: model.icons, address: item.address ?? "", title: item.title, size: 24)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).font(.body.weight(.medium)).lineLimit(1)
-                    Text(url?.host ?? item.address ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
-        }
-        .buttonStyle(.pressCard)
-        .accessibilityIdentifier("bookmarks.item")
-        .contextMenu {
-            if let url {
-                Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false); close() }
-                Button("Open in Background", systemImage: "square.on.square.dashed") { model.openInNewTab(url, background: true) }
-                Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
-            }
-            Button("Edit…", systemImage: "pencil") { editing = item }
-            Button("Delete", systemImage: "trash", role: .destructive) { model.deleteBookmark(item.id) }
-        }
-        .swipeActions { Button("Delete", systemImage: "trash", role: .destructive) { model.deleteBookmark(item.id) } }
+        .confirmationDialog("Delete folder?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { item in
+            Button("Delete “\(item.title)”", role: .destructive) { model.deleteBookmark(item.id) }
+        } message: { _ in Text("This deletes the folder and all bookmarks inside it.") }
     }
 }
 
@@ -283,7 +140,7 @@ struct BookmarkEditor: View {
                     }
                 }
             }
-            .navigationTitle(existing == nil ? "Add Bookmark" : existing?.isFolder == true ? "Edit Folder" : "Edit Bookmark")
+            .appNavigationTitle(existing == nil ? "Add Bookmark" : existing?.isFolder == true ? "Edit Folder" : "Edit Bookmark")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) }
@@ -349,7 +206,7 @@ struct BrowserHistoryPanel: View {
                 else if entries.isEmpty { ContentUnavailableView.search(text: query) }
             }
             .searchable(text: $query, prompt: "Search history")
-            .navigationTitle("History")
+            .appNavigationTitle("History")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done", action: close) }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -477,7 +334,7 @@ struct BrowsingDataView: View {
                     }.accessibilityIdentifier("clear.websiteData")
                 }
             }
-            .navigationTitle("Clear Browsing Data")
+            .appNavigationTitle("Clear Browsing Data")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) } }
             .confirmationDialog(model.privateLibrary && siteData ? "Clear all site data?" : "Clear \(range.rawValue.lowercased())?", isPresented: $confirming, titleVisibility: .visible) {
@@ -523,7 +380,7 @@ struct WebsiteDataView: View {
             else if shown.isEmpty { ContentUnavailableView.search(text: query) }
         }
         .searchable(text: $query, prompt: "Find a website")
-        .navigationTitle("Website Data")
+        .appNavigationTitle("Website Data")
         .toolbar {
             Button("Remove All", role: .destructive) { confirmAll = true }.disabled(records.isEmpty)
         }

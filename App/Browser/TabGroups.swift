@@ -58,7 +58,7 @@ struct TabGroupEditor: View {
                 }
                 .motion(Design.Motion.quick, value: draft.members)
             }
-            .navigationTitle(draft.existing == nil ? "New Tab Group" : "Edit Group")
+            .appNavigationTitle(draft.existing == nil ? "New Tab Group" : "Edit Group")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) }

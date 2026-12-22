@@ -594,7 +594,7 @@ struct DuplicateFinderView: View {
                 }
             }
         }
-        .navigationTitle("Find Duplicates")
+        .appNavigationTitle("Find Duplicates")
         .safeAreaInset(edge: .bottom) {
             if !selected.isEmpty {
                 let allowed = keepsCopy && !scan.running && !pending

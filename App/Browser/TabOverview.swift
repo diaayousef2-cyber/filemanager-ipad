@@ -170,6 +170,7 @@ struct TabOverview: View {
                 Text("Done").font(.body.weight(.semibold)).foregroundStyle(Design.accent).frame(minWidth: 64, minHeight: 46).contentShape(Rectangle())
             }
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("overview.done")
+            VaultChromeButton(id: "browser.lock")
         }
         .buttonStyle(.press)
         .padding(.horizontal, Design.Space.s).padding(.vertical, Design.Space.xs)

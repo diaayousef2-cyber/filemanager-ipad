@@ -86,11 +86,11 @@ struct PullMotion {
 /// keep only zoom, swipes and the pull. Two fingers zoom and move the picture (with resistance at
 /// its limits); one finger never moves it.
 struct SurfaceActions {
-    enum Side { case leading, center, trailing }
+    typealias Side = VideoTapZone
     enum Phase { case began, changed, ended, cancelled }
     /// Single tap (after a possible double tap fails): show or hide the bars.
     var tap: () -> Void = {}
-    /// Double tap on a third of the picture.
+    /// Double tap within the edge bands or the middle of the picture.
     var doubleTap: ((Side) -> Void)?
     var twoFingerTap: (() -> Void)?
     /// Long press held (true) and released (false), and on which third.
@@ -137,7 +137,7 @@ struct MediaInteractionSurface: UIViewRepresentable {
         view.accessibilityIdentifier = "player.canvas." + name
         view.accessibilityValue = "\(viewport.zoom.formatted(.number.precision(.fractionLength(1)))) times"
         view.accessibilityHint = actions.doubleTap == nil ? "Pinch to zoom, move with two fingers. Swipe sideways for the next photo. Pull down to close; swipe up for a picture." :
-            "Double-tap a side to skip ten seconds. Swipe sideways to seek, slower higher up. Hold for double speed. Pull down to close; swipe up for a picture."
+            "Double-tap the center to play or pause, or either edge to skip. Swipe sideways to seek, slower higher up. Hold for double speed. Pull down to close; swipe up for a picture."
     }
 
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -265,8 +265,7 @@ struct MediaInteractionSurface: UIViewRepresentable {
                 return
             }
             let x = sender.location(in: view).x / max(1, view.bounds.width)
-            if x < 1.0 / 3 { action(.leading) } else if x > 2.0 / 3 { action(.trailing) }
-            else if parent.viewport.zoom > 1.01 { withAnimation(Design.Motion.resolved(Design.Motion.quick)) { parent.viewport = MediaViewport() } } else { action(.center) }
+            action(VideoTapZone.at(Double(x)))
         }
 
         /// Photos: a double tap zooms in two and a half times where it lands.

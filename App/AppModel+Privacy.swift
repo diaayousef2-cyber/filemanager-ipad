@@ -393,7 +393,6 @@ extension AppModel {
         guard lifecycleID == activation, inactiveSince == nil else { return }
         guard !captured, UIApplication.shared.isProtectedDataAvailable else { privacyLock(); return }
         obscured = false; stage.setCovered(false); PrivacyShield.shared.hide(); downloads.becameActive()
-        if wasAway { browser.returnedFromBackground(); privateBrowser?.returnedFromBackground() }
         hasVault = await vault.exists
         // Files may have changed through the Files app while the app was away.
         if wasAway {

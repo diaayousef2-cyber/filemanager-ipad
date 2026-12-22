@@ -65,7 +65,7 @@ private struct PrivatePDFPageText: View {
                     }
                 } else if let failure { ContentUnavailableView("Couldn’t read this page", systemImage: "text.viewfinder", description: Text(failure)) }
                 else { ProgressView("Reading this page…") }
-            }.navigationTitle("Page \(page) text").navigationBarTitleDisplayMode(.inline)
+            }.appNavigationTitle("Page \(page) text").navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $query, prompt: "Find text on this page")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }.presentationDragIndicator(.visible)

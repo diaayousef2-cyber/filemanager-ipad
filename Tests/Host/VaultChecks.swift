@@ -491,9 +491,6 @@ struct VaultChecks {
             await expectError("old content cannot open replaced reader", { ($0 as? FMError) == .conflict }) {
                 _ = try await store.reader(for: editable.id, session: old, expectedStorage: editable.storageID)
             }
-            await expectError("old content cannot expose encrypted replacement", { ($0 as? FMError) == .conflict }) {
-                _ = try await store.encryptedFileURL(for: editable.id, session: old, expectedStorage: editable.storageID)
-            }
             try await store.moveToTrash([note.id], session: old)
             guard let tomb = try await store.item(note.id).trashed else { throw FMError.invalidData }
             _ = try await store.restoreFromTrash([note.id], session: old)

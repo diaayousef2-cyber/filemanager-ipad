@@ -252,11 +252,12 @@ public actor PublicStore {
         let files = records.filter { !DuplicatePackages.underProtectedFolder($0.path, roots: roots) }
         return DuplicateCatalog(files: files, protectedCount: records.count - files.count, artworkSources: artwork, artworkComplete: complete)
     }
-    /// Deliberate repair only: scan names and filesystem identities, never file
+    /// On-demand repair: scan names and filesystem identities, never file
     /// bytes. Stop as soon as every requested original has been found.
     public nonisolated func findAlbumOriginals(_ identities: Set<PublicFileIdentity>) throws -> [PublicFileIdentity: String] {
         guard !identities.isEmpty else { return [:] }
         guard let enumerator = FileManager.default.enumerator(atPath: root.path) else { throw FMError.invalidData }
+        let inodes = Set(identities.map(\.inode))
         var found: [PublicFileIdentity: String] = [:], visited = 0
         for case let path as String in enumerator {
             visited += 1
@@ -266,8 +267,8 @@ public actor PublicStore {
             if (path as NSString).lastPathComponent.hasPrefix(".") || attributes[.type] as? FileAttributeType == .typeSymbolicLink {
                 enumerator.skipDescendants(); continue
             }
-            guard let identity = PublicFileIdentity(attributes: attributes), identities.contains(identity),
-                  (try? PathPolicy.validate(path)) != nil else { continue }
+            guard let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value, inodes.contains(inode),
+                  let safe = try? PathPolicy.child(path, of: root), let identity = PublicFileIdentity.read(safe), identities.contains(identity) else { continue }
             found[identity] = path
             if found.count == identities.count { break }
         }
@@ -901,6 +902,38 @@ public actor PublicStore {
 
     // MARK: Recently Deleted
 
+    /// Before permanently emptying a known trash container, match only
+    /// album references under its former path, against the actual payload
+    /// identity. No media bytes read; unrelated replacement files survive.
+    private nonisolated func albumSources(inTrash ids: [UUID], albums: [FileAlbum]) throws -> [UUID: Set<PlaylistReference>] {
+        guard !ids.isEmpty, !albums.isEmpty else { return [:] }
+        var scopes: [String: [(UUID, URL)]] = [:]
+        for id in Set(ids) {
+            guard let entry = try? trashEntry(id) else { continue }
+            scopes[entry.entry.originalPath, default: []].append((id, entry.payload))
+        }
+        var refs = Set<PlaylistReference>(), removed: [UUID: Set<PlaylistReference>] = [:]
+        for album in albums { album.forEachSource { refs.insert($0) } }
+        for (i, ref) in refs.enumerated() {
+            if i & 255 == 0 { try Task.checkCancellation() }
+            guard let path = ref.path else { continue }
+            var ancestor = path
+            while !ancestor.isEmpty {
+                if let roots = scopes[ancestor] {
+                    let suffix = String(path.dropFirst(ancestor.count).dropFirst())
+                    for (trashID, root) in roots {
+                        let url = suffix.isEmpty ? root : try? PathPolicy.child(suffix, of: root)
+                        guard let url, let identity = PublicFileIdentity.read(url) else { continue }
+                        if ref.identity == identity { removed[trashID, default: []].insert(ref); break }
+                        if ref.identity == nil, let live = try? fileURL(path), !FileManager.default.fileExists(atPath: live.path) { removed[trashID, default: []].insert(ref); break }
+                    }
+                }
+                ancestor = Self.parent(of: ancestor)
+            }
+        }
+        return removed
+    }
+
     /// Moves items into Recently Deleted. Each one keeps its name, metadata and origin.
     /// Returns the Recently Deleted identifiers, for Undo.
     @discardableResult
@@ -996,22 +1029,32 @@ public actor PublicStore {
     }
     /// Deletes items for good. Each one leaves Recently Deleted at once (a rename); the data
     /// is removed afterwards outside the actor.
-    public nonisolated func deletePermanently(trashed ids: [UUID]) async throws {
-        for id in ids {
-            try Task.checkCancellation()
-            let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
-            guard Self.isDirectory(container) else { continue }
-            try await discard(container)
+    public typealias AlbumPurge = @Sendable (Set<PlaylistReference>) async -> Void
+    public nonisolated func deletePermanently(trashed ids: [UUID], albums: [FileAlbum] = [], didPurge: AlbumPurge? = nil) async throws {
+        let witnessed = try albumSources(inTrash: ids, albums: albums)
+        var removed = Set<PlaylistReference>()
+        do {
+            for id in ids {
+                try Task.checkCancellation()
+                let container = trashRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+                guard Self.isDirectory(container) else { continue }
+                try await discard(container)
+                if let refs = witnessed[id] { removed.formUnion(refs) }
+            }
+        } catch {
+            if !removed.isEmpty { await didPurge?(removed) }
+            throw error
         }
+        if !removed.isEmpty { await didPurge?(removed) }
     }
-    public nonisolated func emptyTrash() async throws {
+    public nonisolated func emptyTrash(albums: [FileAlbum] = [], didPurge: AlbumPurge? = nil) async throws {
         guard FileManager.default.fileExists(atPath: trashRoot.path) else { return }
         try checkTrashRoot()
-        try await deletePermanently(trashed: try FileManager.default.contentsOfDirectory(atPath: trashRoot.path).compactMap(UUID.init(uuidString:)))
+        try await deletePermanently(trashed: try FileManager.default.contentsOfDirectory(atPath: trashRoot.path).compactMap(UUID.init(uuidString:)), albums: albums, didPurge: didPurge)
     }
     /// Removes items deleted before `date`, and incomplete entries left by an interruption.
     @discardableResult
-    public nonisolated func purgeTrash(olderThan date: Date) async throws -> Int {
+    public nonisolated func purgeTrash(olderThan date: Date, albums: [FileAlbum] = [], didPurge: AlbumPurge? = nil) async throws -> Int {
         let fm = FileManager.default
         guard fm.fileExists(atPath: trashRoot.path) else { return 0 }
         try checkTrashRoot()
@@ -1030,7 +1073,7 @@ public actor PublicStore {
                 expired.append(id)
             }
         }
-        try await deletePermanently(trashed: expired)
+        try await deletePermanently(trashed: expired, albums: albums, didPurge: didPurge)
         return expired.count
     }
     /// Takes an item out of view with one rename into the staging area (wiped at launch, so an

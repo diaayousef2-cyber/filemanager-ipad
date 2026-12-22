@@ -47,6 +47,40 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertTrue(wild.crop(aspect: 16.0 / 9).valid, "the frame always covers the box")
     }
 
+    func testLongEdgeFitRoundTripsLetterboxesPanAndMattedCacheIdentity() throws {
+        for ratio in [1, 16.0 / 9, 9.0 / 16, 4, 0.25, 65_536, 1.0 / 65_536] {
+            let z = CropPlacement.minimumZoom(aspect: ratio), size = CropPlacement.size(aspect: ratio, zoom: z)
+            XCTAssertEqual(max(size.width, size.height), 1, accuracy: 1e-9)
+            for delta in [-100.0, 0, 100] {
+                let placement = CropPlacement(zoom: -3, offsetX: delta, offsetY: -delta).clamped(aspect: ratio)
+                XCTAssertEqual(placement.zoom, z)
+                let crop = placement.crop(aspect: ratio)
+                XCTAssertTrue(crop.valid)
+                XCTAssertEqual(crop.padded, ratio != 1)
+                XCTAssertEqual(crop.width * ratio, crop.height, accuracy: 1e-8)
+                let restored = CropPlacement(crop: crop, aspect: ratio)
+                XCTAssertEqual(restored.zoom, z, accuracy: 1e-12)
+                XCTAssertEqual(restored.offsetX, placement.offsetX, accuracy: 1e-8)
+                XCTAssertEqual(restored.offsetY, placement.offsetY, accuracy: 1e-8)
+                var adaptive = ThumbnailChoice.still(at: 0, crop: crop), black = adaptive
+                black.crop?.matte = .black
+                XCTAssertNotEqual(black.variant, adaptive.variant)
+                for choice in [adaptive, black] {
+                    XCTAssertEqual(choice.encoded().count, 69)
+                    XCTAssertEqual(ThumbnailChoice(encoded: choice.encoded()), choice)
+                }
+                adaptive.crop?.x = 1e17
+                XCTAssertFalse(adaptive.valid)
+            }
+        }
+        for invalid in [ThumbnailCrop(x: -1, y: 0, width: 0.8, height: 1),
+                        ThumbnailCrop(x: -1, y: -1, width: 2, height: 2),
+                        ThumbnailCrop(x: 0, y: 0, width: .nan, height: 1),
+                        ThumbnailCrop(x: 0, y: 0, width: .leastNonzeroMagnitude, height: 1)] { XCTAssertFalse(invalid.valid) }
+        XCTAssertEqual(CropPlacement.minimumZoom(aspect: .nan), 1)
+        XCTAssertEqual(CropPlacement.minimumZoom(aspect: 0), 1)
+    }
+
     func testChoiceEncoding() throws {
         let live = ThumbnailChoice(mode: .live, start: 1.5, end: 5.5, frames: 5, crop: ThumbnailCrop(x: 0.2, y: 0, width: 0.5625, height: 1))
         XCTAssertEqual(live.encoded().count, 69)

@@ -112,8 +112,17 @@ public final class Inventory {
     public func isHidden(_ id: UUID) -> Bool { hidden.contains(id) }
     public func isVisible(_ id: UUID) -> Bool { items[id] != nil && !hidden.contains(id) }
     public func childIDs(of parent: UUID?) -> Set<UUID> { parent.map { children[$0] ?? [] } ?? roots }
-    public func visibleChildren(of parent: UUID?) -> [LibraryItem] {
-        childIDs(of: parent).compactMap { hidden.contains($0) ? nil : items[$0] }
+    public func visibleChildren(of parent: UUID?, limit: Int? = nil) -> [LibraryItem] {
+        let ids = childIDs(of: parent)
+        guard let limit else { return ids.compactMap { hidden.contains($0) ? nil : items[$0] } }
+        guard limit > 0 else { return [] }
+        var found: [LibraryItem] = []
+        found.reserveCapacity(min(limit, ids.count))
+        for id in ids where !hidden.contains(id) {
+            if let item = items[id] { found.append(item) }
+            if found.count == limit { break }
+        }
+        return found
     }
     /// Outermost first, excluding the item.
     public func ancestors(of id: UUID) -> [LibraryItem] {

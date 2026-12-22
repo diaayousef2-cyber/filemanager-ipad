@@ -116,15 +116,17 @@ extension AppModel {
         }
         prepareShare(items, stripMetadata: true)
     }
-    /// Export the existing ciphertext through the system share sheet without materializing a
-    /// video, catalog, passcode or key. This sheet never owns the URL and cannot delete it.
-    func shareEncryptedCopy(_ entry: ExplorerEntry) async throws {
-        guard inVault, let session = privateAlbumSession, let id = entry.vaultID, !entry.folder, !entry.inTrash else { throw FMError.invalidPath }
-        let token = epoch, request = UUID(); exportPresentation = request
-        let url = try await vault.encryptedFileURL(for: id, session: session, expectedStorage: entry.storage)
-        try Task.checkCancellation()
-        guard token == epoch, exportPresentation == request, privateAlbumSession == session else { throw CancellationError() }
-        sheet = .shareEncrypted(url)
+    /// The viewer explicitly labels this action "Share Decrypted Copy" for a
+    /// private item. Honor that choice without closing playback or asking the
+    /// same question twice. Never resolve a stale menu against a new session.
+    func shareOpenedFile(_ entry: ExplorerEntry, scope: ExplorerPresentationScope) {
+        guard scope.permitsInteraction(in: self), !entry.inTrash, !entry.folder else { return }
+        if entry.vaultID != nil {
+            guard inVault, scope.privateSession != nil else { return }
+            prepareShare([entry], stripMetadata: false)
+        } else if entry.publicPath?.isEmpty == false {
+            share([entry])
+        }
     }
 
     /// Removes the protected temporary copies made for a share sheet.
@@ -178,6 +180,7 @@ extension AppModel {
                     urls.append(file)
                 }
             }
+            try Task.checkCancellation()
             guard origin == self.fileInteractionSession, self.exportPresentation == request, !urls.isEmpty else { throw CancellationError() }
             self.sheet = .share(urls); published = true
         }

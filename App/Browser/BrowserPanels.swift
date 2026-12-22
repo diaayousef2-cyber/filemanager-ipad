@@ -153,7 +153,7 @@ struct BrowserSessionsPanel: View {
                     }
                 } footer: { Text("Incognito tabs and site data are temporary. Files you choose to save stay in Downloads.") }
             }
-            .navigationTitle("Sessions")
+            .appNavigationTitle("Sessions")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done", action: close) } }
             .confirmationDialog(removing?.incognito == true ? "End Incognito?" : "Delete this session?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { session in
                 Button(session.incognito == true ? "End Incognito" : "Delete Session", role: .destructive) {
@@ -284,7 +284,7 @@ struct BrowserSettingsPanel: View {
                     }
                 }
             }
-            .navigationTitle("Browser Settings")
+            .appNavigationTitle("Browser Settings")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done", action: close) } }
             .onAppear { home = model.preferences.homepage?.absoluteString ?? "" }
             .sheet(isPresented: $clearing) { BrowsingDataView(model: model) { clearing = false } }
@@ -347,7 +347,7 @@ struct SearchShortcutsView: View {
                 Button("Restore Default Shortcuts") { model.changePreference(\.shortcuts, to: SearchShortcut.defaults) }.frame(minHeight: 44)
             }
         }
-        .navigationTitle("Search Shortcuts")
+        .appNavigationTitle("Search Shortcuts")
         .toolbar { EditButton() }
     }
 

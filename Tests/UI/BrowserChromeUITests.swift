@@ -420,6 +420,71 @@ import XCTest
         XCTAssertTrue(page.staticTexts["Next page result"].exists)
     }
 
+    func testReturningFromHomeWithWebKeyboardKeepsDraftAndBottomOfPageUsable() {
+        continueAfterFailure = false
+        let app = launch("browser-appearance.html")
+        let web = app.webViews.firstMatch, draft = web.textFields["Draft"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 25))
+        let bottom = web.buttons["Bottom action"]
+        let fullY = bottom.frame.midY
+        draft.tap(); draft.typeText("keep me")
+        XCUIDevice.shared.press(.home); app.activate()
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertEqual(draft.value as? String, "keep me")
+        web.buttons["Finish editing"].tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            bottom.isHittable && bottom.frame.midY >= fullY - 12
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
+        bottom.tap()
+        XCTAssertTrue(web.buttons["Reached bottom"].exists, "the lower part is rendered and interactive after resuming")
+    }
+
+    func testBookmarkLiftMovesPageAndFolderAndDropToParent() {
+        continueAfterFailure = false
+        let app = launch("browser-controls/first")
+        XCTAssertTrue(app.webViews.links["Second page"].waitForExistence(timeout: 25))
+        let menu = app.buttons["browser.actions"]
+        menu.tap(); app.buttons["menu.bookmark"].tap()
+        app.buttons["bookmark.save"].tap()
+        XCTAssertTrue(app.buttons["bookmark.save"].waitForNonExistence(timeout: 5))
+        menu.tap(); app.buttons["menu.bookmarks"].tap()
+        let table = app.tables["bookmarks.shelf"].firstMatch
+        XCTAssertTrue(table.waitForExistence(timeout: 5))
+
+        func named(_ identifier: String, _ name: String) -> XCUIElement {
+            table.descendants(matching: .any).matching(identifier: identifier)
+                .matching(NSPredicate(format: "label == %@", name)).firstMatch
+        }
+        func addFolder(_ title: String) {
+            app.buttons["bookmarks.newFolder"].tap()
+            let alert = app.alerts["New Folder"]
+            alert.textFields.firstMatch.tap(); alert.textFields.firstMatch.typeText(title)
+            alert.buttons["Create"].tap()
+            XCTAssertTrue(named("bookmarks.folder", title).waitForExistence(timeout: 5))
+        }
+        func move(_ from: XCUIElement, into to: XCUIElement) {
+            let middle = CGVector(dx: 0.5, dy: 0.5)
+            from.coordinate(withNormalizedOffset: middle).press(forDuration: 0.45,
+                thenDragTo: to.coordinate(withNormalizedOffset: middle), withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        addFolder("Inbox"); addFolder("Reading")
+        let page = named("bookmarks.item", "First browser fixture")
+        let inbox = named("bookmarks.folder", "Inbox"), reading = named("bookmarks.folder", "Reading")
+        XCTAssertTrue(page.exists)
+        move(page, into: inbox)
+        XCTAssertTrue(page.waitForNonExistence(timeout: 5), "the bookmark moved out of the root, not merely between rows")
+        move(inbox, into: reading)
+        XCTAssertTrue(inbox.waitForNonExistence(timeout: 5), "a whole folder can move with its children")
+        reading.tap(); XCTAssertTrue(inbox.waitForExistence(timeout: 5))
+        inbox.tap(); XCTAssertTrue(page.waitForExistence(timeout: 5))
+        let up = named("bookmarks.up", "Up to Reading")
+        move(page, into: up)
+        XCTAssertTrue(page.waitForNonExistence(timeout: 5))
+        up.tap(); XCTAssertTrue(page.waitForExistence(timeout: 5))
+        attach("Nested bookmarks after real local drags", app: app)
+    }
+
     private func launch(_ path: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--browser-ui-fixture"]

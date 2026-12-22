@@ -43,7 +43,7 @@ struct CommandPalette: View {
                     .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s)
                     .accessibilityIdentifier("palette.query")
             }
-            .navigationTitle("Command Palette").navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle("Command Palette").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
             .onAppear { focused = true }
         }

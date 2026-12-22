@@ -185,6 +185,7 @@ extension AppModel {
     var canGoForward: Bool { !forwardStack.isEmpty }
     /// Notes the current place before moving somewhere else.
     func remember() {
+        rememberFolderPage()
         let here = location
         guard here.destination.explorer, backStack.last != here else { return }
         backStack.append(here)
@@ -207,7 +208,7 @@ extension AppModel {
         Task { await refresh() }
     }
     /// History never crosses a lock or a change of library.
-    func forgetHistory() { backStack = []; forwardStack = [] }
+    func forgetHistory() { backStack = []; forwardStack = []; folderBackPages.clear() }
 
     /// Switches between My Files, Recently Deleted and the browser. Leaving for the browser and
     /// coming back keeps the open folder; showing the current place again goes to the top.

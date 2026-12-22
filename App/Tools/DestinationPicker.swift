@@ -227,7 +227,7 @@ struct DestinationPicker: View {
                 let found = await tree.search(text)
                 if !Task.isCancelled { results = found }
             }
-            .navigationTitle(title)
+            .appNavigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

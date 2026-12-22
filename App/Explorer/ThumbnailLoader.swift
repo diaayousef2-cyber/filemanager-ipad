@@ -594,13 +594,26 @@ struct VideoSource {
         let upright = await size() ?? CGSize(width: 16, height: 9)
         let aspect = upright.width / upright.height
         let crop = crop.flatMap { $0.valid ? $0 : nil } ?? ThumbnailCrop.centered(aspect: aspect)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        // Decode just large enough that the crop covers `side` pixels.
         let longer = max(upright.width, upright.height)
         guard longer.isFinite, longer > 0, side > 0 else { return [] }
         let scale = min(1, Double(side) / max(1, crop.width * upright.width), 4096 / longer)
-        generator.maximumSize = CGSize(width: max(1, ceil(upright.width * scale)), height: max(1, ceil(upright.height * scale)))
+        return await decode(at: times, maximumSize: CGSize(width: max(1, ceil(upright.width * scale)), height: max(1, ceil(upright.height * scale))),
+                            exact: exact) { SquareRenderer.render($0, crop: crop, side: side) }
+    }
+    /// The editor retains the *selected* moments in memory. Reframing never
+    /// reads the video again or spins up a player behind the preview.
+    func previewFrames(at times: [Double]) async -> [CGImage] {
+        guard !times.isEmpty, times.count <= LiveFramePlan.maximumFrames else { return [] }
+        // Budget 8 bytes per pixel for HDR plus stride alignment. The native
+        // decoder has its own buffers; this bounds our retained preview pixels.
+        let side = min(1280, floor(sqrt(Double(24 * 1_048_576) / (8 * Double(times.count)))) - 16)
+        return await decode(at: times, maximumSize: CGSize(width: side, height: side), exact: true) { $0 }
+    }
+    private func decode(at times: [Double], maximumSize: CGSize, exact: Bool,
+                        transform: (CGImage) -> CGImage?) async -> [CGImage] {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = maximumSize
         let tolerance = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tolerance; generator.requestedTimeToleranceAfter = tolerance
         // Results carry a requested timestamp, not an ordering guarantee.
@@ -617,7 +630,7 @@ struct VideoSource {
             for await result in generator.images(for: unique) {
                 guard !Task.isCancelled else { break }
                 let tick = result.requestedTime.convertScale(600, method: .default).value
-                if let frame = (try? result.image).flatMap({ SquareRenderer.render($0, crop: crop, side: side) }) { output[tick] = frame }
+                if let frame = (try? result.image).flatMap(transform) { output[tick] = frame }
             }
             return output
         } onCancel: { generator.cancelAllCGImageGeneration() }
@@ -630,18 +643,71 @@ struct VideoSource {
     }
 }
 
+/// Low-frequency edge colors stretch into a matte without reflecting details,
+/// drawing a second full frame, or sampling every pixel from Swift. Separate
+/// leading/trailing profiles preserve the local color at each boundary.
+struct ThumbnailEdges {
+    let first: CGImage
+    let last: CGImage
+    let horizontalBars: Bool
+    init?(_ source: CGImage) {
+        horizontalBars = source.width >= source.height
+        let w = source.width, h = source.height
+        // Average a thin band rather than a single noisy compression row.
+        let depth = max(1, min(12, min(w, h) / 48))
+        let firstRect = horizontalBars ? CGRect(x: 0, y: 0, width: w, height: depth) : CGRect(x: 0, y: 0, width: depth, height: h)
+        let lastRect = horizontalBars ? firstRect.offsetBy(dx: 0, dy: CGFloat(h - depth)) : firstRect.offsetBy(dx: CGFloat(w - depth), dy: 0)
+        let samples = min(16, horizontalBars ? w : h)
+        let sw = horizontalBars ? samples : 1, sh = horizontalBars ? 1 : samples
+        guard let context = SquareRenderer.context(width: sw, height: sh) else { return nil }
+        let target = CGRect(x: 0, y: 0, width: sw, height: sh)
+        func profile(_ rect: CGRect) -> CGImage? {
+            guard let band = source.cropping(to: rect) else { return nil }
+            context.clear(target); context.interpolationQuality = .high
+            context.draw(band, in: target)
+            return context.makeImage()
+        }
+        guard let a = profile(firstRect), let b = profile(lastRect) else { return nil }
+        first = a; last = b
+    }
+    /// Coordinates are upright/top-left, both here and in the interactive editor.
+    static func bands(media: CGRect, canvas: CGRect, horizontal: Bool) -> (CGRect, CGRect) {
+        if horizontal {
+            return (CGRect(x: media.minX, y: canvas.minY, width: media.width, height: max(0, media.minY - canvas.minY)),
+                    CGRect(x: media.minX, y: media.maxY, width: media.width, height: max(0, canvas.maxY - media.maxY)))
+        }
+        return (CGRect(x: canvas.minX, y: media.minY, width: max(0, media.minX - canvas.minX), height: media.height),
+                CGRect(x: media.maxX, y: media.minY, width: max(0, canvas.maxX - media.maxX), height: media.height))
+    }
+}
+
 /// Draws a square part of a picture at an exact pixel size, decoded and ready to display.
 enum SquareRenderer {
-    static func render(_ image: CGImage, crop: ThumbnailCrop?, side: Int) -> CGImage? {
+    static func context(width: Int, height: Int) -> CGContext? {
+        guard let color = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                         space: color, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    }
+    static func render(_ image: CGImage, crop: ThumbnailCrop?, side: Int, edges: ThumbnailEdges? = nil) -> CGImage? {
         let width = Double(image.width), height = Double(image.height)
         guard width > 0, height > 0, side > 0 else { return nil }
         let crop = crop.flatMap { $0.valid ? $0 : nil } ?? ThumbnailCrop.centered(aspect: width / height)
-        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        guard let context = Self.context(width: side, height: side) else { return nil }
         context.interpolationQuality = .high
-        let drawnWidth = Double(side) / crop.width, drawnHeight = Double(side) / crop.height
-        // Core Graphics counts y from the bottom; the crop counts from the top.
-        context.draw(image, in: CGRect(x: -crop.x * drawnWidth, y: -(1 - crop.y - crop.height) * drawnHeight, width: drawnWidth, height: drawnHeight))
+        let edge = CGFloat(side), canvas = CGRect(x: 0, y: 0, width: edge, height: edge)
+        let w = edge / crop.width, h = edge / crop.height
+        let media = CGRect(x: -crop.x * w, y: -crop.y * h, width: w, height: h)
+        // Quartz is bottom-up, while an editor crop uses the upright top-left.
+        func quartz(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: edge - r.maxY, width: r.width, height: r.height) }
+        if crop.padded {
+            context.setFillColor(gray: 0, alpha: 1); context.fill(canvas)
+            if crop.matte == .adaptive, let colors = edges ?? ThumbnailEdges(image) {
+                let (first, last) = ThumbnailEdges.bands(media: media, canvas: canvas, horizontal: colors.horizontalBars)
+                if !first.isEmpty { context.draw(colors.first, in: quartz(first)) }
+                if !last.isEmpty { context.draw(colors.last, in: quartz(last)) }
+            }
+        }
+        context.draw(image, in: quartz(media))
         return context.makeImage()
     }
     /// The top square (documents start at the top of the page).

@@ -115,7 +115,7 @@ struct DiagnosticsView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("Device Capabilities")
+        .appNavigationTitle("Device Capabilities")
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
                 Button(copied ? "Copied" : "Copy Report", systemImage: "doc.on.doc") {

@@ -163,6 +163,12 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
     public var smart: Bool { rules != nil }
     public var display: AlbumAppearance { appearance ?? AlbumAppearance() }
     public var coverCacheIdentity: String { "album-cover-" + id.uuidString }
+    public func forEachSource(_ visit: (PlaylistReference) -> Void) {
+        entries.forEach(visit)
+        if let cover { visit(cover.source) }
+        if let music { visit(music) }
+        for style in shortcutStyles ?? [] { if let art = style.artwork { visit(art.source) } }
+    }
     public func shortcutCacheIdentity(_ style: AlbumShortcutStyle) -> String {
         "album-" + id.uuidString + "-" + (style.cacheID?.uuidString ?? style.source.item?.uuidString ?? style.source.path ?? "")
     }
@@ -259,6 +265,14 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
             if let path = reference.path, map.resolve(path) == nil, reference.identity != nil { return reference }
             return map.resolve(reference)
         }
+        return rewriting(albums, moved)
+    }
+    /// A positively identified permanent deletion also clears independent
+    /// artwork and styles. Never hand the old appearance to a path replacement.
+    public static func removingSources(_ albums: [Self], matching remove: (PlaylistReference) -> Bool) -> [Self]? {
+        rewriting(albums) { remove($0) ? nil : $0 }
+    }
+    private static func rewriting(_ albums: [Self], _ moved: (PlaylistReference) -> PlaylistReference?) -> [Self]? {
         var next = albums
         for index in next.indices {
             var seen = Set<PlaylistReference>()

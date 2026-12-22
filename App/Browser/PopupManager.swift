@@ -15,13 +15,13 @@ struct PopupManager: View {
     @State private var error: String?
     @State private var initialized = false
     private enum Scope: String, CaseIterable, Identifiable {
-        case global = "Global", website = "Website", domain = "Domain", page = "Page"
+        case website = "Website", domain = "Domain", page = "Page"
         var id: Self { self }
     }
     private var temporary: Bool { !globalOnly && model.incognito }
     private var rules: [PopupRule] {
         let list = temporary ? model.incognitoPopupRules.rules : model.preferences.shield.popupRules.rules
-        return list.filter { (!globalOnly || $0.openerScope == nil) &&
+        return list.filter { (($0.openerScope == nil) == globalOnly) &&
             (filter.isEmpty || ($0.targetLabel + " " + $0.scopeLabel).localizedStandardContains(filter)) }
     }
 
@@ -47,10 +47,8 @@ struct PopupManager: View {
                 Toggle("Match exact path", isOn: $exactPath)
                 if !globalOnly {
                     Picker("Apply on", selection: $scope) { ForEach(Scope.allCases) { Text($0.rawValue).tag($0) } }
-                    if scope != .global {
-                        TextField("Website opening it", text: $source).keyboardType(.URL).textContentType(.URL)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
+                    TextField("Website opening it", text: $source).keyboardType(.URL).textContentType(.URL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 Button("Save Rule", systemImage: "checkmark.circle") { addRule() }
                     .disabled(target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -68,14 +66,14 @@ struct PopupManager: View {
                 ruleSection(action, rules: visibleRules)
             }
         }
-        .navigationTitle("Pop-up Manager")
+        .appNavigationTitle(globalOnly ? "Global Pop-up Rules" : "Website Pop-up Rules")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filter, prompt: "Find rules")
         .animation(Design.Motion.resolved(Design.Motion.quick), value: visibleRules)
         .onAppear {
             guard !initialized else { return }; initialized = true
-            if globalOnly { scope = .global }
-            else if let opened = model.popupOrigin(model.selectedTab) { apply(origin: opened.source, initial: opened.initial) }
+            guard !globalOnly else { return }
+            if let opened = model.popupOrigin(model.selectedTab) { apply(origin: opened.source, initial: opened.initial) }
             else {
                 source = model.currentPageURL?.absoluteString ?? ""
                 if let blocked = model.currentShieldTab?.blocked.first?.url, HTTPPolicy.allowed(blocked) { target = blocked.absoluteString }
@@ -123,7 +121,7 @@ struct PopupManager: View {
 
     private func apply(origin: URL?, initial: URL) {
         source = origin?.absoluteString ?? ""; target = initial.absoluteString
-        scope = origin == nil ? .global : .website; decision = .block
+        scope = .website; decision = .block
     }
     private func url(_ text: String) -> URL? {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -134,7 +132,7 @@ struct PopupManager: View {
     private func addRule() {
         guard let destination = url(target) else { error = "Enter a valid HTTP or HTTPS destination."; return }
         var opener: ShieldScope?
-        if !globalOnly, scope != .global {
+        if !globalOnly {
             guard let address = url(source), let scopes = ShieldScope.scopes(for: address, sites: model.shield.suffixes) else {
                 error = "Enter the address of the website opening the pop-up."; return
             }

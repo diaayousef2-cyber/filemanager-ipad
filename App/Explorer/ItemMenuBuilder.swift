@@ -57,6 +57,9 @@ import FileManagerCore
             if entry.kind == .image || entry.kind == .video || entry.folder {
                 media.append(action(entry.folder ? "Folder Picture…" : "Thumbnail…", "photo.badge.checkmark") { model.thumbnailCandidate = entry })
             }
+            if entry.kind == .image || entry.kind == .video {
+                media.append(action("Use as Folder Cover…", "folder.badge.plus") { model.sheet = .folderCoverFrom(entry) })
+            }
             if entry.folder, entry.annotation?.folderArtwork != nil {
                 media.append(action("Remove Folder Picture", "photo.badge.minus") { model.updateAnnotation(entry, patch: .folderArtwork(nil)) })
             }

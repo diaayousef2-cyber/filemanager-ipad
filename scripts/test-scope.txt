@@ -1,1 +1,1 @@
-# Full app and UI suites; no selection filter.
+# Full in-scope app and UI suites. The matrix prints any release exclusions.

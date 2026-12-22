@@ -20,7 +20,7 @@ struct BrowserSitePanel: View {
                     Section { Text("Open a website to change its settings.").foregroundStyle(.secondary) }
                 }
             }
-            .navigationTitle("Site Controls")
+            .appNavigationTitle("Site Controls")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done", action: close) } }
         }
@@ -156,7 +156,7 @@ struct WebsiteSettingsList: View {
             }
         }
         .searchable(text: $query, prompt: "Find a website")
-        .navigationTitle("Website Settings")
+        .appNavigationTitle("Website Settings")
     }
 
     static func summary(_ settings: BrowserSiteSettings) -> String {
@@ -217,7 +217,7 @@ private struct WebsiteSettingsDetail: View {
             }
             Section { Button("Reset Website", role: .destructive) { model.resetSite(key, privately: false) }.frame(minHeight: 44) }
         }
-        .navigationTitle(key)
+        .appNavigationTitle(key)
     }
 
     private func field<Value>(_ path: WritableKeyPath<BrowserSiteSettings, Value?>) -> Binding<Value?> {

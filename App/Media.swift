@@ -435,12 +435,24 @@ struct FilePreview: View {
                 else if let error { ContentUnavailableView("Preview unavailable", systemImage: file.entry.kind.symbol, description: Text(error)) }
                 else { ProgressView("Opening…") }
             }
-            .navigationTitle(file.entry.displayedName).navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle(file.entry.displayedName).navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if let note = file.entry.annotation?.note {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 0) {
+                            Text(file.entry.displayedName).font(.headline).lineLimit(1)
+                            FileDescriptionLine(text: note)
+                        }.frame(maxWidth: 320)
+                    }
+                }
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { if text != original { leaving = true } else { model.closePreview() } }.disabled(saving) }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if file.entry.kind == .text { Button("Save", action: save).disabled(file.entry.inTrash || !loaded || saving || baseline == nil || text == original) }
                     if file.reader != nil && file.entry.kind == .document && temp == nil { Button("System preview") { allowTemp = true }.disabled(materializing) }
+                    if !file.entry.inTrash {
+                        Menu("More", systemImage: "ellipsis.circle") { ShareOpenedFileButton(entry: file.entry) }
+                            .accessibilityIdentifier("preview.more")
+                    }
                 }
             }
         }

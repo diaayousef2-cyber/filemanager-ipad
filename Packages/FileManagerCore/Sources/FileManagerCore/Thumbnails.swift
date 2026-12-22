@@ -1,13 +1,18 @@
 import Foundation
 
-/// A square part of a picture, as fractions of the upright frame (0...1 on both axes). Square in
+/// A square window in normalized upright-frame coordinates. A window wider or taller than the
+/// image includes letterbox space, never padding both axes. Square in
 /// pixels: `width * frameWidth == height * frameHeight`.
 public struct ThumbnailCrop: Hashable, Sendable {
+    public enum Matte: String, Hashable, Sendable { case adaptive, black }
+    public var matte: Matte
     public var x: Double
     public var y: Double
     public var width: Double
     public var height: Double
-    public init(x: Double, y: Double, width: Double, height: Double) { self.x = x; self.y = y; self.width = width; self.height = height }
+    public init(x: Double, y: Double, width: Double, height: Double, matte: Matte = .adaptive) {
+        self.x = x; self.y = y; self.width = width; self.height = height; self.matte = matte
+    }
 
     /// The largest square in the middle of a frame of this width-to-height ratio (aspect fill).
     public static func centered(aspect: Double) -> ThumbnailCrop {
@@ -19,11 +24,16 @@ public struct ThumbnailCrop: Hashable, Sendable {
     public static func top(aspect: Double) -> ThumbnailCrop {
         var crop = centered(aspect: aspect); crop.y = 0; return crop
     }
-    /// Inside the frame and not empty.
+    public var padded: Bool { width > 1 + 1e-6 || height > 1 + 1e-6 }
+
     public var valid: Bool {
-        let values = [x, y, width, height]
-        guard values.allSatisfy(\.isFinite), width > 0, height > 0, x >= -1e-6, y >= -1e-6 else { return false }
-        return x + width <= 1 + 1e-6 && y + height <= 1 + 1e-6
+        // In a filled axis the window stays inside the media; in a padded
+        // axis the media stays inside the window. Bound untrusted transforms.
+        func inside(_ coordinate: Double, _ extent: Double) -> Bool {
+            guard coordinate.isFinite, extent.isFinite, (1.0 / (131_072 * 12)...131_072).contains(extent) else { return false }
+            return coordinate >= min(0, 1 - extent) - 1e-6 && coordinate <= max(0, 1 - extent) + 1e-6
+        }
+        return inside(x, width) && inside(y, height) && min(width, height) <= 1 + 1e-6
     }
 }
 
@@ -69,11 +79,11 @@ public struct ThumbnailChoice: Hashable, Sendable {
 
     // MARK: Encoding
 
-    /// Version 1: version, mode, flags (bit 0: crop), revision, start, end, frames (u16), crop
+    /// Version 1: version, mode, flags (bit 0: crop; bit 1: black matte), revision, start, end, frames (u16), crop
     /// (four Float64). 37 or 69 bytes, little-endian.
     public func encoded() -> Data {
         var writer = ByteWriter(capacity: 69)
-        writer.u8(1); writer.u8(mode.rawValue); writer.u8(crop == nil ? 0 : 1)
+        writer.u8(1); writer.u8(mode.rawValue); writer.u8(crop.map { $0.matte == .black ? 3 : 1 } ?? 0)
         writer.uuid(revision); writer.f64(start); writer.f64(end); writer.u16(UInt16(clamping: frames))
         if let crop { writer.f64(crop.x); writer.f64(crop.y); writer.f64(crop.width); writer.f64(crop.height) }
         return writer.data
@@ -83,12 +93,12 @@ public struct ThumbnailChoice: Hashable, Sendable {
         guard data.count == 37 || data.count == 69 else { return nil }
         let decoded: ThumbnailChoice? = data.withUnsafeBytes { raw in
             var reader = ByteReader(raw)
-            guard (try? reader.u8()) == 1, let rawMode = try? reader.u8(), let mode = Mode(rawValue: rawMode), let flags = try? reader.u8(), flags & ~1 == 0,
+            guard (try? reader.u8()) == 1, let rawMode = try? reader.u8(), let mode = Mode(rawValue: rawMode), let flags = try? reader.u8(), (flags == 0 || flags == 1 || flags == 3),
                   let revision = try? reader.uuid(), let start = try? reader.f64(), let end = try? reader.f64(), let frames = try? reader.u16() else { return nil }
             var crop: ThumbnailCrop?
             if flags & 1 != 0 {
                 guard let x = try? reader.f64(), let y = try? reader.f64(), let width = try? reader.f64(), let height = try? reader.f64() else { return nil }
-                crop = ThumbnailCrop(x: x, y: y, width: width, height: height)
+                crop = ThumbnailCrop(x: x, y: y, width: width, height: height, matte: flags & 2 != 0 ? .black : .adaptive)
             }
             guard reader.remaining == 0 else { return nil }
             var choice = ThumbnailChoice(mode: mode, revision: revision, start: start, end: end, frames: Int(frames), crop: crop)
@@ -186,32 +196,41 @@ public struct CropPlacement: Hashable, Sendable {
 
     public static let maximumZoom = 12.0
 
+    private static func ratio(_ aspect: Double) -> Double {
+        guard aspect.isFinite, aspect > 0 else { return 1 }
+        return min(131_072, max(1.0 / 131_072, aspect))
+    }
+    /// At full fit the long side meets the crop boundary, even for panoramas.
+    public static func minimumZoom(aspect: Double) -> Double {
+        let aspect = ratio(aspect)
+        return min(aspect, 1 / aspect)
+    }
     /// The frame's drawn size, in box sides.
     public static func size(aspect: Double, zoom: Double) -> (width: Double, height: Double) {
-        let aspect = aspect.isFinite && aspect > 0 ? aspect : 1
+        let aspect = Self.ratio(aspect)
         return aspect >= 1 ? (aspect * zoom, zoom) : (zoom, zoom / aspect)
     }
-    /// Zoom between 1 and the maximum; the frame always covers the box.
+    /// In a letterboxed axis, pan between its two edges without losing any pixels.
     public func clamped(aspect: Double) -> CropPlacement {
-        let zoom = min(Self.maximumZoom, max(1, zoom.isFinite ? zoom : 1))
+        let zoom = min(Self.maximumZoom, max(Self.minimumZoom(aspect: aspect), zoom.isFinite ? zoom : 1))
         let size = Self.size(aspect: aspect, zoom: zoom)
-        let limitX = (size.width - 1) / 2, limitY = (size.height - 1) / 2
+        let limitX = abs(size.width - 1) / 2, limitY = abs(size.height - 1) / 2
         func clamp(_ value: Double, _ limit: Double) -> Double { value.isFinite ? min(limit, max(-limit, value)) : 0 }
         return CropPlacement(zoom: zoom, offsetX: clamp(offsetX, limitX), offsetY: clamp(offsetY, limitY))
     }
     /// The part of the frame inside the box.
-    public func crop(aspect: Double) -> ThumbnailCrop {
+    public func crop(aspect: Double, matte: ThumbnailCrop.Matte = .adaptive) -> ThumbnailCrop {
         let placed = clamped(aspect: aspect)
         let size = Self.size(aspect: aspect, zoom: placed.zoom)
         let width = 1 / size.width, height = 1 / size.height
         let x = (size.width / 2 - placed.offsetX - 0.5) / size.width
         let y = (size.height / 2 - placed.offsetY - 0.5) / size.height
-        return ThumbnailCrop(x: min(max(0, x), 1 - width), y: min(max(0, y), 1 - height), width: width, height: height)
+        return ThumbnailCrop(x: x, y: y, width: width, height: height, matte: matte)
     }
     /// The placement that shows `crop` in the box (the middle square for nil or an invalid crop).
     public init(crop: ThumbnailCrop?, aspect: Double) {
         guard let crop, crop.valid else { self.init(); return }
-        let aspect = aspect.isFinite && aspect > 0 ? aspect : 1
+        let aspect = Self.ratio(aspect)
         let base = Self.size(aspect: aspect, zoom: 1)
         let zoom = 1 / (crop.width * base.width)
         let size = Self.size(aspect: aspect, zoom: zoom)

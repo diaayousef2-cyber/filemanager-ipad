@@ -99,7 +99,7 @@ struct OperationCenterView: View {
                     }
                 }
             }
-            .navigationTitle("Operations")
+            .appNavigationTitle("Operations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

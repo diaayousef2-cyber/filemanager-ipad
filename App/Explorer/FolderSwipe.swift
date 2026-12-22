@@ -38,7 +38,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
 /// Let go early and the listing slides back; past the middle, or with a flick, the enclosing folder opens.
 /// At the top level the listing only gives a little and springs back.
 @MainActor final class FolderSwipe: NSObject, UIGestureRecognizerDelegate {
-    struct Target { let name: String; let context: String }
+    struct Target { let context: String }
     private enum Phase { case idle, tracking, settling, covering }
 
     private weak var container: ExplorerContainer?
@@ -48,7 +48,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
     /// False while something else owns the fingers (selecting, holding, a spread).
     private let allowed: () -> Bool
     /// The picture of a listing as it was left, by context.
-    private let picture: (String) -> UIView?
+    private let picture: (String, CGSize) -> UIView?
     private let go: () -> Void
     private let pan = LeftEdgePan()
     private var phase = Phase.idle
@@ -67,7 +67,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
     private var arrived = false
     private var reveal: Task<Void, Never>?
 
-    init(target: @escaping () -> Target?, allowed: @escaping () -> Bool, picture: @escaping (String) -> UIView?, go: @escaping () -> Void) {
+    init(target: @escaping () -> Target?, allowed: @escaping () -> Bool, picture: @escaping (String, CGSize) -> UIView?, go: @escaping () -> Void) {
         self.target = target; self.allowed = allowed; self.picture = picture; self.go = go
         super.init()
         dim.backgroundColor = .black
@@ -167,35 +167,17 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
         update(0)
     }
 
-    /// The enclosing folder as it looked when it was left, or its name when there is no picture of it
-    /// (it was never shown, or the explorer changed size since).
+    /// The GPU snapshot or a live, noninteractive rendering of actual parent
+    /// entries. Never substitute a generic private-library splash for a folder.
     private func makeIncoming(_ target: Target, in container: UIView) -> UIView {
         let page = UIView(frame: container.bounds)
+        if let content = picture(target.context, container.bounds.size) {
+            content.frame = page.bounds; page.addSubview(content)
+        }
         page.backgroundColor = .systemGroupedBackground
         page.clipsToBounds = true
         page.isUserInteractionEnabled = false
         page.accessibilityElementsHidden = true
-        if let still = picture(target.context), still.bounds.size == container.bounds.size {
-            still.frame = page.bounds
-            page.addSubview(still)
-            return page
-        }
-        let symbol = UIImageView(image: UIImage(systemName: "folder", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .medium)))
-        symbol.tintColor = .tertiaryLabel
-        let title = UILabel()
-        title.text = target.name
-        title.font = .preferredFont(forTextStyle: .headline)
-        title.textColor = .secondaryLabel
-        title.textAlignment = .center
-        title.numberOfLines = 2
-        let stack = UIStackView(arrangedSubviews: [symbol, title])
-        stack.axis = .vertical; stack.alignment = .center; stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        page.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: page.centerXAnchor), stack.centerYAnchor.constraint(equalTo: page.centerYAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualTo: page.widthAnchor, multiplier: 0.7)
-        ])
         return page
     }
 

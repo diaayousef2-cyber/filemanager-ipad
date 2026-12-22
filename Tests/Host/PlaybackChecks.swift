@@ -364,6 +364,14 @@ enum PlaybackChecks {
             let target = SwipeSeek.moved(Double(random.int(-100...10_000)), by: Double(random.int(-5_000...5_000)), width: Double(random.int(0...3_000)), duration: length, rate: rate)
             check(target >= 0 && target <= max(0, length), "swipe bounds")
         }
+        check(VideoTapZone.at(0.15) == .leading && VideoTapZone.at(0.15.nextUp) == .center, "left 15 percent")
+        check(VideoTapZone.at(0.85.nextDown) == .center && VideoTapZone.at(0.85) == .trailing, "right 15 percent")
+        check(VideoTapZone.at(.nan) == .center && VideoTapZone.at(0.50) == .center, "center toggles play")
+        var customized = TapSeekAccumulator()
+        check(customized.tap(direction: 1, at: 0, seconds: 7) == 7 &&
+              customized.tap(direction: 1, at: 0.2, seconds: 7) == 7 && customized.total == 14, "custom gesture step")
+        check(customized.tap(direction: -1, at: 1, seconds: .max) == -60 &&
+              customized.tap(direction: -1, at: 2, seconds: .min) == -1, "bound corrupted preferences")
         var taps = TapSeekAccumulator()
         check(taps.tap(direction: 1, at: 0) == 10 && taps.total == 10, "first tap")
         check(taps.tap(direction: 1, at: 0.5) == 10 && taps.total == 20, "taps add up")

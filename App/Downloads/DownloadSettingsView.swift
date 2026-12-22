@@ -66,7 +66,7 @@ struct DownloadSettingsView: View {
                 Toggle("Notify when a download finishes", isOn: binding(\.notifyWhenDone))
             } footer: { Text(center.vaultOpen ? "Only while the app is in the background. Private downloads never show their names." : "Only while the app is in the background.") }
         }
-        .navigationTitle("Download Settings")
+        .appNavigationTitle("Download Settings")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $choosing) {
             DestinationPicker(request: DestinationRequest(items: [], mode: .choose) { target in

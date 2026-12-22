@@ -16,7 +16,6 @@ struct SettingsView: View {
                 Toggle("Group by kind", isOn: $model.groupByKind)
                 NavigationLink { KindOrderEditor() } label: { LabeledContent("Kind order", value: model.kindOrder.kinds.prefix(3).map(\.groupTitle).joined(separator: ", ") + "…") }
                 Toggle("Large video tiles", isOn: $model.largeVideoTiles)
-                Text("Touch and hold a photo, video or folder and choose Thumbnail to set its cover. Videos can use a still frame or a live loop.").font(.caption).foregroundStyle(.secondary)
             }
             ThumbnailCacheSection()
             MediaSettingsSection()
@@ -26,25 +25,15 @@ struct SettingsView: View {
             if model.inVault, let session = model.privateAlbumSession {
                 PrivateLibrarySettings(session: session).id(session)
             }
-            Section("Browser") {
-                if !model.inVault || model.privateBrowser != nil {
-                    NavigationLink(destination: PopupManager(model: model.activeBrowser, globalOnly: true)) {
-                        Label("Global Pop-up Rules", systemImage: "macwindow.badge.plus")
-                    }
-                }
-            }
-            Section {
+            Section("Performance") {
                 Toggle("Show Hardware Monitor", isOn: $model.hardwareMonitor)
-            } header: { Text("Performance") } footer: {
-                Text("Shows this app’s CPU (100% per core), memory footprint and iPad thermal state across screens. Samples every two seconds while visible. Nothing is logged.")
             }
             Section("About") {
                 LabeledContent("File Manager", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
                 NavigationLink { DiagnosticsView() } label: { Label("Device Capabilities", systemImage: "stethoscope") }
                     .accessibilityIdentifier("settings.diagnostics")
-                Text("Built for iPad. No analytics, account, or server. Websites and downloads connect directly to the addresses you open.").font(.caption).foregroundStyle(.secondary)
             }
-        }.navigationTitle("Settings")
+        }.appNavigationTitle("Settings")
     }
 }
 
@@ -127,7 +116,7 @@ private struct PrivateLibrarySettings: View {
                         Text("Save the backup passcode separately. On Windows, choose the backup’s Index or Private folder in File Manager Recovery and enter the passcode.")
                         Text("Passcode & Security → Find Lost Files checks for encrypted files missing from the inventory.").font(.callout).foregroundStyle(.secondary)
                     }.padding(28)
-                }.navigationTitle("Backup & Recovery").toolbar { Button("Done") { instructions = false } }
+                }.appNavigationTitle("Backup & Recovery").toolbar { Button("Done") { instructions = false } }
             }
         }
     }
@@ -190,9 +179,7 @@ private struct ThumbnailCacheSection: View {
                         Task { await ThumbnailLoader.shared.clearDisk(); size = nil; clearing = false }
                     }
                 } message: { Text("Thumbnails are made again as they appear. Your chosen frames, crops and live thumbnails are kept.") }
-        } header: { Text("Thumbnails") } footer: {
-            Text("Small square pictures of your photos, videos and documents, kept on disk so folders open with their pictures at once. Private thumbnails are encrypted. Cache hits do not write files. When the cache grows beyond its limit, less recently used images are removed.")
-        }
+        } header: { Text("Thumbnails") }
     }
 }
 
@@ -203,6 +190,7 @@ private struct MediaSettingsSection: View {
     @AppStorage(MediaSession.privateDetailsKey) private var privateDetails = false
     @AppStorage(PlaybackController.privatePictureInPictureKey) private var privatePictureInPicture = false
     @AppStorage(PlaybackController.privateAirPlayKey) private var privateAirPlay = false
+    @AppStorage(TapSeekAccumulator.preferenceKey) private var doubleTapSeconds = TapSeekAccumulator.defaultSeconds
     @AppStorage(PlaybackController.preferVLCKey) private var preferVLC = false
     @AppStorage(PlaybackController.seamlessVLCKey) private var seamlessVLC = true
     @AppStorage(PlaybackController.seamlessEditedKey) private var seamlessEdited = false
@@ -228,6 +216,10 @@ private struct MediaSettingsSection: View {
                 .onChange(of: seamlessVLC) { _, _ in MediaSession.shared.refreshLoops(vlc: true) }
             Toggle("Seamless loops for edited videos", isOn: $seamlessEdited)
                 .onChange(of: seamlessEdited) { _, _ in MediaSession.shared.refreshLoops(vlc: false) }
+            Stepper(value: $doubleTapSeconds, in: TapSeekAccumulator.validSeconds) {
+                LabeledContent("Double-tap skip", value: "\(doubleTapSeconds) s")
+            }
+            .accessibilityIdentifier("settings.doubleTapSkip")
             Toggle("Resume where I left off", isOn: $autoResume)
             Picker("Repeat", selection: $defaultRepeat) { ForEach(PlaybackRepeat.allCases, id: \.self) { Text($0.title).tag($0) } }
             Toggle("Play next", isOn: $defaultPlayNext)
@@ -240,8 +232,6 @@ private struct MediaSettingsSection: View {
             let count = resume.recent(privateLibrary: model.inVault, limit: ResumeBook.capacity).count
             Button("Forget \(count) Playback Positions", systemImage: "clock.badge.xmark", role: .destructive) { resume.forgetAll(privateLibrary: model.inVault) }
                 .disabled(count == 0)
-        } header: { Text("Media") } footer: {
-            Text((model.inVault ? "Videos and audio longer than two minutes continue where you stopped. Private positions are encrypted inside the private library. " : "Videos and audio longer than two minutes continue where you stopped. ") + "Always use VLC plays every video and audio file with VLC (more formats; no system Picture in Picture, AirPlay or saved frames); the player's menu switches a file back to Apple's decoder when it can play it. Seamless VLC loops play compatible short MP4/MOV clips through one continuous memory-backed VLC timeline, without seeking at each repeat. Unsupported short clips use VLC's own loop (a brief seek pause is possible). Other loops prepare a second decoder at the loop's start, at most four at a time. Muted clips can use the continuous video-only path when their audio cannot be repeated exactly; turning sound on restores the original media. Off, VLC loops jump back instead, with a short pause. Apple's decoder loops without a pause. Videos edited after recording (trimmed in Photos, slow motion) loop by jumping back, with a short pause; Seamless loops for edited videos loops them without one, but on some of them the picture can stall while the time runs on. Hold the A–B button to fine-tune the loop's edges. " + (model.inVault ? "With AirPlay off, private media never shows the AirPlay button or plays on another screen. " : "") + "New media start with the repeat, Play Next and shuffle chosen here; each player's repeat menu changes them for that item. With Play Next off, media stop at their end (or play again when repeating); pictures never stop. In the player: hold for 2×, double-tap a side to skip, swipe across to seek (slower higher up), two fingers to zoom and move, flick down to close, or pull down and let go to make a picture.")
-        }
+        } header: { Text("Media") }
     }
 }

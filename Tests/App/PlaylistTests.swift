@@ -540,7 +540,7 @@ import FileManagerCore
         model.lock(); await model.pendingLock?.value
     }
 
-    func testPrivatePlayerSharesOnlyTheSealedFileAndDismissalPreservesOriginal() async throws {
+    func testPrivateViewerSharesReadableBytesWithoutClosingAndRemovesOnlyItsCopy() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()
         defer { model.closePreview(); try? FileManager.default.removeItem(at: root) }
@@ -548,20 +548,25 @@ import FileManagerCore
         let payload = Data("original video bytes".utf8)
         let item = try await model.vault.importData(payload, name: "My private video.mp4", parent: nil)
         let entry = AppModel.entry(item)
-        try await model.shareEncryptedCopy(entry)
-        guard case let .shareEncrypted(file, _)? = model.sheet else { return XCTFail("Expected the encrypted-file share sheet") }
-        let expected = try await model.vault.encryptedFileURL(for: item.id)
-        XCTAssertEqual(file, expected)
-        XCTAssertFalse(file.lastPathComponent.contains(item.name))
-        let bytes = try Data(contentsOf: file)
-        XCTAssertNotEqual(bytes, payload)
-        model.sheet = nil
-        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        let scope = ExplorerPresentationScope.current(model)
+        let opened = try await model.open(entry)
+        // The viewer owns its reader; the exporter must never revoke it.
+        let viewerReader = try XCTUnwrap(opened.reader)
+        defer { viewerReader.revoke() }
+        model.shareOpenedFile(entry, scope: scope)
+        try await settle(model)
+        guard case let .share(urls, _)? = model.sheet, let file = urls.first else { return XCTFail("Expected readable file in activity sheet") }
+        XCTAssertEqual(urls.count, 1)
+        XCTAssertEqual(file.lastPathComponent, item.name)
+        XCTAssertEqual(try Data(contentsOf: file), payload)
+        let presentation = try XCTUnwrap(model.sheet?.id)
+        model.finishShare(presentation: presentation)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(try viewerReader.all(limit: 1_024), payload)
         let reader = try await model.vault.reader(for: item.id)
         XCTAssertEqual(try reader.all(limit: 1_024), payload); await model.vault.release(reader)
         model.lock(); await model.pendingLock?.value
-        do { try await model.shareEncryptedCopy(entry); XCTFail("The locked vault must not share a remembered entry") }
-        catch {}
+        model.shareOpenedFile(entry, scope: scope)
         XCTAssertNil(model.sheet)
     }
 

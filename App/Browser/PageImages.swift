@@ -129,7 +129,7 @@ struct PageImagesPanel: View {
                 } else { grid }
             }
             .background(Design.canvas)
-            .navigationTitle("Images on Page")
+            .appNavigationTitle("Images on Page")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) }

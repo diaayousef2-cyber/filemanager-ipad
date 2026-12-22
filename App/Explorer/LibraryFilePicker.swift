@@ -104,7 +104,7 @@ struct LibraryFilePicker: View {
                 }
             }
             .background(Design.canvas)
-            .navigationTitle(folders.last?.name ?? title).navigationBarTitleDisplayMode(.inline)
+            .appNavigationTitle(folders.last?.name ?? title).navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "Find files")
             .searchScopes($everywhere) {
                 Text("This Folder").tag(false)

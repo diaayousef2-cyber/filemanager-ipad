@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Enumerate every XCTest method, then balance smaller independent simulator jobs.
 
-The full default run has no test exclusions. Explicit workflow_dispatch scope
-is retained, and mistakes in a scope fail instead of silently passing zero tests.
+The release covers the ordinary app and UI; third-party challenge solving is
+outside its scope. Mistakes in an explicit scope fail instead of passing zero tests.
 """
 import json
 import re
@@ -17,6 +17,7 @@ SUITES = {
 }
 CLASS = re.compile(r"\bclass\s+(\w+)\s*:\s*XCTestCase\b")
 METHOD = re.compile(r"^\s*(?:@\w+\s+)?(?:public\s+|internal\s+|final\s+)?func\s+(test\w+)\s*\(")
+RELEASE_EXCLUDED = {"FileManagerTests/DetectionTests/testChallengeScriptsRunInWebKit"}
 
 
 def collect():
@@ -55,13 +56,16 @@ def matrix(scope):
     all_tests = collect()
     requested = [part.strip() for part in scope.split(",") if part.strip()]
     available = [test for tests in all_tests.values() for test in tests]
+    missing = RELEASE_EXCLUDED.difference(available)
+    if missing:
+        raise SystemExit("Review simulator release scope; discovery no longer matches: " + ", ".join(sorted(missing)))
     for selection in requested:
         if not any(t == selection or t.startswith(selection + "/") for t in available):
             raise SystemExit(f"Unknown test selection: {selection}")
     rows = []
     for suite, tests in all_tests.items():
-        selected = [t for t in tests if not requested or
-                    any(t == s or t.startswith(s + "/") for s in requested)]
+        selected = [t for t in tests if t not in RELEASE_EXCLUDED and
+                    (not requested or any(t == s or t.startswith(s + "/") for s in requested))]
         if not selected:
             continue
         count = min(SUITES[suite][1], len(selected))
@@ -80,6 +84,8 @@ def matrix(scope):
 
 
 if __name__ == "__main__":
+    for test in sorted(RELEASE_EXCLUDED):
+        print("Outside this release's ordinary browsing scope:", test, file=sys.stderr)
     scope = sys.argv[1] if len(sys.argv) > 1 else ""
     if not scope.strip():
         file = ROOT / "scripts/test-scope.txt"

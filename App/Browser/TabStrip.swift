@@ -35,7 +35,6 @@ struct BrowserTabStrip: View {
     let style: BrowserPageBar.Style
     let context: BrowserBarContext
     var showFiles: (() -> Void)?
-    var lock: (() -> Void)?
     @State private var position = ScrollPosition(edge: .leading)
     @State private var middle = 0
 
@@ -55,7 +54,7 @@ struct BrowserTabStrip: View {
             }
             HoldButton(label: "New tab", hint: "Show all tabs", tap: { model.newTab() }, hold: context.showOverview) { BrowserIcon(symbol: "plus", accented: true) }
                 .accessibilityValue("\(model.tabs.count) open").accessibilityIdentifier("browser.newTab")
-            if lock != nil { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
+            VaultChromeButton(id: "browser.lock")
         }
         .buttonStyle(.press)
         .padding(.horizontal, 6)

@@ -2,6 +2,7 @@
 """Verify the real repeat source on Windows/macOS/Linux with Swift and FFmpeg."""
 from pathlib import Path
 import json
+import sys
 import subprocess
 import tempfile
 
@@ -73,7 +74,21 @@ with tempfile.TemporaryDirectory(prefix="fm-repeat-check-") as tmp:
                     "-f", "lavfi", "-i", "sine=frequency=230:sample_rate=4000:duration=2", "-map", "0:v", "-map", "1:a",
                     "-c:v", "mpeg4", "-threads", "1", "-bf", "0", "-q:v", "5", "-c:a", "pcm_s16le", "-use_editlist", "0",
                     "-movflags", "+faststart", str(both)], check=True)
-    subprocess.run([str(exe), str(FIXTURES), str(repeat), str(muted), str(hevc), str(both), str(repeated_both)], check=True)
+    short17 = FIXTURES / "clip-loop-hevc-17.mp4"
+    pcm17, timed17 = temp / "one-pass.pcm", temp / "repeated-camera.mp4"
+    # A camera-style 1.7 s HEVC sample with reordered frames, an AAC priming edit and timecode.
+    # An independent decoder supplies presentation-trimmed PCM; AVAssetReader does that in-app.
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(short17), "-map", "0:a:0", "-t", "1.7",
+                    "-ac", "1", "-ar", "48000", "-f", "s16le", str(pcm17)], check=True)
+    subprocess.run([str(exe), str(FIXTURES), str(repeat), str(muted), str(hevc), str(both), str(repeated_both),
+                    str(pcm17), str(timed17)], check=True)
+    if "--vlc-windows" in sys.argv:
+        subprocess.run([sys.executable, str(ROOT / "scripts/check-vlc-frames.py"), str(timed17)], check=True)
+    packet_parity(short17, timed17, 20, "v:0")
+    check(short17, timed17, 30, 51)
+    assert pcm17.stat().st_size == 81600 * 2
+    assert decoded_audio(timed17) == pcm17.read_bytes() * 20
+    print("1.7 s timecoded HEVC/AAC: 1020 frames and 1,632,000 decoded audio samples match across 20 passes.")
     packet_parity(both, repeated_both, 3)
     assert decoded(repeated_both) == decoded(both) * 3
     assert decoded_audio(repeated_both) == decoded_audio(both) * 3

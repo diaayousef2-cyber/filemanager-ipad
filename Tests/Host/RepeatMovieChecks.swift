@@ -37,13 +37,25 @@ enum FMError: Error { case invalidData }
    try vfrOutput.write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
    // A generated movie with a real, aligned unmuted track. Emit it for independent FFmpeg
    // packet/clock and decoded-sample verification; keep the source and decoder untouched.
-   if CommandLine.arguments.count == 7 {
+   if CommandLine.arguments.count >= 7 {
        let source = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[5]))
        let movie = try RepeatMovie.build(source, expectedDuration: 2, maximumRepeats: 3)
        precondition(!movie.omitsAudio && movie.repeats == 3)
        var output = movie.header
        for _ in 0..<movie.repeats { output.append(movie.payload) }
        try output.write(to: URL(fileURLWithPath: CommandLine.arguments[6]))
+   }
+   if CommandLine.arguments.count == 9 {
+       let timed = try Data(contentsOf: root.appendingPathComponent("clip-loop-hevc-17.mp4"))
+       let silent = try RepeatMovie.build(timed, expectedDuration: 1.7, maximumRepeats: 20, omitAudio: true)
+       precondition(silent.omitsAudio && silent.duration == 1.7)
+       let audio = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[7]))
+       let pcm = RepeatMovie.PCM(bytes: audio, rate: 48000, channels: 1)!
+       let audible = try RepeatMovie.build(timed, expectedDuration: 1.7, maximumRepeats: 20, replacingAudio: pcm)
+       precondition(!audible.omitsAudio && audible.duration == 1.7)
+       var output = audible.header
+       for _ in 0..<audible.repeats { output.append(audible.payload) }
+       try output.write(to: URL(fileURLWithPath: CommandLine.arguments[8]))
    }
    let large=try RepeatMovie.build(input,expectedDuration:2)
    print("50000 virtual reads, 10000 mutated movies, \(input.count) truncations, audio edit rejection passed; \(large.repeats) passes / \(large.header.count) index bytes / \(large.payload.count) compressed payload bytes")

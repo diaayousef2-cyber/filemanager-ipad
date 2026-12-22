@@ -506,6 +506,24 @@ extension AppModel {
         try await rebindPublicGroupOriginal(path: path, from: old, to: new)
     }
 
+    /// The Public mirror can be entered while a private album snapshot is loaded.
+    /// Do not use that snapshot to decide which public files a trash purge removed.
+    func publicAlbumsForPurge() async -> [FileAlbum] {
+        await playlistSave?.value
+        return (try? await publicPlaylists.load()) ?? []
+    }
+
+    func prunePublicAlbumSources(_ refs: Set<PlaylistReference>) async {
+        guard !refs.isEmpty else { return }
+        if !inVault, !loadingPlaylists, !playlistLoadFailed {
+            if let next = FileAlbum.removingSources(playlists, matching: refs.contains) { savePlaylists(next); await playlistSave?.value }
+        } else {
+            await playlistSave?.value
+            do { try await publicPlaylists.removeSources(refs) }
+            catch { if !inVault { notice = "Files were deleted, but album metadata could not be updated." } }
+        }
+    }
+
     /// Deleting a trash entry must not remove metadata for a different file
     /// subsequently created at the same public path. Batch the remaining paths.
     private func retirePublicReferences(for paths: [String]) async throws {
@@ -644,11 +662,15 @@ extension AppModel {
                 let dates = Dictionary(items.compactMap { entry -> (UUID, Date)? in
                     guard let id = entry.trashedID, let date = entry.deleted else { return nil }; return (id, date)
                 }, uniquingKeysWith: { first, _ in first })
+                await self.playlistSave?.value
                 try await self.vault.deleteFromTrash(items.compactMap(\.trashedID), expectedDeleted: dates, session: session)
+                if self.privateAlbumSession == session { await self.loadPlaylists() }
                 await ThumbnailLoader.shared.forget(items, model: self)
             } else {
                 let rendered = self.renderedThumbnails(items.compactMap { item in item.trashedID.map { ($0, PublicStore.join(item.location ?? "", item.name)) } })
-                try await self.publicStore.deletePermanently(trashed: items.compactMap(\.trashedID))
+                try await self.publicStore.deletePermanently(trashed: items.compactMap(\.trashedID), albums: await self.publicAlbumsForPurge()) { refs in
+                    await self.prunePublicAlbumSources(refs)
+                }
                 await ThumbnailLoader.shared.forget(rendered, model: self)
                 try await self.retirePublicReferences(for: items.map { PublicStore.join($0.location ?? "", $0.name) })
             }
@@ -661,12 +683,16 @@ extension AppModel {
         startJob("Emptying Recently Deleted", symbol: "trash.slash", weight: .light) { job in
             if privateMode {
                 guard let session else { throw FMError.locked }
+                await self.playlistSave?.value
                 try await self.vault.emptyTrash(session: session)
+                if self.privateAlbumSession == session { await self.loadPlaylists() }
                 await ThumbnailLoader.shared.sweepPrivate(model: self)
             } else {
                 let removed = try await self.publicStore.trashedItems()
                 let rendered = self.renderedThumbnails(removed.map { ($0.id, $0.originalPath) })
-                try await self.publicStore.emptyTrash()
+                try await self.publicStore.deletePermanently(trashed: removed.map(\.id), albums: await self.publicAlbumsForPurge()) { refs in
+                    await self.prunePublicAlbumSources(refs)
+                }
                 await ThumbnailLoader.shared.forget(rendered, model: self)
                 try await self.retirePublicReferences(for: removed.map(\.originalPath))
             }
@@ -788,8 +814,7 @@ extension AppModel {
                 let byID = Dictionary(items.compactMap { entry in entry.vaultID.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
                 guard let session else { throw FMError.locked }
                 let normal = ids.filter { replaced[byID[$0]?.name ?? ""] == nil }
-                @MainActor
-                func note(_ batch: [FileManagerCore.LibraryItem]) {
+                let note: @MainActor ([FileManagerCore.LibraryItem]) -> Void = { batch in
                     if copy { changes.append(.vaultAdded(batch.map(\.id))) }
                     else {
                         let moved = batch.compactMap { item -> VaultNamedMove? in

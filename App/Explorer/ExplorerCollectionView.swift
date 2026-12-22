@@ -159,7 +159,7 @@ extension UIResponder {
     private var swipe: FolderSwipe?
     /// Listings as they looked when they were left, newest last, for a swipe back to show. Snapshot views
     /// (no drawing on the CPU), a few at most, and never across a lock or a change of library.
-    private var pictures: [(context: String, view: UIView)] = []
+    private var pictures: [(context: String, view: UIView, scrollY: CGFloat)] = []
     /// A finger is held on empty space at the public top level: taps pick folders.
     private var holding = false
 
@@ -237,12 +237,21 @@ extension UIResponder {
         collectionView = view
         configureDataSource()
         let swipe = FolderSwipe(target: { [weak self] in
-            self?.model.swipeBackTarget.map { FolderSwipe.Target(name: $0.name, context: $0.context) }
+            self?.model.swipeBackTarget.map { FolderSwipe.Target(context: $0.context) }
         }, allowed: { [weak self] in
             guard let self else { return false }
-            return !self.model.selecting && !self.holding && !self.painting && self.spreading == nil && !self.spreadHold
-        }, picture: { [weak self] context in
-            self?.pictures.last(where: { $0.context == context })?.view
+            return !self.model.obscured && !self.model.unlockPrompt && self.state.style.presentationVisible && !self.model.selecting && !self.holding && !self.painting && self.spreading == nil && !self.spreadHold
+        }, picture: { [weak self] context, size in
+            guard let self else { return nil }
+            if let still = self.pictures.last(where: { $0.context == context })?.view,
+               abs(still.bounds.width - size.width) < 1, abs(still.bounds.height - size.height) < 1 { return still }
+            // A resize, restored workspace, deep link or returning from a movie can
+            // discard the GPU snapshot. Render real, bounded folder contents instead.
+            guard let key = self.model.parentPageKey, key.context == context else { return nil }
+            return UIHostingConfiguration {
+                FolderBackUnderlay(model: self.model, pages: self.model.folderBackPages, key: key,
+                                   style: self.state.style, layout: self.state.layout)
+            }.margins(.all, 0).makeContentView()
         }, go: { [weak self] in self?.model.swipeBack() })
         swipe.attach(to: container, list: view)
         self.swipe = swipe
@@ -426,6 +435,14 @@ extension UIResponder {
 
     func update(_ new: ExplorerCollectionState, reduceMotion: Bool) {
         let old = state
+        let snapshotBoundary = old.style.session != new.style.session || Self.library(old.context) != Self.library(new.context)
+        let presentationHidden = new.style.obscured || !new.style.presentationVisible
+        // Snapshot the old live cells *before* replacing their state, hiding the root
+        // footer, or invalidating their layout. Arrangement of the next page is async.
+        if !snapshotBoundary, !presentationHidden, !old.style.obscured, old.style.presentationVisible,
+           old.context != new.context, old.context == appliedContext, old.listing.context == old.context {
+            keepPicture(of: old.context)
+        }
         state = new
         if !(prefetchTokens.isEmpty && displayedPrefetch.isEmpty), new.style.obscured || !new.style.presentationVisible ||
             old.context != new.context || old.style.session != new.style.session {
@@ -433,9 +450,7 @@ extension UIResponder {
         }
         self.reduceMotion = reduceMotion
         if !painting, collectionView.isEditing != new.style.selecting { collectionView.isEditing = new.style.selecting }
-        // Covered or locked: no picture of a listing outlives what it showed.
-        let snapshotBoundary = old.style.session != new.style.session || Self.library(old.context) != Self.library(new.context)
-        let presentationHidden = new.style.obscured || !new.style.presentationVisible
+        // Covered or locked: no snapshot of a listing outlives what it showed.
         if snapshotBoundary || presentationHidden {
             if !pictures.isEmpty { pictures = [] }
             swipe?.clear()
@@ -458,7 +473,7 @@ extension UIResponder {
         }
         if geometryChanged && !layoutChanged { collectionView.collectionViewLayout.invalidateLayout() }
         if layoutChanged || appliedRevision != new.listing.revision || appliedCollapsed != new.collapsed || (rootChanged && new.listing.sections.isEmpty) {
-            applySnapshot(forceReload: layoutChanged, captureLeft: !snapshotBoundary && !presentationHidden)
+            applySnapshot(forceReload: layoutChanged)
         } else if old.style != new.style || old.gallery != new.gallery || old.selection != new.selection || old.highlighted != new.highlighted || old.cut != new.cut {
             reconfigureVisible()
         }
@@ -467,7 +482,7 @@ extension UIResponder {
 
     /// Applies the listing. Big or unrelated changes reload without diffing; small edits in the
     /// same place animate. Every visible cell and header is configured again.
-    private func applySnapshot(forceReload: Bool, captureLeft: Bool) {
+    private func applySnapshot(forceReload: Bool) {
         let listing = state.listing
         sectionInfo = Dictionary(listing.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var snapshot = NSDiffableDataSourceSnapshot<String, String>()
@@ -500,22 +515,31 @@ extension UIResponder {
                 releasePrefetch(position)
             }
         }
-        let contextChanged = appliedContext != state.context
-        if contextChanged, captureLeft, let left = appliedContext { keepPicture(of: left) }
+        // Navigation state can move before the published values. Only actual
+        // destination rows may dismiss a swipe's parent underlay.
+        let displayed = listing.context ?? state.context
+        let contextChanged = appliedContext != displayed
         let large = snapshot.numberOfItems > 5_000 || appliedItemCount > 5_000
         let reload = forceReload || contextChanged || large || appliedRevision < 0
         appliedRevision = listing.revision
         appliedLayout = state.layout
         appliedCollapsed = state.collapsed
-        appliedContext = state.context
+        appliedContext = displayed
         appliedItemCount = snapshot.numberOfItems
         if forceReload { collectionView.collectionViewLayout.invalidateLayout() }
         if reload {
             dataSource.applySnapshotUsingReloadData(snapshot)
             if contextChanged, state.highlighted == nil {
-                collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
+                let top = collectionView.adjustedContentInset.top
+                var y = -top
+                if let previous = pictures.last(where: { $0.context == displayed }), previous.scrollY > 0 {
+                    collectionView.layoutIfNeeded()
+                    let bottom = max(-top, collectionView.contentSize.height - collectionView.bounds.height + collectionView.adjustedContentInset.bottom)
+                    y = min(bottom, max(-top, previous.scrollY - top))
+                }
+                collectionView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
             }
-            if contextChanged { swipe?.listingShown(state.context) }
+            if contextChanged, displayed == state.context { swipe?.listingShown(displayed) }
             return
         }
         dataSource.apply(snapshot, animatingDifferences: !reduceMotion)
@@ -531,7 +555,7 @@ extension UIResponder {
               let still = collectionView.snapshotView(afterScreenUpdates: false) else { return }
         still.isUserInteractionEnabled = false
         pictures.removeAll { $0.context == context }
-        pictures.append((context, still))
+        pictures.append((context, still, max(0, collectionView.contentOffset.y + collectionView.adjustedContentInset.top)))
         if pictures.count > 6 { pictures.removeFirst(pictures.count - 6) }
     }
     /// The library part of a listing context (see `AppModel.listingContext`).
@@ -851,16 +875,7 @@ extension UIResponder {
     /// spread, in its media's shape, on the stage (measured in the stage when it is up, else in the
     /// window, whose safe area it keeps to).
     private func spreadFrame(_ gesture: UIPinchGestureRecognizer, tile: CGSize, id: UUID) -> (points: CGRect, place: StageRect)? {
-        guard let space: UIView = StageTouchSpace.space(of: collectionView) ?? collectionView.window, space.bounds.width > 0, space.bounds.height > 0 else { return nil }
-        let insets = space.safeAreaInsets
-        let safe = StageRect(x: insets.left, y: insets.top, width: max(1, space.bounds.width - insets.left - insets.right), height: max(1, space.bounds.height - insets.top - insets.bottom))
-        let aspect = model.stage.aspects[id] ?? 16.0 / 9
-        let width = Double(tile.width) * Double(gesture.scale)
-        let sized = StageLayout.floating(StageRect(x: 0, y: 0, width: width, height: width / aspect), aspect: aspect, area: safe, minimum: 140)
-        let center = gesture.location(in: space)
-        let placed = StageSnap.keepVisible(StageRect(x: Double(center.x) - sized.width / 2, y: Double(center.y) - sized.height / 2, width: sized.width, height: sized.height),
-                                           safe, keep: StageLayout.visible)
-        return (placed.cgRect, placed.normalized(in: safe))
+        LibraryMediaSpread.frame(gesture, tileWidth: tile.width, id: id, model: model)
     }
 }
 

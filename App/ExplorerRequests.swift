@@ -19,8 +19,7 @@ struct ExplorerPresentationScope: Equatable, Sendable {
 enum ExplorerSheet: Identifiable {
     case info([ExplorerEntry])
     case share([URL], presentation: UUID = UUID())
-    /// An existing sealed vault blob, not a temporary share copy. Never remove it on dismissal.
-    case shareEncrypted(URL, presentation: UUID = UUID())
+    case folderCoverFrom(ExplorerEntry)
     /// Move to…, Copy to… or Extract to…: a folder picker.
     case destination(DestinationRequest)
     case batchRename([ExplorerEntry])
@@ -30,7 +29,7 @@ enum ExplorerSheet: Identifiable {
         switch self {
         case .info(let items): return "info:" + items.map(\.id).joined(separator: "|")
         case .share(_, let id): return "share:" + id.uuidString
-        case .shareEncrypted(_, let id): return "share-encrypted:" + id.uuidString
+        case .folderCoverFrom(let entry): return "folder-cover-from:" + entry.id
         case .destination(let request): return "destination:" + request.id.uuidString
         case .batchRename(let items): return "rename:" + items.map(\.id).joined(separator: "|")
         case .clipStudio(let items): return "clips:" + items.map(\.id).joined(separator: "|")

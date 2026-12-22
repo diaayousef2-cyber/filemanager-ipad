@@ -8,3 +8,5 @@ build/
 *.xcworkspace/
 *.ipa
 *.xcuserstate
+__pycache__/
+*.py[cod]

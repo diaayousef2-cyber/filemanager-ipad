@@ -23,7 +23,15 @@ enum WorkspaceDebugFixture {
             try data.write(to: url)
         }
         let path = folder + "Clip 1.mp4"
-        let entry = ExplorerEntry(id: path, name: "Clip 1.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
+        var entry = ExplorerEntry(id: path, name: "Clip 1.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
+        if ProcessInfo.processInfo.arguments.contains("--viewer-ui-fixture") {
+            let note = String(repeating: "A continuous description with a gap between each pass. ", count: 5)
+            let doc = folder + "Viewer note.txt"
+            try Data("Original document contents.".utf8).write(to: model.publicStore.fileURL(doc))
+            try await model.publicStore.updateAnnotation(doc, patch: .note(note))
+            try await model.publicStore.updateAnnotation(path, patch: .note(note))
+            entry.annotation = ItemAnnotation(note: note)
+        }
         model.browser.navigate("http://127.0.0.1:8765/webpage.html")
         // Paused, so the player's bars stay for the tests.
         var state = PreviewWorkspace.fresh; state.wasPlaying = false

@@ -493,6 +493,73 @@ import FileManagerCore
         browser.suspend()
     }
 
+    func testFirstSiteScriptSeesDarkAndForegroundKeepsDocumentAtFullHeight() async throws {
+        let (browser, root) = try makeBrowser()
+        defer { browser.suspend(); try? FileManager.default.removeItem(at: root) }
+        let web = browser.currentView
+        show(web)
+        let controller = try XCTUnwrap(window?.rootViewController)
+        let scene = try XCTUnwrap(window?.windowScene)
+        let pane = WebPageContainer(frame: controller.view.bounds)
+        controller.view.addSubview(pane); pane.show(web); pane.follow(browser.bars, inset: 84)
+        pane.setNeedsLayout(); pane.layoutIfNeeded()
+        browser.changePreference(\.appearance, to: .dark)
+        browser.navigate("http://127.0.0.1:8765/browser-appearance.html")
+        try await waitForTitle("Appearance probe", browser)
+        let first = try await web.evaluateJavaScript("window.firstTheme")
+        let canvas = try await web.evaluateJavaScript("window.firstCanvas")
+        XCTAssertEqual(first as? Bool, true)
+        XCTAssertEqual(canvas as? String, "rgb(22, 22, 22)", "the first HTML canvas must not be white")
+        try await wait {
+            (try? await web.evaluateJavaScript("document.documentElement.hasAttribute('data-fm-appearance-ready') && !document.documentElement.hasAttribute('data-fm-dark-page')")) as? Bool == true
+        }
+        let beforeHeight = try await web.evaluateJavaScript("visualViewport.height")
+        _ = try await web.evaluateJavaScript("document.getElementById('draft').value='unsaved'; window.testAlive=1")
+        NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: scene)
+        web.frame.size.height *= 0.5 // the retained surface can still have app-switcher/keyboard geometry
+        NotificationCenter.default.post(name: UIScene.didActivateNotification, object: scene)
+        pane.setNeedsLayout(); pane.layoutIfNeeded()
+        XCTAssertTrue(pane.web === web)
+        XCTAssertEqual(web.frame, pane.bounds)
+        let originalHeight = try XCTUnwrap(beforeHeight as? Double)
+        try await wait { (try? await web.evaluateJavaScript("visualViewport.height")) as? Double ?? 0 >= originalHeight - 2 }
+        let survived = try await web.evaluateJavaScript("window.testAlive === 1 && document.getElementById('draft').value === 'unsaved'")
+        XCTAssertEqual(survived as? Bool, true, "reloading the page to repair geometry loses user input")
+
+        // A confirmed WebContent exit still recovers; a slow or suspended, but live, JS
+        // context must never be mistaken for a crashed one on foreground activation.
+        let tab = browser.selectedTab
+        let delegate = try XCTUnwrap(browser.delegates[tab])
+        delegate.webViewWebContentProcessDidTerminate(web)
+        XCTAssertNotNil(delegate.lastCrash)
+        try await wait {
+            (try? await web.evaluateJavaScript("document.title === 'Appearance probe' && window.testAlive === undefined")) as? Bool == true
+        }
+        delegate.webViewWebContentProcessDidTerminate(web)
+        XCTAssertEqual(browser.pageErrors[tab]?.crashed, true, "a second actual termination cannot start a reload loop")
+    }
+
+    func testBookmarkDropTargetsAndNestedMovesAreAtomic() throws {
+        let (browser, root) = try makeBrowser()
+        defer { browser.suspend(); try? FileManager.default.removeItem(at: root) }
+        let source = try XCTUnwrap(browser.newBookmarkFolder("Source", in: nil))
+        let dest = try XCTUnwrap(browser.newBookmarkFolder("Destination", in: nil))
+        let record = try XCTUnwrap(browser.bookmarks.item(source))
+        let child = try XCTUnwrap(browser.addBookmark(title: "Child", address: "https://example.org/", in: source))
+        XCTAssertEqual(BookmarkShelf.target(row: record, index: 1, fraction: 0.5, searching: false), .inside(source))
+        XCTAssertEqual(BookmarkShelf.target(row: record, index: 1, fraction: 0.05, searching: false), .gap(1))
+        XCTAssertEqual(BookmarkShelf.target(row: record, index: 1, fraction: 0.96, searching: false), .gap(2))
+        XCTAssertNil(BookmarkShelf.target(row: try XCTUnwrap(browser.bookmarks.item(child)), index: 5, fraction: 0.1, searching: true))
+        let drag = BookmarkDrag(owner: browser.tabDragToken, id: source)
+        XCTAssertTrue(browser.dropBookmarks([drag], in: dest, atListed: nil))
+        let changed = browser.bookmarkRevision
+        XCTAssertFalse(browser.dropBookmarks([BookmarkDrag(owner: browser.tabDragToken, id: dest)], in: source, atListed: nil), "no cyclic drop")
+        XCTAssertFalse(browser.dropBookmarks([BookmarkDrag(owner: UUID(), id: source)], in: nil, atListed: nil), "no cross-library drag")
+        XCTAssertEqual(browser.bookmarkRevision, changed, "rejected drag cannot publish a save")
+        XCTAssertEqual(browser.bookmarks.item(child)?.parent, source)
+        XCTAssertEqual(browser.bookmarks.path(to: child).map(\.id), [dest, source, child])
+    }
+
     // MARK: Helpers
 
     private func makeBrowser() throws -> (BrowserModel, URL) {

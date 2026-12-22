@@ -9,6 +9,7 @@ if [ ! -d .tools/node-shield/node_modules/jsdom ]; then
   mkdir -p .tools/node-shield
   (cd .tools/node-shield && { [ -f package.json ] || echo '{"private":true}' > package.json; } && npm install --no-audit --no-fund jsdom@26)
 fi
+node Tests/Browser/appearance-check.mjs
 node Tests/Browser/reader-fuzz.mjs "${1:-0x5eed2026}" "${2:-600}"
 node Tests/Browser/media-fuzz.mjs "${1:-0x5eed2026}" "${3:-300}"
 node Tests/Browser/pagination-fuzz.mjs "${1:-0x5eed2026}" "${4:-300}"

@@ -3,104 +3,52 @@ import UIKit
 import Combine
 import Darwin
 
-/// One window per app scene, above every app sheet and full-screen player.
-/// Only the lock region receives touches; the diagnostics label never intercepts them.
-struct AppHUD: View {
-    @EnvironmentObject private var model: AppModel
-    let stage: MediaStage
-    let live: StageLive
-    @State private var controlsVisible = true
-    @State private var covering = false
-    var body: some View {
-        HUDAnchor(owner: ObjectIdentifier(model), lockVisible: model.inVault && !model.obscured,
-                  lockDrawn: !covering || controlsVisible,
-                  lockID: covering ? "player.lock" : (model.destination == .browser ? "browser.lock" : "library.lock"),
-                  monitoring: model.hardwareMonitor,
-                  lock: { model.lock() })
-            .equatable()
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            // A PiP drag publishes continuously. The HUD only needs the transition
-            // between shown and hidden player controls, not every finger movement.
-            .onReceive(stage.$state.map(\.covering).removeDuplicates()) { if covering != $0 { covering = $0 } }
-            .onReceive(live.$controlsVisible.removeDuplicates()) { if controlsVisible != $0 { controlsVisible = $0 } }
-    }
-}
+/// The optional diagnostics window is strictly read-only. Lock controls live in the
+/// actual layout of each screen, never in a window above sheets or navigation bars.
+struct AppHUD: UIViewRepresentable {
+    let monitoring: Bool
 
-private struct HUDAnchor: UIViewRepresentable, Equatable {
-    let owner: ObjectIdentifier
-    var lockVisible: Bool
-    var lockDrawn: Bool
-    var lockID: String
-    var monitoring: Bool
-    var lock: () -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.owner == rhs.owner && lhs.lockVisible == rhs.lockVisible && lhs.lockDrawn == rhs.lockDrawn &&
-            lhs.lockID == rhs.lockID && lhs.monitoring == rhs.monitoring
-    }
     func makeUIView(context: Context) -> AnchorView { AnchorView() }
-    func updateUIView(_ view: AnchorView, context: Context) {
-        view.configure(lockVisible: lockVisible, lockDrawn: lockDrawn, lockID: lockID, monitoring: monitoring, lock: lock)
-    }
+    func updateUIView(_ view: AnchorView, context: Context) { view.monitor(monitoring) }
     static func dismantleUIView(_ view: AnchorView, coordinator: ()) { view.removeHUD() }
-}
 
-@MainActor private final class AnchorView: UIView {
-    private var hud: HUDWindow?
-    private var controller: HUDController?
-    private var lockVisible = false, lockDrawn = true, monitoring = false
-    private var lockID = "library.lock"
-    private var lock: (() -> Void)?
+    @MainActor final class AnchorView: UIView {
+        private var hud: UIWindow?
+        private var controller: HUDController?
+        private var enabled = false
 
-    override func didMoveToWindow() { super.didMoveToWindow(); synchronize() }
-
-    func configure(lockVisible: Bool, lockDrawn: Bool, lockID: String, monitoring: Bool, lock: @escaping () -> Void) {
-        self.lockVisible = lockVisible; self.lockDrawn = lockDrawn; self.lockID = lockID
-        self.monitoring = monitoring; self.lock = lock
-        synchronize()
-    }
-
-    private func synchronize() {
-        guard let host = window, let scene = host.windowScene, lockVisible || monitoring else { removeHUD(); return }
-        if hud?.windowScene !== scene { removeHUD() }
-        if hud == nil {
-            let controller = HUDController(host: host)
-            let overlay = HUDWindow(windowScene: scene)
+        override func didMoveToWindow() { super.didMoveToWindow(); synchronize() }
+        func monitor(_ enabled: Bool) {
+            guard self.enabled != enabled else { return }
+            self.enabled = enabled; synchronize()
+        }
+        private func synchronize() {
+            guard enabled, let host = window, let scene = host.windowScene else { removeHUD(); return }
+            if hud?.windowScene === scene { return }
+            removeHUD()
+            let controller = HUDController(host: host), overlay = DiagnosticsWindow(windowScene: scene)
             overlay.backgroundColor = .clear
             overlay.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
             overlay.rootViewController = controller
-            overlay.controller = controller
             self.controller = controller; hud = overlay
-            // Do not make key. Keyboard, presentation and focus belong to the app window.
+            // Never make key: keyboard, focus and all touches belong to the app or its sheets.
             overlay.isHidden = false
+            controller.startMonitoring()
         }
-        controller?.configure(lockVisible: lockVisible, lockDrawn: lockDrawn,
-                              lockID: lockID, monitoring: monitoring, lock: lock)
-    }
-
-    func removeHUD() {
-        controller?.stopMonitoring()
-        hud?.isHidden = true; hud?.rootViewController = nil; hud = nil; controller = nil
+        func removeHUD() {
+            controller?.stopMonitoring()
+            hud?.isHidden = true; hud?.rootViewController = nil; hud = nil; controller = nil
+        }
     }
 }
 
-@MainActor private final class HUDWindow: UIWindow {
-    weak var controller: HUDController?
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let button = controller?.lockButton, !button.isHidden, button.isEnabled else { return nil }
-        let local = button.convert(point, from: self)
-        guard button.bounds.contains(local) else { return nil }
-        return button
-    }
+@MainActor private final class DiagnosticsWindow: UIWindow {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
 }
 
 @MainActor private final class HUDController: UIViewController {
-    let lockButton = UIButton(type: .system)
     private let diagnostics = UILabel()
-    private var lock: (() -> Void)?
     private var enabled = false
-    private var drawn = true
     private var previous: (cpu: UInt64, wall: UInt64)?
     private var timer: Timer?
     private weak var host: UIWindow?
@@ -115,9 +63,6 @@ private struct HUDAnchor: UIViewRepresentable, Equatable {
         super.viewDidLoad()
         view.backgroundColor = .clear
         view.isOpaque = false
-        lockButton.translatesAutoresizingMaskIntoConstraints = false
-        lockButton.accessibilityLabel = "Lock library"
-        lockButton.addTarget(self, action: #selector(closeVault), for: .touchUpInside)
         diagnostics.translatesAutoresizingMaskIntoConstraints = false
         diagnostics.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
         diagnostics.textColor = .white
@@ -129,15 +74,11 @@ private struct HUDAnchor: UIViewRepresentable, Equatable {
         diagnostics.isAccessibilityElement = true
         diagnostics.accessibilityLabel = "Hardware usage monitor"
         diagnostics.accessibilityIdentifier = "app.hardwareMonitor"
-        view.addSubview(lockButton); view.addSubview(diagnostics)
+        view.addSubview(diagnostics)
         let safe = view.safeAreaLayoutGuide
         let bottom = diagnostics.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -4)
         diagnosticsBottom = bottom
         NSLayoutConstraint.activate([
-            lockButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4),
-            lockButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
-            lockButton.widthAnchor.constraint(equalToConstant: 44),
-            lockButton.heightAnchor.constraint(equalToConstant: 44),
             diagnostics.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 6),
             bottom,
             diagnostics.heightAnchor.constraint(equalToConstant: 20)
@@ -158,34 +99,11 @@ private struct HUDAnchor: UIViewRepresentable, Equatable {
         ]
     }
 
-    func configure(lockVisible: Bool, lockDrawn: Bool, lockID: String, monitoring: Bool, lock: (() -> Void)?) {
-        loadViewIfNeeded(); self.lock = lock
-        lockButton.isHidden = !lockVisible; lockButton.isEnabled = lockVisible
-        lockButton.accessibilityIdentifier = lockID
-        if lockButton.configuration == nil || drawn != lockDrawn {
-            drawn = lockDrawn
-            var configuration = UIButton.Configuration.plain()
-            configuration.image = lockDrawn ? UIImage(systemName: "lock.fill") : nil
-            configuration.baseForegroundColor = .label
-            configuration.background.cornerRadius = 22
-            configuration.background.backgroundColor = lockDrawn ? UIColor.secondarySystemBackground.withAlphaComponent(0.85) : .clear
-            if lockButton.configuration != nil, !UIAccessibility.isReduceMotionEnabled {
-                UIView.transition(with: lockButton, duration: 0.16, options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]) {
-                    self.lockButton.configuration = configuration
-                }
-            } else { lockButton.configuration = configuration }
-        }
-        // Keep the same 44-point action, including VoiceOver, when movie chrome fades.
-        lockButton.isAccessibilityElement = lockVisible
-        diagnostics.isHidden = !monitoring
-        if enabled != monitoring {
-            enabled = monitoring
-            if monitoring { beginTimer(); positionDiagnostics() }
-            else { stopTimer(); diagnostics.text = nil; diagnostics.accessibilityValue = nil }
-        }
+    func startMonitoring() {
+        loadViewIfNeeded()
+        enabled = true
+        beginTimer(); positionDiagnostics()
     }
-
-    @objc private func closeVault() { lock?() }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
