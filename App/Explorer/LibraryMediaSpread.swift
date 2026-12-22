@@ -66,7 +66,7 @@ struct AlbumPictureSpread: ViewModifier {
             guard let id = driver.id else { return }
             let close = gesture.state == .ended && gesture.scale < 1
             model.stage.endSpread(id, close: close); driver.id = nil; driver.scope = nil
-            if !close && model.albumBrowserModal { model.showAlbumBehindPlayer() }
+            if !close && model.albumBrowserModal { if let album = entry.presentationAlbumID { model.navigateToAlbum(album) }; model.showAlbumBehindPlayer() }
         default: break
         }
     }

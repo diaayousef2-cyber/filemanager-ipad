@@ -222,33 +222,65 @@ public enum PictureGroups {
     }
     public static func relocated(_ groups: [PictureGroup], using map: PublicPathMap) -> [PictureGroup]? {
         guard !map.isEmpty else { return nil }
-        func moved(_ reference: PlaylistReference) -> PlaylistReference?? {
-            let next = map.resolve(reference)
-            return next == reference ? nil : .some(next)
+        func move(_ reference: PlaylistReference) -> Revision<PlaylistReference> {
+            guard let path = reference.path else { return .unchanged }
+            guard let nextPath = map.resolve(path) else { return .removed }
+            guard nextPath != path else { return .unchanged }
+            var next = reference; next.path = nextPath
+            return .changed(next)
         }
         var changed = false
-        var result: [PictureGroup] = []
-        for var group in groups {
-            var members: [PictureGroupMember] = []
-            for var member in group.members {
-                if let next = moved(member.source) {
-                    changed = true
-                    guard let next else { continue }
-                    member.source = next
-                    if let path = next.path { member.name = String((path as NSString).lastPathComponent.prefix(255)) }
-                }
-                let queue = member.queue.compactMap { entry -> PlaylistReference? in
-                    guard let next = moved(entry) else { return entry }
-                    changed = true
-                    return next
-                }
-                member.queue = queue
-                members.append(member)
+        let result = revising(groups) { group in
+            guard !group.members.isEmpty else { changed = true; return .removed }
+            guard let members = revising(group.members, { member in
+                let source = move(member.source)
+                // A removed window takes its own queue with it; there is no need to walk it.
+                if case .removed = source { return .removed }
+                let queue = revising(member.queue, move)
+                var next = member
+                if case let .changed(ref) = source {
+                    next.source = ref
+                    if let path = ref.path { next.name = String((path as NSString).lastPathComponent.prefix(255)) }
+                } else if queue == nil { return .unchanged }
+                if let queue { next.queue = queue }
+                return .changed(next)
+            }) else {
+                // A singleton is not a sync group. Preserve the existing canonicalization
+                // if another actual edit is saved, but do not initiate a write for it alone.
+                guard group.synced.count == 1 else { return .unchanged }
+                var next = group; next.synced = []; return .changed(next)
             }
-            group.members = members
-            if let kept = pruned(group, keeping: Set(members.map(\.id))) { result.append(kept) } else { changed = true }
+            changed = true
+            guard !members.isEmpty else { return .removed }
+            var next = group; next.members = members
+            if members.count != group.members.count, group.cover.member != nil || !group.synced.isEmpty {
+                let kept = Set(members.lazy.map(\.id))
+                if let id = group.cover.member, !kept.contains(id) { next.cover = .mosaic }
+                next.synced = group.synced.filter(kept.contains)
+            }
+            if next.synced.count == 1 { next.synced = [] }
+            return .changed(next)
         }
         return changed ? result : nil
+    }
+
+    private enum Revision<T> { case unchanged, removed, changed(T) }
+
+    /// Allocate only after the first real change. In particular an ordinary library move
+    /// need not allocate/copy every saved window, every thousand-item queue, and every ID set.
+    private static func revising<T>(_ values: [T], _ visit: (T) -> Revision<T>) -> [T]? {
+        var result: [T]?
+        for (index, value) in values.enumerated() {
+            let edit = visit(value)
+            if case .unchanged = edit { result?.append(value); continue }
+            if result == nil {
+                result = []
+                result?.reserveCapacity(values.count)
+                result?.append(contentsOf: values[..<index])
+            }
+            if case let .changed(next) = edit { result?.append(next) }
+        }
+        return result
     }
 
     /// Only the exact original replaced by the app may transfer its binding.

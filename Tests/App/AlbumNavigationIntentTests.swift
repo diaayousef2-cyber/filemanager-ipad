@@ -31,12 +31,12 @@ import FileManagerCore
         let doc = ExplorerEntry(id: "doc", name: "notes.pdf", kind: .document, size: 2, modified: .distantPast, publicPath: "doc")
         let photo = ExplorerEntry(id: "img", name: "photo.jpg", kind: .image, size: 3, modified: .distantPast, publicPath: "img")
         let media = [doc, video, photo]
-        var rows = media.map { entry -> AlbumRow in
-            let ref = PlaylistReference(path: entry.id)
-            let style = AlbumShortcutStyle(source: ref, alias: "Album " + entry.name)
-            return AlbumRow(ref: ref, original: entry, image: entry, title: entry.name, style: style, artworkResolved: false)
-        }
-        rows.insert(AlbumRow(ref: PlaylistReference(path: "missing"), original: nil, image: nil, title: "Missing", style: nil, artworkResolved: false), at: 1)
+        let live = Dictionary(uniqueKeysWithValues: media.map { (PlaylistReference(path: $0.id), $0) })
+        let refs = media.map { PlaylistReference(path: $0.id) }
+        var album = FileAlbum(name: "Mixed", entries: refs + [PlaylistReference(path: "missing")])
+        for (ref, item) in zip(refs, media) { album.setStyle(AlbumShortcutStyle(source: ref, alias: "Album " + item.name)) }
+        let rows = try AlbumRow.build(album: album, sources: live, matches: [], query: "")
+        XCTAssertFalse(rows.contains { $0.ref.path == "missing" })
         let queue = try AlbumRow.mediaQueue(rows)
         XCTAssertEqual(queue.map(\.id), ["clip", "img"])
         XCTAssertEqual(queue.map(\.displayedName), ["Album clip.mov", "Album photo.jpg"])

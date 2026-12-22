@@ -19,6 +19,7 @@ extension AppModel {
         catch { notice = FileJob.message(error); return }
         let privateMode = inVault, encrypted = first.vaultID != nil, parent = first.parentID, name = archive, session = privateAlbumSession
         startJob("Compressing " + Self.count(items.count, "item"), symbol: "archivebox") { job in
+            var witnesses: [String: PublicFileIdentity] = [:]
             let change: ReversibleChange
             if encrypted {
                 guard let session else { throw FMError.locked }
@@ -39,11 +40,12 @@ extension AppModel {
                     _ = try self.publicExportURL(entry); guard let path = entry.publicPath else { throw FMError.invalidPath }; return path
                 }
                 guard let first = paths.first else { throw FMError.invalidPath }
-                let made = try await self.publicStore.compress(paths, in: PublicStore.parent(of: first), name: name)
+                let receipt = try await self.publicStore.compressPublication(paths, in: PublicStore.parent(of: first), name: name), made = receipt.path
+                witnesses[made] = receipt.identity
                 change = .publicAdded([made]); self.reveal(made, of: job)
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
-            let undo = self.recordUndo("Compress", privateLibrary: privateMode, [change])
+            let undo = self.recordUndo("Compress", privateLibrary: privateMode, [change], publicIdentities: witnesses)
             self.announce(job, "Created “" + name + "”", symbol: "archivebox.fill", undo: undo)
         }
     }
@@ -54,6 +56,7 @@ extension AppModel {
         let name = stem.isEmpty ? "Archive" : stem, privateMode = inVault, session = privateAlbumSession
         do { try PathPolicy.filename(name) } catch { notice = FileJob.message(error); return }
         startJob("Extracting “" + entry.name + "”", symbol: "archivebox") { job in
+            var witnesses: [String: PublicFileIdentity] = [:]
             let change: ReversibleChange
             if let id = entry.vaultID {
                 guard let session else { throw FMError.locked }
@@ -80,10 +83,11 @@ extension AppModel {
                 let output = staging.appendingPathComponent(name, isDirectory: true)
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
                 try await BackgroundWork.run { try ArchiveEngine.extract(url: url, destination: output) }
-                let made = try await self.publicStore.adopt(output, named: name, in: folder)
+                let receipt = try await self.publicStore.adoptPublication(output, named: name, in: folder), made = receipt.path
+                witnesses[made] = receipt.identity
                 change = .publicAdded([made]); self.reveal(made, of: job)
             } else { return }
-            let undo = self.recordUndo("Extract", privateLibrary: privateMode, [change])
+            let undo = self.recordUndo("Extract", privateLibrary: privateMode, [change], publicIdentities: witnesses)
             self.announce(job, "Extracted “" + entry.name + "”", symbol: "archivebox", undo: undo)
         }
     }

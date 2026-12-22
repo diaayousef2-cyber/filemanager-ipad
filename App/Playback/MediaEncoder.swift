@@ -20,10 +20,14 @@ enum MediaEncoder {
         var gif = GIFExportSettings()
         /// Without sound (muted clips, Remove Sound).
         var silent = false
+        /// Private Clip Studio input loaders, shared with any live preview.
+        var sourceLeases: [ClipSourceLease] = []
     }
 
     /// Writes `job` to `url` (a fresh path in a protected staging folder). `progress` gets 0…1.
     static func export(_ job: Job, to url: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+        // AVFoundation uses weak loader delegates and can request late samples.
+        defer { withExtendedLifetime(job.sourceLeases) {} }
         switch job.format {
         case .gif: try await gif(job, to: url, progress: progress)
         case .video, .audio: try await movie(job, to: url, progress: progress)

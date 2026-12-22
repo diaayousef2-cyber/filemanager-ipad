@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 import WebKit
 import XCTest
@@ -156,6 +157,65 @@ import FileManagerCore
         let data = try await browser.imageData(try XCTUnwrap(image), tab: tab, page: browser.currentPageURL)
         XCTAssertNotNil(UIImage(data: data))
         browser.suspend()
+    }
+
+    private final class VoiceRecorder: ReaderSpeechOutput {
+        var utterances: [AVSpeechUtterance] = []
+        var stops = 0
+        func speak(_ utterance: AVSpeechUtterance) { utterances.append(utterance) }
+        func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool { true }
+        func continueSpeaking() -> Bool { true }
+        func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool { stops += 1; return true }
+    }
+
+    func testReaderTextIsBoundedOnceAndLateSpeechCannotStopANewerArticle() async throws {
+        let input = String(repeating: "日本語  word\n🙂\u{2003}", count: 35_000)
+        let url = try XCTUnwrap(URL(string: "https://fixture.example/article"))
+        func article(_ title: String) throws -> ReaderArticle {
+            try XCTUnwrap(ReaderArticle(["html":"<p>article</p>", "title":title, "text":input], url:url))
+        }
+        let a = try article("A"), b = try article("新🙂")
+        let text = String(input.prefix(300_000))
+        XCTAssertEqual(b.text, text)
+        XCTAssertEqual(b.minutes, max(1, text.split(whereSeparator: \.isWhitespace).count / 230))
+        XCTAssertEqual(b.translationText, String((b.title + "\n\n" + text).prefix(20_000)))
+
+        let output = VoiceRecorder(), callbackSource = AVSpeechSynthesizer()
+        var pending: [CheckedContinuation<Void, Never>] = [], prepared = 0
+        let voice = ReaderSpeech(output: output) {
+            await withCheckedContinuation { pending.append($0) }
+            prepared += 1
+        }
+        defer { voice.stop(); for gate in pending { gate.resume() } }
+        voice.toggle(a)
+        try await wait { pending.count == 1 }
+        pending.removeFirst().resume()
+        try await wait { output.utterances.count == 1 }
+        let old = output.utterances[0]
+        voice.toggle(b)
+        try await wait { pending.count == 1 }
+        XCTAssertEqual(output.stops, 1)
+        voice.toggle(b) // pause while the audio route is preparing
+        voice.speechSynthesizer(callbackSource, didCancel: old)
+        voice.speechSynthesizer(callbackSource, didFinish: old)
+        voice.stop(article: a.id) // outgoing SwiftUI pane disappears
+        pending.removeFirst().resume()
+        try await wait { prepared == 2 }
+        XCTAssertEqual(voice.speaking, b.id)
+        XCTAssertTrue(voice.paused)
+        XCTAssertEqual(output.utterances.count, 1)
+        voice.toggle(b)
+        try await wait { output.utterances.count == 2 }
+        XCTAssertFalse(voice.paused)
+        voice.speechSynthesizer(callbackSource, didFinish: output.utterances[1])
+        try await wait { voice.speaking == nil }
+        voice.toggle(a)
+        try await wait { pending.count == 1 }
+        voice.stop(article: a.id)
+        pending.removeFirst().resume()
+        try await wait { prepared == 3 }
+        XCTAssertEqual(output.utterances.count, 2, "a dismissed Reader cannot start speaking later")
+        XCTAssertNil(voice.speaking)
     }
 
     // MARK: Persistence (B-56)

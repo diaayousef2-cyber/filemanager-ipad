@@ -190,6 +190,7 @@ extension UIResponder {
 
     func makeView() -> ExplorerContainer {
         let container = ExplorerContainer(frame: .zero)
+        container.backgroundColor = .systemGroupedBackground
         let view = ExplorerUICollectionView(frame: .zero, collectionViewLayout: makeLayout())
         view.coordinator = self
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -240,7 +241,7 @@ extension UIResponder {
             self?.model.swipeBackTarget.map { FolderSwipe.Target(context: $0.context) }
         }, allowed: { [weak self] in
             guard let self else { return false }
-            return !self.model.obscured && !self.model.unlockPrompt && self.state.style.presentationVisible && !self.model.selecting && !self.holding && !self.painting && self.spreading == nil && !self.spreadHold
+            return self.currentRows && !self.model.obscured && !self.model.unlockPrompt && self.state.style.presentationVisible && !self.model.selecting && !self.holding && !self.painting && self.spreading == nil && !self.spreadHold
         }, picture: { [weak self] context, size in
             guard let self else { return nil }
             if let still = self.pictures.last(where: { $0.context == context })?.view,
@@ -383,8 +384,10 @@ extension UIResponder {
 
     // MARK: Cells
 
+    /// SwiftUI may not yet have updated UIKit when a second tap is delivered.
+    var currentRows: Bool { state.listing.context == state.context && model.listingContext == state.context }
     func entry(at indexPath: IndexPath) -> ExplorerEntry? {
-        guard let id = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        guard currentRows, let id = dataSource.itemIdentifier(for: indexPath) else { return nil }
         return state.listing.entry(id)
     }
     private func cellState(_ entry: ExplorerEntry) -> ExplorerCellState {
@@ -444,6 +447,9 @@ extension UIResponder {
             keepPicture(of: old.context)
         }
         state = new
+        // Keep the real parent underlay during an interactive Back, never the previous
+        // folder's tappable cells or an incorrect empty-state caption under a new title.
+        collectionView.isHidden = new.listing.context != new.context
         if !(prefetchTokens.isEmpty && displayedPrefetch.isEmpty), new.style.obscured || !new.style.presentationVisible ||
             old.context != new.context || old.style.session != new.style.session {
             stopPrefetching()
@@ -472,6 +478,7 @@ extension UIResponder {
             layout.configuration = layoutConfiguration()
         }
         if geometryChanged && !layoutChanged { collectionView.collectionViewLayout.invalidateLayout() }
+        guard !collectionView.isHidden else { return }
         if layoutChanged || appliedRevision != new.listing.revision || appliedCollapsed != new.collapsed || (rootChanged && new.listing.sections.isEmpty) {
             applySnapshot(forceReload: layoutChanged)
         } else if old.style != new.style || old.gallery != new.gallery || old.selection != new.selection || old.highlighted != new.highlighted || old.cut != new.cut {
@@ -517,7 +524,7 @@ extension UIResponder {
         }
         // Navigation state can move before the published values. Only actual
         // destination rows may dismiss a swipe's parent underlay.
-        let displayed = listing.context ?? state.context
+        let displayed = state.context
         let contextChanged = appliedContext != displayed
         let large = snapshot.numberOfItems > 5_000 || appliedItemCount > 5_000
         let reload = forceReload || contextChanged || large || appliedRevision < 0
@@ -685,7 +692,7 @@ extension UIResponder {
         nonisolated func copy(with zone: NSZone? = nil) -> Any { self }
     }
     private func current(_ item: ContextItem) -> Bool {
-        guard item.scope.permitsInteraction(in: model), state.style.presentationVisible, state.context == item.folder,
+        guard currentRows, item.scope.permitsInteraction(in: model), state.style.presentationVisible, state.context == item.folder,
               let live = state.listing.entry(item.entry.id) else { return false }
         return ExplorerSelectionWitness(live) == ExplorerSelectionWitness(item.entry)
     }
@@ -769,7 +776,7 @@ extension UIResponder {
               let indexPath = collectionView.indexPath(for: cell) else { return nil }
         return entry(at: indexPath)
     }
-    var hasTargets: Bool { !model.selection.isEmpty || focusedEntry != nil }
+    var hasTargets: Bool { currentRows && (!model.selection.isEmpty || focusedEntry != nil) }
     private var keyboardTargets: [ExplorerEntry] {
         if !model.selection.isEmpty { return model.selectedEntries }
         return focusedEntry.map { [$0] } ?? []
@@ -778,7 +785,7 @@ extension UIResponder {
     func deleteTargets() { model.delete(keyboardTargets) }
     /// Space previews (folders show Get Info); letters jump to the first matching name.
     func handle(_ key: UIKey) -> Bool {
-        guard key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty else { return false }
+        guard currentRows, key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty else { return false }
         if key.keyCode == .keyboardSpacebar, let entry = focusedEntry {
             if entry.folder { model.sheet = .info([entry]) } else { model.navigate(entry) }
             return true
@@ -797,7 +804,7 @@ extension UIResponder {
 
     /// Whether a finger at `point` may hold: empty space (no item, header or footer) at the public top level.
     fileprivate func mayHold(at point: CGPoint) -> Bool {
-        guard state.holdPicks, !model.selecting, swipe?.active != true, collectionView.indexPathForItem(at: point) == nil else { return false }
+        guard currentRows, state.holdPicks, !model.selecting, swipe?.active != true, collectionView.indexPathForItem(at: point) == nil else { return false }
         let kinds = [UICollectionView.elementKindSectionHeader, Self.rootFooterKind]
         return !kinds.contains { kind in
             collectionView.visibleSupplementaryViews(ofKind: kind).contains { $0.frame.contains(point) }

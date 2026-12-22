@@ -117,8 +117,9 @@ public enum WebKitRegex {
     /// Converts a JavaScript-style regular expression (a `/…/` filter) into WebKit filters.
     /// Alternation is expanded into separate filters (at most `limit`); unsupported constructs return nil.
     public static func convert(_ source: String, limit: Int = 12) -> [String]? {
-        let bytes = Array(source.utf8)
-        guard !bytes.isEmpty, bytes.count <= maximumLength else { return nil }
+        let utf8 = source.utf8
+        guard !utf8.isEmpty, utf8.count <= maximumLength else { return nil }
+        let bytes = Array(utf8)
         var index = 0
         guard let alternatives = parseAlternatives(bytes, &index, depth: 0), index == bytes.count else { return nil }
         var output: [String] = []
@@ -285,8 +286,12 @@ public enum WebKitRegex {
             var high: Int? = low
             if cursor < bytes.count, bytes[cursor] == UInt8(ascii: ",") {
                 cursor += 1
-                high = cursor < bytes.count && bytes[cursor] == UInt8(ascii: "}") ? nil : number()
-                if high == nil, cursor < bytes.count, bytes[cursor] != UInt8(ascii: "}") { return nil }
+                if cursor < bytes.count, bytes[cursor] == UInt8(ascii: "}") {
+                    high = nil // Only a missing upper bound means unbounded repetition.
+                } else {
+                    guard let explicit = number() else { return nil }
+                    high = explicit
+                }
             }
             guard cursor < bytes.count, bytes[cursor] == UInt8(ascii: "}") else { return nil }
             if let high, high < low { return nil }

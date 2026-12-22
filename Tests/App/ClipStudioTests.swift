@@ -113,6 +113,85 @@ import FileManagerCore
         XCTAssertNil(p.player); XCTAssertFalse(p.building); XCTAssertNil(p.problem)
     }
 
+    func testClipReadersFollowReferencesPreviewAndExportRatherThanTheLifetimeOfTheEditor() async throws {
+        let root = try scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("clip.mp4")
+        try await WorkspaceDebugFixture.makeVideo(file, frames: 12)
+        let bytes = try Data(contentsOf: file), model = AppModel.testing(root.appendingPathComponent("model"))
+        let session = try await model.vault.setupSession(passcode: "2468")
+        model.inVault = true; model.privateAlbumSession = session
+        let a = try await model.vault.importData(bytes, name: "A.mp4", parent: nil, session: session)
+        let b = try await model.vault.importData(bytes, name: "B.mp4", parent: nil, session: session)
+        let project = ClipProject(model: model, privateLibrary: true)
+        defer { project.stop() }
+        await project.add(AppModel.entry(a))
+        let reader = try XCTUnwrap(project.clips.first?.lease?.loader.reader)
+        let first = try XCTUnwrap(project.clips.first?.id)
+        project.duplicate(first)
+        XCTAssertEqual(project.clips.count, 2); XCTAssertTrue(project.clips.first?.lease === project.clips.last?.lease)
+        project.clips.removeFirst(); project.schedule()
+        XCTAssertEqual(try reader.read(offset: 0, count: 4), bytes.prefix(4))
+        var job: MediaEncoder.Job? = try await project.job(ExportChoice())
+        XCTAssertEqual(job?.sourceLeases.count, 1)
+        project.clips.removeAll(); project.schedule()
+        XCTAssertNil(project.player?.currentItem)
+        // Removing the original and its duplicate from the edit cannot revoke an in-flight job.
+        await project.add(AppModel.entry(b))
+        let other = try XCTUnwrap(project.clips.first?.lease?.loader.reader)
+        project.clips.removeAll(); project.schedule()
+        try await waitForRelease(other)
+        XCTAssertEqual(try reader.read(offset: 0, count: 4), bytes.prefix(4))
+        // Assert a real live job even under optimized ARC lifetime shortening.
+        withExtendedLifetime(job) {}
+        // Once the final export reference leaves, the source closes without dismissing the editor.
+        job = nil
+        try await waitForRelease(reader)
+
+        // A lease is not a capability to read through a lock, even with a live export.
+        await project.add(AppModel.entry(a))
+        let locked = try XCTUnwrap(project.clips.first?.lease?.loader.reader)
+        let lockedJob = try await project.job(ExportChoice())
+        await model.vault.lock()
+        XCTAssertThrowsError(try locked.read(offset: 0, count: 1))
+        withExtendedLifetime(lockedJob) {}
+    }
+
+    func testRemovingOrReplacingSoundtrackReleasesOnlyItsOwnLease() async throws {
+        let root = try scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root.appendingPathComponent("model"))
+        let session = try await model.vault.setupSession(passcode: "2468")
+        model.inVault = true; model.privateAlbumSession = session
+        let url = root.appendingPathComponent("short.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))
+            pcm.frameLength = 256; pcm.floatChannelData?[0].update(repeating: 0, count: 256)
+            try file.write(from: pcm)
+        }
+        let bytes = try Data(contentsOf: url)
+        let a = try await model.vault.importData(bytes, name: "A.wav", parent: nil, session: session)
+        let b = try await model.vault.importData(bytes, name: "B.wav", parent: nil, session: session)
+        let project = ClipProject(model: model, privateLibrary: true)
+        defer { project.stop() }
+        await project.setSoundtrack(AppModel.entry(a))
+        let first = try XCTUnwrap(project.soundtrack?.lease?.loader.reader)
+        await project.setSoundtrack(AppModel.entry(b))
+        let second = try XCTUnwrap(project.soundtrack?.lease?.loader.reader)
+        try await waitForRelease(first)
+        XCTAssertEqual(try second.read(offset: 0, count: 4), bytes.prefix(4))
+        await project.setSoundtrack(nil)
+        try await waitForRelease(second)
+    }
+
+    private func waitForRelease(_ reader: CryptoReader) async throws {
+        for _ in 0..<100 {
+            if (try? reader.read(offset: 0, count: 1)) == nil { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("A reader with no preview, clip, soundtrack or export reference stayed open.")
+    }
+
     private func scratch() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("clip-studio-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)

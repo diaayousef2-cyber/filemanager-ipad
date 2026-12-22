@@ -322,7 +322,8 @@ if (mode === 'autoplay') {
             </main>{probe}"""
         elif name == "appearance":
             page = """<!doctype html><meta charset="utf-8"><title>Appearance timing</title>
-            <script>window.firstFilter = getComputedStyle(document.documentElement).filter;</script>
+            <script>window.firstCanvas = getComputedStyle(document.documentElement).backgroundColor;
+            window.firstTheme = matchMedia('(prefers-color-scheme: dark)').matches;</script>
             <style>body{background:white;color:black}</style><h1>Appearance timing</h1>"""
         elif name == "article":
             page = self.ARTICLE

@@ -21,6 +21,23 @@ enum ReversibleChange: Sendable {
     struct PathPair: Sendable, Equatable { var from: String; var to: String }
     struct VaultName: Sendable, Equatable { var id: UUID; var from: String; var to: String }
 
+    func hasWitnesses(in receipts: [String: PublicFileIdentity]) -> Bool {
+        switch self {
+        case .publicAdded(let paths): return paths.allSatisfy { receipts[$0] != nil }
+        case .publicRenamed(let pairs), .publicMoved(let pairs): return pairs.allSatisfy { receipts[$0.to] != nil }
+        default: return true // Private IDs or unique, app-owned trash IDs.
+        }
+    }
+    /// Rename permutations and private journals are single transactions.
+    /// Public moves, trash and restores publish one object at a time.
+    var replayUnits: [Self] {
+        switch self {
+        case .publicMoved(let pairs): return pairs.map { .publicMoved([$0]) }
+        case .publicAdded(let paths): return paths.map { .publicAdded([$0]) }
+        case .publicTrashed(let ids): return ids.map { .publicTrashed([$0]) }
+        default: return [self]
+        }
+    }
     var isEmpty: Bool {
         switch self {
         case .publicMoved(let value), .publicRenamed(let value): return value.isEmpty
@@ -92,32 +109,16 @@ extension AppModel {
     var redoTitle: String? { history.lastRedo(privateLibrary: inVault).map { "Redo " + $0.action } }
     /// Notes a finished operation. `changes` are in the order they happened.
     @discardableResult
-    func recordUndo(_ action: String, privateLibrary: Bool, _ changes: [ReversibleChange], publicIdentities: [String: PublicFileIdentity]? = nil) -> UUID? {
+    func recordUndo(_ action: String, privateLibrary: Bool, _ changes: [ReversibleChange], publicIdentities: [String: PublicFileIdentity] = [:]) -> UUID? {
         // The step belongs to the library on screen; inside the private library it may also hold
         // changes to the public area (made through its Public folder).
         let kept = changes.filter { !$0.isEmpty }
-        guard !kept.isEmpty else { return nil }
-        let step = witnessedStep(action: action, privateLibrary: privateLibrary, changes: kept, witnessed: publicIdentities)
+        guard !kept.isEmpty, kept.allSatisfy({ $0.hasWitnesses(in: publicIdentities) }) else { return nil }
+        // Never synthesize a witness from a path here: external Files may
+        // have replaced it between publication and delayed Undo registration.
+        let step = UndoStep(action: action, privateLibrary: privateLibrary, changes: kept, publicIDs: publicIdentities)
         history.record(step)
         return step.id
-    }
-    private func witnessedStep(action: String, privateLibrary: Bool, changes: [ReversibleChange], witnessed: [String: PublicFileIdentity]? = nil) -> UndoStep {
-        // A producer receipt is authoritative, including a missing path. Never
-        // let an external replacement become the object an earlier job can undo.
-        if let witnessed { return UndoStep(action: action, privateLibrary: privateLibrary, changes: changes, publicIDs: witnessed) }
-        var ids: [String: PublicFileIdentity] = [:]
-        for change in changes {
-            let paths: [String]
-            switch change {
-            case .publicAdded(let values): paths = values
-            case .publicMoved(let pairs), .publicRenamed(let pairs): paths = pairs.map(\.to)
-            default: continue
-            }
-            for path in paths where ids[path] == nil {
-                ids[path] = (try? publicStore.fileURL(path)).flatMap(PublicFileIdentity.read)
-            }
-        }
-        return UndoStep(action: action, privateLibrary: privateLibrary, changes: changes, publicIDs: ids)
     }
     /// ⌘Z: reverses the newest operation in the open library.
     func undo() {
@@ -140,21 +141,37 @@ extension AppModel {
         startJob((undoing ? "Undo " : "Redo ") + step.action, symbol: undoing ? "arrow.uturn.backward" : "arrow.uturn.forward", weight: .light, onError: { [weak self] error in
             self?.notice = "“" + (undoing ? "Undo " : "Redo ") + step.action + "” could not be completed. " + FileJob.message(error)
         }) { job in
-            var opposite: [ReversibleChange] = []
-            // Later changes are reversed first.
-            for change in step.changes.reversed() {
-                try Task.checkCancellation()
-                opposite.append(try await self.reverse(change, job: job, identities: step.publicIDs, session: session))
+            var opposite: [ReversibleChange] = [], receipts: [String: PublicFileIdentity] = [:]
+            let units = step.changes.reversed().flatMap(\.replayUnits)
+            var completed = 0
+            func publishOpposite() {
+                guard !opposite.isEmpty else { return }
+                let next = UndoStep(action: step.action, privateLibrary: privateMode, changes: opposite, publicIDs: receipts)
+                if undoing { self.history.pushRedo(next) } else { self.history.pushUndo(next) }
+            }
+            do {
+                for change in units {
+                    try Task.checkCancellation()
+                    opposite.append(try await self.reverse(change, job: job, identities: step.publicIDs, session: session, receipts: &receipts))
+                    completed += 1
+                }
+            } catch {
+                if origin == self.fileInteractionSession {
+                    publishOpposite()
+                    let pending = UndoStep(action: step.action, privateLibrary: privateMode,
+                                           changes: Array(units[completed...].reversed()), publicIDs: step.publicIDs)
+                    if undoing { self.history.pushUndo(pending) } else { self.history.pushRedo(pending) }
+                }
+                throw error
             }
             guard origin == self.fileInteractionSession else { return }
-            let next = self.witnessedStep(action: step.action, privateLibrary: privateMode, changes: opposite)
-            if undoing { self.history.pushRedo(next) } else { self.history.pushUndo(next) }
+            publishOpposite()
             job.outcome = undoing ? "Undone" : "Done again"
             self.showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
         }
     }
     /// Performs the opposite of `change` and returns the change that reverses that.
-    private func reverse(_ change: ReversibleChange, job: FileJob, identities: [String: PublicFileIdentity], session: UUID?) async throws -> ReversibleChange {
+    private func reverse(_ change: ReversibleChange, job: FileJob, identities: [String: PublicFileIdentity], session: UUID?, receipts: inout [String: PublicFileIdentity]) async throws -> ReversibleChange {
         func checked(_ path: String) throws -> PublicFileIdentity {
             guard let id = identities[path], PublicFileIdentity.read(try publicStore.fileURL(path)) == id else { throw FMError.conflict }
             return id
@@ -164,9 +181,10 @@ extension AppModel {
             var back: [ReversibleChange.PathPair] = []
             for pair in pairs {
                 try Task.checkCancellation()
-                let returned = try await publicStore.transferPublication(pair.to, to: PublicStore.parent(of: pair.from), copy: false,
-                                                                         named: (pair.from as NSString).lastPathComponent, expectedIdentity: checked(pair.to)).path
-                try await relocatePublicReferences(from: pair.to, to: returned)
+                let publication = try await publicStore.transferPublication(pair.to, to: PublicStore.parent(of: pair.from), copy: false,
+                                                                         named: (pair.from as NSString).lastPathComponent, expectedIdentity: checked(pair.to))
+                let returned = publication.path; receipts[returned] = publication.identity
+                do { try await relocatePublicReferences(from: pair.to, to: returned) } catch { job.fail("Updating library references", error) }
                 back.append(.init(from: pair.to, to: returned))
             }
             return .publicMoved(back)
@@ -177,7 +195,8 @@ extension AppModel {
             let changes = pairs.map { (path: $0.to, name: ($0.from as NSString).lastPathComponent) }
             for pair in pairs { _ = try checked(pair.to) }
             let renamed = try await publicStore.rename(changes, identities: identities)
-            try await relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.to, Optional($0.1)) })
+            for (pair, target) in Swift.zip(pairs, renamed) { receipts[target] = identities[pair.to] }
+            do { try await relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.to, Optional($0.1)) }) } catch { job.fail("Updating library references", error) }
             return .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.to, to: $0.1) })
         case .vaultRenamed(let names):
             var map: [UUID: String] = [:]
@@ -185,7 +204,11 @@ extension AppModel {
             try await vault.rename(map, session: session)
             return .vaultRenamed(names.map { .init(id: $0.id, from: $0.to, to: $0.from) })
         case .publicTrashed(let ids):
-            let restored = try await publicStore.restoreFromTrash(ids)
+            var restored: [String] = []
+            for id in ids {
+                let receipt = try await publicStore.restorePublication(id)
+                restored.append(receipt.path); receipts[receipt.path] = receipt.identity
+            }
             return .publicAdded(restored)
         case .vaultTrashed(let ids):
             let restored = try await vault.restoreFromTrash(ids, session: session)

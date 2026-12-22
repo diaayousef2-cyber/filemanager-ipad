@@ -162,6 +162,14 @@ struct FileChanged: LocalizedError {
     var errorDescription: String? { "The file changed on the server since the download started. Restart it to get the new version." }
 }
 
+/// A direct transfer can be driven by the real URLSession or a deterministic
+/// stream of HTTP events. Callbacks for one request are serialized.
+protocol FileTransferTransport: Sendable {
+    func stream(_ request: URLRequest, media: Bool, receive: @escaping @Sendable (TransferHTTP.Event) -> Bool) async throws
+    func fetch(_ request: URLRequest, limit: Int, media: Bool) async throws -> (Data, HTTPURLResponse)
+}
+extension TransferHTTP: FileTransferTransport {}
+
 /// A direct download over one or many connections.
 ///
 /// The first request asks for everything from the first missing byte (`Range: bytes=n-`); its
@@ -171,7 +179,7 @@ struct FileChanged: LocalizedError {
 final class FileTransfer: @unchecked Sendable {
     private struct Connection { var cursor: Int; var end: Int; var buffer = Data() }
 
-    private let http: TransferHTTP
+    private let http: any FileTransferTransport
     private let lock = NSLock()
     private var state: FileCheckpoint
     /// Only this snapshot can be advertised as resumable. A failed sync must
@@ -199,7 +207,7 @@ final class FileTransfer: @unchecked Sendable {
     private var verifiedThrough: Int64 = 0
     private var wholeOnly = false
 
-    init(checkpoint: FileCheckpoint, http: TransferHTTP, connections: Int, mediaIntent: Bool, nameHint: String?, keepsName: Bool = false,
+    init(checkpoint: FileCheckpoint, http: any FileTransferTransport, connections: Int, mediaIntent: Bool, nameHint: String?, keepsName: Bool = false,
          checkpointInterval: Duration = .seconds(5), makeStore: @escaping @Sendable (FileCheckpoint) throws -> BlockStore,
          persist: @escaping @Sendable (FileCheckpoint) -> Void,
          progress: @escaping @Sendable (Int64, Int64?, Int) -> Void) {
@@ -403,7 +411,7 @@ final class FileTransfer: @unchecked Sendable {
     /// Streams the connection's region; returns whether any block was written.
     private func fetch(_ id: Int, signal: inout AsyncStream<Void>.Continuation?) async throws -> Bool {
         let request: URLRequest = try lock.withLock {
-            guard var connection = connections[id] else { throw CancellationError() }
+            guard var connection = connections[id] else { throw ConnectionReleased() }
             // A new request starts at the block boundary: bytes of an interrupted block are dropped.
             received -= Int64(connection.buffer.count)
             connection.buffer = Data()
@@ -426,16 +434,18 @@ final class FileTransfer: @unchecked Sendable {
             return request
         }
         let announce = signal
-        signal = nil
-        final class Flags: @unchecked Sendable { var wrote = false; var error: Error? }
+        final class Flags: @unchecked Sendable { var wrote = false, announced = false; var error: Error? }
         let flags = Flags()
-        try await http.stream(request) { [self] event in
+        // Keep the first-response gate through pre-header connection errors and
+        // retryable refusal statuses. Only an accepted header establishes the layout.
+        defer { if flags.announced { signal = nil } }
+        try await http.stream(request, media: true) { [self] event in
             switch event {
             case .response(let response):
                 do {
                     try accept(response, connection: id, request: request)
+                    if let announce { flags.announced = true; announce.yield() }
                 } catch { flags.error = error }
-                announce?.yield()
                 return flags.error == nil && lock.withLock { outcome == nil }
             case .data(let data):
                 do { let (more, wrote) = try receive(data, connection: id); if wrote { flags.wrote = true }; return more }
@@ -471,6 +481,9 @@ final class FileTransfer: @unchecked Sendable {
     /// Checks a response against what the download expects (caller: the HTTP queue).
     private func accept(_ response: HTTPURLResponse, connection id: Int, request: URLRequest) throws {
         try lock.withLock {
+            // A primary full-body fallback revokes outstanding range ownership.
+            // Late headers (including errors) must not alter the new response.
+            guard connections[id] != nil else { throw ConnectionReleased() }
             guard (200..<300).contains(response.statusCode) else {
                 if state.ranges, id != 0, response.statusCode == 403 {
                     // Ranges work (a 206 came back): a refusal on an extra connection is the host
@@ -540,7 +553,12 @@ final class FileTransfer: @unchecked Sendable {
             if state.sequential > 0, let length, state.sequential > length { throw FileChanged() }
             let wasSequential = state.blocks == nil && state.sequential > 0
             verifiedThrough = state.claimedExtent
-            if verifiedThrough > 0 { wholeOnly = true }
+            // From here on ONLY this response can advance verification from zero.
+            // Drop old range owners atomically before accepting more callbacks;
+            // a late block at a high offset proves nothing about intervening gaps.
+            wholeOnly = true
+            for (peer, connection) in connections where peer != id { received -= Int64(connection.buffer.count) }
+            connections.removeAll(keepingCapacity: true)
             state.ranges = false
             if state.total == nil { state.total = length }
             if state.blocks == nil, !wasSequential { state.blocks = length.map { BlockMap(total: $0) } }

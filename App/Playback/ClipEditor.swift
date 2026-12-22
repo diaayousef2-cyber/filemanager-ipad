@@ -2,6 +2,20 @@ import SwiftUI
 import AVFoundation
 import FileManagerCore
 
+/// The resource loader keeps its own vault reader. A split, duplication, rebuilding preview
+/// or export owns the same lease; the last consumer closes the reader, independent of the
+/// lifetime of the editor. The vault still invalidates every live reader immediately on lock.
+final class ClipSourceLease: Sendable {
+    let loader: EncryptedAssetLoader
+    private let vault: VaultStore
+    init(loader: EncryptedAssetLoader, vault: VaultStore) { self.loader = loader; self.vault = vault }
+    deinit {
+        let reader = loader.reader, vault = self.vault
+        reader.revoke()
+        Task { await vault.release(reader) }
+    }
+}
+
 /// One clip of a Clip Studio project: a range of a source video at a speed.
 struct ClipSpec: @unchecked Sendable {
     let asset: AVURLAsset
@@ -212,10 +226,11 @@ extension VideoRendering {
         var speed = 1.0
         var muted = false
         var thumbnails: [UIImage] = []
+        var lease: ClipSourceLease? = nil
         var length: Double { (end - start) / speed }
     }
     @Published var clips: [Clip] = []
-    @Published private(set) var soundtrack: (entry: ExplorerEntry, asset: AVURLAsset)?
+    @Published private(set) var soundtrack: (entry: ExplorerEntry, asset: AVURLAsset, lease: ClipSourceLease?)?
     @Published var style = ClipStyle() { didSet { if style != oldValue { schedule() } } }
     @Published private(set) var player: AVPlayer?
     @Published private(set) var building = false
@@ -228,8 +243,8 @@ extension VideoRendering {
     let clock = PlaybackClock()
     let privateLibrary: Bool
     private weak var model: AppModel?
-    private var readers: [CryptoReader] = []
-    private var loaders: [EncryptedAssetLoader] = []
+    /// AVComposition points to source URLs, not the resource-loader delegates.
+    private var previewLeases: [ClipSourceLease] = []
     private var rebuild: Task<Void, Never>?
     private var observer: Any?
     private var stopped = false
@@ -242,31 +257,26 @@ extension VideoRendering {
     private struct OpenAsset {
         let session: UUID
         let asset: AVURLAsset
-        var reader: CryptoReader? = nil
-        var loader: EncryptedAssetLoader? = nil
+        var lease: ClipSourceLease? = nil
     }
     /// The source realm is fixed by the project, not by whichever library the
     /// browser happens to show behind it (a public folder also opens from a vault).
     func accepts(_ entry: ExplorerEntry, kind: FileKind) -> Bool {
         !stopped && !entry.inTrash && entry.kind == kind && (entry.vaultID != nil) == privateLibrary
     }
-    private func release(_ reader: CryptoReader?) {
-        guard let reader else { return }
-        reader.revoke()
-        if let model { Task { await model.vault.release(reader) } }
-    }
-    private func adopt(_ source: OpenAsset) {
-        if let loader = source.loader { loaders.append(loader) }
-        if let reader = source.reader { readers.append(reader) }
-    }
     private func asset(for entry: ExplorerEntry, kind: FileKind) async throws -> OpenAsset? {
         guard let model, accepts(entry, kind: kind), !Task.isCancelled else { return nil }
         let session = model.presentationID
         let file = try await model.open(entry)
-        guard session == model.presentationID, accepts(entry, kind: kind), !Task.isCancelled else { release(file.reader); return nil }
+        guard session == model.presentationID, accepts(entry, kind: kind), !Task.isCancelled else {
+            if let reader = file.reader { reader.revoke(); await model.vault.release(reader) }
+            return nil
+        }
         if let reader = file.reader {
-            let loader = EncryptedAssetLoader(reader: reader, name: entry.name)
-            return OpenAsset(session: session, asset: loader.asset, reader: reader, loader: loader)
+            guard let loader = EncryptedAssetLoader(reader: reader, name: entry.name, sourceID: file.id) else {
+                reader.revoke(); await model.vault.release(reader); throw FMError.invalidData
+            }
+            return OpenAsset(session: session, asset: loader.asset, lease: ClipSourceLease(loader: loader, vault: model.vault))
         }
         return file.url.map { OpenAsset(session: session, asset: AVURLAsset(url: $0)) }
     }
@@ -275,16 +285,13 @@ extension VideoRendering {
         guard accepts(entry, kind: .video), clips.count < 100 else { return }
         do {
             guard let opened = try await asset(for: entry, kind: .video) else { return }
-            var adopted = false
-            defer { if !adopted { release(opened.reader) } }
             let asset = opened.asset
             guard try await asset.load(.isPlayable), !(try await asset.loadTracks(withMediaType: .video)).isEmpty else {
                 throw FMError.unsupported("“\(entry.name)” uses a format Apple's editor cannot cut. Play it with VLC instead.")
             }
             let duration = try await asset.load(.duration).seconds
             guard duration.isFinite, duration > 0.1, !stopped, !Task.isCancelled, opened.session == model?.presentationID, clips.count < 100 else { return }
-            var clip = Clip(entry: entry, asset: asset, duration: duration, start: 0, end: duration)
-            adopt(opened); adopted = true
+            var clip = Clip(entry: entry, asset: asset, duration: duration, start: 0, end: duration, lease: opened.lease)
             clips.append(clip); schedule()
             clip.thumbnails = await Self.thumbnails(asset, duration: duration)
             if let index = clips.firstIndex(where: { $0.id == clip.id }) { clips[index].thumbnails = clip.thumbnails }
@@ -297,14 +304,11 @@ extension VideoRendering {
         guard let entry else { if soundtrack != nil { soundtrack = nil; schedule() }; return }
         do {
             guard let opened = try await asset(for: entry, kind: .audio) else { return }
-            var adopted = false
-            defer { if !adopted { release(opened.reader) } }
             guard !(try await opened.asset.loadTracks(withMediaType: .audio)).isEmpty else {
                 throw FMError.unsupported("This file has no usable audio track.")
             }
             guard !stopped, !Task.isCancelled, opened.session == model?.presentationID, request == soundtrackRequest else { return }
-            adopt(opened); adopted = true
-            soundtrack = (entry, opened.asset); schedule()
+            soundtrack = (entry, opened.asset, opened.lease); schedule()
         } catch { if !stopped, !Task.isCancelled, request == soundtrackRequest { problem = error.localizedDescription } }
     }
 
@@ -328,7 +332,7 @@ extension VideoRendering {
         let index = found.index, at = found.at
         let clip = clips[index]
         guard at - clip.start >= 0.1, clip.end - at >= 0.1 else { return }
-        var second = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: at, end: clip.end)
+        var second = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: at, end: clip.end, lease: clip.lease)
         second.speed = clip.speed; second.muted = clip.muted; second.thumbnails = clip.thumbnails
         clips[index].end = at
         clips.insert(second, at: index + 1); schedule()
@@ -345,16 +349,28 @@ extension VideoRendering {
     func duplicate(_ id: UUID) {
         guard let index = clips.firstIndex(where: { $0.id == id }), clips.count < 100 else { return }
         let clip = clips[index]
-        var copy = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: clip.start, end: clip.end)
+        var copy = Clip(entry: clip.entry, asset: clip.asset, duration: clip.duration, start: clip.start, end: clip.end, lease: clip.lease)
         copy.speed = clip.speed; copy.muted = clip.muted; copy.thumbnails = clip.thumbnails
         clips.insert(copy, at: index + 1); schedule()
     }
 
     private var specs: [ClipSpec] { clips.map { ClipSpec(asset: $0.asset, start: $0.start, end: $0.end, speed: $0.speed, muted: $0.muted) } }
 
+    private var sourceLeases: [ClipSourceLease] {
+        guard privateLibrary else { return [] }
+        var seen = Set<ObjectIdentifier>(), result: [ClipSourceLease] = []
+        func append(_ lease: ClipSourceLease?) {
+            if let lease, seen.insert(ObjectIdentifier(lease)).inserted { result.append(lease) }
+        }
+        for clip in clips { append(clip.lease) }
+        append(soundtrack?.lease)
+        return result
+    }
+
     private func clearPreview() {
         if let observer, let player { player.removeTimeObserver(observer) }
         observer = nil; player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
+        previewLeases = []
         if playing { playing = false }
         if total != 0 { total = 0 }
         if clock.seconds != 0 { clock.seconds = 0 }
@@ -368,7 +384,7 @@ extension VideoRendering {
             clearPreview(); building = false; problem = nil; return
         }
         building = true
-        let specs = self.specs, music = soundtrack?.asset, style = self.style
+        let specs = self.specs, music = soundtrack?.asset, style = self.style, leases = sourceLeases
         rebuild = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(200))
             guard let self, !Task.isCancelled, !self.stopped else { return }
@@ -385,6 +401,7 @@ extension VideoRendering {
                 let player: AVPlayer
                 if let existing = self.player { player = existing; existing.replaceCurrentItem(with: item) }
                 else { player = AVPlayer(playerItem: item); self.player = player; self.observe(player) }
+                self.previewLeases = leases
                 _ = await player.seek(to: CMTime(seconds: min(keep, self.total), preferredTimescale: LoopTimeline.timescale),
                                       toleranceBefore: .zero, toleranceAfter: .zero)
                 try Task.checkCancellation()
@@ -423,18 +440,20 @@ extension VideoRendering {
     /// The export of the whole project with `choice`.
     func job(_ choice: ExportChoice) async throws -> MediaEncoder.Job {
         let side = choice.format == .gif ? choice.gif.maxSide : (choice.video.maxSide ?? ExportPlanning.maxVideoSide)
+        guard !stopped else { throw CancellationError() }
+        let leases = sourceLeases
         let result = try await VideoRendering.sequence(specs, soundtrack: soundtrack?.asset, style: style, maxSide: side)
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
         let silent = result.mix == nil
         if choice.format == .audio, silent { throw FMError.unsupported("Every clip is muted or contains no sound in the selected range. Turn on a clip's sound or add a soundtrack to export audio.") }
-        return MediaEncoder.Job(asset: result.composition, videoComposition: result.video, audioMix: result.mix, format: choice.format, video: choice.video, gif: choice.gif, silent: silent || choice.format == .gif)
+        return MediaEncoder.Job(asset: result.composition, videoComposition: result.video, audioMix: result.mix, format: choice.format, video: choice.video, gif: choice.gif, silent: silent || choice.format == .gif, sourceLeases: leases)
     }
 
     func stop() {
         stopped = true; rebuild?.cancel(); rebuild = nil
         clearPreview(); building = false
-        loaders = []
-        for reader in readers { reader.revoke(); if let model { Task { await model.vault.release(reader) } } }
-        readers = []; clips = []; soundtrack = nil
+        clips = []; soundtrack = nil
     }
 
     private static func thumbnails(_ asset: AVURLAsset, duration: Double) async -> [UIImage] {

@@ -394,7 +394,7 @@ import FileManagerCore
         try FileManager.default.moveItem(at: second, to: moved)
         try Data("replacement".utf8).write(to: second)
         let before = try await model.albumEntries(swapped)
-        XCTAssertEqual(before.map(\.name), ["A.txt"])
+        XCTAssertEqual(before.map(\.name), ["Moved.txt", "A.txt"], "A move in Files resolves on first read, without showing the replacement")
         let repaired = try await model.reconnectAlbumOriginals(id)
         XCTAssertEqual(repaired, 1)
         let after = try await model.albumEntries(try XCTUnwrap(model.playlists.first))
@@ -402,6 +402,30 @@ import FileManagerCore
         XCTAssertEqual(try Data(contentsOf: moved), Data("first".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("replacement".utf8))
     }
+    func testSequentialAndConcurrentMovedPiPOnlySourcesRemainResolvable() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // PiP queues may refer to files not included in any album.
+        var refs: [PlaylistReference] = []
+        for i in 0..<4 {
+            let path = try await model.publicStore.save(Data([UInt8(i)]), named: "before-\(i).mp4", in: "Projects")
+            let old = try model.publicStore.fileURL(path), new = try model.publicStore.fileURL("Projects/after-\(i).mp4")
+            refs.append(PlaylistReference(path: path, identity: try XCTUnwrap(PublicFileIdentity.read(old))))
+            try FileManager.default.moveItem(at: old, to: new)
+            try Data([99]).write(to: old)
+        }
+        let resolved = try await model.resolveAlbumReferences([refs[0]])
+        XCTAssertEqual(resolved[refs[0]]?.name, "after-0.mp4")
+        let leftRefs = [refs[1], refs[2]], rightRefs = [refs[2], refs[3]]
+        async let left = model.resolveAlbumReferences(leftRefs)
+        async let right = model.resolveAlbumReferences(rightRefs)
+        let (a, b) = try await (left, right)
+        XCTAssertEqual(leftRefs.compactMap { a[$0]?.name }, ["after-1.mp4", "after-2.mp4"])
+        XCTAssertEqual(rightRefs.compactMap { b[$0]?.name }, ["after-2.mp4", "after-3.mp4"])
+        XCTAssertTrue(model.playlists.isEmpty)
+    }
+
     func testRapidAlbumEditsKeepOnlyLatestSnapshotAndFlushAtLock() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start()

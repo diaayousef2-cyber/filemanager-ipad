@@ -12,22 +12,31 @@ enum ReaderScript {
     /// Article check, the best icon address, and whether the page owns overscroll.
     static let probe = #"""
     const d = document, root = d.documentElement, body = d.body;
-    let long = 0, total = 0;
-    for (const p of d.querySelectorAll('article p, main p, p')) {
-      const n = (p.textContent || '').length;
-      if (n > 140) { long++; total += n; }
-      if (long >= 6 && total > 2500) break;
+    let long = 0, total = 0, reader = false;
+    if (body) {
+      const hasArticle = !!d.querySelector('article');
+      for (const p of d.getElementsByTagName('p')) {
+        const n = (p.textContent || '').length;
+        if (n <= 140) continue;
+        long++; total += n;
+        if ((long >= 3 && total > 1400) || (hasArticle && total > 900)) { reader = true; break; }
+      }
     }
-    const reader = !!body && ((long >= 3 && total > 1400) || (!!d.querySelector('article') && total > 900));
     let icon = null, size = -1;
     for (const link of d.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]')) {
-      const sizes = (link.getAttribute('sizes') || '').split(/\s+/).map(s => parseInt(s, 10) || 0);
-      const value = Math.max(0, ...sizes) + (link.rel.includes('apple-touch-icon') ? 180 : 0);
+      const sizes = link.getAttribute('sizes') || '';
+      if (sizes.length > 4096) continue; // One malformed icon must not disable Reader or scroll settings.
+      let pixels = 0;
+      for (const token of sizes.matchAll(/(?:^|\s)(\d{1,4})x(\d{1,4})(?=\s|$)/gi)) {
+        const edge = Math.min(Number(token[1]), Number(token[2]));
+        if (edge <= 1024) pixels = Math.max(pixels, edge);
+      }
+      const value = pixels + (link.rel.includes('apple-touch-icon') ? 180 : 0);
       const href = link.href;
-      if (href && /^https?:/.test(href) && value > size && value < 1100) { icon = href; size = value; }
+      if (href && /^https?:/.test(href) && value > size) { icon = href; size = value; }
     }
     const stop = v => v === 'none' || v === 'contain';
-    const overscroll = stop(getComputedStyle(root).overscrollBehaviorY) || (!!body && stop(getComputedStyle(body).overscrollBehaviorY));
+    const overscroll = (!!root && stop(getComputedStyle(root).overscrollBehaviorY)) || (!!body && stop(getComputedStyle(body).overscrollBehaviorY));
     return { reader, icon, overscroll };
     """#
 
@@ -50,10 +59,12 @@ struct ReaderArticle: Equatable {
     let text: String
     let language: String?
     let rightToLeft: Bool
+    let minutes: Int
+    let translationText: String
 
     init?(_ value: Any?, url: URL) {
         guard let info = value as? [String: Any], let html = info["html"] as? String, let text = info["text"] as? String,
-              !html.isEmpty, html.utf8.count <= 3 * 1_048_576, text.count >= 140 else { return nil }
+              !html.isEmpty, html.utf8.count <= 3 * 1_048_576, text.prefix(140).count == 140 else { return nil }
         func field(_ name: String, _ limit: Int) -> String { String(((info[name] as? String) ?? "").prefix(limit)) }
         self.url = url
         self.html = html
@@ -64,10 +75,17 @@ struct ReaderArticle: Equatable {
         let lang = field("lang", 35)
         language = lang.isEmpty ? nil : lang
         rightToLeft = field("dir", 3) == "rtl"
-    }
 
-    /// Minutes at 230 words a minute.
-    var minutes: Int { max(1, text.split(whereSeparator: \.isWhitespace).count / 230) }
+        // These are immutable per article. An unrelated toolbar or speech-state update
+        // must not split or concatenate the whole (up to 300,000 characters) body.
+        var words = 0, inWord = false
+        for character in self.text {
+            if character.isWhitespace { inWord = false }
+            else if !inWord { words += 1; inWord = true }
+        }
+        minutes = max(1, words / 230)
+        translationText = title + "\n\n" + self.text.prefix(20_000 - title.count - 2)
+    }
 
     static func escape(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
@@ -122,43 +140,102 @@ struct ReaderArticle: Equatable {
     }
 }
 
-/// Reads an article aloud with the system voices (memory only).
+@MainActor protocol ReaderSpeechOutput: AnyObject {
+    func speak(_ utterance: AVSpeechUtterance)
+    func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool
+    func continueSpeaking() -> Bool
+    func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool
+}
+extension AVSpeechSynthesizer: ReaderSpeechOutput {}
+
+/// The delegate can deliver on a nonisolated queue. Carry only an ARC-managed
+/// reference across the hop, compare identity on the main actor, never access its fields.
+private final class ReaderSpeechEvent: @unchecked Sendable {
+    let utterance: AVSpeechUtterance
+    init(_ utterance: AVSpeechUtterance) { self.utterance = utterance }
+}
+
+/// Reads one article aloud; an older synthesis callback cannot stop its replacement.
 @MainActor final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
-    static let shared = ReaderSpeech()
+    static let shared = ReaderSpeech(output: AVSpeechSynthesizer(), activate: activateForSpeech)
+    private static func activateForSpeech() async throws {
+        try await PlaybackAudioSession.shared.activate(mixing: false)
+    }
     @Published private(set) var speaking: UUID?
     @Published private(set) var paused = false
-    private let synthesizer = AVSpeechSynthesizer()
+    private let output: any ReaderSpeechOutput
+    private let activate: @MainActor () async throws -> Void
+    private var preparation: Task<Void, Never>?
+    private var current: AVSpeechUtterance?
+    private var started = false
 
-    override init() {
+    init(output: any ReaderSpeechOutput, activate: @escaping @MainActor () async throws -> Void) {
+        self.output = output
+        self.activate = activate
         super.init()
-        synthesizer.delegate = self
+        (output as? AVSpeechSynthesizer)?.delegate = self
     }
 
     func toggle(_ article: ReaderArticle) {
-        if speaking == article.id {
-            if paused { synthesizer.continueSpeaking(); paused = false } else { synthesizer.pauseSpeaking(at: .word); paused = true }
+        if speaking == article.id, let current {
+            if !started {
+                paused.toggle()
+                if !paused && preparation == nil { begin(current) }
+            } else if paused {
+                if output.continueSpeaking() { paused = false }
+            } else if output.pauseSpeaking(at: .word) { paused = true }
             return
         }
         stop()
         let utterance = AVSpeechUtterance(string: article.title + ".\n" + article.text)
         utterance.voice = AVSpeechSynthesisVoice(language: article.language ?? AVSpeechSynthesisVoice.currentLanguageCode())
-        // The app's one audio-session owner (serialized off the main actor), like every player.
-        Task { try? await PlaybackAudioSession.shared.activate(mixing: false) }
-        synthesizer.speak(utterance)
+        current = utterance
         speaking = article.id
-        paused = false
+        preparation = Task { @MainActor [weak self, weak utterance, activate] in
+            guard !Task.isCancelled else { return }
+            // If the system refuses a category change, allow the synthesizer to use
+            // the current audio route. Never resume a cancelled or replaced article.
+            try? await activate()
+            guard !Task.isCancelled, let self, let utterance, self.current === utterance else { return }
+            self.preparation = nil
+            if !self.paused { self.begin(utterance) }
+        }
+    }
+
+    private func begin(_ utterance: AVSpeechUtterance) {
+        started = true
+        output.speak(utterance)
+    }
+
+    func stop(article: UUID) {
+        if speaking == article { stop() }
     }
 
     func stop() {
-        guard speaking != nil else { return }
-        synthesizer.stopSpeaking(at: .immediate)
+        guard current != nil else { return }
+        let needsStop = started
+        clear()
+        if needsStop { _ = output.stopSpeaking(at: .immediate) }
+    }
+
+    private func clear() {
+        preparation?.cancel()
+        preparation = nil
+        current = nil
+        started = false
         speaking = nil
         paused = false
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.speaking = nil; self.paused = false }
+    nonisolated private func ended(_ utterance: AVSpeechUtterance) {
+        let event = ReaderSpeechEvent(utterance)
+        Task { @MainActor [weak self] in
+            guard let self, self.current === event.utterance else { return }
+            self.clear()
+        }
     }
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { ended(utterance) }
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { ended(utterance) }
 }
 
 /// Reader in place of a pane's page: the article in a script-free web view and a small bar.
@@ -197,8 +274,9 @@ struct ReaderView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.view")
-        .translationPresentation(isPresented: $translating, text: String((article.title + "\n\n" + article.text).prefix(20_000)))
-        .onDisappear { if speech.speaking == article.id { speech.stop() } }
+        .translationPresentation(isPresented: $translating, text: article.translationText)
+        .onChange(of: article.id) { old, _ in speech.stop(article: old) }
+        .onDisappear { speech.stop(article: article.id) }
     }
 
     private var styleMenu: some View {

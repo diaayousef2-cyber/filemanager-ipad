@@ -675,9 +675,9 @@ def libraries(source: Path, secret: str):
     regular(source, directory=True)
     if catalog_version(source) == 1:
         master, items = inventory(source, secret)
-        return [("main", source, master, items, False, {}, set())], 1
+        return [("main", source, master, items, False, {}, set())], 1, []
     master, catalog = open_passcode_v2(source, secret)
-    found = []
+    found, warnings = [], []
 
     def add(label, directory, key):
         records, incomplete, hints, removed = load_inventory_v2(directory, key)
@@ -693,10 +693,13 @@ def libraries(source: Path, secret: str):
     if spare is not None:
         spare_master, folder, _vault = spare
         directory = source / str(folder)
-        if directory.exists():
+        try:
             regular(directory, directory=True)
+        except FileNotFoundError:
+            warnings.append("The backup refers to a second library, but its folder is missing. Files from that library could not be recovered.")
+        else:
             add("second", directory, spare_master)
-    return found, 2
+    return found, 2, warnings
 
 
 def extract_blob(source, output, master, item, progress, cancelled):
@@ -791,7 +794,7 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
     if output.exists() or output.is_symlink() or canonical_output == canonical_source or canonical_source in canonical_output.parents:
         raise RecoveryError("Choose a new output folder outside the backup.")
     try:
-        found, version = libraries(source, secret)
+        found, version, warnings = libraries(source, secret)
     except InvalidTag as error:
         raise RecoveryError("Authentication failed. The passphrase is incorrect or the backup is damaged.") from error
     total = sum(i["size"] for library in found for i in library[3].values() if not i["folder"])
@@ -889,7 +892,9 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
                     mapping.append(entry)
         report = dict(format=version, files=mapping)
         if version == 2:
-            report["incomplete"] = any(library[4] for library in found)
+            report["incomplete"] = bool(warnings) or any(library[4] for library in found)
+            if warnings:
+                report["warnings"] = warnings
             report["problems"] = problems
         with (staging / "recovery-map.json").open("x", encoding="utf-8") as handle:
             json.dump(report, handle, ensure_ascii=False, indent=2)
@@ -897,7 +902,7 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
             raise RecoveryError("Cancelled or output folder appeared; nothing was replaced.")
         # Windows rename refuses to replace an existing directory. No merge/overwrite.
         staging.rename(output)
-        progress("Recovery complete", total, total)
+        progress("Recovery complete. " + " ".join(warnings) if warnings else "Recovery complete", total, total)
         return chosen_output
     except InvalidTag as error:
         raise RecoveryError("Authentication failed. The backup is damaged.") from error

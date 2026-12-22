@@ -650,13 +650,54 @@ import FileManagerCore
         else if record.changed { item.state = .changed; item.detail = record.failure }
         else if let failure = record.failure { item.state = .failed(failure) }
         else if !record.paused { item.state = .queued }
-        if let file = record.file { item.received = file.done; item.total = file.total }
+        if let file = record.file {
+            guard validFileLayout(file) else { item.state = .failed(invalidCheckpoint); return item }
+            item.received = file.done; item.total = file.total
+        }
         if let progress = record.stream, record.plan != nil || record.planReference != nil {
-            item.received = progress.tracks.reduce(0) { $0 + $1.length }
-            item.pieces = (progress.tracks.reduce(0) { $0 + $1.appended }, record.plan?.tracks.reduce(0) { $0 + $1.pieces.count } ?? record.planReference?.pieceCount ?? 0)
+            guard let totals = streamTotals(progress, plan: record.plan, referencedPieces: record.planReference?.pieceCount) else {
+                item.state = .failed(invalidCheckpoint); return item
+            }
+            item.received = totals.bytes; item.pieces = (totals.done, totals.total)
             item.detail = record.plan?.quality ?? record.planReference?.quality
         }
         return item
+    }
+
+    private static let invalidCheckpoint = "The saved download progress is invalid. Your partial files were kept."
+
+    static func validFileLayout(_ file: FileCheckpoint) -> Bool {
+        guard (0...DownloadPolicy.maximum).contains(file.sequential) else { return false }
+        guard let total = file.total else { return file.blocks == nil }
+        guard (0...DownloadPolicy.maximum).contains(total), file.sequential <= total else { return false }
+        guard let blocks = file.blocks else { return true }
+        return file.sequential == 0 && blocks.count == Int((total + BlockMap.size - 1) / BlockMap.size)
+    }
+
+    // A decoded checkpoint is not trusted until these bounds hold. One pass over
+    // tracks only; do not load the journal's piece pages merely to draw a row.
+    static func streamTotals(_ progress: StreamProgress, plan: StreamPlan?, referencedPieces: Int?) -> (bytes: Int64, done: Int, total: Int)? {
+        guard (1...256).contains(progress.tracks.count) else { return nil }
+        let limit = DownloadPlanJournal.maxPieces
+        var bytes: Int64 = 0, done = 0, total = 0
+        if let plan {
+            guard plan.tracks.count == progress.tracks.count else { return nil }
+        } else {
+            guard let referencedPieces, (0...limit).contains(referencedPieces) else { return nil }
+            total = referencedPieces
+        }
+        for (index, track) in progress.tracks.enumerated() {
+            guard (0...DownloadPolicy.maximum).contains(track.length), (0...(limit - done)).contains(track.appended),
+                  track.seconds.isFinite, track.seconds >= 0 else { return nil }
+            if let plan {
+                let count = plan.tracks[index].pieces.count
+                guard count <= limit - total, track.appended <= count else { return nil }
+                total += count
+            }
+            // At most 256 validated 1-TiB tracks can be summed, including a large multitrack job.
+            bytes += track.length; done += track.appended
+        }
+        return done <= total ? (bytes, done, total) : nil
     }
 
     // MARK: Public records and receipts

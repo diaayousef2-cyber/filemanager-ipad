@@ -434,7 +434,20 @@ extension AppModel {
     private func openForAlbum(_ entry: ExplorerEntry, intent: AlbumOpenIntent) async throws -> OpenFile? {
         guard ownsAlbumOpen(intent) else { return nil }
         let file: OpenFile
-        do { file = try await open(entry) } catch { if ownsAlbumOpen(intent) { throw error }; return nil }
+        do { file = try await open(entry) }
+        catch {
+            guard ownsAlbumOpen(intent) else { return nil }
+            guard let path = entry.publicPath, let identity = entry.publicIdentity else { throw error }
+            let ref = PlaylistReference(path: path, identity: identity)
+            albumMoveIndex.clear() // Explicit open of a stale row; the source may have moved again in Files.
+            let repaired = try await resolveAlbumReferences([ref])
+            guard ownsAlbumOpen(intent) else { return nil }
+            guard var live = repaired[ref], live.publicPath != path else { throw error }
+            live.albumTitle = entry.albumTitle; live.albumBound = entry.albumBound
+            live.albumAlwaysLoop = entry.albumAlwaysLoop; live.presentationAlbumID = entry.presentationAlbumID
+            if entry.thumbnailIdentity != nil { live.thumbnail = entry.thumbnail; live.thumbnailIdentity = entry.thumbnailIdentity }
+            file = try await open(live)
+        }
         guard ownsAlbumOpen(intent) else { if let reader = file.reader { await vault.release(reader) }; return nil }
         return file
     }
@@ -468,16 +481,15 @@ extension AppModel {
         openAlbumEntry(entry, album: album) { try AlbumRow.mediaQueue(rows) }
     }
     private func openAlbumEntry(_ entry: ExplorerEntry, album: FileAlbum, prepare: @escaping @Sendable () throws -> [ExplorerEntry]) {
-        if entry.folder {
-            if let identity = entry.publicIdentity, let path = entry.publicPath,
-               (try? publicStore.fileURL(path)).flatMap(PublicFileIdentity.read) != identity {
-                notice = "The original folder moved or was replaced. Relink the album item."; return
-            }
-            // A referenced physical folder is different from a nested album.
-            // Explicitly leave album mode before exposing real-file commands.
-            closeAlbums(); openFolder(entry); return
-        }
         let intent = beginAlbumOpen(album.id)
+        if entry.folder {
+            runAlbumOpen(intent) {
+                let ref = self.albumReference(entry)
+                guard let ref, let live = try await self.resolveAlbumReferences([ref])[ref], self.ownsAlbumOpen(intent) else { return }
+                self.closeAlbums(); self.openFolder(live)
+            }
+            return
+        }
         let playing = MediaStage.supported(entry)
         runAlbumOpen(intent) {
             // Prepare before leasing a private reader: Back/cancellation during
@@ -634,7 +646,7 @@ private struct AlbumCard: View {
     private var titles: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(album.name).font(.headline).lineLimit(1).foregroundStyle(.primary)
-            Text(album.smart ? "Smart album" : "\(album.entries.count) items").font(.caption).foregroundStyle(.secondary)
+            Text(album.smart ? "Smart album" : "Album").font(.caption).foregroundStyle(.secondary)
         }
     }
     private var coverImage: some View {
@@ -659,14 +671,14 @@ private struct AlbumCard: View {
 
 struct AlbumRow: Identifiable, Sendable {
     let ref: PlaylistReference
-    let original: ExplorerEntry?
+    let original: ExplorerEntry
     let image: ExplorerEntry?
     let title: String
     let style: AlbumShortcutStyle?
     let artworkResolved: Bool
     var id: PlaylistReference { ref }
-    var playableEntry: ExplorerEntry? {
-        guard var entry = original else { return nil }
+    var playableEntry: ExplorerEntry {
+        var entry = original
         entry.albumTitle = style?.alias
         entry.albumBound = true
         entry.albumAlwaysLoop = style?.alwaysLoop
@@ -680,8 +692,7 @@ struct AlbumRow: Identifiable, Sendable {
         var queue: [ExplorerEntry] = []
         for (index, row) in rows.enumerated() {
             if index & 255 == 0 { try Task.checkCancellation() }
-            guard row.original?.kind.media == true, let playable = row.playableEntry else { continue }
-            queue.append(playable)
+            if row.original.kind.media { queue.append(row.playableEntry) }
         }
         return queue
     }
@@ -708,21 +719,21 @@ struct AlbumRow: Identifiable, Sendable {
             if index & 255 == 0 { try Task.checkCancellation() }
             // Trash takes the file out of the album immediately. Keeping its
             // reference until a witnessed purge lets Restore bring it back.
-            guard let live = originals[ref] else { continue }
-            let original: ExplorerEntry? = live, style = styles[ref]
-            let title = style?.alias ?? original?.name ?? (ref.path.map { ($0 as NSString).lastPathComponent } ?? "Missing original")
-            guard query.isEmpty || title.localizedStandardContains(query) || original?.annotation?.note?.localizedStandardContains(query) == true else { continue }
+            guard var original = originals[ref] else { continue }
+            original.presentationAlbumID = album.id
+            let style = styles[ref], title = style?.alias ?? original.name
+            guard query.isEmpty || title.localizedStandardContains(query) || original.annotation?.note?.localizedStandardContains(query) == true else { continue }
             let art = style?.artwork.flatMap { sources[$0.source] }
             var image = art ?? original
             let choice: ThumbnailChoice?
             if let art, let artwork = style?.artwork { choice = artwork.effectiveThumbnail(original: art.thumbnail) }
-            else if let style { choice = style.effectiveThumbnail(original: original?.thumbnail) }
-            else { choice = original?.thumbnail }
-            image?.thumbnail = choice
+            else if let style { choice = style.effectiveThumbnail(original: original.thumbnail) }
+            else { choice = original.thumbnail }
+            image.thumbnail = choice
             // Inherited original thumbnails share library cache entries. An
             // independent crop/poster or artwork gets its own cache slot.
             if let style, (art != nil && (style.artwork?.thumbnail != nil || style.artwork?.automaticThumbnail == true)) || (art == nil && (style.thumbnail != nil || style.automaticThumbnail == true)) {
-                image?.thumbnailIdentity = album.shortcutCacheIdentity(style)
+                image.thumbnailIdentity = album.shortcutCacheIdentity(style)
             }
             rows.append(AlbumRow(ref: ref, original: original, image: image, title: title, style: style, artworkResolved: art != nil))
         }
@@ -736,7 +747,7 @@ struct AlbumRow: Identifiable, Sendable {
             case .modified: sort = .date
             }
             let projected = rows.enumerated().map { index, row -> ExplorerEntry in
-                var entry = row.original ?? ExplorerEntry(id: "", name: row.title, kind: .document, size: 0, modified: .distantPast)
+                var entry = row.original
                 entry.id = String(index); entry.name = row.title; entry.anchor = false
                 return entry
             }
@@ -775,8 +786,8 @@ struct AlbumDetailView: View {
         let id = UUID(), picture: ExplorerEntry, target: AlbumArtworkEdit, origin: FileInteractionSession
     }
     private enum Sheet: Identifiable {
-        enum Key: Hashable { case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(UUID), relink(PlaylistReference), folderCover(String) }
-        case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(CropDraft), relink(PlaylistReference), folderCover(ExplorerEntry)
+        enum Key: Hashable { case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(UUID), folderCover(String) }
+        case add, cover, settings, rules, moveAlbum, target(Bool), artwork(PlaylistReference), edit(CropDraft), folderCover(ExplorerEntry)
         var id: Key {
             switch self {
             case .add: .add
@@ -788,7 +799,6 @@ struct AlbumDetailView: View {
             case .artwork(let ref): .artwork(ref)
             case .edit(let draft): .edit(draft.id)
             case .folderCover(let entry): .folderCover(entry.id)
-            case .relink(let ref): .relink(ref)
             }
         }
     }
@@ -800,6 +810,7 @@ struct AlbumDetailView: View {
     @State private var lastLoadedKey: LoadKey?
     @State private var resolutionRevision = UUID()
     @State private var reconnecting = false
+    @State private var incompleteRepair = false
     private struct RowKey: Equatable { let generation: UUID?; let revision: UUID; let query: String }
     private var rowKey: RowKey { RowKey(generation: model.albumRowRevisions[id], revision: resolutionRevision, query: search) }
     private func rebuildRows(_ key: RowKey) async {
@@ -839,6 +850,10 @@ struct AlbumDetailView: View {
                                 LazyVStack(spacing: 5) { ForEach(children) { child in childLink(child, compact: true) } }
                             }
                         }
+                        if incompleteRepair && !loading {
+                            Label("Some originals could not be located. Pull to refresh.", systemImage: "arrow.clockwise")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         if visibleRows.isEmpty && !loading && children.isEmpty {
                             if search.isEmpty { ContentUnavailableView("Empty album", systemImage: "rectangle.stack", description: Text("Add items or create a nested album.")) }
                             else { ContentUnavailableView.search(text: search) }
@@ -862,7 +877,7 @@ struct AlbumDetailView: View {
                         if case .ended = session.phase { finishDrag() }
                     }
                 }.background(Design.canvas).tint(album.display.resolvedTint.color)
-                    .refreshable { await reload(loadKey) }
+                    .refreshable { model.albumFilesystemRevision = UUID() }
                     .searchable(text: $search, prompt: "Find items")
                     .toolbar {
                         ToolbarItemGroup(placement: .primaryAction) {
@@ -948,7 +963,7 @@ struct AlbumDetailView: View {
                 .frame(width: 44, height: 44).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(album.name).font(.headline).lineLimit(1)
-                Text(album.smart ? "Smart album" : AppModel.count(album.entries.count, "item") + " · Album").font(.caption).foregroundStyle(.secondary)
+                Text(album.smart ? "Smart album" : AppModel.count(visibleRows.count, search.isEmpty ? "item" : "match") + " · Album").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             if selecting {
@@ -974,7 +989,7 @@ struct AlbumDetailView: View {
         }
     }
     @ViewBuilder private func reorderableCell(_ row: AlbumRow, album: FileAlbum, grid: Bool) -> some View {
-        let media = row.playableEntry.flatMap { MediaStage.supported($0) ? $0 : nil }
+        let source = row.playableEntry, media = MediaStage.supported(source) ? source : nil
         let orderable = !album.smart && (search.isEmpty || album.display.order == .manual)
         let item = cell(row, album: album, grid: grid)
             .modifier(AlbumPictureSpread(entry: selecting ? nil : media, tileSide: grid ? album.display.tileSize : 44, model: model))
@@ -1053,7 +1068,7 @@ struct AlbumDetailView: View {
                 guard let data, String(decoding: data, as: UTF8.self) == drag.token.uuidString,
                       self.model.epoch == drag.epoch, drag.revision == self.resolutionRevision else { return }
                 if let side = docking, let entry = drag.media {
-                    self.model.showAlbumBehindPlayer(); self.model.openLoopingPicture(entry, dock: side)
+                    self.model.navigateToAlbum(self.id); self.model.showAlbumBehindPlayer(); self.model.openLoopingPicture(entry, dock: side)
                 } else {
                     self.animateNextOrder = true
                     self.model.reorderAlbumItems(drag.entries, in: self.id, before: target, basis: basis)
@@ -1065,27 +1080,26 @@ struct AlbumDetailView: View {
     private func cell(_ row: AlbumRow, album: FileAlbum, grid: Bool) -> some View {
         Button {
             if selecting { if !selected.insert(row.ref).inserted { selected.remove(row.ref) } }
-            else if let original = row.playableEntry {
+            else {
+                let original = row.playableEntry
                 if original.folder { requestedOriginalFolder = original }
                 else { model.openAlbumEntry(original, album: album, rows: visibleRows) }
             }
-            else if !album.smart { sheet = .relink(row.ref) }
         } label: {
-            let entry = row.playableEntry ?? ExplorerEntry(id: row.ref.path ?? row.ref.item?.uuidString ?? "missing", name: row.title, kind: .document, size: 0, modified: .distantPast)
+            let entry = row.playableEntry
             let style = TileStyle(tileSize: album.display.tileSize, showExtensions: album.display.showExtensions, obscured: model.obscured, session: model.presentationID, selecting: selecting, pictureSide: grid ? 0 : 44, allowLiveThumbnails: album.display.liveThumbnails, hidesStandardNames: album.display.hideNames)
-            let state = ExplorerCellState(entry: entry, style: style, selected: selected.contains(row.ref), highlighted: false, cut: false, artwork: row.image, subtitleOverride: row.original == nil ? "Original unavailable" : nil, tint: album.display.resolvedTint.color)
+            let state = ExplorerCellState(entry: entry, style: style, selected: selected.contains(row.ref), highlighted: false, cut: false, artwork: row.image, tint: album.display.resolvedTint.color)
             if grid { ExplorerGridCell(state: state, model: model) }
             else { ExplorerListRow(state: state, model: model).padding(6).background(selected.contains(row.ref) ? album.display.resolvedTint.color.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: Design.Radius.control)) }
         }.buttonStyle(.pressCard)
             .motion(Design.Motion.quick, value: selected.contains(row.ref))
             .accessibilityLabel(row.title)
-            .accessibilityIdentifier("playlist.item." + (row.original?.name ?? "missing"))
+            .accessibilityIdentifier("playlist.item." + row.original.name)
             .contextMenu {
-                if let entry = row.original {
-                    Button("Show in Folder", systemImage: "folder") { model.revealAlbumOriginal(row.ref, from: id) }
-                    if entry.kind == .image || entry.kind == .video {
-                        Button("Use as Folder Cover", systemImage: "folder.badge.plus") { sheet = .folderCover(entry) }
-                    }
+                let entry = row.original
+                Button("Show in Folder", systemImage: "folder") { model.revealAlbumOriginal(row.ref, from: id) }
+                if entry.kind == .image || entry.kind == .video {
+                    Button("Use as Folder Cover", systemImage: "folder.badge.plus") { sheet = .folderCover(entry) }
                 }
                 if !album.smart {
                     Button("Rename", systemImage: "pencil") { ask(.alias(row.ref), row.title) }
@@ -1117,7 +1131,6 @@ struct AlbumDetailView: View {
                         }
                     }
                     if row.style?.hasAppearance == true { Button("Reset Item Appearance", systemImage: "arrow.counterclockwise") { model.changeAlbum(id) { $0.resetAppearance(for: row.ref) } } }
-                    if row.original == nil { Button("Relink Original", systemImage: "link") { sheet = .relink(row.ref) } }
                     if album.display.order == .manual {
                         Button("Move to Beginning", systemImage: "arrow.up.to.line") { model.reorderAlbumItems([row.ref], in: id, before: album.entries.first, basis: nil) }
                         Button("Move to End", systemImage: "arrow.down.to.line") { model.reorderAlbumItems([row.ref], in: id, before: nil, basis: nil) }
@@ -1142,10 +1155,11 @@ struct AlbumDetailView: View {
         let request = UUID(); reloadID = request
         loading = true; defer { if reloadID == request { loading = false } }
         do {
-            let references = album.entries + (album.shortcutStyles?.compactMap { $0.artwork?.source } ?? [])
+            let references = album.entries + (album.shortcutStyles?.compactMap { $0.artwork?.source } ?? []) + [album.cover?.source, album.music].compactMap { $0 }
             let values = try await model.resolveAlbumReferences(references)
             let smart = album.smart ? try await model.albumEntries(album) : []
             guard !Task.isCancelled, key == loadKey, reloadID == request else { return }
+            incompleteRepair = !model.inVault && model.albumMoveIndex.incomplete && references.contains { values[$0] == nil }
             resolved = values; matches = smart; lastLoadedKey = key; resolutionRevision = UUID()
             if !model.inVault, !album.smart {
                 let moves = Dictionary(values.compactMap { ref, entry -> (PublicFileIdentity, String)? in
@@ -1178,9 +1192,6 @@ struct AlbumDetailView: View {
             case .moveAlbum: AlbumTargetPicker(title: "Move Album", excluded: FileAlbum.descendants(of: id, in: model.playlists), rootAllowed: true, manualOnly: false) { model.moveAlbum(id, to: $0) }
             case .target(let move): AlbumTargetPicker(title: move ? "Move Items" : "Copy Items", excluded: [id], rootAllowed: false, manualOnly: true) { target in
                 if let target { model.transferAlbumShortcuts(selected, from: id, to: target, move: move); selecting = false; selected.removeAll() }
-            }
-            case .relink(let ref): LibraryFilePicker(title: "Relink Original", mode: .single, identifierPrefix: "album") { entries in
-                if let entry = entries.first, let replacement = model.albumReference(entry) { model.changeAlbum(id) { $0.relink(ref, to: replacement) } }
             }
             }
         }

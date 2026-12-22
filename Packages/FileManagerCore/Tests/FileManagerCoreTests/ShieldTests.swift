@@ -4,6 +4,27 @@ import XCTest
 /// Filter-list compiler, WebKit regex subset and pop-up policy. The seeded fuzz and the bundled-list
 /// corpus run in Tests/Host/ShieldChecks.swift; these pin the behavior the app relies on.
 final class ShieldTests: XCTestCase {
+    func testFiniteRegexBoundsNeverBecomeOpenEnded() throws {
+        for low in 0...18 {
+            for high in 0...82 {
+                let source = "aQ{\(low),\(high)}z"
+                guard low <= high && high <= 16 else {
+                    XCTAssertNil(WebKitRegex.convert(source), source)
+                    continue
+                }
+                let filters = try XCTUnwrap(WebKitRegex.convert(source), source)
+                let regex = try NSRegularExpression(pattern: "^(?:" + filters.joined(separator: "|") + ")$")
+                for count in 0...18 {
+                    let text = "a" + String(repeating: "Q", count: count) + "z"
+                    XCTAssertEqual(regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil,
+                                   (low...high).contains(count), "\(source), \(count)")
+                }
+            }
+        }
+        for source in ["aQ{3,}z", "aQ{0,}z", "aQ{64,}z"] { XCTAssertNotNil(WebKitRegex.convert(source), source) }
+        for source in ["aQ{2,65}z", "aQ{2,066}z", "aQ{2,foo}z", "aQ{2,  }z"] { XCTAssertNil(WebKitRegex.convert(source), source) }
+    }
+
     func testCompilerSplitsListsIntoValidWebKitDocuments() throws {
         let list = """
         ||ads.example^

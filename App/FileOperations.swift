@@ -373,11 +373,11 @@ extension AppModel {
             switch target {
             case .vaultFolder(let parent): entry = Self.entry(try await self.vault.createText(name: value, text: "", parent: parent, uniquing: true, session: session))
             case .publicFolder(let folder):
-                let path = try await self.publicStore.save(Data(), named: value, in: folder)
+                let receipt = try await self.publicStore.savePublication(Data(), named: value, in: folder), path = receipt.path
                 entry = ExplorerEntry(id: path, name: (path as NSString).lastPathComponent, kind: FileKind(extension: ExplorerArrangement.pathExtension(path)),
-                                      size: 0, modified: Date(), publicPath: path)
+                                      size: 0, modified: Date(), publicPath: path, publicIdentity: receipt.identity)
             }
-            self.recordUndo("New Text File", privateLibrary: privateMode, [entry.vaultID.map { ReversibleChange.vaultAdded([$0]) } ?? ReversibleChange.publicAdded([entry.id])])
+            self.recordUndo("New Text File", privateLibrary: privateMode, [entry.vaultID.map { ReversibleChange.vaultAdded([$0]) } ?? ReversibleChange.publicAdded([entry.id])], publicIdentities: entry.publicIdentity.map { [entry.id: $0] } ?? [:])
             guard token == self.epoch, privateMode == self.inVault else { return }
             self.highlighted = entry.id
             self.presentPreview(try await self.open(entry))
@@ -398,16 +398,18 @@ extension AppModel {
     func save(_ data: Data, named name: String, verb: String = "Created") {
         let target = creationTarget, privateMode = inVault, session = privateAlbumSession
         startJob(verb == "Saved" ? "Saving clipboard" : "Creating “" + name + "”", symbol: "doc.badge.plus", weight: .light) { job in
+            var witnesses: [String: PublicFileIdentity] = [:]
             let change: ReversibleChange
             switch target {
             case .vaultFolder(let parent):
                 let id = try await self.vault.importData(data, name: name, parent: parent, uniquing: true, session: session).id
                 change = .vaultAdded([id]); self.reveal(id.uuidString, of: job)
             case .publicFolder(let folder):
-                let path = try await self.publicStore.save(data, named: name, in: folder)
+                let receipt = try await self.publicStore.savePublication(data, named: name, in: folder), path = receipt.path
+                witnesses[path] = receipt.identity
                 change = .publicAdded([path]); self.reveal(path, of: job)
             }
-            let undo = self.recordUndo(verb == "Saved" ? "Paste" : "New File", privateLibrary: privateMode, [change])
+            let undo = self.recordUndo(verb == "Saved" ? "Paste" : "New File", privateLibrary: privateMode, [change], publicIdentities: witnesses)
             self.announce(job, verb + " “" + name + "”", symbol: "doc.badge.plus", undo: undo)
         }
     }
@@ -433,6 +435,7 @@ extension AppModel {
         guard !value.isEmpty, value != entry.name, !entry.inTrash, !entry.anchor else { return }
         let privateMode = inVault, session = privateAlbumSession, ids = identitiesForAction([entry])
         startJob("Renaming “" + entry.name + "”", symbol: "character.cursor.ibeam", weight: .light) { job in
+            var witnesses: [String: PublicFileIdentity] = [:]
             let change: ReversibleChange
             if let id = entry.vaultID {
                 try await self.vault.rename(id, name: value, session: session)
@@ -441,11 +444,12 @@ extension AppModel {
             } else if let path = entry.publicPath {
                 guard let id = ids[path] else { throw FMError.conflict }
                 let renamed = try await self.publicStore.rename(path, to: value, expectedIdentity: id)
+                witnesses[renamed] = id
                 try await self.relocatePublicReferences(from: path, to: renamed)
                 change = .publicRenamed([.init(from: path, to: renamed)])
                 self.reveal(renamed, of: job)
             } else { return }
-            let undo = self.recordUndo("Rename", privateLibrary: privateMode, [change])
+            let undo = self.recordUndo("Rename", privateLibrary: privateMode, [change], publicIdentities: witnesses)
             self.announce(job, "Renamed to “" + value + "”", symbol: "character.cursor.ibeam", undo: undo)
         }
     }
@@ -455,6 +459,7 @@ extension AppModel {
         guard !real.isEmpty else { return }
         let privateMode = inVault, session = privateAlbumSession, ids = identitiesForAction(real.map(\.entry))
         startJob("Renaming " + Self.count(real.count, "item"), symbol: "character.cursor.ibeam", weight: .light) { job in
+            var witnesses: [String: PublicFileIdentity] = [:]
             let change: ReversibleChange
             if real.contains(where: { $0.entry.vaultID != nil }) {
                 var map: [UUID: String] = [:], names: [ReversibleChange.VaultName] = []
@@ -468,11 +473,12 @@ extension AppModel {
                 let pairs = real.compactMap { change in change.entry.publicPath.map { (path: $0, name: change.name) } }
                 guard pairs.allSatisfy({ ids[$0.path] != nil }) else { throw FMError.conflict }
                 let renamed = try await self.publicStore.rename(pairs, identities: ids)
+                for (pair, target) in Swift.zip(pairs, renamed) { witnesses[target] = ids[pair.path] }
                 try await self.relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.path, Optional($0.1)) })
                 change = .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.path, to: $0.1) })
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
-            let undo = self.recordUndo("Rename", privateLibrary: privateMode, [change])
+            let undo = self.recordUndo("Rename", privateLibrary: privateMode, [change], publicIdentities: witnesses)
             self.announce(job, "Renamed " + Self.count(real.count, "item"), symbol: "character.cursor.ibeam", undo: undo)
         }
     }
@@ -634,6 +640,7 @@ extension AppModel {
         guard !items.isEmpty else { return }
         let privateMode = inVault, session = privateAlbumSession
         startJob("Restoring " + Self.count(items.count, "item"), symbol: "arrow.uturn.backward", weight: .light) { job in
+            var witnesses: [String: PublicFileIdentity] = [:]
             let change: ReversibleChange
             if privateMode {
                 let ids = try await self.eachChunk(items.compactMap(\.trashedID), job: job, names: Self.names(items, trashed: true)) { try await self.vault.restoreFromTrash($0, session: session).map(\.id) }
@@ -642,13 +649,13 @@ extension AppModel {
                 var paths: [String] = []
                 for item in items {
                     guard let id = item.trashedID else { continue }
-                    do { paths += try await self.publicStore.restoreFromTrash([id]) }
+                    do { let receipt = try await self.publicStore.restorePublication(id); paths.append(receipt.path); witnesses[receipt.path] = receipt.identity }
                     catch { if Self.stopsJob(error) { throw error }; job.fail(item.name, error) }
                 }
                 change = .publicAdded(paths)
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
-            let undo = self.recordUndo("Restore", privateLibrary: privateMode, [change])
+            let undo = self.recordUndo("Restore", privateLibrary: privateMode, [change], publicIdentities: witnesses)
             self.announce(job, "Restored " + Self.count(items.count - job.failures.count, "item"), symbol: "arrow.uturn.backward.circle.fill", undo: undo)
         }
     }
@@ -884,8 +891,9 @@ extension AppModel {
     func duplicate(_ entries: [ExplorerEntry]) {
         let items = entries.filter { !$0.inTrash }
         guard !items.isEmpty else { return }
-        let privateMode = inVault, session = privateAlbumSession
+        let privateMode = inVault, session = privateAlbumSession, originals = identitiesForAction(items)
         startJob("Duplicating " + Self.count(items.count, "item"), symbol: "plus.square.on.square") { job in
+            var witnesses: [String: PublicFileIdentity] = [:]
             let change: ReversibleChange
             if items.contains(where: { $0.vaultID != nil }) {
                 let made = try await self.eachChunk(items.compactMap(\.vaultID), job: job, names: Self.names(items)) { try await self.vault.duplicate($0, session: session) }
@@ -893,13 +901,17 @@ extension AppModel {
             } else {
                 var added: [String] = []
                 for path in PublicStore.topLevel(items.compactMap(\.publicPath)) {
-                    do { added += try await self.publicStore.duplicate([path]) }
+                    do {
+                        guard let original = originals[path] else { throw FMError.conflict }
+                        let receipt = try await self.publicStore.transferPublication(path, to: PublicStore.parent(of: path), copy: true, expectedIdentity: original)
+                        added.append(receipt.path); witnesses[receipt.path] = receipt.identity
+                    }
                     catch { if Self.stopsJob(error) { throw error }; job.fail((path as NSString).lastPathComponent, error) }
                 }
                 change = .publicAdded(added); self.reveal(added.last, of: job)
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
-            let undo = self.recordUndo("Duplicate", privateLibrary: privateMode, [change])
+            let undo = self.recordUndo("Duplicate", privateLibrary: privateMode, [change], publicIdentities: witnesses)
             self.announce(job, "Duplicated " + Self.count(items.count - job.failures.count, "item"), symbol: "plus.square.on.square", undo: undo)
         }
     }

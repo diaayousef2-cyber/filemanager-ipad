@@ -112,6 +112,7 @@ struct ExplorerEntry: Identifiable, Hashable, Sendable {
     var anchor = false
     var publicPath: String?
     var publicIdentity: PublicFileIdentity?
+    var presentationAlbumID: UUID?
     var albumBound = false
     var albumAlwaysLoop: ABLoop?
     /// Presentation only; the name/path used to open, export and edit
@@ -196,6 +197,12 @@ struct ExplorerListing: Sendable {
     var revision = 0
     func entry(_ id: String) -> ExplorerEntry? { index[id].map { items[$0] } }
 }
+/// A completed read can arrive after a synchronous tap or Back, before the next refresh starts.
+struct ExplorerReadOrigin: Equatable {
+    let request: UUID
+    let epoch: UUID
+    let context: String
+}
 /// A place in the explorer, for Back and Forward.
 struct ExplorerLocation: Equatable {
     var destination: Destination
@@ -240,15 +247,24 @@ final class AppModel: ObservableObject {
     @Published var settingsShown = false
     /// Items in the open library's Recently Deleted, for its tile below the root listing.
     @Published var trashCount: Int?
+    private var folderContext: String { Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: false) }
+    var folderReadOrigin: ExplorerReadOrigin {
+        ExplorerReadOrigin(request: refreshID, epoch: epoch, context: folderContext)
+    }
+    @discardableResult func publishDirectoryRows(_ rows: [ExplorerEntry], from origin: ExplorerReadOrigin) -> Bool {
+        guard folderReadOrigin == origin else { return false }
+        entries = rows
+        return true
+    }
     private var entriesContext: String?
     @Published var entries: [ExplorerEntry] = [] { didSet {
-        entriesContext = Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: false)
+        entriesContext = folderContext
         updateVisible()
     } }
     /// Filtered, sorted and grouped `entries` (or search results).
     let folderBackPages = FolderBackPages()
     @Published private(set) var listing = ExplorerListing()
-    var visible: [ExplorerEntry] { listing.items }
+    var visible: [ExplorerEntry] { listing.context == listingContext ? listing.items : [] }
     @Published var inVault = false
     @Published var breadcrumbs: [ExplorerEntry] = []
     @Published var notice: String?
@@ -331,7 +347,8 @@ final class AppModel: ObservableObject {
     /// Searches the whole library rather than the current folder.
     @Published var searchEverywhere = false { didSet { if oldValue != searchEverywhere { searchChanged() } } }
     @Published var searching = false
-    var searchResults: [ExplorerEntry]?
+    private var searchResultsContext: String?
+    var searchResults: [ExplorerEntry]? { didSet { searchResultsContext = searchResults == nil ? nil : listingContext } }
     var searchTask: Task<Void, Never>?
     @Published var ascending = true { didSet { UserDefaults.standard.set(ascending, forKey: "ascending"); updateVisible() } }
     @Published var sort = SortKey.name {
@@ -550,7 +567,7 @@ final class AppModel: ObservableObject {
     var atLibraryRoot: Bool { destination == .files && breadcrumbs.isEmpty && !searchingEverywhere && itemQuery.isEmpty }
     /// Selected items in listing order.
     var selectedEntries: [ExplorerEntry] {
-        guard !selection.isEmpty else { return [] }
+        guard !selection.isEmpty, listing.context == listingContext else { return [] }
         if selection.count * 8 < listing.items.count {
             return selection.compactMap { listing.index[$0] }.sorted().map { listing.items[$0] }.filter { selectionWitnesses[$0.id] == ExplorerSelectionWitness($0) }
         }
@@ -575,7 +592,12 @@ final class AppModel: ObservableObject {
         visibilityTask?.cancel()
         let request = UUID(); visibilityID = request
         let sortKey = effectiveSort
-        let sourceContext = searchResults == nil ? entriesContext : listingContext
+        let sourceContext = searchResults == nil ? entriesContext : searchResultsContext
+        guard sourceContext == listingContext else {
+            // The new directory/search owns the next arrangement. Ignore even an
+            // empty result for the old folder: it must not clear today's selection.
+            stopReadingLengths(); filtering = false; return
+        }
         var source = searchResults ?? entries
         if sortKey == .length { source = withLengths(source) } else { stopReadingLengths() }
         guard !source.isEmpty else {
@@ -605,7 +627,8 @@ final class AppModel: ObservableObject {
                     }
                     return ExplorerListing(context: sourceContext, items: result.items, sections: result.sections, index: index)
                 }
-                try Task.checkCancellation(); guard epoch == token, visibilityID == request else { return }
+                try Task.checkCancellation()
+                guard epoch == token, visibilityID == request, sourceContext == listingContext else { return }
                 listingRevision += 1
                 var published = arranged; published.revision = listingRevision
                 listing = published
@@ -669,7 +692,7 @@ final class AppModel: ObservableObject {
             updateVisible(debounce: true); return
         }
         searching = true
-        let token = epoch, privateMode = listsVault
+        let token = epoch, privateMode = listsVault, context = listingContext
         searchTask = Task {
             defer { if token == epoch, request == searchRequest { searching = false } }
             do {
@@ -686,9 +709,12 @@ final class AppModel: ObservableObject {
                     let items = query.text.isEmpty ? try await publicStore.allFiles() : try await publicStore.search(query.text)
                     results = items.map { item in var entry = Self.entry(item); entry.location = PublicStore.parent(of: item.path); return entry }
                 }
-                try Task.checkCancellation(); guard token == epoch, privateMode == listsVault else { return }
+                try Task.checkCancellation()
+                guard token == epoch, request == searchRequest, context == listingContext, privateMode == listsVault else { return }
                 searchResults = results; updateVisible()
-            } catch is CancellationError {} catch { if token == epoch { notice = error.localizedDescription } }
+            } catch is CancellationError {} catch {
+                if token == epoch, request == searchRequest, context == listingContext { notice = error.localizedDescription }
+            }
         }
     }
     func start() async {
@@ -719,7 +745,7 @@ final class AppModel: ObservableObject {
         let requestID = UUID(); refreshID = requestID
         loading = true
         defer { if refreshID == requestID { loading = false } }
-        let token = epoch, privateMode = listsVault, folder = vaultFolder, path = publicFolder, collection = destination
+        let origin = folderReadOrigin, privateMode = listsVault, folder = vaultFolder, path = publicFolder, collection = destination
         var watched: URL?
         if !privateMode, collection == .files { watched = path.isEmpty ? publicStore.root : try? publicStore.fileURL(path) }
         folderWatcher.watch(watched)
@@ -731,19 +757,19 @@ final class AppModel: ObservableObject {
         loadTask = work
         do {
             let loaded = try await work.value
-            guard token == epoch, requestID == refreshID else { return }
+            guard folderReadOrigin == origin else { return }
             // Manual places arrive with the listing, so the folder never shows another order first.
             if sort == .manual, browsingFolder {
                 let rankRequest = manualRankRequest
                 let ranks = await loadManualOrder(for: loaded)
-                guard token == epoch, requestID == refreshID else { return }
+                guard folderReadOrigin == origin else { return }
                 if sort == .manual, manualRankRequest == rankRequest { manualOrder = ranks }
             }
-            entries = loaded
+            guard publishDirectoryRows(loaded, from: origin) else { return }
             if searchingEverywhere { searchChanged() }
             if collection == .trash { trashCount = loaded.count }
             else if breadcrumbs.isEmpty { await refreshTrashCount() }
-        } catch is CancellationError {} catch { if token == epoch, requestID == refreshID { notice = error.localizedDescription } }
+        } catch is CancellationError {} catch { if folderReadOrigin == origin { notice = error.localizedDescription } }
     }
     /// Runs off the main actor: listing and mapping large libraries never blocks the UI.
     private nonisolated func loadPublic(collection: Destination, path: String) async throws -> [ExplorerEntry] {
@@ -917,11 +943,47 @@ final class AppModel: ObservableObject {
         guard path.hasPrefix(root) else { importURLs([url]); return }
         let relative = String(path.dropFirst(root.count))
         guard !inVault, !unlockPrompt, (try? PathPolicy.validate(relative)) != nil else { return }
-        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
-        let entry = ExplorerEntry(id: relative, name: url.lastPathComponent, kind: values?.isDirectory == true ? .folder : FileKind(extension: url.pathExtension),
-                                  size: Int64(values?.fileSize ?? 0), modified: values?.contentModificationDate ?? .distantPast, publicPath: relative)
-        show(.files)
-        if entry.folder { openFolder(entry) } else { reveal(entry); navigate(entry) }
+        // Revealing a parent and opening its child is one navigation intent. Starting a
+        // second navigation request here used to cancel the pending reveal before it ran.
+        guard let canonicalURL = try? publicStore.fileURL(relative),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: canonicalURL.path),
+              let type = attributes[.type] as? FileAttributeType, type == .typeDirectory || type == .typeRegular else {
+            notice = "This item is no longer available."; return
+        }
+        let isFolder = type == .typeDirectory
+        let target = isFolder ? relative : PublicStore.parent(of: relative)
+        let identity = PublicFileIdentity(attributes: attributes)
+        let fallback = ExplorerEntry(id: relative, name: canonicalURL.lastPathComponent, kind: FileKind(extension: canonicalURL.pathExtension),
+                                     size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
+                                     modified: attributes[.modificationDate] as? Date ?? .distantPast, publicPath: relative, publicIdentity: identity)
+        remember()
+        if albumBrowserVisible || albumBrowserModal { closeAlbums() }
+        let origin = fileInteractionSession, request = UUID(); navigationRequest = request
+        settingsShown = false; selecting = false; clearSearch()
+        destination = .files; breadcrumbs = publicBreadcrumbs(target); highlighted = isFolder ? nil : relative
+        Task {
+            @MainActor func current() -> Bool {
+                request == navigationRequest && origin == fileInteractionSession && !inVault && !unlockPrompt
+                    && destination == .files && publicFolder == target
+            }
+            guard current() else { return }
+            await refresh()
+            guard !isFolder, current() else { return }
+            // Prefer the arranged siblings and the file's real name, artwork and annotation.
+            await visibilityTask?.value
+            guard current() else { return }
+            let entry = listing.context == listingContext ? listing.entry(relative) : nil
+            guard identity == nil || entry == nil || entry?.publicIdentity == identity else {
+                notice = "The file has moved or been replaced."; return
+            }
+            guard entry != nil || identity != nil else { notice = "This file is no longer available."; return }
+            let source = entry ?? fallback
+            do {
+                let file = try await open(source)
+                guard current() else { return }
+                present(file, queue: source.kind.media ? visible.filter { $0.kind == source.kind } : [])
+            } catch { if current() { notice = FileJob.message(error) } }
+        }
     }
     /// Capture the token in the initiating UI action, not when a long render eventually
     /// finishes. Reopening the same backup may give identical item IDs a *new* session.

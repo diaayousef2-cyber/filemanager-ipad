@@ -18,6 +18,31 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const source = readFileSync(join(root, 'App/Browser/Reader.js'), 'utf8');
 const run = new vm.Script(source + '\nfmReaderExtract(document, pageURL)');
 const sandbox = vm.createContext({ URL, document: undefined, pageURL: '' });
+// This separate, always-run production probe runs on every page, before the person
+// requests Reader. Icon metadata must not disable article detection or pull-to-refresh.
+{
+  const swift = readFileSync(join(root, 'App/Browser/ReaderMode.swift'), 'utf8');
+  const literal = swift.match(/static let probe = #"""([\s\S]*?)"""#/);
+  if (!literal) throw Error('Reader probe source unavailable');
+  const probe = new vm.Script('(() => {' + literal[1] + '})()');
+  const dom = new JSDOM('<html><link rel="icon" href="/oversized"><link rel="icon" href="/small" sizes="16x16"><link rel="icon" href="/winner" sizes="16x16 64x64"><body><article><p></p></article></body></html>', { url:'https://fixture.example/article' });
+  try {
+    const document = dom.window.document, icons = document.querySelectorAll('link');
+    const sandbox = {document, getComputedStyle: () => ({overscrollBehaviorY: 'contain'})};
+    document.querySelector('p').textContent = 'word '.repeat(350);
+    for (const raw of ['16x16 '.repeat(200_000), 'x'.repeat(4097), '0x0 -256x-256 bad 16xyz', 'any', '4294967295x4294967295']) {
+      icons[0].setAttribute('sizes',raw);
+      const result=probe.runInNewContext(sandbox,{timeout:5000});
+      if (!result.reader || !result.overscroll || result.icon !== 'https://fixture.example/winner')
+        throw Error('Ordinary malformed favicon interrupted independent page features');
+    }
+    icons[0].setAttribute('sizes','16x16 512x512');
+    if (probe.runInNewContext(sandbox).icon !== 'https://fixture.example/oversized') throw Error('multiple ordinary sizes');
+    if (probe.runInNewContext({document:{documentElement:null,body:null,querySelectorAll:()=>[]},getComputedStyle:()=>{throw Error('no root')}}).overscroll)
+      throw Error('bodyless document must not disable refresh');
+    console.log('Reader page probe: bounded malformed icon, valid sizes, article/overscroll and rootless page passed.');
+  } finally { dom.window.close(); }
+}
 const seed = Number(process.argv[2] || 0x5eed2026) >>> 0;
 const cases = Number(process.argv[3] || 600);
 

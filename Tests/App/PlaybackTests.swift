@@ -101,7 +101,7 @@ import FileManagerCore
         let key = SymmetricKey(size: .bits256), id = UUID()
         try await BackgroundWork.run { try CryptoReader.write(from: source, to: sealed, master: key, id: id) }
         let file = try CryptoReader(url: sealed, master: key, expectedID: id)
-        let loader = EncryptedAssetLoader(reader: file, name: "long.wav")
+        let loader = try XCTUnwrap(EncryptedAssetLoader(reader: file, name: "long.wav", sourceID: UUID()))
         defer { withExtendedLifetime(loader) {}; file.revoke() }
         let tracks = try await loader.asset.loadTracks(withMediaType: .audio), track = try XCTUnwrap(tracks.first)
         let reader = try AVAssetReader(asset: loader.asset)
@@ -137,7 +137,7 @@ import FileManagerCore
         let key = SymmetricKey(size: .bits256), id = UUID(), file = root.appendingPathComponent("large.dat")
         try CryptoReader.write(data: movie, to: file, master: key, id: id)
         let reader = try CryptoReader(url: file, master: key, expectedID: id)
-        let loader = EncryptedAssetLoader(reader: reader, name: "large.mp4")
+        let loader = try XCTUnwrap(EncryptedAssetLoader(reader: reader, name: "large.mp4", sourceID: UUID()))
         let begun = Date()
         let playable = try await loader.asset.load(.isPlayable)
         XCTAssertTrue(playable)

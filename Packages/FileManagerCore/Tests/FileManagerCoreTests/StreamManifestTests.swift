@@ -245,5 +245,15 @@ final class StreamManifestTests: XCTestCase {
         let pieces = try StreamCatalog.dashPieces(joined, representations: tracks[0].representations, indexes: [:])
         XCTAssertEqual(pieces.filter(\.isInit).count, 2)
         XCTAssertEqual(Set(pieces.map(\.region)), [0, 1])
+        for value in ["-1", "0", "16385", "unknown"] {
+            let source = periods.replacingOccurrences(of: #"height="1080""#, with: #"width="\#(value)" height="\#(value)""#)
+            let parsed = try DASHPresentation(data: Data(source.utf8), base: base)
+            let ignored = try XCTUnwrap(parsed.representations.first { $0.id.hasSuffix("m1") })
+            XCTAssertNil(ignored.width); XCTAssertNil(ignored.height)
+            let chosen = StreamCatalog.dashTracks(parsed, selection: StreamSelection(video: first.id))
+            XCTAssertEqual(chosen.first?.representations.map(\.height), [720, 720])
+        }
+        XCTAssertEqual(DASHPresentation.dimension("16384"), 16_384)
+        XCTAssertNil(DASHPresentation.dimension(nil))
     }
 }

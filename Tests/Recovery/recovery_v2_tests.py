@@ -162,6 +162,24 @@ class RecoveryV2Tests(unittest.TestCase):
         after = {p.name: p.read_bytes() for p in backup.rglob("*") if p.is_file()}
         self.assertEqual(before, after, "the backup is never modified")
 
+    def test_missing_declared_second_library_keeps_primary_and_warns(self):
+        backup, output = self.copy("missing-declared-second")
+        # Simulate an incomplete backup, using only this test's synthetic copy.
+        secondary = next(p for p in backup.iterdir() if p.is_dir())
+        secondary.rename(backup.parent / "omitted-secondary")
+        before = {p.name: p.read_bytes() for p in backup.iterdir() if p.is_file()}
+        progress = []
+        recover.recover(backup, output, PASSCODE, lambda message, *_: progress.append(message))
+        report = self.report(output)
+        self.assertTrue(report["incomplete"])
+        self.assertEqual(len(report["warnings"]), 1)
+        self.assertIn("second library", report["warnings"][0])
+        self.assertIn(report["warnings"][0], progress[-1])
+        self.assertEqual(report["problems"], [])  # no damaged main files
+        self.assertEqual((output / "Trips" / "note.txt").read_bytes(), b"note body\n")
+        self.assertFalse((output / "Second Library").exists())
+        self.assertEqual(before, {p.name: p.read_bytes() for p in backup.iterdir() if p.is_file()})
+
     def test_wrong_and_malformed_passcodes(self):
         backup, output = self.copy("wrong")
         for secret in ["1111", "48260", "12ab", "", "４８２６"]:

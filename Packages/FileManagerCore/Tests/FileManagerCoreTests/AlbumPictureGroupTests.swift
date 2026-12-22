@@ -38,6 +38,48 @@ final class AlbumPictureGroupTests: XCTestCase {
         PictureGroupMember(id: id, source: PlaylistReference(path: path), name: path, kind: "video")
     }
 
+    func testOnePublicPathChangeMatchesGeneralResolverAtUnicodeDirectoryBoundaries() {
+        let paths = ["", "/", "/a", "//a", "a/", "a//b", "a///b", "a/b.mov", "ab/b.mov",
+                     "a/\u{301}x", "café", "cafe\u{301}/child", "日本語/項目", "👩‍💻/🎞️/movie", "👩‍💻2/child"]
+        for from in paths where !from.isEmpty {
+            for target: String? in [nil, "New", "🚀/Folder"] {
+                let one = PublicPathMap([(from, target)])
+                let general = PublicPathMap([(from, target), ("unrelated/other", "other")])
+                for path in paths { XCTAssertEqual(one.resolve(path), general.resolve(path), "Source \(from), candidate \(path)") }
+            }
+        }
+    }
+
+    func testSparseGroupMovesReuseUntouchedQueuesAndDeletionPrunesOnlyRemovedMembers() throws {
+        let shared = (0..<PictureGroups.queueLimit).map { PlaylistReference(path: "Archive/\($0).mp4") }
+        var members = (0..<PictureGroups.memberLimit).map { i in
+            var m = member("Videos/\(i).mp4"); m.queue = shared; return m
+        }
+        let needle = PlaylistReference(path: "Folder/clip.mp4"), kept = members[0].id, removed = members[1].id
+        members[1].source = needle
+        members[2].queue[425] = needle; members[2].queue[426] = needle
+        let group = PictureGroup(name: "Windows", members: members, cover: .live(member: removed), synced: [kept, removed])
+        XCTAssertNil(PictureGroups.relocated([group], from: "NotReferenced", to: "New"))
+        let moved = try XCTUnwrap(PictureGroups.relocated([group], from: "Folder", to: "Moved")?.first)
+        XCTAssertEqual(moved.members[1].source.path, "Moved/clip.mp4"); XCTAssertEqual(moved.members[1].name, "clip.mp4")
+        XCTAssertEqual(moved.members[2].queue[425].path, "Moved/clip.mp4")
+        XCTAssertEqual(moved.members[2].queue[426], moved.members[2].queue[425])
+        XCTAssertEqual(moved.cover, group.cover); XCTAssertEqual(moved.synced, group.synced)
+        shared.withUnsafeBufferPointer { expected in
+            moved.members[0].queue.withUnsafeBufferPointer { actual in
+                XCTAssertEqual(expected.baseAddress, actual.baseAddress, "Unchanged queue keeps its native Array storage")
+            }
+            moved.members[1].queue.withUnsafeBufferPointer { actual in
+                XCTAssertEqual(expected.baseAddress, actual.baseAddress, "Moving a source does not rebuild its unrelated queue")
+            }
+        }
+        let deleted = try XCTUnwrap(PictureGroups.relocated([moved], from: "Moved", to: nil)?.first)
+        XCTAssertEqual(deleted.members.map(\.id), members.map(\.id).filter { $0 != removed })
+        XCTAssertEqual(deleted.members[1].queue.count, shared.count - 2)
+        XCTAssertEqual(deleted.cover, .mosaic); XCTAssertTrue(deleted.synced.isEmpty)
+        XCTAssertEqual(members[2].queue[425], needle, "The prior snapshot stays immutable")
+    }
+
     func testRecaptureMatchesWindowsBeforeDuplicateSourcesAndKeepsCover() throws {
         let a = member("same.mp4"), b = member("same.mp4"), c = member("other.mp4")
         let cover = PictureGroupCover.custom(member: b.id, thumbnailData: ThumbnailChoice.still(at: 4).encoded())

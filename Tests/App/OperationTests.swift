@@ -197,7 +197,7 @@ import FileManagerCore
         model.newFolder("Other"); try await model.settled()
         XCTAssertNil(model.redoTitle, "new work clears Redo")
         // The history keeps the newest fifty steps.
-        for index in 0..<55 { model.recordUndo("Step \(index)", privateLibrary: false, [.publicAdded(["x\(index)"])]) }
+        for index in 0..<55 { model.recordUndo("Step \(index)", privateLibrary: false, [.publicTrashed([UUID()])]) }
         XCTAssertEqual(model.history.undoSteps.filter { !$0.privateLibrary }.count, UndoHistory.depth)
         XCTAssertEqual(model.undoTitle, "Undo Step 54")
     }

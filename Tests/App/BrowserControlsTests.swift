@@ -31,8 +31,13 @@ import XCTest
         browser.setTabOption(\.appearance, to: .dark)
         browser.navigate("http://127.0.0.1:8765/browser-platform/appearance")
         try await waitForPage("Appearance timing", in: browser)
-        let firstFilter = try await view.evaluateJavaScript("window.firstFilter") as? String
-        XCTAssertTrue(firstFilter?.contains("invert(1)") == true, "The dark palette should be installed before the page starts painting")
+        let firstCanvas = try await view.evaluateJavaScript("window.firstCanvas") as? String
+        let firstTheme = try await view.evaluateJavaScript("window.firstTheme") as? Bool
+        XCTAssertEqual(firstTheme, true, "The site's first script must see the requested native appearance.")
+        XCTAssertEqual(firstCanvas, "rgb(22, 22, 22)", "A light-only page must start on a dark canvas, before the body exists.")
+        try await wait {
+            (try? await view.evaluateJavaScript("getComputedStyle(document.documentElement).filter")) as? String == "invert(1) hue-rotate(180deg)"
+        }
     }
 
     func testAddressRoutingAndScopedTabOrder() throws {
@@ -472,8 +477,15 @@ import XCTest
         try await waitForPage("First browser fixture", in: browser)
         let dark = try await view.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches") as? Bool
         XCTAssertEqual(dark, true)
-        let filter = try await view.evaluateJavaScript("getComputedStyle(document.documentElement).filter") as? String
-        XCTAssertTrue(filter?.contains("invert(1)") == true)
+        // This page declares native light/dark support. Inverting that transparent canvas
+        // would undo the site's own theme. A genuinely white painted body still needs adaptation.
+        try await wait {
+            (try? await view.evaluateJavaScript("document.documentElement.hasAttribute('data-fm-appearance-ready') && getComputedStyle(document.documentElement).filter === 'none'")) as? Bool == true
+        }
+        _ = try await view.evaluateJavaScript("document.body.style.backgroundColor = '#fff'; true")
+        try await wait {
+            (try? await view.evaluateJavaScript("getComputedStyle(document.documentElement).filter.includes('invert(1)')")) as? Bool == true
+        }
         let nativeDark = try await view.callAsyncJavaScript("""
             document.body.style.backgroundColor = '#171717';
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

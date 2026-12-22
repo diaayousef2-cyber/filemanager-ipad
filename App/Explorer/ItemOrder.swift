@@ -34,7 +34,7 @@ import FileManagerCore
             let loader: EncryptedAssetLoader?
             let asset: AVURLAsset
             if let url = file.url { asset = AVURLAsset(url: url); loader = nil }
-            else if let reader = file.reader { let made = EncryptedAssetLoader(reader: reader, name: entry.name); loader = made; asset = made.asset }
+            else if let reader = file.reader, let made = EncryptedAssetLoader(reader: reader, name: entry.name, sourceID: file.id) { loader = made; asset = made.asset }
             else { return -1 }
             let length = (try? await asset.load(.duration).seconds) ?? -1
             withExtendedLifetime(loader) {}

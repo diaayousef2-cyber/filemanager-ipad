@@ -206,6 +206,67 @@ import FileManagerCore
         model.lock()
     }
 
+    func testPreviousDirectoryCannotPublishOrReceiveTapsAfterNavigation() async throws {
+        let model = AppModel.testing(root); await model.start(); try await settle(model)
+        let projects = try XCTUnwrap(model.visible.first { $0.name == "Projects" })
+        model.addSelection(projects)
+        model.search = "Projects"; try await settle(model)
+        XCTAssertEqual(model.selectedEntries.map(\.id), [projects.id])
+        model.search = ""; try await settle(model)
+        XCTAssertEqual(model.selectedEntries.map(\.id), [projects.id])
+        let origin = model.folderReadOrigin
+        let rows = model.listing
+        let coordinator = ExplorerCoordinator(model: model)
+        let view = coordinator.makeView()
+        defer { coordinator.tearDown() }
+        let collection = try XCTUnwrap(view.subviews.compactMap { $0 as? ExplorerUICollectionView }.first)
+        var state = ExplorerCollectionState(); state.context = model.listingContext; state.listing = rows
+        coordinator.update(state, reduceMotion: true)
+        let position = try XCTUnwrap(coordinator.dataSource.indexPath(for: projects.id))
+        XCTAssertNotNil(coordinator.entry(at: position)); XCTAssertFalse(collection.isHidden)
+        model.openFolder(projects)
+        // No await: refresh() for Projects has not begun, and UIKit still has the old state.
+        XCTAssertEqual(origin.request, model.folderReadOrigin.request)
+        XCTAssertNotEqual(origin.context, model.folderReadOrigin.context)
+        XCTAssertFalse(model.publishDirectoryRows(rows.items, from: origin))
+        XCTAssertTrue(model.visible.isEmpty); XCTAssertTrue(model.selectedEntries.isEmpty)
+        XCTAssertNil(coordinator.entry(at: position))
+        state.context = model.listingContext
+        coordinator.update(state, reduceMotion: true)
+        XCTAssertTrue(collection.isHidden)
+        try await settle(model)
+        state.listing = model.listing
+        coordinator.update(state, reduceMotion: true)
+        XCTAssertFalse(collection.isHidden)
+        XCTAssertEqual(model.listing.context, model.listingContext)
+        XCTAssertFalse(model.visible.contains { $0.id == projects.id })
+    }
+
+    func testOpenFromFilesLeavesContainingFolderBehindMediaAndIgnoresSupersededIntent() async throws {
+        let model = AppModel.testing(root); await model.start()
+        let folder = try await model.publicStore.createFolder("Footage", in: "Projects")
+        let path = folder + "/Loop.mp4", url = try model.publicStore.fileURL(path)
+        try await WorkspaceDebugFixture.makeVideo(url, frames: 6)
+        defer { model.stage.closeAll() }
+        model.openStandardFolder("Downloads"); try await settle(model)
+        model.openIncoming(url)
+        try await waitForListing(model) { model.stage.mainItem != nil }
+        let item = try XCTUnwrap(model.stage.mainItem)
+        XCTAssertEqual(item.file.entry.id, path)
+        XCTAssertEqual(model.breadcrumbs.map(\.id), ["Projects", folder])
+        model.stage.close(item.id)
+        XCTAssertEqual(model.publicFolder, folder); XCTAssertEqual(model.highlighted, path)
+        XCTAssertNotNil(model.visible.first { $0.id == path && $0.publicIdentity != nil })
+        model.goBack(); try await settle(model)
+        XCTAssertEqual(model.publicFolder, "Downloads", "The Files intent must not insert a phantom root into Back history")
+
+        // No suspension: later navigation wins, even before the queued open starts.
+        model.openIncoming(url); model.goRoot(); try await settle(model)
+        XCTAssertTrue(model.atLibraryRoot); XCTAssertNil(model.stage.mainItem); XCTAssertNil(model.opened)
+        model.openIncoming(url); model.unlockPrompt = true; try await settle(model)
+        XCTAssertNil(model.stage.mainItem); XCTAssertNil(model.opened)
+    }
+
     func testParentPreviewIsBoundedAndDoesNotRecurseOrWriteToPublicFolder() async throws {
         let model = AppModel.testing(root); await model.start()
         let top = model.publicStore.root
@@ -273,11 +334,16 @@ import FileManagerCore
         defer { model.lock() }
         model.newFolder("Private source"); try await settle(model)
         let folder = try XCTUnwrap(model.entries.first { $0.name == "Private source" })
+        model.createAlbum("Private album", parent: nil, adding: [folder])
+        await model.playlistSave?.value
+        let saved = try await model.vault.albumSnapshot()
+        let album = try XCTUnwrap(saved.albums.first { $0.name == "Private album" })
+        XCTAssertEqual(album.entries.map(\.item), [folder.vaultID])
         model.openFolder(model.publicMirror); try await settle(model)
         let projects = try XCTUnwrap(model.entries.first { $0.name == "Projects" })
         model.openFolder(projects); try await settle(model)
         XCTAssertTrue(model.inPublicMirror)
-        model.openAlbumEntry(folder, album: FileAlbum(name: "Private album"), queue: [])
+        model.openAlbumEntry(folder, album: album, queue: [])
         try await settle(model)
         XCTAssertFalse(model.inPublicMirror)
         XCTAssertEqual(model.breadcrumbs.map(\.id), [folder.id])

@@ -286,7 +286,18 @@ import FileManagerCore
             await source.discardCachedInput()
             let after = await source.frame(at: 0, maxSide: 8); XCTAssertEqual(after?.image.width, 8)
         }
+        // Cancelled presentation tasks cannot publish a frame or poison the
+        // cached native parser; a new request for the same input still works.
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await sealed.frame(at: 1, maxSide: 16)
+        }
+        let hidden = await cancelled.value; XCTAssertNil(hidden)
+        let resumed = await sealed.frame(at: 1, maxSide: 16); XCTAssertEqual(resumed?.index, 1)
         await vault.release(reader)
+        let revokedPoster = await sealed.frame(at: 0, maxSide: 8); XCTAssertNil(revokedPoster)
+        let revokedFrame = await sealed.frame(at: 1, maxSide: 16); XCTAssertNil(revokedFrame)
+        let stillPlain = await plain.frame(at: 0, maxSide: 8); XCTAssertEqual(stillPlain?.index, 0)
         let files = try FileManager.default.contentsOfDirectory(atPath: base.path)
         XCTAssertEqual(Set(files), ["public.gif", "Private"], "File-backed preview creates no plaintext sibling")
     }

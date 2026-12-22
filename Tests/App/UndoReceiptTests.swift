@@ -23,6 +23,56 @@ import FileManagerCore
         XCTAssertTrue(trash.isEmpty)
     }
 
+    func testUndoWithoutPublicationReceiptNeverDeletesExternallyReplacedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        let receipt = try await model.publicStore.savePublication(Data([1]), named: "Note.txt", in: "Documents")
+        let path = try model.publicStore.fileURL(receipt.path), original = path.appendingPathExtension("original")
+        try FileManager.default.moveItem(at: path, to: original)
+        try Data([2]).write(to: path)
+        XCTAssertNil(model.recordUndo("Legacy action", privateLibrary: false, [.publicAdded([receipt.path])]))
+        XCTAssertNil(model.undoTitle, "Do not offer an Undo that could never safely run")
+        XCTAssertEqual(try Data(contentsOf: path), Data([2])); XCTAssertEqual(try Data(contentsOf: original), Data([1]))
+        let trash = try await model.publicStore.trashedItems(); XCTAssertTrue(trash.isEmpty)
+    }
+
+    func testPartialMultiFileUndoPreservesRedoOnlyForCompletedPublications() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        let a = try await model.publicStore.savePublication(Data([1]), named: "A.txt", in: "Documents")
+        let b = try await model.publicStore.savePublication(Data([2]), named: "B.txt", in: "Documents")
+        let step = try XCTUnwrap(model.recordUndo("Pair", privateLibrary: false, [.publicAdded([a.path, b.path])],
+                                                  publicIdentities: [a.path: a.identity, b.path: b.identity]))
+        let aURL = try model.publicStore.fileURL(a.path), bURL = try model.publicStore.fileURL(b.path), original = bURL.appendingPathExtension("original")
+        try FileManager.default.moveItem(at: bURL, to: original); try Data([3]).write(to: bURL)
+        model.undo(step: step); try await model.settled()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: aURL.path)); XCTAssertEqual(try Data(contentsOf: bURL), Data([3]))
+        XCTAssertNotNil(model.undoTitle); XCTAssertNotNil(model.redoTitle)
+        model.redo(); try await model.settled()
+        XCTAssertEqual(PublicFileIdentity.read(aURL), a.identity); XCTAssertEqual(try Data(contentsOf: bURL), Data([3]))
+        XCTAssertEqual(PublicFileIdentity.read(original), b.identity)
+    }
+
+    func testRedoOfRestoredItemRefusesSameNameReplacementFromFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        let receipt = try await model.publicStore.savePublication(Data([1]), named: "Note.txt", in: "Documents")
+        let gone = try await model.publicStore.moveToTrash([receipt.path], identities: [receipt.path: receipt.identity])
+        let step = try XCTUnwrap(model.recordUndo("Delete", privateLibrary: false, [.publicTrashed(gone)]))
+        model.undo(step: step); try await model.settled()
+        let path = try model.publicStore.fileURL(receipt.path)
+        XCTAssertEqual(PublicFileIdentity.read(path), receipt.identity)
+        let saved = path.appendingPathExtension("original")
+        try FileManager.default.moveItem(at: path, to: saved)
+        try Data([2]).write(to: path)
+        model.redo(); try await model.settled()
+        XCTAssertEqual(try Data(contentsOf: path), Data([2])); XCTAssertEqual(try Data(contentsOf: saved), Data([1]))
+        let trash = try await model.publicStore.trashedItems(); XCTAssertTrue(trash.isEmpty)
+    }
+
     func testStrictFolderCandidateWithUnrepresentableLinkDoesNotRetireOriginal() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start(); try await model.openTestVault()

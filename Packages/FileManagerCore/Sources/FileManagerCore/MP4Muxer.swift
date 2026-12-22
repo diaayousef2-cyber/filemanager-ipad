@@ -32,7 +32,7 @@ public final class MP4Muxer {
         public var regionShifts: [Int: Double]
     }
 
-    private struct Record {
+    private struct Record: Equatable {
         var track: Int32
         var size: UInt32
         var dts: Int64
@@ -41,6 +41,16 @@ public final class MP4Muxer {
         var sync: Bool
         var description: UInt16
         var region: UInt16
+
+        /// Shared by both passes. Do not silently collapse distinct descriptions or regions.
+        init?(_ sample: MediaSample, tracks: [MediaTrack], kinds: Set<MediaTrackKind>) throws {
+            guard tracks.indices.contains(sample.track), kinds.contains(tracks[sample.track].kind),
+                  tracks[sample.track].kind != .text, !sample.data.isEmpty, sample.data.count <= 512 * 1_048_576 else { return nil }
+            guard let track = Int32(exactly: sample.track), let description = UInt16(exactly: sample.description),
+                  let region = UInt16(exactly: sample.region) else { throw FMError.invalidData }
+            self.track = track; size = UInt32(sample.data.count); dts = sample.dts; cts = sample.cts
+            duration = sample.duration; sync = sample.sync; self.description = description; self.region = region
+        }
     }
     private struct Output {
         var kind: MediaTrackKind
@@ -68,6 +78,7 @@ public final class MP4Muxer {
     private var records: [[Record]] = []
     private var outputs: [Output] = []
     private var routing: [[Int: Int]] = []
+    private var sourceFormats: [[Int: MediaTrack]] = []
     private var order: [UInt8] = []
     private var header = Data()
     private var mediaBytes: Int64 = 0
@@ -80,8 +91,10 @@ public final class MP4Muxer {
     /// The first pass. Returns the length of the file `reader()` will produce.
     @discardableResult
     public func prepare(progress: (Int) -> Void = { _ in }) throws -> Summary {
+        // A failed second preparation must not leave the previous generation readable.
+        resetPlan()
+        defer { if summary == nil { resetPlan() } }
         guard !inputs.isEmpty, inputs.count <= 32 else { throw FMError.invalidData }
-        records = []; routing = []; outputs = []
         var sourceTracks: [[MediaTrack]] = []
         var counted = 0
         for input in inputs {
@@ -93,11 +106,8 @@ public final class MP4Muxer {
                     if Task.isCancelled { throw CancellationError() }
                     progress(counted)
                 }
-                guard sample.track >= 0, sample.track < source.tracks.count, input.kinds.contains(source.tracks[sample.track].kind),
-                      source.tracks[sample.track].kind != .text, !sample.data.isEmpty, sample.data.count <= 512 * 1_048_576 else { continue }
-                list.append(Record(track: Int32(sample.track), size: UInt32(sample.data.count), dts: sample.dts, cts: sample.cts,
-                                   duration: sample.duration, sync: sample.sync, description: UInt16(clamping: sample.description),
-                                   region: UInt16(clamping: sample.region)))
+                guard let record = try Record(sample, tracks: source.tracks, kinds: input.kinds) else { continue }
+                list.append(record)
                 guard list.count <= 20_000_000 else { throw FMError.tooLarge }
             }
             records.append(list)
@@ -125,6 +135,11 @@ public final class MP4Muxer {
                 outputs[output].samples.append((input, index))
             }
         }
+        // Keep the original selected track formats, not normalized output metadata.
+        // Descriptor bytes are COW-shared; demuxers can discover them late in either pass.
+        sourceFormats = sourceTracks.enumerated().map { input, tracks in
+            Dictionary(uniqueKeysWithValues: routing[input].keys.map { ($0, tracks[$0]) })
+        }
         let shifts = try normalize()
         layout()
         let video = outputs.first { $0.kind == .video }
@@ -137,6 +152,10 @@ public final class MP4Muxer {
                              width: video?.width ?? 0, height: video?.height ?? 0, regionShifts: shifts)
         summary = result
         return result
+    }
+
+    private func resetPlan() {
+        summary = nil; records = []; routing = []; sourceFormats = []; outputs = []; order = []; header = Data(); mediaBytes = 0
     }
 
     // MARK: Timeline
@@ -457,7 +476,7 @@ public final class MP4Muxer {
     public func reader() throws -> MediaByteSource {
         guard summary != nil else { throw FMError.invalidData }
         let sources = try inputs.map { try $0.open() }
-        return Writer(header: header, order: order, sources: sources, inputs: inputs, records: records, routing: routing)
+        return Writer(header: header, order: order, sources: sources, inputs: inputs, records: records, formats: sourceFormats)
     }
 
     private final class Writer: MediaByteSource {
@@ -468,25 +487,35 @@ public final class MP4Muxer {
         private let sources: [MediaSampleSource]
         private let inputs: [Input]
         private let records: [[Record]]
-        private let routing: [[Int: Int]]
+        private let formats: [[Int: MediaTrack]]
         private var consumed: [Int]
+        private var failure: Error?
+        private static var changed: FMError { .unsupported("The downloaded media changed while it was being saved. Try saving it again.") }
 
-        init(header: Data, order: [UInt8], sources: [MediaSampleSource], inputs: [Input], records: [[Record]], routing: [[Int: Int]]) {
-            buffer = header; self.order = order; self.sources = sources; self.inputs = inputs; self.records = records; self.routing = routing
+        init(header: Data, order: [UInt8], sources: [MediaSampleSource], inputs: [Input], records: [[Record]], formats: [[Int: MediaTrack]]) {
+            buffer = header; self.order = order; self.sources = sources; self.inputs = inputs; self.records = records; self.formats = formats
             consumed = Array(repeating: 0, count: sources.count)
         }
 
         func read(_ count: Int) throws -> Data {
+            if let failure { throw failure }
+            guard count > 0 else { return Data() }
             var result = Data()
-            result.reserveCapacity(count)
+            result.reserveCapacity(min(count, 1_048_576))
             while result.count < count {
                 if head >= buffer.count {
                     buffer = Data(); head = 0
                     guard position < order.count else { break }
-                    if position & 1023 == 0, Task.isCancelled { throw CancellationError() }
-                    let input = Int(order[position])
-                    position += 1
-                    buffer = try nextSample(input)
+                    do {
+                        if position & 1023 == 0 { try Task.checkCancellation() }
+                        let input = Int(order[position])
+                        guard let sample = try nextSample(input) else { throw Self.changed }
+                        position += 1
+                        // Length-driven consumers stop at the promised byte count, not on an
+                        // extra read. Validate EOF before releasing the final sample.
+                        if position == order.count { try validateEnd() }
+                        buffer = sample
+                    } catch { failure = error; throw error }
                 }
                 let take = min(count - result.count, buffer.count - head)
                 result.append(buffer[(buffer.startIndex + head)..<(buffer.startIndex + head + take)])
@@ -496,20 +525,35 @@ public final class MP4Muxer {
         }
 
         /// The next sample of `input` that the first pass kept.
-        private func nextSample(_ input: Int) throws -> Data {
+        private func nextSample(_ input: Int) throws -> Data? {
             let source = sources[input]
+            var visited = 0
             while let sample = try source.next() {
-                guard sample.track >= 0, sample.track < source.tracks.count, inputs[input].kinds.contains(source.tracks[sample.track].kind),
-                      source.tracks[sample.track].kind != .text, !sample.data.isEmpty, sample.data.count <= 512 * 1_048_576 else { continue }
+                visited += 1
+                if visited & 1023 == 0 { try Task.checkCancellation() }
+                guard let current = try Record(sample, tracks: source.tracks, kinds: inputs[input].kinds) else { continue }
                 let index = consumed[input]
+                guard index < records[input].count, records[input][index] == current else { throw Self.changed }
                 consumed[input] += 1
-                guard index < records[input].count else { break }
-                let record = records[input][index]
-                guard routing[input][Int(record.track)] != nil else { continue }
-                guard record.size == UInt32(sample.data.count), Int(record.track) == sample.track else { break }
-                return sample.data
+                if formats[input][sample.track] != nil { return sample.data }
             }
-            throw FMError.unsupported("The downloaded media changed while it was being saved. Try saving it again.")
+            guard consumed[input] == records[input].count else { throw Self.changed }
+            return nil
+        }
+
+        private func validateEnd() throws {
+            for input in sources.indices where !formats[input].isEmpty {
+                guard try nextSample(input) == nil else { throw Self.changed }
+                // Demuxers may discover descriptions while reading, so compare at EOF.
+                let tracks = sources[input].tracks
+                for (index, b) in formats[input] {
+                    guard tracks.indices.contains(index) else { throw Self.changed }
+                    let a = tracks[index]
+                    guard a.kind == b.kind, a.timescale == b.timescale, a.width == b.width, a.height == b.height,
+                          (inputs[input].language != nil || MediaLanguage.code(a.language) == MediaLanguage.code(b.language)),
+                          a.descriptions == b.descriptions else { throw Self.changed }
+                }
+            }
         }
     }
 }

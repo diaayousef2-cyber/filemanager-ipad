@@ -28,10 +28,10 @@ extension OpenFile {
     /// ImageIO may seek directly into encrypted images. Only requested chunks
     /// are authenticated and decoded, not an entire multi-megabyte HEIF/RAW file.
     /// The caller keeps the reader live until ImageIO completes.
-    nonisolated func imageSource() -> CGImageSource? {
+    nonisolated func imageSource(status: NativeReadStatus? = nil) -> CGImageSource? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         if let url { return CGImageSourceCreateWithURL(url as CFURL, options) }
-        guard let provider = seekableProvider() else { return nil }
+        guard let provider = seekableProvider(status: status) else { return nil }
         return CGImageSourceCreateWithDataProvider(provider, options)
     }
 
@@ -50,9 +50,9 @@ extension OpenFile {
                 let requested = Int(min(UInt64(count), reader.size - start))
                 var written = 0
                 while written < requested {
-                    // A one-shot ImageIO task may stop midread. A persistent PDF
-                    // parser, however, must never cache a partial range as EOF
-                    // merely because a gesture cancelled the current page.
+                    // One-shot decodes may stop midread. A persistent GIF/PDF
+                    // parser must not cache a partial range as EOF merely
+                    // because its current presentation task was cancelled.
                     guard context.status != nil || !Task.isCancelled else { return written }
                     let chunk = UInt64(CryptoReader.chunkSize), offset = start + UInt64(written)
                     let amount = min(Int(chunk - offset % chunk), requested - written)

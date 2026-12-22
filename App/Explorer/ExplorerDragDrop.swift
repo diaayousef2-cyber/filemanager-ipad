@@ -97,6 +97,7 @@ extension ExplorerCoordinator {
     // MARK: Drop
 
     func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
+        guard currentRows else { return false }
         if session.localDragSession != nil { return true }
         return model.canImport && session.hasItemsConforming(toTypeIdentifiers: [UTType.item.identifier])
     }
@@ -122,6 +123,10 @@ extension ExplorerCoordinator {
         return entry
     }
     func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
+        guard currentRows else {
+            if model.stage.preview.dropZone != nil { model.stage.preview.dropZone = nil }
+            return UICollectionViewDropProposal(operation: .forbidden)
+        }
         let dock = edgeDock(session, in: collectionView)
         if model.stage.preview.dropZone != dock?.side { model.stage.preview.dropZone = dock?.side }
         if dock != nil { return UICollectionViewDropProposal(operation: .copy, intent: .unspecified) }
@@ -142,6 +147,7 @@ extension ExplorerCoordinator {
         dropActive = false
         let session = coordinator.session
         model.stage.preview.dropZone = nil
+        guard currentRows else { return }
         let pointed = folder(at: session, in: collectionView).map(Self.target(of:))
         let open = model.browsingFolder ? model.openFolderTarget : nil
         if let local = session.localDragSession, let origin = local.localContext as? ExplorerDragContext {

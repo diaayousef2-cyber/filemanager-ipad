@@ -15,7 +15,8 @@ actor DownloadPlanJournal {
     struct Owner: Hashable, Sendable { var id: UUID; var session: UUID? }
     private struct Manifest: Codable { var header: StreamPlan; var pages: [[String]]; var counts: [Int] }
     private struct Generation { var ref: DownloadPlanReference; var parts: Set<String> }
-    private static let perPage = 256, maxPieces = 200_000, maxBytes = 4 * 1_048_576
+    static let maxPieces = 200_000
+    private static let perPage = 256, maxBytes = 4 * 1_048_576
     private let root: URL
     private let vault: VaultStore
     private var staged: [Owner: Generation] = [:]

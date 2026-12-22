@@ -53,7 +53,7 @@ struct SecuritySettingsView: View {
                     }
                     Button("Erase Second Library…", systemImage: "trash", role: .destructive) { confirmEraseSecond = true }
                 } header: { Text("Second Library") } footer: {
-                    Text("A second passcode opens a separate library that looks exactly like this one, for when you have to open the app in front of someone. Its files are encrypted with their own key. Only this library can change or erase it.")
+                    Text("A second passcode opens a separate library. Manage or erase it here using your main passcode.")
                 }
             }
             Section {
@@ -62,7 +62,7 @@ struct SecuritySettingsView: View {
                     .accessibilityIdentifier("security.findLost")
                 if let integrity { Text(integrity).font(.footnote).foregroundStyle(.secondary) }
             } header: { Text("Protection") } footer: {
-                Text("Files are encrypted with AES-256-GCM in authenticated 1 MB chunks. Find Lost Files puts back any file whose record was lost, for example to a crash during an import; nothing is ever deleted.")
+                Text("Find Lost Files can recover items missing after an interrupted import. It never deletes files.")
             }
         }
         .appNavigationTitle("Passcode & Security")

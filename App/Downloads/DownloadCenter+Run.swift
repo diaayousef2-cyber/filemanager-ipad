@@ -239,6 +239,7 @@ extension DownloadCenter {
 
     private func runFile(_ record: inout DownloadRecord, id: UUID, token: UUID, http: TransferHTTP, privately: Bool) async throws -> FileResult {
         let checkpoint = record.file ?? FileCheckpoint(url: record.source, name: record.name)
+        guard Self.validFileLayout(checkpoint) else { throw FMError.invalidData }
         let folder = writer.folder(id)
         var keys: CryptoBlobKeys?, blobURL: URL?, spoolKey: SymmetricKey?, spoolURL: URL?
         if privately {
@@ -362,9 +363,7 @@ extension DownloadCenter {
         guard let plan = record.plan, let progress = record.stream else { throw FMError.invalidData }
         let quality = plan.quality
         update(id) { $0.detail = quality; $0.live = plan.live; $0.stream = true }
-        guard progress.tracks.count == plan.tracks.count,
-              zip(progress.tracks, plan.tracks).allSatisfy({ (0...$1.pieces.count).contains($0.appended) && $0.length >= 0 })
-        else { throw FMError.invalidData }
+        guard Self.streamTotals(progress, plan: plan, referencedPieces: nil) != nil else { throw FMError.invalidData }
         if !privately, let committed = try await publicStore.recoverDownload(in: writer.folder(id), output: id) {
             // The public originals may have been edited after publication. Their
             // retained hard-link spools must NEVER be opened for rollback, even

@@ -99,6 +99,28 @@ import XCTest
         let first = app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch
         let third = app.descendants(matching: .any)["playlist.item.Clip 3.mp4"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(third.waitForExistence(timeout: 10))
+
+        func closePicture(_ clip: String, canvas: XCUIElement) {
+            let close = app.buttons["picture.close." + clip]
+            if !close.exists || !close.isHittable { canvas.tap() }
+            XCTAssertTrue(close.waitForExistence(timeout: 8)); close.tap()
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: canvas)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 8), .completed)
+        }
+        first.pinch(withScale: 2.1, velocity: 1.8)
+        let spread = app.descendants(matching: .any)["picture.canvas.Clip 1.mp4"].firstMatch
+        XCTAssertTrue(spread.waitForExistence(timeout: 12), "Spreading two fingers on an album card opens the same floating stage as a folder")
+        closePicture("Clip 1.mp4", canvas: spread)
+        let middle = app.descendants(matching: .any)["playlist.item.Clip 2.mp4"].firstMatch
+        XCTAssertTrue(middle.waitForExistence(timeout: 5))
+        let scroll = app.scrollViews.containing(.any, identifier: "playlist.item.Clip 2.mp4").firstMatch
+        let start = middle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let edge = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.012, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: edge)
+        let dock = app.descendants(matching: .any)["picture.canvas.Clip 2.mp4"].firstMatch
+        XCTAssertTrue(dock.waitForExistence(timeout: 12), "Dropping a held album card at the edge docks it")
+        XCTAssertLessThanOrEqual(dock.frame.minX, mainWindow(app).minX + 3)
+        closePicture("Clip 2.mp4", canvas: dock)
         app.buttons["View Options"].tap(); app.buttons["List"].tap()
         XCTAssertTrue(third.waitForExistence(timeout: 10))
         let listReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.exists && third.exists && third.frame.minY > first.frame.maxY }, object: nil)

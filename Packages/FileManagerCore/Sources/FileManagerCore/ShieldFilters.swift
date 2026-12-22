@@ -341,7 +341,8 @@ public struct ShieldRuleSet: Sendable {
 /// Converts Adblock Plus / uBlock Origin filter lists into WebKit content rules and shield data.
 /// Unsupported syntax is counted and skipped; nothing from a list is ever executed as code.
 public enum ShieldFilterCompiler {
-    public static let version = 4
+    // Compiled WebKit lists must not reuse older finite-quantifier semantics.
+    public static let version = 5
 
     public struct Options: Sendable {
         /// Build WebKit JSON (skip when the compiled lists are already cached and only page data is needed).

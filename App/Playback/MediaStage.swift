@@ -1518,8 +1518,9 @@ enum SleepTimer: Hashable {
                 guard self.musicRequest == request, self.musicFor == reference, origin == app.fileInteractionSession else { await self.release(file); return }
                 let asset: AVURLAsset
                 if let url = file.url { asset = AVURLAsset(url: url) }
-                else if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: entry.name); self.musicLoader = loader; self.musicReader = reader; asset = loader.asset }
-                else { return }
+                else if let reader = file.reader, let loader = EncryptedAssetLoader(reader: reader, name: entry.name, sourceID: file.id) {
+                    self.musicLoader = loader; self.musicReader = reader; asset = loader.asset
+                } else { await self.release(file); return }
                 let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
                 player.actionAtItemEnd = .none; player.isMuted = MediaSession.shared.globalMute
                 self.musicLoop = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main) { [weak self, weak player] _ in

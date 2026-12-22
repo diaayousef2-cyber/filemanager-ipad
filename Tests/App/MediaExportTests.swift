@@ -55,6 +55,40 @@ import FileManagerCore
         XCTAssertGreaterThan(player.time.value?.doubleValue ?? 0, 700)
         player.stop(); await vault.release(reader); await vault.lock()
     }
+    func testPrivateAppleAssetsKeepOpaquePerOpenIdentityAcrossInterleavedFrameReads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root, keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        func open(_ part: String) async throws -> OpenFile {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: "clip-duplicate-" + part, withExtension: "mp4", subdirectory: "WorkspaceMedia"))
+            let item = try await vault.importFile(url, name: "private-\(part).mp4", parent: nil)
+            let reader = try await vault.reader(for: item.id)
+            return OpenFile(entry: AppModel.entry(item), reader: reader)
+        }
+        let first = try await open("source"), second = try await open("excerpt")
+        let a = try XCTUnwrap(VideoSource(first)), b = try XCTUnwrap(VideoSource(second))
+        let same = try XCTUnwrap(VideoSource(first)), reopened = try XCTUnwrap(VideoSource(OpenFile(entry: first.entry, reader: first.reader)))
+        XCTAssertEqual(a.asset.url, same.asset.url); XCTAssertNotEqual(a.asset.url, b.asset.url)
+        XCTAssertNotEqual(a.asset.url, reopened.asset.url); XCTAssertEqual(a.asset.url.pathExtension, "mp4")
+        XCTAssertFalse(a.asset.url.absoluteString.contains("private-source"))
+        let readerA = try XCTUnwrap(first.reader), readerB = try XCTUnwrap(second.reader)
+        let odd = try XCTUnwrap(EncryptedAssetLoader(reader: readerA, name: "personal.secret?token#x", sourceID: UUID()))
+        XCTAssertFalse(odd.asset.url.absoluteString.contains("secret")); XCTAssertNil(odd.asset.url.query); XCTAssertNil(odd.asset.url.fragment)
+
+        let longSeconds = try await a.asset.load(.duration).seconds, shortSeconds = try await b.asset.load(.duration).seconds
+        XCTAssertEqual(longSeconds, 24, accuracy: 0.1); XCTAssertEqual(shortSeconds, 6, accuracy: 0.1)
+        let left = AVAssetImageGenerator(asset: a.asset), right = AVAssetImageGenerator(asset: b.asset)
+        for (generator, time, width, height) in [(left, 8.0, 80, 64), (right, 3.0, 60, 48), (left, 10.0, 80, 64), (right, 1.0, 60, 48)] {
+            generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
+            let frame = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600))
+            XCTAssertEqual(frame.image.width, width); XCTAssertEqual(frame.image.height, height)
+            XCTAssertEqual(frame.actualTime.seconds, time, accuracy: 0.05)
+        }
+        withExtendedLifetime((a, b)) {}
+        await vault.release(readerA); await vault.release(readerB); await vault.lock()
+    }
+
     func testEncryptedNativePlaybackAndEditedExports() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -64,7 +98,7 @@ import FileManagerCore
         let vault = VaultStore(root: root.appendingPathComponent("vault"), keys: MemoryDeviceKeyStore())
         try await vault.setup(passcode: "2468"); try await vault.importFile(original, parent: nil)
         let item = try await vault.list(parent: nil)[0], reader = try await vault.reader(for: item.id)
-        let loader = EncryptedAssetLoader(reader: reader, name: "fixture.mp4")
+        let loader = try XCTUnwrap(EncryptedAssetLoader(reader: reader, name: "fixture.mp4", sourceID: UUID()))
         let playable = try await loader.asset.load(.isPlayable); XCTAssertTrue(playable)
         var edits = VideoEdits(); edits.trimStart = 0.25; edits.trimEnd = 1.25; edits.cropWidth = 0.5; edits.quarterTurns = 1; edits.contrast = 1.2; edits.speed = 0.5
         var choice = ExportChoice(); choice.format = .gif

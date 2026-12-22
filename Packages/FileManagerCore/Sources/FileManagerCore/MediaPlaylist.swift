@@ -54,11 +54,22 @@ public struct PlaylistReference: Codable, Hashable, Sendable {
 /// two sequential substitutions. Longest directory match wins.
 public struct PublicPathMap: Sendable {
     private let paths: [String: String?]
+    private let single: (path: String, prefix: String, length: Int, target: String?)?
     public init(_ changes: [(from: String, to: String?)]) {
         paths = Dictionary(changes.filter { !$0.from.isEmpty && $0.from != $0.to }.map { ($0.from, $0.to) }, uniquingKeysWith: { _, last in last })
+        if paths.count == 1, let pair = paths.first {
+            single = (pair.key, pair.key + "/", pair.key.count, pair.value)
+        } else { single = nil }
     }
     public var isEmpty: Bool { paths.isEmpty }
     public func resolve(_ path: String) -> String? {
+        // A single rename/deletion is the normal case. Reject unrelated paths
+        // without allocating a String and searching a dictionary for every ancestor.
+        if let single {
+            if path == single.path { return single.target }
+            guard path.hasPrefix(single.prefix) else { return path }
+            return single.target.map { $0 + path.dropFirst(single.length) }
+        }
         var prefix = path
         while !prefix.isEmpty {
             if let target = paths[prefix] { return target.map { $0 + String(path.dropFirst(prefix.count)) } }

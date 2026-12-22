@@ -308,7 +308,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
                 // AVFoundation plays HLS, not DASH; saved DASH folders keep VLC (through the same server).
                 if ["mpd"].contains((file.entry.name as NSString).pathExtension.lowercased()) { usingVLC = true } else { asset = AVURLAsset(url: url) }
             } else if let url = file.url { asset = AVURLAsset(url: url) }
-            else if let reader = file.reader { let loader = EncryptedAssetLoader(reader: reader, name: file.entry.name); self.loader = loader; asset = loader.asset }
+            else if let reader = file.reader, let loader = EncryptedAssetLoader(reader: reader, name: file.entry.name, sourceID: file.id) { self.loader = loader; asset = loader.asset }
             guard asset != nil || usingVLC else { throw FMError.invalidData }
             // A host that refuses the playback session still plays (with the default session).
             if wantsPlay, !suspended { await MediaSession.shared.prepareAudio(for: self) }

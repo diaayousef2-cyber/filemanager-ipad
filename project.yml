@@ -34,7 +34,7 @@ targets:
         CFBundleDisplayName: File Manager
         CFBundleName: File Manager
         CFBundleShortVersionString: '2.3.0'
-        CFBundleVersion: '4'
+        CFBundleVersion: '5'
         UILaunchScreen: {}
         # Public audio and Picture in Picture keep playing in the background (A07).
         UIBackgroundModes: [audio]
@@ -51,7 +51,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         # Under LiveContainer the host's Info.plist decides; these keep a native build complete.
-        NSFaceIDUsageDescription: File Manager uses Face ID to open your private library after the folder sequence.
+        NSFaceIDUsageDescription: File Manager uses Face ID to confirm it is you.
         NSCameraUsageDescription: File Manager uses the camera to scan documents and to let websites you allow use it.
         NSMicrophoneUsageDescription: File Manager uses the microphone only for websites you allow and recordings you start.
         NSPhotoLibraryAddUsageDescription: File Manager saves images and videos to Photos when you ask it to.

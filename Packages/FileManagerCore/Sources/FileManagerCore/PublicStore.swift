@@ -255,14 +255,20 @@ public actor PublicStore {
     /// On-demand repair: scan names and filesystem identities, never file
     /// bytes. Stop as soon as every requested original has been found.
     public nonisolated func findAlbumOriginals(_ identities: Set<PublicFileIdentity>) throws -> [PublicFileIdentity: String] {
-        guard !identities.isEmpty else { return [:] }
+        try albumOriginalSearch(identities).paths
+    }
+    /// Budget exhaustion is not an error in the already verified part of
+    /// this result. It also does not prove that unvisited originals were deleted.
+    public nonisolated func albumOriginalSearch(_ identities: Set<PublicFileIdentity>, limit: Int = 500_000) throws -> (paths: [PublicFileIdentity: String], complete: Bool) {
+        guard !identities.isEmpty else { return ([:], true) }
+        try Task.checkCancellation()
         guard let enumerator = FileManager.default.enumerator(atPath: root.path) else { throw FMError.invalidData }
         let inodes = Set(identities.map(\.inode))
         var found: [PublicFileIdentity: String] = [:], visited = 0
         for case let path as String in enumerator {
             visited += 1
             if visited & 255 == 0 { try Task.checkCancellation() }
-            guard visited <= 500_000 else { throw FMError.tooLarge }
+            guard visited <= limit else { return (found, false) }
             let attributes = enumerator.fileAttributes ?? [:]
             if (path as NSString).lastPathComponent.hasPrefix(".") || attributes[.type] as? FileAttributeType == .typeSymbolicLink {
                 enumerator.skipDescendants(); continue
@@ -272,7 +278,7 @@ public actor PublicStore {
             found[identity] = path
             if found.count == identities.count { break }
         }
-        return found
+        return (found, true)
     }
     /// Names containing the query below `folder`, including folders.
     public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000, kinds: Set<FileKind>? = nil) async throws -> [PublicEntry] {
@@ -535,6 +541,9 @@ public actor PublicStore {
     /// Publishes bytes as a new file. One write to a protected staging file, then a rename.
     @discardableResult
     public nonisolated func save(_ data: Data, named name: String, in folder: String) async throws -> String {
+        try await savePublication(data, named: name, in: folder).path
+    }
+    public nonisolated func savePublication(_ data: Data, named name: String, in folder: String) async throws -> PublicPublication {
         try PathPolicy.filename(name)
         let pending = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: pending) }
@@ -544,12 +553,15 @@ public actor PublicStore {
         try FileSystemSupport.synchronizeCommit(handle)
         try handle.close()
         try Task.checkCancellation()
-        return try await publish(pending, named: name, in: folder, style: .number)
+        return try await publishWitnessed(pending, named: name, in: folder, style: .number)
     }
     /// Moves a finished temporary file into the library without copying its bytes.
     @discardableResult
     public func adopt(_ file: URL, named name: String, in folder: String) throws -> String {
-        try publish(file, named: name, in: folder, style: .number)
+        try adoptPublication(file, named: name, in: folder).path
+    }
+    public func adoptPublication(_ file: URL, named name: String, in folder: String) throws -> PublicPublication {
+        try publishWitnessed(file, named: name, in: folder, style: .number)
     }
     nonisolated static func renameExclusively(_ item: URL, to target: URL) throws {
         let code = item.withUnsafeFileSystemRepresentation { source in target.withUnsafeFileSystemRepresentation { destination -> Int32 in
@@ -797,6 +809,9 @@ public actor PublicStore {
     /// several items share a folder named after the archive. Zipping runs outside the actor.
     @discardableResult
     public nonisolated func compress(_ paths: [String], in folder: String, name: String) async throws -> String {
+        try await compressPublication(paths, in: folder, name: name).path
+    }
+    public nonisolated func compressPublication(_ paths: [String], in folder: String, name: String) async throws -> PublicPublication {
         let fm = FileManager.default
         let sources = try Self.topLevel(paths).map { try PathPolicy.child($0, of: root) }
         guard !sources.isEmpty else { throw FMError.invalidPath }
@@ -815,7 +830,7 @@ public actor PublicStore {
         }
         let output = try Self.zip(container, into: staging)
         try Task.checkCancellation()
-        return try await publish(output, named: name, in: folder, style: .number)
+        return try await publishWitnessed(output, named: name, in: folder, style: .number)
     }
     /// Zips a folder (and its contents) into a new file inside `staging`.
     public static func zip(_ directory: URL, into staging: URL) throws -> URL {
@@ -903,32 +918,48 @@ public actor PublicStore {
     // MARK: Recently Deleted
 
     /// Before permanently emptying a known trash container, match only
-    /// album references under its former path, against the actual payload
+    /// album references against the actual payload, even after an external move. Its
     /// identity. No media bytes read; unrelated replacement files survive.
     private nonisolated func albumSources(inTrash ids: [UUID], albums: [FileAlbum]) throws -> [UUID: Set<PlaylistReference>] {
         guard !ids.isEmpty, !albums.isEmpty else { return [:] }
-        var scopes: [String: [(UUID, URL)]] = [:]
-        for id in Set(ids) {
-            guard let entry = try? trashEntry(id) else { continue }
-            scopes[entry.entry.originalPath, default: []].append((id, entry.payload))
+        var byInode: [UInt64: [PlaylistReference]] = [:], legacy = Set<String>()
+        for album in albums {
+            try Task.checkCancellation()
+            album.forEachSource { ref in
+                if let id = ref.identity { byInode[id.inode, default: []].append(ref) }
+                else if let path = ref.path { legacy.insert(path) }
+            }
         }
-        var refs = Set<PlaylistReference>(), removed: [UUID: Set<PlaylistReference>] = [:]
-        for album in albums { album.forEachSource { refs.insert($0) } }
-        for (i, ref) in refs.enumerated() {
-            if i & 255 == 0 { try Task.checkCancellation() }
-            guard let path = ref.path else { continue }
-            var ancestor = path
-            while !ancestor.isEmpty {
-                if let roots = scopes[ancestor] {
-                    let suffix = String(path.dropFirst(ancestor.count).dropFirst())
-                    for (trashID, root) in roots {
-                        let url = suffix.isEmpty ? root : try? PathPolicy.child(suffix, of: root)
-                        guard let url, let identity = PublicFileIdentity.read(url) else { continue }
-                        if ref.identity == identity { removed[trashID, default: []].insert(ref); break }
-                        if ref.identity == nil, let live = try? fileURL(path), !FileManager.default.fileExists(atPath: live.path) { removed[trashID, default: []].insert(ref); break }
-                    }
+        guard !byInode.isEmpty || !legacy.isEmpty else { return [:] }
+        var removed: [UUID: Set<PlaylistReference>] = [:]
+        let fm = FileManager.default
+        for id in Set(ids) {
+            try Task.checkCancellation()
+            guard let trash = try? trashEntry(id) else { continue }
+            func witness(_ url: URL, _ oldPath: String, attributes: [FileAttributeKey: Any]) {
+                if let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
+                   let candidates = byInode[inode], let actual = PublicFileIdentity.read(url) {
+                    // Match the object, not the possibly obsolete stored path:
+                    // Finder can move it and the user can trash it before opening the album.
+                    for ref in candidates where ref.identity == actual { removed[id, default: []].insert(ref) }
                 }
-                ancestor = Self.parent(of: ancestor)
+                if legacy.contains(oldPath), let live = try? fileURL(oldPath), !fm.fileExists(atPath: live.path) {
+                    removed[id, default: []].insert(PlaylistReference(path: oldPath))
+                }
+            }
+            let attrs = (try? fm.attributesOfItem(atPath: trash.payload.path)) ?? [:]
+            witness(trash.payload, trash.entry.originalPath, attributes: attrs)
+            guard attrs[.type] as? FileAttributeType == .typeDirectory,
+                  let walk = fm.enumerator(atPath: trash.payload.path) else { continue }
+            var visited = 0
+            for case let relative as String in walk {
+                visited += 1; if visited & 255 == 0 { try Task.checkCancellation() }
+                let attrs = walk.fileAttributes ?? [:]
+                guard attrs[.type] as? FileAttributeType != .typeSymbolicLink,
+                      !(relative as NSString).lastPathComponent.hasPrefix(".") else { walk.skipDescendants(); continue }
+                let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+                guard inode.map({ byInode[$0] != nil }) == true || !legacy.isEmpty else { continue }
+                witness(trash.payload.appendingPathComponent(relative), Self.join(trash.entry.originalPath, relative), attributes: attrs)
             }
         }
         return removed

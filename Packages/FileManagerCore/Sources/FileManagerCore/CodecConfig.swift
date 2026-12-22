@@ -45,6 +45,18 @@ enum NALUnits {
 
 struct VideoDimensions: Equatable { var width: Int; var height: Int }
 
+/// Syntax values from codec headers are untrusted. Check before adding the base
+/// depth; scaling-list arithmetic is modulo 256 even for a large negative delta.
+enum CodecSyntax {
+    static func bitDepth(minusEight value: UInt32) throws -> UInt32 {
+        guard value <= 8 else { throw FMError.invalidData }
+        return value + 8
+    }
+    static func scalingValue(previous: Int32, delta: Int32) -> Int32 {
+        Int32((Int64(previous) + Int64(delta)) & 255)
+    }
+}
+
 /// H.264 sequence parameter set fields needed for `avcC` and the track size.
 struct H264SPS {
     var profile: UInt8, compatibility: UInt8, level: UInt8
@@ -60,14 +72,13 @@ struct H264SPS {
             chromaFormat = try bits.ue()
             guard chromaFormat <= 3 else { throw FMError.invalidData }
             if chromaFormat == 3 { _ = try bits.flag() }
-            bitDepthLuma = try bits.ue() + 8; bitDepthChroma = try bits.ue() + 8
-            guard bitDepthLuma <= 16, bitDepthChroma <= 16 else { throw FMError.invalidData }
+            bitDepthLuma = try CodecSyntax.bitDepth(minusEight: bits.ue()); bitDepthChroma = try CodecSyntax.bitDepth(minusEight: bits.ue())
             _ = try bits.flag()
             if try bits.flag() {
                 for list in 0..<(chromaFormat == 3 ? 12 : 8) where try bits.flag() {
                     var last: Int32 = 8, next: Int32 = 8
                     for _ in 0..<(list < 6 ? 16 : 64) {
-                        if next != 0 { next = (last + (try bits.se()) + 256) % 256 }
+                        if next != 0 { next = try CodecSyntax.scalingValue(previous: last, delta: bits.se()) }
                         last = next == 0 ? last : next
                     }
                 }
@@ -138,8 +149,8 @@ struct HEVCSPS {
             let left = Int(try bits.ue()), right = Int(try bits.ue()), top = Int(try bits.ue()), bottom = Int(try bits.ue())
             width -= (left + right) * subWidth; height -= (top + bottom) * subHeight
         }
-        bitDepthLuma = try bits.ue() + 8; bitDepthChroma = try bits.ue() + 8
-        guard (1...16_384).contains(width), (1...16_384).contains(height), bitDepthLuma <= 16, bitDepthChroma <= 16 else { throw FMError.invalidData }
+        bitDepthLuma = try CodecSyntax.bitDepth(minusEight: bits.ue()); bitDepthChroma = try CodecSyntax.bitDepth(minusEight: bits.ue())
+        guard (1...16_384).contains(width), (1...16_384).contains(height) else { throw FMError.invalidData }
         size = VideoDimensions(width: width, height: height)
     }
 }

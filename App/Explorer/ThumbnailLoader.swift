@@ -573,7 +573,7 @@ struct VideoSource {
     private let loader: EncryptedAssetLoader?
     init?(_ file: OpenFile) {
         if let url = file.url { asset = AVURLAsset(url: url); loader = nil }
-        else if let reader = file.reader { let made = EncryptedAssetLoader(reader: reader, name: file.entry.name); loader = made; asset = made.asset }
+        else if let reader = file.reader, let made = EncryptedAssetLoader(reader: reader, name: file.entry.name, sourceID: file.id) { loader = made; asset = made.asset }
         else { return nil }
     }
     func duration() async -> Double? {

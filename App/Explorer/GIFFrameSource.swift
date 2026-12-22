@@ -16,6 +16,7 @@ struct GIFDecodedFrame: @unchecked Sendable {
 actor GIFFrameSource {
     private let file: OpenFile
     private var decoder: CGImageSource?
+    private var readStatus: NativeReadStatus?
     private var poster: (side: Int, frame: GIFDecodedFrame)?
 
     init(file: OpenFile) { self.file = file }
@@ -23,17 +24,22 @@ actor GIFFrameSource {
     func frame(at position: Int, maxSide: Int) -> GIFDecodedFrame? {
         guard !Task.isCancelled, position >= 0, maxSide > 0 else { return nil }
         let side = min(3072, maxSide)
+        if decoder == nil, file.url == nil { readStatus = file.reader.map(NativeReadStatus.init) }
+        // A dead reader invalidates native decoder buffers and the RAM-only poster.
+        // Checking the reader's liveness reads zero bytes, including on cache hits.
+        guard readable() else { return nil }
         if position == 0, let poster, poster.side == side { return poster.frame }
-        if decoder == nil { decoder = file.imageSource() }
-        guard let decoder else { return nil }
+        if decoder == nil { decoder = file.imageSource(status: readStatus) }
+        guard let decoder else { discardCachedInput(); return nil }
         let count = CGImageSourceGetCount(decoder)
-        guard position < count else { return nil }
+        guard readable(), position < count else { return nil }
         let info = CGImageSourceCopyPropertiesAtIndex(decoder, position, nil) as? [CFString: Any]
+        guard readable(), !Task.isCancelled else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: side, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true]
-        guard !Task.isCancelled, let image = CGImageSourceCreateThumbnailAtIndex(decoder, position, options as CFDictionary),
-              !Task.isCancelled else { return nil }
+        let nativeImage = CGImageSourceCreateThumbnailAtIndex(decoder, position, options as CFDictionary)
+        guard readable(), !Task.isCancelled, let image = nativeImage else { return nil }
         let gif = info?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
         let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? NSNumber)?.doubleValue ??
             (gif?[kCGImagePropertyGIFDelayTime] as? NSNumber)?.doubleValue ?? 0.1
@@ -46,5 +52,10 @@ actor GIFFrameSource {
         return frame
     }
 
-    func discardCachedInput() { decoder = nil; poster = nil }
+    private func readable() -> Bool {
+        do { try readStatus?.check(); return true }
+        catch { discardCachedInput(); return false }
+    }
+
+    func discardCachedInput() { decoder = nil; readStatus = nil; poster = nil }
 }

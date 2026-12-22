@@ -115,7 +115,7 @@ enum MetadataReader {
     private static func media(_ file: OpenFile) async -> [InfoGroup] {
         var loader: EncryptedAssetLoader?
         let asset: AVURLAsset
-        if let reader = file.reader { let made = EncryptedAssetLoader(reader: reader, name: file.entry.name); loader = made; asset = made.asset }
+        if let reader = file.reader, let made = EncryptedAssetLoader(reader: reader, name: file.entry.name, sourceID: file.id) { loader = made; asset = made.asset }
         else if let url = file.url { asset = AVURLAsset(url: url) }
         else { return [] }
         defer { withExtendedLifetime(loader) {} }

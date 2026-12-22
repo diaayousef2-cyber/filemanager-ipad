@@ -108,6 +108,8 @@ def main(self_test=False):
                     text = "Recovered to " + event[1]
                     try:
                         report = json.loads((Path(event[1]) / "recovery-map.json").read_text(encoding="utf-8"))
+                        for warning in report.get("warnings", []):
+                            text += "\n" + warning
                         problems = report.get("problems", [])
                         unnamed = sum(1 for entry in report.get("files", []) if entry.get("withoutRecord"))
                         if problems:

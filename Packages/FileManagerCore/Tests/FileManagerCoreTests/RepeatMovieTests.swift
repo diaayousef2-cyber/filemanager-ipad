@@ -75,6 +75,40 @@ final class RepeatMovieTests: XCTestCase {
         }
         return range
     }
+    func testFractionalPCMSampleClockDoesNotDriftOrCopyTheAudioPerPass() throws {
+        let source = try fixture("hevc-17"), rate = 44_101, passes = 79
+        // Exactly 17/10 seconds, deliberately not an integral count of PCM samples.
+        let frames = (17 * rate + 9) / 10, bytes = Data(repeating: 0x4d, count: frames * 2)
+        let pcm = try XCTUnwrap(RepeatMovie.PCM(bytes: bytes, rate: rate, channels: 1))
+        let movie = try RepeatMovie.build(source, expectedDuration: 1.7, maximumRepeats: passes, replacingAudio: pcm)
+        let moov = try box(["moov"], in: movie.header)
+        var a = moov.lowerBound, audio: Data?
+        while a <= moov.upperBound - 8 {
+            let n = Int(try field(movie.header, a))
+            guard n >= 8, n <= moov.upperBound - a else { throw InvalidFixture.invalid }
+            if movie.header[(a+4)..<(a+8)].elementsEqual("trak".utf8) {
+                let track = movie.header.subdata(in: (a+8)..<(a+n))
+                let handler = try box(["mdia", "hdlr"], in: track).lowerBound
+                if track[(handler+8)..<(handler+12)].elementsEqual("soun".utf8) { audio = track; break }
+            }
+            a += n
+        }
+        let track = try XCTUnwrap(audio), path = ["mdia","minf","stbl"]
+        let run = try box(path + ["stsc"], in: track).lowerBound, sizes = try box(path + ["stsz"], in: track).lowerBound
+        let n = Int(try field(track, run + 4)); XCTAssertGreaterThan(n, 1)
+        var r = 0, current = 0, observed = 0
+        for i in 1...passes {
+            if r < n, try field(track, run + 8 + r * 12) == UInt64(i) {
+                current = Int(try field(track, run + 12 + r * 12)); r += 1
+            }
+            XCTAssertTrue((frames-1...frames).contains(current))
+            observed += current
+            XCTAssertLessThanOrEqual(abs(observed * 10 - 17 * rate * i), 5, "cumulative error exceeds half a sample")
+        }
+        XCTAssertEqual(r, n); XCTAssertEqual(try field(track, sizes + 8), UInt64(observed))
+        XCTAssertEqual(movie.payload.suffix(bytes.count), bytes)
+    }
+
     func testOneChunkRunAcrossAllRepeatsAnd32BitOffsets() throws {
         let source = try fixture("2s"), movie = try RepeatMovie.build(source, expectedDuration: 2)
         let tree = ["moov", "trak", "mdia", "minf", "stbl"], runs = try box(tree + ["stsc"], in: movie.header)

@@ -294,12 +294,24 @@ final class EncryptedAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unch
     let asset: AVURLAsset
     private let type: String
     private let queue = DispatchQueue(label: "FileManager.encrypted-media", qos: .userInitiated)
-    init(reader: CryptoReader, name: String) {
+    init?(reader: CryptoReader, name: String, sourceID: UUID) {
         self.reader = reader
+        // AVFoundation associates native reads and metadata with the URL. Give each
+        // open file an opaque identity stable across its consumers, never a vault name.
         let ext = (name as NSString).pathExtension.lowercased()
-        type = UTType(filenameExtension: ext)?.identifier ?? UTType.data.identifier
-        asset = AVURLAsset(url: URL(string: "fm-encrypted://local/asset.\(ext)")!)
+        let mediaType = Self.validSuffix(ext) ? UTType(filenameExtension: ext) : nil
+        type = mediaType?.identifier ?? UTType.data.identifier
+        var components = URLComponents()
+        components.scheme = "fm-encrypted"; components.host = "local"
+        components.path = "/" + sourceID.uuidString
+        if let mediaType, mediaType.isDeclared, let canonical = mediaType.preferredFilenameExtension,
+           Self.validSuffix(canonical) { components.path += "." + canonical }
+        guard let url = components.url else { return nil }
+        asset = AVURLAsset(url: url)
         super.init(); asset.resourceLoader.setDelegate(self, queue: queue)
+    }
+    private static func validSuffix(_ ext: String) -> Bool {
+        (1...16).contains(ext.utf8.count) && ext.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) }
     }
     /// The actual requested range, not a synthetic EOF after a burst of
     /// read-ahead. AVFoundation decides when it has enough and cancels.

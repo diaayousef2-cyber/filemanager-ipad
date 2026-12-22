@@ -136,7 +136,7 @@ public struct DASHPresentation: Sendable {
                     let item = DASHRepresentation(
                         id: id, period: index, kind: kind,
                         bandwidth: max(0, min(Int64(representation.attributes["bandwidth"] ?? "") ?? 0, 1_000_000_000_000)),
-                        width: attribute("width").flatMap { Int($0) }, height: attribute("height").flatMap { Int($0) },
+                        width: Self.dimension(attribute("width")), height: Self.dimension(attribute("height")),
                         frameRate: attribute("frameRate").flatMap(Self.frameRate), codecs: codecs.map { String($0.prefix(200)) },
                         mimeType: mime.isEmpty ? nil : String(mime.prefix(80)), language: (attribute("lang")).map { String($0.prefix(35)) },
                         label: label.map { String($0.prefix(120)) }, main: main, drm: drm)
@@ -172,6 +172,13 @@ public struct DASHPresentation: Sendable {
         if schemes.contains(where: { $0.contains("94ce86fb-07ff-4f43-adb8-93d2fa968ca2") }) { return "FairPlay" }
         if schemes.contains(where: { $0.contains("e2719d58-a985-b3c9-781a-b030af78d30e") }) { return "ClearKey" }
         return "DRM"
+    }
+
+    // Dimensions are optional display hints. As with HLS, an invalid hint is unknown,
+    // not a reason to lose the otherwise playable representation.
+    static func dimension(_ raw: String?) -> Int? {
+        guard let raw, let value = Int(raw), (1...16_384).contains(value) else { return nil }
+        return value
     }
 
     private static func frameRate(_ text: String) -> Double? {

@@ -383,10 +383,10 @@ struct DestinationPicker: View {
                 let made: PickerFolder
                 switch parent.target {
                 case .publicFolder(let folder):
-                    let path = try await model.publicStore.createFolder(name.isEmpty ? "New Folder" : name, in: folder, uniquing: name.isEmpty)
+                    let receipt = try await model.publicStore.createFolderPublication(name.isEmpty ? "New Folder" : name, in: folder, uniquing: name.isEmpty), path = receipt.path
                     guard tree.current else { return }
                     made = PickerFolder(id: tree.publicID(path), name: (path as NSString).lastPathComponent, target: .publicFolder(path))
-                    model.recordUndo("New Folder", privateLibrary: false, [.publicAdded([path])])
+                    model.recordUndo("New Folder", privateLibrary: false, [.publicAdded([path])], publicIdentities: [path: receipt.identity])
                 case .vaultFolder(let id):
                     guard let token = tree.privateSession else { throw FMError.locked }
                     let folder = try await model.vault.createFolder(name: name.isEmpty ? "New Folder" : name, parent: id, uniquing: name.isEmpty, session: token)

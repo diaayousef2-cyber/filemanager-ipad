@@ -50,7 +50,7 @@ extension AppModel {
             let file = try await self.open(entry)
             guard origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
             var state = PreviewWorkspace.fresh; state.repeatMode = .one
-            self.stage.open(file, queue: [entry], state: state, asPicture: true, dock: side, position: position, id: id)
+            self.stage.open(file, queue: [entry], playlist: entry.presentationAlbumID, state: state, asPicture: true, dock: side, position: position, id: id)
         }
     }
     /// The one media file of this library being dragged, which a dock can take as a looping picture.
