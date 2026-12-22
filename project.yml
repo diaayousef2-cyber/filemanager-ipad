@@ -34,7 +34,7 @@ targets:
         CFBundleDisplayName: File Manager
         CFBundleName: File Manager
         CFBundleShortVersionString: '2.3.0'
-        CFBundleVersion: '6'
+        CFBundleVersion: '7'
         UILaunchScreen: {}
         # Public audio and Picture in Picture keep playing in the background (A07).
         UIBackgroundModes: [audio]

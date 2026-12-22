@@ -450,11 +450,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         })
         // Item notifications concern this player's own copies only (other players post them too).
         let center = NotificationCenter.default
-        notificationTokens.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+        notificationTokens.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] notification in
             let item = notification.object as? AVPlayerItem
             MainActor.assumeIsolated { guard let self, let item, item === self.currentItem else { return }; self.itemEnded(item) }
         })
-        notificationTokens.append(center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+        notificationTokens.append(center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] notification in
             let item = notification.object as? AVPlayerItem
             let message = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             MainActor.assumeIsolated {

@@ -241,7 +241,7 @@ import FileManagerCore
 
         private func target(_ point: CGPoint, table: UITableView) -> Target? {
             guard let path = table.indexPathForRow(at: point) else {
-                return parent.query.isEmpty ? .gap(point.y < table.rectForSection(1).minY ? 0 : rows.count) : nil
+                return parent.query.isEmpty ? .gap(point.y < table.rect(forSection: 1).minY ? 0 : rows.count) : nil
             }
             if path.section == 0 {
                 guard let folder = parent.folder else { return nil }
@@ -319,7 +319,7 @@ import FileManagerCore
     }
     override func updateConfiguration(using state: UICellConfigurationState) {
         super.updateConfiguration(using: state)
-        var background = UIBackgroundConfiguration.listGroupedCell().updated(for: state)
+        var background = UIBackgroundConfiguration.listCell().updated(for: state)
         if marked { background.backgroundColor = tintColor.withAlphaComponent(0.19) }
         backgroundConfiguration = background
     }

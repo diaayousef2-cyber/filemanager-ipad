@@ -10,7 +10,7 @@ final class NamedMoveTests: XCTestCase {
         let neighbor = LibraryItem(parent: away.id, name: "clip.mov")
         for occupied in [false, true] {
             let inventory = try Inventory([home, away, original, neighbor], strictNames: true)
-            func apply(_ moves: [VaultNamedMove]) throws -> [LibraryItem] {
+            func apply(_ moves: [VaultNamedMove]) throws -> [FileManagerCore.LibraryItem] {
                 let plan = try VaultNamedMove.planned(moves, in: inventory)
                 let change = InventoryChange(upserts: plan.edits)
                 try inventory.check(change); inventory.apply(change)
@@ -19,7 +19,7 @@ final class NamedMoveTests: XCTestCase {
             let move = VaultNamedMove(id: original.id, expected: .init(original), parent: away.id, name: original.name)
             let received = try XCTUnwrap(apply([move]).first)
             XCTAssertEqual(received.name, "clip (1).mov")
-            var extra: LibraryItem?
+            var extra: FileManagerCore.LibraryItem?
             if occupied {
                 let userFile = LibraryItem(parent: home.id, name: "clip.mov")
                 let change = InventoryChange(upserts: [userFile]); try inventory.check(change); inventory.apply(change); extra = userFile

@@ -1528,7 +1528,7 @@ enum SleepTimer: Hashable {
                 } else { await self.release(file); return }
                 let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
                 player.actionAtItemEnd = .none; player.isMuted = MediaSession.shared.globalMute
-                self.musicLoop = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main) { [weak self, weak player] _ in
+                self.musicLoop = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: player.currentItem, queue: .main) { [weak self, weak player] _ in
                     MainActor.assumeIsolated {
                         guard let self, let player, self.music === player, self.musicRequest == request,
                               let shown = self.musicItem, !shown.imagePaused, !self.covers(shown),

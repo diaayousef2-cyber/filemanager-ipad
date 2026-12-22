@@ -5,7 +5,7 @@ final class ProviderImportTests: XCTestCase {
     private final class Published: @unchecked Sendable {
         private let lock = NSLock()
         private var ids: [UUID] = []
-        func add(_ items: [LibraryItem]) { lock.withLock { ids.append(contentsOf: items.map(\.id)) } }
+        func add(_ items: [FileManagerCore.LibraryItem]) { lock.withLock { ids.append(contentsOf: items.map(\.id)) } }
         var all: [UUID] { lock.withLock { ids } }
     }
     private func directory() throws -> URL {
