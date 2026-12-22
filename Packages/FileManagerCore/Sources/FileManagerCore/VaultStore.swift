@@ -33,7 +33,7 @@ public struct RestoreReport: Sendable, Equatable {
     public var bytes: Int64
     /// Files whose data was missing or damaged in the backup. Everything else was restored.
     public var missing: [String]
-    /// The backup's file list was damaged; files were recovered from their data.
+    /// Recovery was partial: some data could not be verified, or unlisted files were rescued.
     public var incomplete: Bool
 }
 
@@ -2303,7 +2303,8 @@ public actor VaultStore {
             } else { try loaded.ledger.checkFiles() }
             let damagedList = loaded.rebuilt || loaded.damaged || loaded.repaired || items.count != loaded.items.count
             if strict { guard !damagedList else { throw FMError.unsupported("The backup inventory is incomplete. Your current library was kept.") } }
-            if counted { report.incomplete = report.incomplete || damagedList; hints = loaded.hints }
+            report.incomplete = report.incomplete || damagedList
+            if counted { hints = loaded.hints }
             let total = items.reduce(Int64(0)) { $0 + ($1.folder ? 0 : $1.size) }
             var done: Int64 = 0, lost = Set<UUID>()
             func update(_ amount: Int64) {
@@ -2334,6 +2335,7 @@ public actor VaultStore {
                     if strict || !Self.isDamagedSource(error) { throw error }
                     lost.insert(item.id)
                     if counted { report.missing.append(item.name) }
+                    else { report.incomplete = true } // Never reveal names from another library.
                 }
                 done += item.size; update(done)
             }
@@ -2426,6 +2428,7 @@ public actor VaultStore {
         }
         if !spareRestored {
             if strict && catalog.spare != nil { throw FMError.unsupported("The second library is missing or damaged. Your current library was kept.") }
+            if catalog.spare != nil { report.incomplete = true }
             let fresh = try createSpare(in: staged)
             try restoredCatalog.setSpare(master: fresh.master, folder: fresh.folder, vault: fresh.vault, using: master)
         }

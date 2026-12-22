@@ -245,7 +245,7 @@ struct VaultAccessView: View {
                 if !report.missing.isEmpty {
                     model.notice = "The backup was restored. " + AppModel.count(report.missing.count, "file") + " could not be read in the backup and were left out: " + report.missing.prefix(5).joined(separator: ", ") + (report.missing.count > 5 ? ", …" : "") + "."
                 } else if report.incomplete {
-                    model.notice = "The backup was restored. Its file list was damaged, so some files were recovered from their data into “Recovered Files”."
+                    model.notice = "The backup was restored, but some data could not be verified or had to be recovered. Keep the original backup and check Recovered Files."
                 }
             } catch {
                 digits = ""; failures += 1

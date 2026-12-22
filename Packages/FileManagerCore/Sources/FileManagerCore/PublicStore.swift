@@ -597,6 +597,11 @@ public actor PublicStore {
     }
     @discardableResult
     public func writeText(_ text: String, path: String, expectedDigest: Data? = nil, expectedIdentity: PublicFileIdentity? = nil) throws -> (PublicFileIdentity?, PublicFileIdentity?) {
+        try writeText(text, path: path, expectedDigest: expectedDigest, expectedIdentity: expectedIdentity,
+                      synchronizingParent: FileSystemSupport.synchronizeDirectory)
+    }
+    func writeText(_ text: String, path: String, expectedDigest: Data? = nil, expectedIdentity: PublicFileIdentity? = nil,
+                   synchronizingParent: @Sendable (URL) throws -> Void) throws -> (PublicFileIdentity?, PublicFileIdentity?) {
         try mutable(path)
         guard text.utf8.count <= 8 * 1_048_576 else { throw FMError.tooLarge }
         let url = try PathPolicy.child(path, of: root), data = Data(text.utf8)
@@ -612,14 +617,19 @@ public actor PublicStore {
         let created = try url.resourceValues(forKeys: [.creationDateKey]).creationDate
         // Small documents are staged and flushed exactly once, then published
         // only if the original has not changed while the staging write ran.
+        var published: PublicFileIdentity?
         try FileSystemSupport.publish(data, to: url, replacing: true, prepare: { staged in
             if let annotation { try ItemAttributes.set(ItemAttributes.annotation, annotation, at: staged.path) }
             if let created { try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: staged.path) }
+            // Capture the actual object after its birth date is fixed. Files can
+            // replace the public pathname immediately after the atomic rename.
+            guard let id = PublicFileIdentity.read(staged) else { throw CocoaError(.fileReadUnknown) }
+            published = id
         }, validate: {
             guard try FileSystemSupport.Stamp(url) == stamp else { throw FMError.conflict }
         })
-        try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent())
-        return (before, PublicFileIdentity.read(url))
+        try synchronizingParent(url.deletingLastPathComponent())
+        return (before, published)
     }
     public func createText(_ text: String, path: String) throws {
         try mutable(path)
@@ -918,8 +928,8 @@ public actor PublicStore {
     // MARK: Recently Deleted
 
     /// Before permanently emptying a known trash container, match only
-    /// album references against the actual payload, even after an external move. Its
-    /// identity. No media bytes read; unrelated replacement files survive.
+    /// album references against the actual payload's identity, even after an
+    /// external move. No media bytes are read; unrelated replacement files survive.
     private nonisolated func albumSources(inTrash ids: [UUID], albums: [FileAlbum]) throws -> [UUID: Set<PlaylistReference>] {
         guard !ids.isEmpty, !albums.isEmpty else { return [:] }
         var byInode: [UInt64: [PlaylistReference]] = [:], legacy = Set<String>()

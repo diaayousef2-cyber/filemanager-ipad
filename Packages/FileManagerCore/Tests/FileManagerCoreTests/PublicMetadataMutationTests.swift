@@ -48,6 +48,26 @@ final class PublicMetadataMutationTests: XCTestCase {
         XCTAssertEqual(try ItemAttributes.strictGet(ItemAttributes.annotation, at: url.path), attribute)
     }
 
+    func testSavedTextReturnsPublishedObjectEvenWhenFilesImmediatelyReplacesItsName() async throws {
+        let base = try root(); defer { try? FileManager.default.removeItem(at: base) }
+        let store = PublicStore(root: base, trash: base.appendingPathComponent("Trash"))
+        let url = base.appendingPathComponent("note.txt"), moved = base.appendingPathComponent("saved-note.txt")
+        try Data("first".utf8).write(to: url)
+        let old = try XCTUnwrap(PublicFileIdentity.read(url))
+        let receipt = try await store.writeText("mine", path: "note.txt", expectedIdentity: old) { directory in
+            try FileSystemSupport.synchronizeDirectory(directory)
+            // The externally moved name still identifies what our save published.
+            try FileManager.default.moveItem(at: url, to: moved)
+            try Data("external".utf8).write(to: url, options: .withoutOverwriting)
+        }
+        XCTAssertEqual(receipt.0, old)
+        let actuallyPublished = try XCTUnwrap(PublicFileIdentity.read(moved))
+        XCTAssertEqual(receipt.1, actuallyPublished)
+        XCTAssertNotEqual(receipt.1, try XCTUnwrap(PublicFileIdentity.read(url)))
+        XCTAssertEqual(try Data(contentsOf: moved), Data("mine".utf8))
+        XCTAssertEqual(try Data(contentsOf: url), Data("external".utf8))
+    }
+
     func testAnnotationPatchesReadOnceAndNeverEraseIndependentFieldsOnFailure() async throws {
         let base = try root(); defer { try? FileManager.default.removeItem(at: base) }
         let probe = Probe(), store = PublicStore(root: base, trash: base.appendingPathComponent("Trash"), readingMutationAttribute: { try probe.read($0, $1) })
