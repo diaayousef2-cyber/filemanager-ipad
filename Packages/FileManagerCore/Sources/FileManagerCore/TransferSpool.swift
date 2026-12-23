@@ -286,11 +286,6 @@ public struct CryptoBlobKeys: @unchecked Sendable {
     public let id: UUID
     let payload: SymmetricKey
     let header: SymmetricKey
-    init(id: UUID, master: SymmetricKey) {
-        let salt = KeyDerivation.uuidBytes(id)
-        self.id = id
-        payload = CryptoReader.derive(master, salt: salt); header = CryptoReader.derive(master, salt: salt, purpose: "header")
-    }
 }
 
 /// A vault file written in place in random order, one 1 MiB record at a time, in the format

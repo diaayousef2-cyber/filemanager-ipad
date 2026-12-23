@@ -47,9 +47,6 @@ public enum PathPolicy {
     }
     public static func child(_ path: String, of root: URL) throws -> URL {
         try validate(path)
-        #if os(Windows)
-        return root.appendingPathComponent(path) // The host checks run where links need no refusing.
-        #else
         var info = stat()
         if root.path.withCString({ lstat($0, &info) }) == 0 {
             guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { throw FMError.invalidPath }
@@ -69,20 +66,21 @@ public enum PathPolicy {
             else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
         return result
-        #endif
     }
 }
-public struct LibraryItem: Identifiable, Hashable, Sendable {
+public struct LibraryItem: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
+    public var parent: UUID?
     public var name: String
+    public var folder: Bool
     public var size: Int64
     public var modified: Date
-    /// The few items with a chosen thumbnail or a description share one immutable box for them, so
-    /// listing or searching a large library copies a pointer instead of 230 mostly empty bytes.
-    private var extras: Extras?
-    public var parent: UUID?
+    /// A video's chosen thumbnail (still or live, and its square crop); nil is automatic.
+    public var thumbnail: ThumbnailChoice?
+    /// Optional searchable description, persistent A–B range and folder art.
+    /// Stored in the authenticated inventory journal with this record.
+    public var annotation: ItemAnnotation?
     public var contentID: UUID?
-    public var folder: Bool
     /// Set while the item sits in Recently Deleted. Its descendants are hidden with it.
     public var trashed: Date?
     /// When the item entered the library (import, creation or copy), and the original's
@@ -92,38 +90,11 @@ public struct LibraryItem: Identifiable, Hashable, Sendable {
     public var storageID: UUID { contentID ?? id }
     public init(id: UUID = UUID(), parent: UUID? = nil, name: String, folder: Bool = false, size: Int64 = 0) {
         let now = Date()
-        self.init(id: id, parent: parent, name: name, folder: folder, size: size, modified: now)
-        added = now; created = now
-    }
-    /// A record read from the inventory: nothing about it is new.
-    init(id: UUID, parent: UUID?, name: String, folder: Bool, size: Int64, modified: Date) {
-        self.id = id; self.parent = parent; self.name = name; self.folder = folder; self.size = size; self.modified = modified
-    }
-    /// A video's chosen thumbnail (still or live, and its square crop); nil is automatic.
-    public var thumbnail: ThumbnailChoice? {
-        get { extras?.thumbnail }
-        set { extras = Extras(thumbnail: newValue, annotation: extras?.annotation) }
-    }
-    /// Optional searchable description, persistent A–B range and folder art.
-    /// Stored in the authenticated inventory journal with this record.
-    public var annotation: ItemAnnotation? {
-        get { extras?.annotation }
-        set { extras = Extras(thumbnail: extras?.thumbnail, annotation: newValue) }
+        self.id = id; self.parent = parent; self.name = name; self.folder = folder; self.size = size; self.modified = now
+        self.added = now; self.created = now
     }
     public var ext: String { (name as NSString).pathExtension.lowercased() }
     public var kind: FileKind { folder ? .folder : FileKind(extension: ext) }
-
-    private final class Extras: Hashable, Sendable {
-        let thumbnail: ThumbnailChoice?
-        let annotation: ItemAnnotation?
-        /// Nil when there is nothing to keep.
-        init?(thumbnail: ThumbnailChoice?, annotation: ItemAnnotation?) {
-            guard thumbnail != nil || annotation != nil else { return nil }
-            self.thumbnail = thumbnail; self.annotation = annotation
-        }
-        static func == (a: Extras, b: Extras) -> Bool { a === b || (a.thumbnail == b.thumbnail && a.annotation == b.annotation) }
-        func hash(into hasher: inout Hasher) { hasher.combine(thumbnail); hasher.combine(annotation) }
-    }
 }
 public enum FileKind: String, CaseIterable, Sendable {
     case folder, image, video, audio, pdf, text, html, archive, document
@@ -233,26 +204,9 @@ public enum FileNaming {
         }
         throw FMError.conflict
     }
-    private static let neutral = Locale(identifier: "en_US_POSIX")
-    /// Case- and diacritic-insensitive comparison key, matching APFS and the vault. Plain names,
-    /// which are nearly all of them, need no Unicode folding: that is 20 times faster.
+    /// Case- and diacritic-insensitive comparison key, matching APFS and the vault.
     public static func key(_ name: String) -> String {
-        var name = name
-        var plain = true, capitals = false
-        name.withUTF8 { bytes in
-            for byte in bytes {
-                if byte >= 0x80 { plain = false; return }
-                if (65...90).contains(byte) { capitals = true }
-            }
-        }
-        guard plain else { return name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: neutral) }
-        guard capitals else { return name }
-        return name.withUTF8 { bytes in
-            String(unsafeUninitializedCapacity: bytes.count) { target in
-                for (index, byte) in bytes.enumerated() { target[index] = (65...90).contains(byte) ? byte | 0x20 : byte }
-                return bytes.count
-            }
-        }
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 }
 

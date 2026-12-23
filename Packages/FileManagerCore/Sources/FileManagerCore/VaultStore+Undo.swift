@@ -55,3 +55,14 @@ public struct VaultNamedMove: Equatable, Sendable {
         return (results, edits)
     }
 }
+
+extension VaultStore {
+    /// Metadata only. Validate the entire resulting graph before one durable commit;
+    /// never return a half-moved group or spend a journal write per selected folder.
+    public func moveWithNames(_ moves: [VaultNamedMove], session token: UUID?) throws -> [LibraryItem] {
+        let inventory = try current(session: token).inventory
+        let plan = try VaultNamedMove.planned(moves, in: inventory)
+        try commit(InventoryChange(upserts: plan.edits))
+        return plan.results
+    }
+}

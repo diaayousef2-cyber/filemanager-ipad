@@ -1,49 +1,24 @@
 import Foundation
 
-/// Many consecutive passes of one short clip as a single seekable file, so a decoder that plays it
-/// never meets an end, a seek or a second input: one timeline, one decoder, no switch.
-///
-/// One pass is kept in memory, still compressed, and addressed again and again; only the small
-/// index before it is written out for every pass. Nothing is re-encoded and nothing reaches disk.
-///
-/// The clip's own tables are read into plain samples and written again, so what players tolerate
-/// but a strict copy would not is fine here: sound a little longer or shorter than the picture,
-/// data and timecode tracks, several media blocks, extra index boxes. What would show something
-/// other than the clip (a trimmed recording, a first picture that is not a clean start) is refused.
+/// A bounded, seekable ISO-BMFF movie that contains many consecutive passes of
+/// one short clip. Only its sample tables are expanded; the compressed mdat is
+/// retained once and addressed modulo its length. No re-encoding or disk I/O.
+/// Unsupported edit lists, tracks and sample tables deliberately fall back to
+/// ordinary VLC playback instead of producing a subtly different movie.
 public struct RepeatMovie: Sendable {
-    /// Clips up to this long play as one timeline.
-    public static let longest = 12.0
-    public static let byteLimit = 96 * 1_048_576
-    /// Sound may end this much before or after the picture without changing the length of a pass.
-    static let slack = 0.15
-    static let maxSamples = 1_000_000
-    static let headerLimit = 16 * 1_048_576
-
     public let header: Data
     public let payload: Data
-    /// One pass, in seconds of the picture's own clock.
     public let duration: Double
-    /// The whole file's length, restored when playback returns to the file itself.
+    /// Full source duration (including any muted audio tail), restored when
+    /// returning from the visual-only repeat to the original movie.
     public let sourceDuration: Double
     public let repeats: Int
-    /// The clip has sound that is not in this source (only when that was asked for).
+    /// True only when an explicitly muted playback opted to omit audio.
     public let omitsAudio: Bool
     public var length: UInt64 { UInt64(header.count) + UInt64(payload.count) * UInt64(repeats) }
 
-    /// A big-endian 8-byte time inside the payload that moves on by `step` with every pass
-    /// (Matroska keeps its times beside the pictures; MP4 keeps them in the index).
-    struct Stamp: Sendable { let offset: Int; let first: UInt64 }
-    let stamps: [Stamp]
-    let stampStep: UInt64
-
-    init(header: Data, payload: Data, duration: Double, sourceDuration: Double, repeats: Int, omitsAudio: Bool, stamps: [Stamp] = [], stampStep: UInt64 = 0) {
-        self.header = header; self.payload = payload; self.duration = duration; self.sourceDuration = sourceDuration
-        self.repeats = repeats; self.omitsAudio = omitsAudio; self.stamps = stamps; self.stampStep = stampStep
-    }
-
-    /// The sound of the whole file, decoded with its edits applied: 16-bit little-endian samples
-    /// from the file's start. Compressed sound begins and ends with padding, which would be heard
-    /// (or force a seek) at every turn.
+    /// One decoded, edit-applied audio pass. Only used when compressed audio's
+    /// encoder priming or trailing padding would otherwise force a per-pass seek.
     public struct PCM: Sendable {
         public let bytes: Data
         public let rate: Int
@@ -51,585 +26,563 @@ public struct RepeatMovie: Sendable {
         public init?(bytes: Data, rate: Int, channels: Int) {
             guard (8_000...48_000).contains(rate), (1...2).contains(channels),
                   !bytes.isEmpty, bytes.count % (channels * 2) == 0,
-                  bytes.count <= (Int(RepeatMovie.longest) * rate + rate) * channels * 2 else { return nil }
+                  bytes.count <= (3 * rate + 1) * channels * 2 else { return nil }
             self.bytes = bytes; self.rate = rate; self.channels = channels
         }
     }
 
-    static func invalid() -> FMError { .invalidData }
+    public static let byteLimit = 32 * 1_048_576
+    private static let maxSamples = 1_000_000
+    private static let headerLimit = 16 * 1_048_576
 
-    /// An MP4 or QuickTime clip (`make` takes every kind).
-    /// `expectedDuration` is the file's length as a player reports it. Without `pcm`, a clip whose
-    /// sound does not fit the picture sample for sample is refused, unless `omitAudio`.
-    public static func build(_ data: Data, expectedDuration: Double, maximumRepeats: Int = 1800, omitAudio: Bool = false, replacingAudio pcm: PCM? = nil) throws -> RepeatMovie {
-        guard data.startIndex == 0, data.count <= byteLimit, expectedDuration.isFinite, expectedDuration > 0, expectedDuration <= longest + slack,
-              maximumRepeats >= 2, !(omitAudio && pcm != nil) else { throw invalid() }
-        let source = try MP4Source(data)
-        let picture = try source.picture(expectedDuration: expectedDuration, held: omitAudio || pcm != nil)
-        let period = Double(picture.ticks) / Double(picture.track.scale)
-        var kept = [picture.track], sound = pcm
-        var omitted = false
-        if source.sound.isEmpty { guard pcm == nil else { throw invalid() } }
-        else if omitAudio { omitted = true }
-        else if pcm != nil { guard source.sound.count == 1 else { throw invalid() } }   // a second language must survive
-        else {
-            // The same samples again only when they are exactly as long as the picture.
-            for track in source.sound {
-                let ticks = track.samples.reduce(Int64(0)) { $0 + $1.duration }
-                guard track.plainStart, abs(Double(ticks) / Double(track.scale) - period) < 1e-8 else { throw invalid() }
-                kept.append(track)
+    private struct Box {
+        let type: String
+        let body: Data
+        let offset: Int
+    }
+    private static func invalid() -> FMError { .invalidData }
+    private static func uint(_ data: Data, _ offset: Int, _ width: Int = 4) throws -> UInt64 {
+        guard offset >= 0, width > 0, width <= 8, offset <= data.count - width else { throw invalid() }
+        return data.withUnsafeBytes { raw in
+            switch width {
+            case 4: return UInt64(UInt32(bigEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+            case 8: return UInt64(bigEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+            default:
+                var value: UInt64 = 0
+                for i in offset..<(offset + width) { value = (value << 8) | UInt64(raw[i]) }
+                return value
             }
-            sound = nil
         }
-        let writer = MP4RepeatWriter(source: source, tracks: kept, period: period, pictureTicks: picture.ticks,
-                                     sound: try sound.map { try PCMTrack(pcm: $0, template: source.sound[0], period: period, lead: picture.lead) })
-        return try writer.movie(maximumRepeats: maximumRepeats, sourceDuration: source.duration, omitsAudio: omitted)
+    }
+    private static func int(_ data: Data, _ offset: Int, _ width: Int = 4) throws -> Int {
+        guard let value = Int(exactly: try uint(data, offset, width)) else { throw invalid() }
+        return value
+    }
+    private static func append(_ value: UInt64, width: Int = 4, to data: inout Data) throws {
+        guard width > 0, width <= 8, width == 8 || value < (UInt64(1) << (width * 8)) else { throw invalid() }
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0.suffix(width)) }
+    }
+    private static func patch(_ data: inout Data, _ offset: Int, _ value: UInt64, _ width: Int = 4) throws {
+        guard width > 0, width <= 8, offset >= 0, offset <= data.count - width,
+              width == 8 || value < (UInt64(1) << (width * 8)) else { throw invalid() }
+        data.withUnsafeMutableBytes { destination in
+            withUnsafeBytes(of: value.bigEndian) { source in
+                _ = memcpy(destination.baseAddress!.advanced(by: offset), source.baseAddress!.advanced(by: 8 - width), width)
+            }
+        }
+    }
+    private static func box(_ type: String, _ body: Data) throws -> Data {
+        guard type.utf8.count == 4 else { throw invalid() }
+        var data = Data(); try append(UInt64(body.count + 8), to: &data); data.append(contentsOf: type.utf8); data.append(body)
+        return data
+    }
+    private static func boxes(_ data: Data) throws -> [Box] {
+        var list: [Box] = [], offset = 0
+        while offset < data.count {
+            guard data.count - offset >= 8, list.count < 1024 else { throw invalid() }
+            let size = try int(data, offset)
+            let type = String(decoding: data[(offset + 4)..<(offset + 8)], as: UTF8.self)
+            let header = size == 1 ? 16 : 8
+            let length = size == 0 ? data.count - offset : (size == 1 ? try int(data, offset + 8, 8) : size)
+            guard length >= header, length <= data.count - offset else { throw invalid() }
+            list.append(Box(type: type, body: data.subdata(in: (offset + header)..<(offset + length)), offset: offset + header))
+            offset += length
+        }
+        return list
+    }
+    private static func one(_ boxes: [Box], _ type: String) throws -> Box {
+        let matches = boxes.filter { $0.type == type }
+        guard matches.count == 1, let first = matches.first else { throw invalid() }
+        return first
     }
 
-    /// Copies across header and virtual media boundaries without allocating a slice or
-    /// materializing the repeated movie.
+    private static func timeFields(_ data: Data, track: Bool = false) throws -> (scale: Int, duration: Int, width: Int) {
+        switch try uint(data, 0, 1) {
+        case 0: return (track ? 0 : 12, track ? 20 : 16, 4)
+        case 1: return (track ? 0 : 20, track ? 28 : 24, 8)
+        default: throw invalid()
+        }
+    }
+
+    private static func table(_ body: Data, stride: Int) throws -> Int {
+        let count = try int(body, 4)
+        guard count <= maxSamples, body.count == 8 + count * stride else { throw invalid() }
+        return count
+    }
+
+    /// Builds up to an hour of uninterrupted timestamps, bounded by sample count.
+    /// The original duration must agree with VLC's duration; each track must
+    /// have the same exact pass length (otherwise audio drift or edits can occur).
+    public static func build(_ data: Data, expectedDuration: Double, maximumRepeats: Int = 1800, omitAudio: Bool = false, replacingAudio pcm: PCM? = nil) throws -> RepeatMovie {
+        guard data.startIndex == 0, data.count <= byteLimit, expectedDuration.isFinite, expectedDuration > 0, expectedDuration <= 3,
+              maximumRepeats >= 2, !(omitAudio && pcm != nil) else { throw invalid() }
+        let root = try boxes(data)
+        guard !root.contains(where: { ["moof", "mfra", "mvex"].contains($0.type) }) else { throw invalid() }
+        let ftyp = try one(root, "ftyp"), moov = try one(root, "moov"), mdat = try one(root, "mdat")
+        guard !mdat.body.isEmpty else { throw invalid() }
+        var movie = try boxes(moov.body)
+        guard !movie.contains(where: { $0.type == "mvex" }) else { throw invalid() }
+        let mvhd = try one(movie, "mvhd"), mf = try timeFields(mvhd.body)
+        let scale = try uint(mvhd.body, mf.scale), ticks = try uint(mvhd.body, mf.duration, mf.width)
+        guard scale > 0, ticks > 0, ticks <= 3 * scale else { throw invalid() }
+        let declared = Double(ticks) / Double(scale)
+        guard abs(declared - expectedDuration) < (omitAudio ? 0.12 : 0.005) else { throw invalid() }
+        let tracks = movie.filter { $0.type == "trak" }
+        guard !tracks.isEmpty, tracks.count <= 8 else { throw invalid() }
+        var totalSamples = 0, videos = 0, omittedAudio = false
+        var videoPeriod: Double?
+        var pcmTrack: Int?
+        var omittedTracks = Set<Int>()
+        for track in tracks {
+            let mdia = try boxes(one(boxes(track.body), "mdia").body)
+            let handler = try one(mdia, "hdlr").body
+            guard handler.count >= 12 else { throw invalid() }
+            let kind = String(decoding: handler[8..<12], as: UTF8.self)
+            // A timecode track is not audio, picture or captions.
+            // Common camera MOV/MP4 files carry these alongside the real tracks.
+            // Never discard a subtitle, alternate picture or an unknown track.
+            if kind == "tmcd" { omittedTracks.insert(track.offset); continue }
+            guard kind == "vide" || kind == "soun" else { throw invalid() }
+            if kind == "vide" {
+                videos += 1
+                let mdhd = try one(mdia, "mdhd").body, field = try timeFields(mdhd)
+                let trackScale = try uint(mdhd, field.scale), trackTicks = try uint(mdhd, field.duration, field.width)
+                guard trackScale > 0, trackTicks > 0, trackTicks <= trackScale * 3 else { throw invalid() }
+                videoPeriod = Double(trackTicks) / Double(trackScale)
+            }
+            if kind == "soun", pcm != nil {
+                guard pcmTrack == nil else { throw invalid() } // alternate tracks must survive
+                pcmTrack = track.offset; continue
+            }
+            if kind == "soun", omitAudio { omittedAudio = true; omittedTracks.insert(track.offset); continue }
+            let tables = try boxes(one(boxes(one(mdia, "minf").body), "stbl").body)
+            let sizes = try one(tables, "stsz").body
+            let count = try int(sizes, 8)
+            guard count > 0, count <= 10_000, count <= maxSamples - totalSamples else { throw invalid() }
+            totalSamples += count
+        }
+        guard videos == 1, totalSamples > 0, let period = videoPeriod, pcm == nil || pcmTrack != nil else { throw invalid() }
+        // Movie headers are commonly rounded to milliseconds, and an AAC
+        // track may extend a muted video by a partial packet. The visual
+        // period is the exact video-track clock, not the rounded movie length.
+        let tolerance = omittedAudio ? 0.12 : 1.0 / Double(scale) + 0.000_001
+        guard abs(period - declared) <= tolerance, abs(period - expectedDuration) <= max(0.005, tolerance) else { throw invalid() }
+        movie.removeAll { $0.type == "trak" && omittedTracks.contains($0.offset) }
+        let repeatCount = min(maximumRepeats, maxSamples / totalSamples, Int(3600 / period))
+        guard repeatCount >= 2 else { throw invalid() }
+        var payload = mdat.body
+        if let pcm {
+            // The same stored chunk supplies each pass. Fractional sample boundaries
+            // alternate floor/ceil lengths to keep the A/V clocks together indefinitely.
+            let frames = Int(ceil(period * Double(pcm.rate)))
+            let bytes = frames * pcm.channels * 2
+            guard frames > 0, pcm.bytes.count >= bytes else { throw invalid() }
+            payload.append(pcm.bytes.prefix(bytes))
+        }
+        let context = Context(repeats: repeatCount, period: period, movieScale: scale, payloadOffset: mdat.offset,
+                              payloadCount: mdat.body.count, passBytes: payload.count)
+        let prefix = try box(ftyp.type, ftyp.body)
+        var fixups: [ChunkFixup] = []
+        var header = prefix
+        header.append(try rewriteMovie(movie, context: context, bodyStart: prefix.count + 8, pcmTrack: pcmTrack, pcm: pcm, fixups: &fixups))
+        let base = header.count + 16
+        guard base <= headerLimit else { throw invalid() }
+        // The compressed payload address is known only after moov is complete. Do not parse,
+        // validate and rebuild every expanded sample table a second time to learn that address.
+        try header.withUnsafeMutableBytes { raw in
+            for fixup in fixups { try fixup.fill(raw, base: base, context: context) }
+        }
+        try append(1, to: &header); header.append(contentsOf: "mdat".utf8)
+        try append(UInt64(payload.count) * UInt64(repeatCount) + 16, width: 8, to: &header)
+        guard header.count == base else { throw invalid() }
+        return RepeatMovie(header: header, payload: payload, duration: period, sourceDuration: declared, repeats: repeatCount, omitsAudio: omittedAudio)
+    }
+
+    private struct Context {
+        let repeats: Int
+        let period: Double
+        let movieScale: UInt64
+        var movieDuration: UInt64 { UInt64((period * Double(movieScale) * Double(repeats)).rounded()) }
+        func agrees(_ ticks: UInt64) -> Bool {
+            abs(Double(ticks) / Double(movieScale) - period) <= 1.0 / Double(movieScale) + 0.000_001
+        }
+        let payloadOffset: Int
+        let payloadCount: Int
+        let passBytes: Int
+        /// Include the largest legal header as a conservative address bound. A large virtual
+        /// movie still uses co64 even though its single physical payload is at most 32 MiB.
+        var chunkWidth: Int {
+            UInt64(passBytes) * UInt64(repeats) + UInt64(headerLimit) <= UInt64(UInt32.max) ? 4 : 8
+        }
+    }
+
+    /// One small patch plan per retained track, not one relocation object per virtual chunk.
+    private struct ChunkFixup {
+        let start: Int
+        let offsets: [Int]
+        func fill(_ raw: UnsafeMutableRawBufferPointer, base: Int, context: Context) throws {
+            let width = context.chunkWidth, count = offsets.count * context.repeats
+            guard start >= 0, start <= raw.count, count <= (raw.count - start) / width else { throw invalid() }
+            var pointer = raw.baseAddress!.advanced(by: start)
+            for pass in 0..<context.repeats {
+                let passBase = UInt64(base) + UInt64(pass) * UInt64(context.passBytes)
+                for relative in offsets {
+                    let address = passBase + UInt64(relative)
+                    // ISO boxes need not be word-aligned.
+                    if width == 4 {
+                        let value = UInt32(address).bigEndian
+                        withUnsafeBytes(of: value) { _ = memcpy(pointer, $0.baseAddress!, 4) }
+                    } else {
+                        let value = address.bigEndian
+                        withUnsafeBytes(of: value) { _ = memcpy(pointer, $0.baseAddress!, 8) }
+                    }
+                    pointer = pointer.advanced(by: width)
+                }
+            }
+        }
+    }
+
+    private static func repeatDuration(_ body: Data, field: Int, width: Int, repeats: Int) throws -> Data {
+        let old = try uint(body, field, width)
+        let (value, overflow) = old.multipliedReportingOverflow(by: UInt64(repeats))
+        guard !overflow else { throw invalid() }
+        var copy = body; try patch(&copy, field, value, width); return copy
+    }
+
+    private static func rewriteMovie(_ movie: [Box], context c: Context, bodyStart: Int, pcmTrack: Int?, pcm: PCM?, fixups: inout [ChunkFixup]) throws -> Data {
+        var result = Data()
+        for child in movie {
+            var body = child.body
+            if child.type == "mvhd" {
+                let f = try timeFields(body)
+                try patch(&body, f.duration, c.movieDuration, f.width)
+            } else if child.type == "trak", child.offset == pcmTrack, let pcm {
+                body = try pcmTrackBody(child.body, pcm: pcm, context: c, bodyStart: bodyStart + result.count + 8, fixups: &fixups)
+            } else if child.type == "trak" { body = try rewriteTrack(body, context: c, bodyStart: bodyStart + result.count + 8, fixups: &fixups) }
+            else if child.type != "udta" { continue } // metadata is not needed for decoding
+            result.append(try box(child.type, body))
+        }
+        return try box("moov", result)
+    }
+
+    /// A real seekable interleaved s16le audio track in the same input as the original video.
+    /// No independent sound player to synchronize. Preserve the original audio identity,
+    /// flags, volume and language; the decoded PCM has already had its source edits applied.
+    private static func pcmTrackBody(_ input: Data, pcm: PCM, context c: Context, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
+        let track = try boxes(input), media = try boxes(one(track, "mdia").body)
+        var tkhd = try one(track, "tkhd").body, mdhd = try one(media, "mdhd").body
+        let t = try timeFields(tkhd, track: true), m = try timeFields(mdhd)
+        let units = c.period * Double(pcm.rate), count = Int((units * Double(c.repeats)).rounded())
+        guard count > 0, count <= Int(UInt32.max) else { throw invalid() }
+        try patch(&tkhd, t.duration, c.movieDuration, t.width)
+        try patch(&mdhd, m.scale, UInt64(pcm.rate))
+        try patch(&mdhd, m.duration, UInt64(count), m.width)
+        var out = try box("tkhd", tkhd), mdia = try box("mdhd", mdhd)
+        mdia.append(try box("hdlr", one(media, "hdlr").body))
+        var minf = try box("smhd", Data(count: 8))
+        var dref = Data(count: 4); try append(1, to: &dref)
+        dref.append(try box("url ", Data([0, 0, 0, 1])))
+        minf.append(try box("dinf", box("dref", dref)))
+        var entry = Data(count: 6); try append(1, width: 2, to: &entry)
+        entry.append(Data(count: 8)) // QuickTime audio sample entry, version zero
+        try append(UInt64(pcm.channels), width: 2, to: &entry); try append(16, width: 2, to: &entry)
+        entry.append(Data(count: 4)); try append(UInt64(pcm.rate) << 16, to: &entry)
+        var stsd = Data(count: 4); try append(1, to: &stsd); stsd.append(try box("sowt", entry))
+        var stbl = try box("stsd", stsd), times = Data(count: 4)
+        try append(1, to: &times); try append(UInt64(count), to: &times); try append(1, to: &times)
+        stbl.append(try box("stts", times))
+        var chunks = Data(count: 8), last = 0, lastCount = 0, runs = 0
+        for pass in 1...c.repeats {
+            let end = Int((units * Double(pass)).rounded()), n = end - last
+            guard n > 0, n <= Int(ceil(units)) else { throw invalid() }
+            if n != lastCount {
+                try append(UInt64(pass), to: &chunks); try append(UInt64(n), to: &chunks); try append(1, to: &chunks)
+                lastCount = n; runs += 1
+            }
+            last = end
+        }
+        try patch(&chunks, 4, UInt64(runs)); stbl.append(try box("stsc", chunks))
+        var sizes = Data(count: 4); try append(UInt64(2 * pcm.channels), to: &sizes); try append(UInt64(count), to: &sizes)
+        stbl.append(try box("stsz", sizes))
+        // mdia, minf, stbl and chunk box headers, then chunk table version/count.
+        let start = bodyStart + out.count + mdia.count + minf.count + stbl.count + 40
+        var offsets = Data(count: 4); try append(UInt64(c.repeats), to: &offsets)
+        offsets.append(Data(count: c.repeats * c.chunkWidth))
+        fixups.append(ChunkFixup(start: start, offsets: [c.payloadCount]))
+        stbl.append(try box(c.chunkWidth == 4 ? "stco" : "co64", offsets))
+        minf.append(try box("stbl", stbl)); mdia.append(try box("minf", minf)); out.append(try box("mdia", mdia))
+        return out
+    }
+
+    private static func rewriteTrack(_ data: Data, context c: Context, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
+        var result = Data()
+        let children = try boxes(data)
+        let tkhd = try one(children, "tkhd")
+        let tf = try timeFields(tkhd.body, track: true)
+        guard c.agrees(try uint(tkhd.body, tf.duration, tf.width)) else { throw invalid() }
+        var mediaStart: Int64 = 0
+        let editBoxes = children.filter { $0.type == "edts" }
+        guard editBoxes.count <= 1 else { throw invalid() }
+        if let edits = editBoxes.first {
+            let edit = try one(boxes(edits.body), "elst").body
+            let version = try uint(edit, 0, 1), width = version == 0 ? 4 : 8
+            guard version <= 1, try int(edit, 4) == 1, edit.count == 8 + width * 2 + 4,
+                  c.agrees(try uint(edit, 8, width)), try uint(edit, 8 + width * 2) == 0x10000 else { throw invalid() }
+            let time = try uint(edit, 8 + width, width)
+            guard time <= (width == 4 ? UInt64(Int32.max) : UInt64(Int64.max)) else { throw invalid() }
+            mediaStart = Int64(time)
+        }
+        for child in children {
+            var body = child.body
+            switch child.type {
+            case "tkhd": try patch(&body, tf.duration, c.movieDuration, tf.width)
+            case "edts":
+                let edits = try boxes(body)
+                let edit = try one(edits, "elst").body
+                let version = try uint(edit, 0, 1), w = version == 0 ? 4 : 8
+                // Only the single rate-one edit of an untrimmed track. A
+                // nonzero media start can account for reordered video frames.
+                var expanded = edit
+                try patch(&expanded, 8, c.movieDuration, w)
+                body = try box("elst", expanded)
+            case "mdia":
+                let mediaStartInHeader = bodyStart + result.count + 8
+                let contents = try boxes(body), mdhd = try one(contents, "mdhd"), mf = try timeFields(mdhd.body)
+                let scale = try uint(mdhd.body, mf.scale), ticks = try uint(mdhd.body, mf.duration, mf.width)
+                guard scale > 0, ticks > 0, ticks <= scale * 3,
+                      abs(Double(ticks) / Double(scale) - c.period) < 0.000_000_01 else { throw invalid() }
+                body = Data()
+                for part in contents {
+                    var value = part.body
+                    if part.type == "mdhd" { value = try repeatDuration(value, field: mf.duration, width: mf.width, repeats: c.repeats) }
+                    if part.type == "minf" {
+                        let minfStart = mediaStartInHeader + body.count + 8
+                        let list = try boxes(value)
+                        let reference = try one(boxes(one(list, "dinf").body), "dref").body
+                        guard reference.count >= 8, try int(reference, 4) == 1 else { throw invalid() }
+                        let locations = try boxes(reference.subdata(in: 8..<reference.count))
+                        guard locations.count == 1, let location = locations.first,
+                              location.type == "url ", try uint(location.body, 0) == 1 else { throw invalid() }
+                        value = Data()
+                        for item in list {
+                            let revised = item.type == "stbl" ? try rewriteTables(item.body, context: c, ticks: ticks, mediaStart: mediaStart,
+                                bodyStart: minfStart + value.count + 8, fixups: &fixups) : item.body
+                            value.append(try box(item.type, revised))
+                        }
+                    }
+                    body.append(try box(part.type, value))
+                }
+            case "udta": break
+            default: continue
+            }
+            result.append(try box(child.type, body))
+        }
+        return result
+    }
+
+    /// The first and last displayed samples must be exactly one pass apart,
+    /// including reordered pictures. Reject hidden edits, overlaps and gaps
+    /// instead of expanding them into a long timeline.
+    private static func validatePresentation(_ tables: [Box], samples: Int, ticks: UInt64, mediaStart: Int64) throws {
+        let time = try one(tables, "stts").body
+        guard try uint(time, 0) == 0 else { throw invalid() }
+        let count = try table(time, stride: 8)
+        var lengths: [Int64] = []
+        lengths.reserveCapacity(samples)
+        for i in 0..<count {
+            let n = try int(time, 8 + i * 8), delta = try uint(time, 12 + i * 8)
+            guard n > 0, n <= samples - lengths.count, delta > 0 else { throw invalid() }
+            lengths.append(contentsOf: repeatElement(Int64(delta), count: n))
+        }
+        guard lengths.count == samples, lengths.reduce(0, +) == Int64(ticks),
+              mediaStart >= 0, mediaStart <= Int64(ticks) else { throw invalid() }
+        var offsets: [Int64] = []
+        if let composition = tables.first(where: { $0.type == "ctts" }) {
+            let data = composition.body, version = try uint(data, 0, 1), runs = try table(data, stride: 8)
+            guard version <= 1 else { throw invalid() }
+            offsets.reserveCapacity(samples)
+            for i in 0..<runs {
+                let n = try int(data, 8 + i * 8), value = try uint(data, 12 + i * 8)
+                guard n > 0, n <= samples - offsets.count else { throw invalid() }
+                let offset = version == 0 ? Int64(value) : Int64(Int32(bitPattern: UInt32(value)))
+                offsets.append(contentsOf: repeatElement(offset, count: n))
+            }
+            guard offsets.count == samples else { throw invalid() }
+        }
+        // DTS durations describe decode order. For reordered *variable*
+        // frame-rate video they need not equal the displayed frame durations.
+        // The actual PTS order determines presentation: preserve every PTS
+        // exactly and require a unique, bounded series inside the single edit.
+        var pts: [Int64] = [], decode: Int64 = 0
+        pts.reserveCapacity(samples)
+        for i in 0..<samples {
+            pts.append(decode + (offsets.isEmpty ? 0 : offsets[i])); decode += lengths[i]
+        }
+        pts.sort()
+        guard pts.first == mediaStart, let last = pts.last, last < mediaStart + Int64(ticks),
+              zip(pts, pts.dropFirst()).allSatisfy({ $0 < $1 }) else { throw invalid() }
+        // The last visible picture has a finite natural display interval;
+        // don't turn an edited trailing gap into a repeated freeze.
+        guard let longest = lengths.max(), mediaStart + Int64(ticks) - last <= longest * 2 else { throw invalid() }
+    }
+
+    private static func rewriteTables(_ input: Data, context c: Context, ticks: UInt64, mediaStart: Int64, bodyStart: Int, fixups: inout [ChunkFixup]) throws -> Data {
+        let tables = try boxes(input)
+        guard Set(tables.map(\.type)).count == tables.count,
+              tables.allSatisfy({ ["stsd", "stts", "ctts", "stsc", "stsz", "stco", "co64", "stss", "sdtp"].contains($0.type) }) else { throw invalid() }
+        let sizes = try one(tables, "stsz").body
+        let fixed = try int(sizes, 4), samples = try int(sizes, 8)
+        guard samples > 0, samples <= maxSamples / c.repeats,
+              sizes.count == 12 + (fixed == 0 ? samples * 4 : 0) else { throw invalid() }
+        try validatePresentation(tables, samples: samples, ticks: ticks, mediaStart: mediaStart)
+        let chunkTables = tables.filter { $0.type == "stco" || $0.type == "co64" }
+        guard chunkTables.count == 1, let chunks = chunkTables.first else { throw invalid() }
+        let width = chunks.type == "stco" ? 4 : 8, chunkCount = try table(chunks.body, stride: width)
+        let runs = try one(tables, "stsc").body, runCount = try table(runs, stride: 12)
+        let desc = try one(tables, "stsd").body, descriptions = try int(desc, 4)
+        guard chunkCount > 0, chunkCount <= samples, runCount > 0, runCount <= chunkCount, descriptions > 0 else { throw invalid() }
+        let descriptionBoxes = try boxes(desc.subdata(in: 8..<desc.count))
+        guard descriptionBoxes.count == descriptions,
+              try descriptionBoxes.allSatisfy({ try uint($0.body, 6, 2) == 1 }) else { throw invalid() }
+        var chunkOffsets: [Int] = [], shapes: [(first: Int, samples: Int, format: Int)] = [], sample = 0, run = 0, previousFirst = 0
+        chunkOffsets.reserveCapacity(chunkCount); shapes.reserveCapacity(runCount)
+        for index in 0..<runCount {
+            let first = try int(runs, 8 + index * 12), count = try int(runs, 12 + index * 12), format = try int(runs, 16 + index * 12)
+            guard first > previousFirst, first <= chunkCount, index != 0 || first == 1,
+                  count > 0, format > 0, format <= descriptions else { throw invalid() }
+            previousFirst = first
+            if let last = shapes.last, last.samples == count, last.format == format { continue }
+            shapes.append((first, count, format))
+        }
+        for index in 0..<chunkCount {
+            if run + 1 < shapes.count, shapes[run + 1].first == index + 1 { run += 1 }
+            let count = shapes[run].samples
+            guard count <= samples - sample else { throw invalid() }
+            let absolute = try int(chunks.body, 8 + index * width, width)
+            guard absolute >= c.payloadOffset else { throw invalid() }
+            let relative = absolute - c.payloadOffset
+            var byteCount = 0
+            for _ in 0..<count {
+                let size = fixed == 0 ? try int(sizes, 12 + sample * 4) : fixed
+                guard size > 0, size <= c.payloadCount - byteCount else { throw invalid() }
+                byteCount += size; sample += 1
+            }
+            guard relative <= c.payloadCount - byteCount else { throw invalid() }
+            chunkOffsets.append(relative)
+        }
+        guard sample == samples else { throw invalid() }
+        var result = Data()
+        for item in tables {
+            var body = item.body, kind = item.type
+            switch kind {
+            case "stts", "ctts":
+                let count = try table(body, stride: 8)
+                var sum = 0, duration: UInt64 = 0
+                var entries: [(UInt64, UInt64)] = []
+                for i in 0..<count {
+                    let n = try uint(body, 8 + i * 8), value = try uint(body, 12 + i * 8)
+                    guard n > 0, n <= UInt64(samples - sum) else { throw invalid() }
+                    sum += Int(n)
+                    if kind == "stts" {
+                        guard value > 0, n * value <= ticks - duration else { throw invalid() }
+                        duration += n * value
+                    }
+                    if entries.last?.1 == value { entries[entries.count - 1].0 += n } else { entries.append((n, value)) }
+                }
+                guard sum == samples, kind != "stts" || duration == ticks,
+                      let first = entries.first, let last = entries.last else { throw invalid() }
+                let merges = first.1 == last.1
+                let outCount = entries.count * c.repeats - (merges ? c.repeats - 1 : 0)
+                guard bodyStart + result.count + 16 + outCount * 8 <= headerLimit else { throw invalid() }
+                body = body.prefix(4); body.reserveCapacity(8 + outCount * 8)
+                try append(UInt64(outCount), to: &body)
+                func encode(_ pair: (UInt64, UInt64), to output: inout Data) throws {
+                    try append(pair.0, to: &output); try append(pair.1, to: &output)
+                }
+                if entries.count == 1 { try encode((first.0 * UInt64(c.repeats), first.1), to: &body) }
+                else if merges {
+                    // Encode a pass only once; merge the adjacent equal runs at each seam.
+                    var middle = Data()
+                    for entry in entries.dropFirst().dropLast() { try encode(entry, to: &middle) }
+                    var crossing = middle; try encode((first.0 + last.0, first.1), to: &crossing)
+                    try encode(first, to: &body)
+                    for _ in 1..<c.repeats { body.append(crossing) }
+                    body.append(middle); try encode(last, to: &body)
+                } else {
+                    var pattern = Data(capacity: entries.count * 8)
+                    for entry in entries { try encode(entry, to: &pattern) }
+                    for _ in 0..<c.repeats { body.append(pattern) }
+                }
+            case "stsz":
+                body = sizes.prefix(12)
+                try patch(&body, 8, UInt64(samples * c.repeats))
+                if fixed == 0 {
+                    let pattern = sizes.dropFirst(12), size = 12 + pattern.count * c.repeats
+                    guard bodyStart + result.count + 8 + size <= headerLimit else { throw invalid() }
+                    body.reserveCapacity(size)
+                    for _ in 0..<c.repeats { body.append(pattern) }
+                }
+            case "stsc":
+                let first = shapes[0], last = shapes[shapes.count - 1]
+                let merges = first.samples == last.samples && first.format == last.format
+                let count = shapes.count * c.repeats - (merges ? c.repeats - 1 : 0)
+                guard bodyStart + result.count + 16 + count * 12 <= headerLimit else { throw invalid() }
+                body = runs.prefix(4); body.reserveCapacity(8 + count * 12)
+                try append(UInt64(count), to: &body)
+                // A normal one-run track needs just one entry, even for 1800 repeats.
+                for pass in 0..<(shapes.count == 1 ? 1 : c.repeats) {
+                    let start = merges && pass != 0 ? 1 : 0
+                    for shape in shapes[start...] {
+                        try append(UInt64(shape.first + pass * chunkCount), to: &body)
+                        try append(UInt64(shape.samples), to: &body); try append(UInt64(shape.format), to: &body)
+                    }
+                }
+            case "stco", "co64":
+                let width = c.chunkWidth, count = chunkCount * c.repeats, start = bodyStart + result.count + 16
+                guard start + count * width <= headerLimit else { throw invalid() }
+                kind = width == 4 ? "stco" : "co64"
+                body = chunks.body.prefix(4); try append(UInt64(count), to: &body)
+                fixups.append(ChunkFixup(start: start, offsets: chunkOffsets))
+                body.append(Data(count: count * width))
+            case "stss":
+                let count = try table(body, stride: 4)
+                guard count > 0, try int(body, 8) == 1 else { throw invalid() }
+                var keys: [Int] = [], previous = 0
+                for i in 0..<count {
+                    let key = try int(body, 8 + i * 4)
+                    guard key > previous, key <= samples else { throw invalid() }
+                    keys.append(key); previous = key
+                }
+                body = body.prefix(4); try append(UInt64(count * c.repeats), to: &body)
+                for pass in 0..<c.repeats { for key in keys { try append(UInt64(key + pass * samples), to: &body) } }
+            case "sdtp":
+                guard body.count == samples + 4 else { throw invalid() }
+                let original = body
+                body = body.prefix(4)
+                let pattern = original.dropFirst(4)
+                body.reserveCapacity(4 + pattern.count * c.repeats)
+                for _ in 0..<c.repeats { body.append(pattern) }
+            default: break
+            }
+            result.append(try box(kind, body))
+        }
+        return result
+    }
+
+    /// Copies across header and virtual mdat boundaries without allocating a
+    /// slice or materializing the repeated movie.
     public func read(offset: UInt64, into buffer: UnsafeMutablePointer<UInt8>, count: Int) -> Int {
         guard count > 0, offset < length else { return 0 }
         var at = offset, done = 0
         let wanted = Int(min(UInt64(count), length - offset))
         while done < wanted {
             let bytes: Data, index: Int
-            var pass: UInt64?
             if at < UInt64(header.count) { bytes = header; index = Int(at) }
-            else {
-                let place = (at - UInt64(header.count)).quotientAndRemainder(dividingBy: UInt64(payload.count))
-                bytes = payload; index = Int(place.remainder); pass = place.quotient
-            }
-            let take = min(wanted - done, bytes.count - index), target = buffer.advanced(by: done)
-            bytes.withUnsafeBytes { raw in target.update(from: raw.bindMemory(to: UInt8.self).baseAddress!.advanced(by: index), count: take) }
-            if let pass, !stamps.isEmpty { stamp(pass, from: index, count: take, into: target) }
+            else { bytes = payload; index = Int((at - UInt64(header.count)) % UInt64(payload.count)) }
+            let take = min(wanted - done, bytes.count - index)
+            bytes.withUnsafeBytes { raw in buffer.advanced(by: done).update(from: raw.bindMemory(to: UInt8.self).baseAddress!.advanced(by: index), count: take) }
             done += take; at += UInt64(take)
         }
         return done
-    }
-
-    /// Writes the times of `pass` over the bytes just copied (payload `from..<from + count`).
-    private func stamp(_ pass: UInt64, from: Int, count: Int, into target: UnsafeMutablePointer<UInt8>) {
-        var low = 0, high = stamps.count
-        while low < high { let mid = (low + high) / 2; if stamps[mid].offset + 8 <= from { low = mid + 1 } else { high = mid } }
-        while low < stamps.count, stamps[low].offset < from + count {
-            let value = stamps[low].first + pass * stampStep
-            for i in 0..<8 {
-                let place = stamps[low].offset + i - from
-                if place >= 0, place < count { target[place] = UInt8(truncatingIfNeeded: value >> UInt64(56 - 8 * i)) }
-            }
-            low += 1
-        }
-    }
-}
-
-// MARK: - Reading an MP4 or QuickTime file
-
-/// Checked big-endian fields of a box.
-private func uint(_ data: Data, _ offset: Int, _ width: Int = 4) throws -> UInt64 {
-    guard offset >= 0, width > 0, width <= 8, offset <= data.count - width else { throw RepeatMovie.invalid() }
-    return data.withUnsafeBytes { raw in
-        switch width {
-        case 4: return UInt64(UInt32(bigEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
-        case 8: return UInt64(bigEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
-        default:
-            var value: UInt64 = 0
-            for i in offset..<(offset + width) { value = (value << 8) | UInt64(raw[i]) }
-            return value
-        }
-    }
-}
-private func int(_ data: Data, _ offset: Int, _ width: Int = 4) throws -> Int {
-    guard let value = Int(exactly: try uint(data, offset, width)) else { throw RepeatMovie.invalid() }
-    return value
-}
-private func append(_ value: UInt64, width: Int = 4, to data: inout Data) throws {
-    guard width > 0, width <= 8, width == 8 || value < (UInt64(1) << (width * 8)) else { throw RepeatMovie.invalid() }
-    withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0.suffix(width)) }
-}
-private func patch(_ data: inout Data, _ offset: Int, _ value: UInt64, _ width: Int) throws {
-    guard width == 4 || width == 8, offset >= 0, offset <= data.count - width, width == 8 || value <= UInt64(UInt32.max) else { throw RepeatMovie.invalid() }
-    data.withUnsafeMutableBytes { raw in
-        withUnsafeBytes(of: value.bigEndian) { raw.baseAddress!.advanced(by: offset).copyMemory(from: $0.baseAddress!.advanced(by: 8 - width), byteCount: width) }
-    }
-}
-private func box(_ type: String, _ body: Data) throws -> Data {
-    guard type.utf8.count == 4 else { throw RepeatMovie.invalid() }
-    var data = Data(capacity: body.count + 8)
-    try append(UInt64(body.count + 8), to: &data); data.append(contentsOf: type.utf8); data.append(body)
-    return data
-}
-
-private struct Box { let type: String; let body: Data }
-
-private func boxes(_ data: Data, keepingMedia: Bool = true) throws -> [Box] {
-    var list: [Box] = [], offset = 0
-    while offset < data.count {
-        guard data.count - offset >= 8, list.count < 4096 else { throw RepeatMovie.invalid() }
-        let size = try int(data, offset), type = String(decoding: data[(offset + 4)..<(offset + 8)], as: UTF8.self)
-        // QuickTime ends some lists with a 32-bit zero; a size of zero otherwise runs to the end.
-        let header = size == 1 ? 16 : 8
-        let length = size == 0 ? data.count - offset : (size == 1 ? try int(data, offset + 8, 8) : size)
-        guard length >= header, length <= data.count - offset else { throw RepeatMovie.invalid() }
-        list.append(Box(type: type, body: !keepingMedia && type == "mdat" ? Data() : data.subdata(in: (offset + header)..<(offset + length))))
-        offset += length
-    }
-    return list
-}
-private func one(_ boxes: [Box], _ type: String) throws -> Data {
-    let matches = boxes.filter { $0.type == type }
-    guard matches.count == 1, let first = matches.first else { throw RepeatMovie.invalid() }
-    return first.body
-}
-/// Where a movie, track or media header keeps its clock and length.
-private func timeFields(_ data: Data, track: Bool = false) throws -> (scale: Int, duration: Int, width: Int) {
-    switch try uint(data, 0, 1) {
-    case 0: return (track ? 0 : 12, track ? 20 : 16, 4)
-    case 1: return (track ? 0 : 20, track ? 28 : 24, 8)
-    default: throw RepeatMovie.invalid()
-    }
-}
-
-/// One compressed picture or sound packet and its times, in its track's clock.
-struct ClipSample {
-    var at: Int
-    var size: Int
-    var decode: Int64
-    /// Shown this long after it is decoded.
-    var delay: Int64
-    var duration: Int64
-    var sync: Bool
-    var shown: Int64 { decode + delay }
-}
-
-private struct ClipTrack {
-    let header: Data      // tkhd
-    let media: Data       // mdhd
-    let handler: Data     // hdlr
-    let mediaHeader: Box  // vmhd or smhd
-    let entry: Data       // the one sample description used, with its box header
-    let scale: UInt64
-    var samples: [ClipSample]
-    /// The time the track's edit starts showing at, and how long an empty edit delays it (seconds).
-    var editStart: Int64
-    let delayed: Double
-    let editLength: Double?
-    var plainStart: Bool { editStart == samples.first?.shown && delayed == 0 }
-}
-
-private struct MP4Source {
-    let data: Data
-    let type: Data
-    let movieHeader: Data
-    let movieScale: UInt64
-    let duration: Double
-    private(set) var video: ClipTrack
-    private(set) var sound: [ClipTrack] = []
-
-    init(_ data: Data) throws {
-        self.data = data
-        let root = try boxes(data, keepingMedia: false)
-        guard !root.contains(where: { $0.type == "moof" }), root.contains(where: { $0.type == "mdat" }) else { throw RepeatMovie.invalid() }
-        type = try root.contains { $0.type == "ftyp" } ? one(root, "ftyp") : Data("qt  ".utf8) + Data(count: 4) + Data("qt  ".utf8)
-        let movie = try boxes(one(root, "moov"))
-        guard !movie.contains(where: { $0.type == "mvex" || $0.type == "cmov" }) else { throw RepeatMovie.invalid() }
-        movieHeader = try one(movie, "mvhd")
-        let fields = try timeFields(movieHeader)
-        movieScale = try uint(movieHeader, fields.scale)
-        let ticks = try uint(movieHeader, fields.duration, fields.width)
-        guard movieScale > 0, ticks > 0, Double(ticks) <= (RepeatMovie.longest + 1) * Double(movieScale) else { throw RepeatMovie.invalid() }
-        duration = Double(ticks) / Double(movieScale)
-        let tracks = movie.filter { $0.type == "trak" }
-        guard !tracks.isEmpty, tracks.count <= 16 else { throw RepeatMovie.invalid() }
-        var pictures: [ClipTrack] = [], total = 0
-        for track in tracks {
-            let children = try boxes(track.body), media = try boxes(one(children, "mdia"))
-            let handler = try one(media, "hdlr")
-            guard handler.count >= 12 else { throw RepeatMovie.invalid() }
-            switch String(decoding: handler[8..<12], as: UTF8.self) {
-            // Cameras store timecode and motion data beside the picture: nothing seen or heard.
-            case "tmcd", "meta", "hint": continue
-            case "vide": pictures.append(try Self.track(children, media: media, handler: handler, movieScale: movieScale, file: data.count))
-            case "soun": sound.append(try Self.track(children, media: media, handler: handler, movieScale: movieScale, file: data.count))
-            // Subtitles, a second kind of picture or something unknown must not disappear.
-            default: throw RepeatMovie.invalid()
-            }
-            total += pictures.last?.samples.count ?? 0
-            guard total <= RepeatMovie.maxSamples else { throw RepeatMovie.invalid() }
-        }
-        guard pictures.count == 1 else { throw RepeatMovie.invalid() }
-        video = pictures[0]
-    }
-
-    private static func track(_ children: [Box], media: [Box], handler: Data, movieScale: UInt64, file: Int) throws -> ClipTrack {
-        let header = try one(children, "tkhd"), mdhd = try one(media, "mdhd")
-        let scale = try uint(mdhd, timeFields(mdhd).scale)
-        guard scale > 0, scale <= 1_000_000_000 else { throw RepeatMovie.invalid() }
-        let info = try boxes(one(media, "minf"))
-        guard let mediaHeader = info.first(where: { ["vmhd", "smhd"].contains($0.type) }) else { throw RepeatMovie.invalid() }
-        // Everything must be in this file.
-        let reference = try one(boxes(one(info, "dinf")), "dref")
-        guard reference.count >= 8, try int(reference, 4) == 1 else { throw RepeatMovie.invalid() }
-        let locations = try boxes(reference.subdata(in: 8..<reference.count))
-        guard locations.count == 1, ["url ", "alis"].contains(locations[0].type), try uint(locations[0].body, 0) & 1 == 1 else { throw RepeatMovie.invalid() }
-        let (entry, samples) = try self.samples(boxes(one(info, "stbl")), file: file)
-        // One edit that shows the media at its own speed, after at most a short wait.
-        var start: Int64 = 0, delayed = 0.0, length: Double?
-        if let edits = children.first(where: { $0.type == "edts" }) {
-            let list = try one(boxes(edits.body), "elst"), version = try uint(list, 0, 1), width = version == 0 ? 4 : 8, count = try int(list, 4)
-            guard version <= 1, count >= 1, count <= 8, list.count >= 8 + count * (width * 2 + 4) else { throw RepeatMovie.invalid() }
-            for index in 0..<count {
-                let at = 8 + index * (width * 2 + 4), span = try uint(list, at, width), time = try uint(list, at + width, width)
-                let empty = time == (width == 4 ? UInt64(UInt32.max) : UInt64.max)
-                guard length == nil else { throw RepeatMovie.invalid() }
-                if empty { delayed += Double(span) / Double(movieScale); continue }
-                guard try uint(list, at + width * 2) == 0x10000, time <= UInt64(Int64.max) / 2, width == 8 || time <= UInt64(Int32.max) else { throw RepeatMovie.invalid() }
-                start = Int64(time); length = Double(span) / Double(movieScale)
-            }
-            guard length != nil, delayed <= RepeatMovie.longest else { throw RepeatMovie.invalid() }
-            if length == 0 { length = nil }
-        }
-        return ClipTrack(header: header, media: mdhd, handler: handler, mediaHeader: mediaHeader, entry: entry, scale: scale, samples: samples, editStart: start, delayed: delayed, editLength: length)
-    }
-
-    private static func table(_ body: Data, stride: Int) throws -> Int {
-        let count = try int(body, 4)
-        guard count <= RepeatMovie.maxSamples, body.count >= 8 + count * stride else { throw RepeatMovie.invalid() }
-        return count
-    }
-
-    /// Every sample's place and times from the index tables.
-    private static func samples(_ tables: [Box], file: Int) throws -> (Data, [ClipSample]) {
-        let sizes = try one(tables, "stsz"), fixed = try int(sizes, 4), count = try int(sizes, 8)
-        guard count > 0, count <= 10_000, fixed != 0 || sizes.count >= 12 + count * 4 else { throw RepeatMovie.invalid() }
-        var result: [ClipSample] = []
-        result.reserveCapacity(count)
-        let times = try one(tables, "stts")
-        var decode: Int64 = 0
-        for run in 0..<(try table(times, stride: 8)) {
-            let n = try int(times, 8 + run * 8), delta = Int64(try uint(times, 12 + run * 8))
-            guard n <= count - result.count, delta > 0 || result.count + n == count else { throw RepeatMovie.invalid() }
-            for _ in 0..<n { result.append(ClipSample(at: 0, size: 0, decode: decode, delay: 0, duration: delta, sync: true)); decode += delta }
-        }
-        guard result.count == count else { throw RepeatMovie.invalid() }
-        if tables.contains(where: { $0.type == "ctts" }) {
-            let delays = try one(tables, "ctts")
-            var index = 0
-            for run in 0..<(try table(delays, stride: 8)) {
-                // Written signed by some encoders whatever the version says.
-                let n = try int(delays, 8 + run * 8), value = Int64(Int32(truncatingIfNeeded: try uint(delays, 12 + run * 8)))
-                guard n <= count - index else { throw RepeatMovie.invalid() }
-                for i in index..<(index + n) { result[i].delay = value }
-                index += n
-            }
-            guard index == count else { throw RepeatMovie.invalid() }
-        }
-        if tables.contains(where: { $0.type == "stss" }) {
-            let keys = try one(tables, "stss")
-            for i in result.indices { result[i].sync = false }
-            for i in 0..<(try table(keys, stride: 4)) {
-                let key = try int(keys, 8 + i * 4)
-                guard key >= 1, key <= count else { throw RepeatMovie.invalid() }
-                result[key - 1].sync = true
-            }
-        }
-        let wide = tables.contains { $0.type == "co64" }
-        guard !(wide && tables.contains { $0.type == "stco" }) else { throw RepeatMovie.invalid() }
-        let chunks = try one(tables, wide ? "co64" : "stco"), width = wide ? 8 : 4, chunkCount = try table(chunks, stride: width)
-        let runs = try one(tables, "stsc"), runCount = try table(runs, stride: 12)
-        guard chunkCount > 0, runCount > 0, runCount <= chunkCount, try int(runs, 8) == 1 else { throw RepeatMovie.invalid() }
-        var sample = 0, run = 0, used: Int?
-        for chunk in 0..<chunkCount {
-            if run + 1 < runCount {
-                let next = try int(runs, 8 + (run + 1) * 12)
-                guard next > chunk else { throw RepeatMovie.invalid() }
-                if next == chunk + 1 { run += 1 }
-            }
-            let inside = try int(runs, 12 + run * 12), description = try int(runs, 16 + run * 12)
-            guard inside > 0, used == nil || used == description else { throw RepeatMovie.invalid() }
-            used = description
-            var at = try int(chunks, 8 + chunk * width, width)
-            // The last chunk may promise more samples than there are.
-            for _ in 0..<min(inside, count - sample) {
-                let size = fixed == 0 ? try int(sizes, 12 + sample * 4) : fixed
-                guard size > 0, at >= 0, at <= file, size <= file - at else { throw RepeatMovie.invalid() }
-                result[sample].at = at; result[sample].size = size
-                at += size; sample += 1
-            }
-        }
-        guard sample == count, let used else { throw RepeatMovie.invalid() }
-        let descriptions = try one(tables, "stsd"), many = try int(descriptions, 4)
-        let list = try boxes(descriptions.subdata(in: 8..<descriptions.count))
-        guard many == list.count, list.indices.contains(used - 1), try uint(list[used - 1].body, 6, 2) == 1,
-              !["encv", "enca"].contains(list[used - 1].type) else { throw RepeatMovie.invalid() }
-        return (try box(list[used - 1].type, list[used - 1].body), result)
-    }
-
-    /// The picture as one pass: its samples shown from time zero, `ticks` long. `lead` is where in
-    /// the file's own time a pass begins. With `held`, sound that goes on after the picture keeps
-    /// the last picture up until it ends.
-    func picture(expectedDuration: Double, held: Bool) throws -> (track: ClipTrack, ticks: Int64, lead: Double) {
-        var track = video
-        let scale = Double(track.scale)
-        // Shown order; two pictures for the same moment are not a clip to repeat.
-        let shown = track.samples.map(\.shown).sorted()
-        guard let first = shown.first, let last = shown.last, zip(shown, shown.dropFirst()).allSatisfy({ $0 < $1 }) else { throw RepeatMovie.invalid() }
-        let whole = track.samples.reduce(Int64(0)) { $0 + $1.duration }
-        let longest = track.samples.map(\.duration).max() ?? 0, frame = max(1, longest)
-        // How long the last picture stays: what the decode clock leaves for it, else its own length.
-        var tail = whole - (last - first)
-        if tail <= 0 || tail > longest * 2 { tail = track.samples.first { $0.shown == last }.map { max(1, $0.duration) } ?? frame }
-        // Pictures hidden by an edit would show up in a plain repeat.
-        guard first + frame / 2 >= track.editStart, track.delayed <= RepeatMovie.slack else { throw RepeatMovie.invalid() }
-        if let length = track.editLength, Double(last - track.editStart) / scale >= length + 0.5 * Double(frame) / scale { throw RepeatMovie.invalid() }
-        let lead = track.delayed + max(0, Double(first - track.editStart) / scale)
-        guard lead <= 0.25 + RepeatMovie.slack, track.samples[0].sync, startsCleanly(track) else { throw RepeatMovie.invalid() }
-        var ticks = last - first + tail
-        let period = Double(ticks) / scale, rest = expectedDuration - lead
-        guard period <= rest + RepeatMovie.slack, period <= RepeatMovie.longest else { throw RepeatMovie.invalid() }
-        if rest > period + RepeatMovie.slack {
-            guard held, let end = track.samples.indices.last else { throw RepeatMovie.invalid() }
-            ticks = Int64((rest * scale).rounded()); track.samples[end].duration += ticks - whole
-        } else { let end = track.samples.count - 1; track.samples[end].duration += ticks - whole }
-        guard track.samples.allSatisfy({ $0.duration > 0 }) else { throw RepeatMovie.invalid() }
-        track.editStart = first
-        return (track, ticks, lead)
-    }
-
-    /// Every pass starts with this picture: it must reset the decoder, not lean on pictures before it.
-    private func startsCleanly(_ track: ClipTrack) -> Bool {
-        let first = track.samples[0], kind = String(decoding: track.entry[4..<8], as: UTF8.self)
-        return ClipStart.clean(data.subdata(in: first.at..<(first.at + first.size)), kind: kind, configuration: track.entry)
-    }
-}
-
-/// Whether a compressed picture starts a decoder afresh.
-enum ClipStart {
-    /// `configuration` holds the codec's `avcC` or `hvcC` record somewhere inside it.
-    static func clean(_ sample: Data, kind: String, configuration: Data) -> Bool {
-        let hevc = ["hvc1", "hev1", "dvh1", "dvhe"].contains(kind)
-        guard hevc || ["avc1", "avc3"].contains(kind) else { return true }
-        guard let record = configuration.range(of: Data((hevc ? "hvcC" : "avcC").utf8)) else { return false }
-        return clean(sample, hevc: hevc, record: configuration.subdata(in: record.upperBound..<configuration.count))
-    }
-    static func clean(_ sample: Data, hevc: Bool, record: Data) -> Bool {
-        let place = hevc ? 21 : 4
-        guard record.count > place else { return false }
-        let bytes = [UInt8](sample), width = Int(record[record.startIndex + place] & 3) + 1
-        var at = 0
-        while at + width < bytes.count {
-            var size = 0
-            for i in 0..<width { size = size << 8 | Int(bytes[at + i]) }
-            at += width
-            guard size > 0, size <= bytes.count - at else { return false }
-            let type = hevc ? (bytes[at] >> 1) & 63 : bytes[at] & 31
-            if hevc ? (16...20).contains(type) : type == 5 { return true }
-            // A picture of another kind comes first.
-            if hevc ? type < 32 : (1...4).contains(type) { return false }
-            at += size
-        }
-        return false
-    }
-}
-
-// MARK: - Writing the repeated file
-
-/// The decoded sound of one pass, cut (or filled with silence) to the picture's length.
-private struct PCMTrack {
-    let template: ClipTrack
-    let rate: Int
-    let channels: Int
-    /// Samples in a pass; the fraction is spread over the passes so sound and picture stay together.
-    let units: Double
-    let bytes: Data
-    var stride: Int { channels * 2 }
-
-    init(pcm: RepeatMovie.PCM, template: ClipTrack, period: Double, lead: Double) throws {
-        self.template = template; rate = pcm.rate; channels = pcm.channels
-        units = period * Double(pcm.rate)
-        let stride = pcm.channels * 2, wanted = Int(units.rounded(.up)) * stride
-        let start = min(pcm.bytes.count, Int((lead * Double(pcm.rate)).rounded()) * stride)
-        let available = min(wanted, pcm.bytes.count - start)
-        // A clip this much shorter than its picture was not read to its end.
-        guard wanted > 0, Double(wanted - available) <= RepeatMovie.slack * Double(pcm.rate * stride) + Double(stride) else { throw RepeatMovie.invalid() }
-        var bytes = pcm.bytes.subdata(in: (pcm.bytes.startIndex + start)..<(pcm.bytes.startIndex + start + available))
-        if available < wanted { bytes.append(Data(count: wanted - available)) }
-        self.bytes = bytes
-    }
-    /// Samples played by the end of `pass` passes.
-    func played(_ pass: Int) -> Int { Int((units * Double(pass)).rounded()) }
-}
-
-private struct MP4RepeatWriter {
-    let source: MP4Source
-    let tracks: [ClipTrack]
-    let period: Double
-    let pictureTicks: Int64
-    let sound: PCMTrack?
-
-    /// Pictures and sound are stored in turns of at most three seconds, so a player reads forward.
-    private var slices: Int { sound == nil && tracks.count == 1 ? 1 : max(1, Int((period / 3).rounded(.up))) }
-
-    /// A run-length table of (count, value) pairs; equal neighbours join, also across passes.
-    private struct Runs {
-        private(set) var pairs: [(UInt64, UInt64)] = []
-        mutating func add(_ count: Int, _ value: UInt64) {
-            if pairs.last?.1 == value { pairs[pairs.count - 1].0 += UInt64(count) } else { pairs.append((UInt64(count), value)) }
-        }
-        func table(version: UInt8 = 0) throws -> Data {
-            var data = Data(capacity: 8 + pairs.count * 8)
-            data.append(contentsOf: [version, 0, 0, 0]); try append(UInt64(pairs.count), to: &data)
-            for (count, value) in pairs { try append(count, to: &data); try append(value, to: &data) }
-            return data
-        }
-    }
-
-    func movie(maximumRepeats: Int, sourceDuration: Double, omitsAudio: Bool) throws -> RepeatMovie {
-        let perPass = tracks.reduce(0) { $0 + $1.samples.count }
-        let repeats = min(maximumRepeats, RepeatMovie.maxSamples / perPass, Int(3600 / period))
-        guard repeats >= 2 else { throw RepeatMovie.invalid() }
-        // One pass of media: each slice's pictures, then its sound.
-        let slices = self.slices
-        var payload = Data(), chunks = [[(at: Int, samples: Int)]](repeating: [], count: tracks.count), pcmChunks: [(at: Int, samples: Int)] = []
-        var next = [Int](repeating: 0, count: tracks.count), pcmNext = 0
-        for slice in 1...slices {
-            let end = period * Double(slice) / Double(slices)
-            for (index, track) in tracks.enumerated() {
-                let start = next[index], at = payload.count
-                while next[index] < track.samples.count, slice == slices || Double(track.samples[next[index]].decode) / Double(track.scale) < end {
-                    let sample = track.samples[next[index]]
-                    payload.append(source.data[sample.at..<(sample.at + sample.size)]); next[index] += 1
-                }
-                if next[index] > start { chunks[index].append((at, next[index] - start)) }
-            }
-            if let sound {
-                let total = sound.bytes.count / sound.stride, stop = slice == slices ? total : min(total, Int(end * Double(sound.rate)))
-                if stop > pcmNext {
-                    pcmChunks.append((payload.count, stop - pcmNext))
-                    payload.append(sound.bytes[(sound.bytes.startIndex + pcmNext * sound.stride)..<(sound.bytes.startIndex + stop * sound.stride)])
-                    pcmNext = stop
-                }
-            }
-            guard payload.count <= RepeatMovie.byteLimit else { throw RepeatMovie.invalid() }
-        }
-        guard !payload.isEmpty else { throw RepeatMovie.invalid() }
-        let wide = UInt64(payload.count) * UInt64(repeats) + UInt64(RepeatMovie.headerLimit) > UInt64(UInt32.max)
-
-        /// Where chunks sit depends on how long the index is, and its length does not depend on
-        /// where they sit: written once to measure, once for real.
-        func index(base: UInt64) throws -> Data {
-            var movie = Data(), header = source.movieHeader
-            let fields = try timeFields(header), total = UInt64((period * Double(repeats) * Double(source.movieScale)).rounded())
-            try patch(&header, fields.duration, total, fields.width)
-            movie.append(try box("mvhd", header))
-            for (place, track) in tracks.enumerated() {
-                movie.append(try self.track(track, chunks: chunks[place], base: base, stride: payload.count, repeats: repeats, wide: wide, total: total))
-                guard movie.count <= RepeatMovie.headerLimit else { throw RepeatMovie.invalid() }
-            }
-            if let sound { movie.append(try soundTrack(sound, chunks: pcmChunks, base: base, stride: payload.count, repeats: repeats, wide: wide, total: total)) }
-            return try box("ftyp", source.type) + box("moov", movie)
-        }
-        let size = try index(base: 0).count + 16
-        guard size <= RepeatMovie.headerLimit else { throw RepeatMovie.invalid() }
-        var header = try index(base: UInt64(size))
-        try append(1, to: &header); header.append(contentsOf: "mdat".utf8)
-        try append(UInt64(payload.count) * UInt64(repeats) + 16, width: 8, to: &header)
-        guard header.count == size else { throw RepeatMovie.invalid() }
-        return RepeatMovie(header: header, payload: payload, duration: period, sourceDuration: sourceDuration, repeats: repeats, omitsAudio: omitsAudio)
-    }
-
-    private func edits(start: Int64, total: UInt64) throws -> Data {
-        var list = Data([1, 0, 0, 0]); try append(1, to: &list)
-        try append(total, width: 8, to: &list); try append(UInt64(start), width: 8, to: &list); try append(0x10000, to: &list)
-        return try box("edts", box("elst", list))
-    }
-    private func offsets(_ chunks: [(at: Int, samples: Int)], base: UInt64, stride: Int, repeats: Int, wide: Bool) throws -> Data {
-        var data = Data(count: 4); data.reserveCapacity(8 + chunks.count * repeats * (wide ? 8 : 4))
-        try append(UInt64(chunks.count * repeats), to: &data)
-        for pass in 0..<repeats {
-            for chunk in chunks { try append(base + UInt64(pass) * UInt64(stride) + UInt64(chunk.at), width: wide ? 8 : 4, to: &data) }
-        }
-        return try box(wide ? "co64" : "stco", data)
-    }
-    /// Samples per chunk, for every chunk of every pass: (first chunk, samples) where it changes.
-    private func chunkRuns(_ counts: (Int) -> [Int], repeats: Int) throws -> Data {
-        var body = Data(), entries = 0, last = -1, chunk = 1
-        for pass in 0..<repeats {
-            for count in counts(pass) {
-                if count != last { try append(UInt64(chunk), to: &body); try append(UInt64(count), to: &body); try append(1, to: &body); entries += 1; last = count }
-                chunk += 1
-            }
-        }
-        var data = Data(count: 4); try append(UInt64(entries), to: &data)
-        return try box("stsc", data + body)
-    }
-    private func information(_ header: Box, _ tables: Data) throws -> Data {
-        var reference = Data(count: 4); try append(1, to: &reference)
-        reference.append(try box("url ", Data([0, 0, 0, 1])))
-        return try box("minf", box(header.type, header.body) + box("dinf", box("dref", reference)) + box("stbl", tables))
-    }
-    private func description(_ entry: Data) throws -> Data {
-        var data = Data(count: 4); try append(1, to: &data)
-        return try box("stsd", data + entry)
-    }
-
-    private func track(_ track: ClipTrack, chunks: [(at: Int, samples: Int)], base: UInt64, stride: Int, repeats: Int, wide: Bool, total: UInt64) throws -> Data {
-        var header = track.header, media = track.media
-        let t = try timeFields(header, track: true), m = try timeFields(media), pass = track.samples.reduce(Int64(0)) { $0 + $1.duration }
-        try patch(&header, t.duration, total, t.width)
-        try patch(&media, m.duration, UInt64(pass) * UInt64(repeats), m.width)
-        var times = Runs(), delays = Runs()
-        let shifted = track.samples.contains { $0.delay != 0 }, signed = track.samples.contains { $0.delay < 0 }
-        for _ in 0..<repeats {
-            for sample in track.samples {
-                times.add(1, UInt64(sample.duration))
-                if shifted { delays.add(1, UInt64(UInt32(truncatingIfNeeded: sample.delay))) }
-            }
-        }
-        var tables = try description(track.entry) + box("stts", times.table())
-        if shifted { tables.append(try box("ctts", delays.table(version: signed ? 1 : 0))) }
-        if track.samples.contains(where: { !$0.sync }) {
-            let keys = track.samples.indices.filter { track.samples[$0].sync }
-            var data = Data(count: 4); try append(UInt64(keys.count * repeats), to: &data)
-            for pass in 0..<repeats { for key in keys { try append(UInt64(key + 1 + pass * track.samples.count), to: &data) } }
-            tables.append(try box("stss", data))
-        }
-        tables.append(try chunkRuns({ _ in chunks.map(\.samples) }, repeats: repeats))
-        let same = track.samples.allSatisfy { $0.size == track.samples[0].size }
-        var sizes = Data(count: 4)
-        try append(same ? UInt64(track.samples[0].size) : 0, to: &sizes); try append(UInt64(track.samples.count * repeats), to: &sizes)
-        if !same {
-            var pattern = Data(capacity: track.samples.count * 4)
-            for sample in track.samples { try append(UInt64(sample.size), to: &pattern) }
-            sizes.reserveCapacity(12 + pattern.count * repeats)
-            for _ in 0..<repeats { sizes.append(pattern) }
-        }
-        tables.append(try box("stsz", sizes))
-        tables.append(try offsets(chunks, base: base, stride: stride, repeats: repeats, wide: wide))
-        return try box("trak", box("tkhd", header) + edits(start: track.editStart, total: total) +
-                       box("mdia", box("mdhd", media) + box("hdlr", track.handler) + information(track.mediaHeader, tables)))
-    }
-
-    /// Plain 16-bit sound in the same file as the picture, with the original track's identity,
-    /// volume and language: one input keeps both together for as long as it plays.
-    private func soundTrack(_ sound: PCMTrack, chunks: [(at: Int, samples: Int)], base: UInt64, stride: Int, repeats: Int, wide: Bool, total: UInt64) throws -> Data {
-        var header = sound.template.header, media = sound.template.media
-        let t = try timeFields(header, track: true), m = try timeFields(media), count = sound.played(repeats)
-        try patch(&header, t.duration, total, t.width)
-        try patch(&media, m.scale, UInt64(sound.rate), 4); try patch(&media, m.duration, UInt64(count), m.width)
-        var entry = Data(count: 6); try append(1, width: 2, to: &entry)
-        entry.append(Data(count: 8))   // a version 0 QuickTime sound description
-        try append(UInt64(sound.channels), width: 2, to: &entry); try append(16, width: 2, to: &entry)
-        entry.append(Data(count: 4)); try append(UInt64(sound.rate) << 16, to: &entry)
-        var times = Runs(); times.add(count, 1)
-        var sizes = Data(count: 4); try append(UInt64(sound.stride), to: &sizes); try append(UInt64(count), to: &sizes)
-        // The last chunk of a pass is one sample shorter whenever the fraction asks for it.
-        let fixed = chunks.dropLast().reduce(0) { $0 + $1.samples }
-        for pass in 0..<repeats { guard sound.played(pass + 1) - sound.played(pass) > fixed else { throw RepeatMovie.invalid() } }
-        let runs = try chunkRuns({ pass in chunks.dropLast().map(\.samples) + [sound.played(pass + 1) - sound.played(pass) - fixed] }, repeats: repeats)
-        let tables = try description(box("sowt", entry)) + box("stts", times.table()) + runs + box("stsz", sizes) +
-            offsets(chunks, base: base, stride: stride, repeats: repeats, wide: wide)
-        return try box("trak", box("tkhd", header) + box("mdia", box("mdhd", media) + box("hdlr", sound.template.handler) +
-                       information(Box(type: "smhd", body: Data(count: 8)), tables)))
     }
 }

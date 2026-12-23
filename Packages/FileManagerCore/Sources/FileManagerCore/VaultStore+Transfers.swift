@@ -5,13 +5,12 @@ import CryptoKit
 import Crypto
 #endif
 
-/// Something outside the actor that holds a key of the open library; revoked when it locks.
+/// Something holding a key of the open library for a download; revoked when it locks.
 public protocol TransferCredential: AnyObject, Sendable {
     func revoke()
 }
 extension CryptoBlobWriter: TransferCredential {}
 extension SealedSpool: TransferCredential {}
-extension CryptoReader: TransferCredential {}
 final class WeakTransferCredential {
     weak var value: (any TransferCredential)?
     init(_ value: any TransferCredential) { self.value = value }
@@ -53,7 +52,10 @@ extension VaultStore {
 
     /// The keys of the library file a private download becomes.
     public func blobKeys(_ id: UUID, session token: UUID? = nil) throws -> CryptoBlobKeys {
-        CryptoBlobKeys(id: id, master: try current(session: token).master)
+        let s = try current(session: token)
+        var raw = id.uuid
+        let salt = withUnsafeBytes(of: &raw) { Data($0) }
+        return CryptoBlobKeys(id: id, payload: CryptoReader.derive(s.master, salt: salt), header: CryptoReader.derive(s.master, salt: salt, purpose: "header"))
     }
 
     /// The key of a private download's spools (sealed spools of unknown-length files and streams).
@@ -67,7 +69,8 @@ extension VaultStore {
         guard (0..<256).contains(track) else { throw FMError.invalidPath }
         let url = try incoming(s).appendingPathComponent(Self.incomingFile(id, "t\(track)"))
         let spool = try SealedSpool(url: url, key: try spoolKey(id), identity: Self.spoolIdentity(id, track: track), committedLength: committedLength)
-        register(spool)
+        transferCredentials.removeAll { $0.value == nil }
+        transferCredentials.append(WeakTransferCredential(spool))
         return spool
     }
 
@@ -143,7 +146,7 @@ extension VaultStore {
         }
         try PathPolicy.filename(name)
         guard s.inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
-        let unique = try uniqueName(name, folder: true, parent: parent)
+        let unique = try FileNaming.unique(name, folder: true) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
         let made = LibraryItem(id: id, parent: parent, name: unique, folder: true)
         try commit(InventoryChange(upserts: [made]))
         return made
@@ -161,7 +164,6 @@ extension VaultStore {
         let prefix = id.uuidString.lowercased() + ".", state = Self.incomingFile(id, "state")
         for name in names where name.hasPrefix(prefix) && name != state {
             try fm.removeItem(at: folder.appendingPathComponent(name))
-            s.metadataRevisions[name] = nil
         }
         try FileSystemSupport.synchronizeDirectory(folder)
         if names.contains(state) { try fm.removeItem(at: folder.appendingPathComponent(state)) }
@@ -188,59 +190,93 @@ extension VaultStore {
         let s = try current(session: token)
         if let existing = try committedTransfer(id, in: s) { return existing }
         let source = try incoming(s).appendingPathComponent(Self.incomingFile(id, "dat"))
-        let stamp = try FileSystemSupport.Stamp(source), lease = lease(s)
-        defer { retire(lease) }
+        let master = s.master
+        let stamp = try FileSystemSupport.Stamp(source)
         let size = try await BackgroundWork.run { () -> Int64 in
-            try lease.read(source, id: id) { reader in
-                try reader.authenticate()
-                guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
-                return Int64(reader.size)
+            let reader = try CryptoReader(url: source, master: master, expectedID: id)
+            defer { reader.revoke() }
+            var offset: UInt64 = 0
+            while offset < reader.size {
+                try Task.checkCancellation()
+                let piece = try reader.read(offset: offset, count: CryptoReader.chunkSize)
+                guard !piece.isEmpty else { throw FMError.invalidData }
+                offset += UInt64(piece.count)
             }
+            guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
+            return Int64(reader.size)
         }
-        try requireOpen(s)
+        guard session === s else { throw FMError.locked }
         if let existing = try committedTransfer(id, in: s) { return existing }
         guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
-        return try record(LibraryItem(id: id, parent: parent, name: name, size: size), uniquing: true, data: source, in: s)
-    }
-
-    // MARK: Plan parts
-
-    /// Immutable, job-owned journal objects. The private filename accepts only our
-    /// two object kinds followed by a SHA-256 hex digest; no user paths or URLs.
-    static func validDownloadPart(_ name: String) -> Bool {
-        let bytes = name.utf8
-        return bytes.count == 65 && (bytes.first == 109 || bytes.first == 112) &&
-            bytes.dropFirst().allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-    }
-    private static func planDomain(_ id: UUID, _ part: String) -> Data {
-        Data("FileManager/download-plan/v1/".utf8) + KeyDerivation.uuidBytes(id) + Data(part.utf8)
-    }
-    public func saveDownloadPart(_ id: UUID, part: String, data: Data, session token: UUID) throws {
-        guard Self.validDownloadPart(part) else { throw FMError.invalidPath }
-        let s = try current(session: token)
-        try writeMetadata(data, filename: Self.incomingFile(id, part), domain: Self.planDomain(id, part),
-                          limit: 4 * 1_048_576, in: s, directory: try incoming(s),
-                          protection: .completeFileProtectionUntilFirstUserAuthentication)
-    }
-    public func readDownloadPart(_ id: UUID, part: String, session token: UUID) throws -> Data {
-        guard Self.validDownloadPart(part) else { throw FMError.invalidPath }
-        let s = try current(session: token)
-        guard let data = try readMetadata(Self.incomingFile(id, part), domain: Self.planDomain(id, part),
-                                         limit: 4 * 1_048_576, in: s, directory: try incoming(s, create: false)) else { throw FMError.invalidData }
-        return data
-    }
-    /// Called only after the small record durably points at its replacement manifest.
-    public func pruneDownloadParts(_ id: UUID, keeping: Set<String>, session token: UUID) throws {
-        let s = try current(session: token), folder = try incoming(s, create: false)
-        let prefix = id.uuidString.lowercased() + "."
-        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        var changed = false
-        for name in files where name.hasPrefix(prefix) {
-            let part = String(name.dropFirst(prefix.count))
-            guard Self.validDownloadPart(part), !keeping.contains(part) else { continue }
-            try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
-            s.metadataRevisions[name] = nil; changed = true
+        guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The download folder was deleted. Choose another folder and try again.") }
+        try PathPolicy.filename(name)
+        var item = LibraryItem(id: id, parent: parent, name: name, size: size)
+        guard s.inventory[id] == nil else { throw FMError.conflict }
+        let target = Self.blob(id, in: s.directory)
+        guard !FileManager.default.fileExists(atPath: target.path) else { throw FMError.conflict }
+        item.name = try FileNaming.unique(name, folder: false) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
+        try beginBlobChanges(s)
+        try FileManager.default.moveItem(at: source, to: target)
+        do { try commit(InventoryChange(upserts: [item])) }
+        catch {
+            if !s.ledger.uncertainAppend { do { try FileManager.default.moveItem(at: target, to: source) } catch { s.needsRecovery = true } }
+            throw error
         }
-        if changed { try FileSystemSupport.synchronizeDirectory(folder) }
+        return item
     }
+
+    /// Encrypts `length` bytes read in order from `source` into a new library file.
+    public func importStream(length: Int64, name: String, parent: UUID?, source: MediaByteSource, itemID: UUID? = nil, session token: UUID? = nil) async throws -> LibraryItem {
+        let s = try current(session: token)
+        if let id = itemID, let existing = try committedTransfer(id, in: s) {
+            guard existing.size == length else { throw FMError.conflict }
+            return existing
+        }
+        guard s.inventory.isLiveFolder(parent) else { throw FMError.unsupported("The download folder was deleted. Choose another folder and try again.") }
+        try PathPolicy.filename(name)
+        var item = LibraryItem(id: itemID ?? UUID(), parent: parent, name: name, size: length)
+        guard s.inventory[item.id] == nil else { throw FMError.conflict }
+        let target = Self.blob(item.storageID, in: s.directory), master = s.master, id = item.storageID
+        guard length >= 0, length <= 1 << 40 else { throw FMError.tooLarge }
+        let stage = try StagingArea.freshURL()
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let reader = SendableSource(source)
+        try await BackgroundWork.run {
+            try CryptoReader.write(length: UInt64(length), to: stage, master: master, id: id) { _, amount in
+                let data = try reader.source.read(amount)
+                guard data.count == amount else { throw FMError.invalidData }
+                return data
+            }
+        }
+        guard session === s, s.inventory.isLiveFolder(parent) else { throw FMError.locked }
+        if let id = itemID, let existing = try committedTransfer(id, in: s) {
+            guard existing.size == length else { throw FMError.conflict }
+            return existing
+        }
+        guard s.inventory[item.id] == nil else { throw FMError.conflict }
+        item.name = try FileNaming.unique(name, folder: false) { s.inventory.owner(ofName: FileNaming.key($0), in: parent) != nil }
+        try beginBlobChanges(s)
+        try FileManager.default.moveItem(at: stage, to: target)
+        do { try commit(InventoryChange(upserts: [item])) }
+        catch {
+            if !s.ledger.uncertainAppend { do { try FileManager.default.removeItem(at: target) } catch { s.needsRecovery = true } }
+            throw error
+        }
+        return item
+    }
+
+    /// Download preferences of this library (its default folder), sealed.
+    public func downloadSettings() -> Data? {
+        guard let s = session else { return nil }
+        return try? readMetadata("downloads.dat", domain: Data("FileManager/downloads/v1".utf8), limit: 1_048_000, in: s)
+    }
+    public func saveDownloadSettings(_ data: Data, session token: UUID? = nil) throws {
+        let s = try current(session: token)
+        try writeMetadata(data, filename: "downloads.dat", domain: Data("FileManager/downloads/v1".utf8), limit: 1_048_000, in: s)
+    }
+}
+
+private final class SendableSource: @unchecked Sendable {
+    let source: MediaByteSource
+    init(_ source: MediaByteSource) { self.source = source }
 }

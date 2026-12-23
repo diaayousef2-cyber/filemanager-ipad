@@ -27,8 +27,6 @@ public struct InventoryChange: Sendable, Equatable {
 /// | added date, created date | 8 + 8 (Float64, seconds since 2001) | 0x80, both finite: when the item entered the library, and the original's creation date |
 /// | annotation | 3 (AN1 marker), 2 (UInt16 length) then validated encoded metadata | 0x02, 1…16384 bytes |
 ///
-/// A thumbnail or annotation that this version cannot read costs only itself, never its record.
-///
 /// A snapshot is `FMI2`, UInt32 version 1, UInt64 count, then the records. A journal
 /// entry is UInt32 upsert count, records, UInt32 removal count, then 16-byte IDs.
 /// Decoding is bounded and fails closed on any unknown flag, invalid value or trailing byte.
@@ -63,7 +61,10 @@ public enum InventoryCodec {
         if item.contentID != nil { flags |= 0x08 }
         // 0x10 (a bare poster time) is read but no longer written: 0x40 carries the whole choice.
         let thumbnail = item.thumbnail.map { $0.encoded() }
-        let annotation = annotationBytes(item)
+        // Inventory.check validates every item before publication. If an
+        // invalid caller bypasses it, preserve a deliberately invalid marker
+        // rather than silently dropping user data.
+        let annotation = item.annotation.map { (try? $0.encoded(privateMode: true, kind: item.kind)) ?? Data([0]) }
         if annotation != nil { flags |= 0x02 }
         if thumbnail != nil { flags |= 0x40 }
         if item.trashed != nil { flags |= 0x20 }
@@ -83,14 +84,11 @@ public enum InventoryCodec {
         if let annotation { writer.bytes([0x41, 0x4e, 0x31]); writer.u16(UInt16(annotation.count)); writer.bytes(annotation) }
     }
 
-    /// `Inventory.check` validates every item before it is recorded, so nothing is dropped here.
-    private static func annotationBytes(_ item: LibraryItem) -> Data? { item.annotation.flatMap { try? $0.encoded(privateMode: true) } }
-
     /// Exact encoded length, without allocating a copy of the inventory.
     static func encodedSize(_ item: LibraryItem) -> Int {
         let dates = item.added.map { ($0.timeIntervalSinceReferenceDate, (item.created ?? $0).timeIntervalSinceReferenceDate) }
         let thumbnail = item.thumbnail.map { 1 + $0.encoded().count } ?? 0
-        let annotation = annotationBytes(item).map { 5 + $0.count } ?? 0
+        let annotation = item.annotation.map { 5 + ((try? $0.encoded(privateMode: true, kind: item.kind))?.count ?? 1) } ?? 0
         return 35 + (item.parent == nil ? 0 : 16) + (item.contentID == nil ? 0 : 16)
             + (item.trashed == nil ? 0 : 8) + item.name.utf8.count + thumbnail + annotation
             + (dates.map { $0.0.isFinite && $0.1.isFinite } == true ? 16 : 0)
@@ -156,9 +154,10 @@ public enum InventoryCodec {
             guard added.isFinite, created.isFinite else { throw FMError.invalidData }
             dates = (added, created)
         }
-        var item = LibraryItem(id: id, parent: parent, name: name, folder: flags & 0x01 != 0, size: size, modified: Date(timeIntervalSinceReferenceDate: modified))
+        var item = LibraryItem(id: id, parent: parent, name: name, folder: flags & 0x01 != 0, size: size)
+        item.modified = Date(timeIntervalSinceReferenceDate: modified)
         item.contentID = content
-        if thumbnail != nil { item.thumbnail = thumbnail }
+        item.thumbnail = thumbnail
         if flags & 0x02 != 0 {
             // 0x02 previously marked a retired favorite bit with no tail.
             // Require the new marker so that format remains explicitly refused.
@@ -167,7 +166,9 @@ public enum InventoryCodec {
             }
             let length = Int(try reader.u16())
             guard (1...ItemAnnotation.maximumEncodedBytes).contains(length) else { throw FMError.invalidData }
-            item.annotation = ItemAnnotation.surviving(Data(try reader.bytes(length)))
+            let annotation = try ItemAnnotation.decode(Data(try reader.bytes(length)), privateMode: true)
+            try annotation.validate(privateMode: true, kind: item.kind)
+            item.annotation = annotation.isEmpty ? nil : annotation
         }
         item.trashed = trashed.map { Date(timeIntervalSinceReferenceDate: $0) }
         // Records without dates (made before they existed) keep none, rather than "now".
@@ -177,108 +178,45 @@ public enum InventoryCodec {
     }
 }
 
-// MARK: Snapshots on disk
+/// Little-endian appender.
+struct ByteWriter {
+    private(set) var data: Data
+    init(capacity: Int) { data = Data(); data.reserveCapacity(capacity) }
+    mutating func u8(_ value: UInt8) { data.append(value) }
+    mutating func u16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+    mutating func u32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+    mutating func u64(_ value: UInt64) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+    mutating func f64(_ value: Double) { u64(value.bitPattern) }
+    mutating func uuid(_ value: UUID) { var raw = value.uuid; withUnsafeBytes(of: &raw) { data.append(contentsOf: $0) } }
+    mutating func bytes<C: Collection>(_ values: C) where C.Element == UInt8 { data.append(contentsOf: values) }
+}
 
-extension InventoryCodec {
-    /// The snapshot length is authenticated by the encrypted container. Produce one
-    /// chunk at a time, retaining at most one chunk and the overflow record.
-    static func writeSnapshot<C: Collection>(_ items: C, count: Int, maximum: Int,
-                                               to url: URL, master: SymmetricKey, id: UUID,
-                                               replacing: Bool) throws where C.Element == LibraryItem {
-        guard count == items.count, count <= maximumItems else { throw FMError.tooLarge }
-        var length = 16
-        for (index, item) in items.enumerated() {
-            if index & 4095 == 0 { try Task.checkCancellation() }
-            length += encodedSize(item)
-            guard length <= maximum else { throw FMError.tooLarge }
-        }
-        var header = ByteWriter(capacity: 16)
-        header.bytes(snapshotMagic); header.u32(1); header.u64(UInt64(count))
-        var next = items.makeIterator(), pending = header.data, position = 0
-        try CryptoReader.write(length: UInt64(length), to: url, master: master, id: id,
-                               domain: VaultLedger.domain, replacing: replacing) { offset, amount in
-            guard offset == UInt64(position) else { throw FMError.invalidData }
-            var writer = ByteWriter(capacity: amount + InventoryCodec.maximumRecordBytes)
-            writer.bytes(pending)
-            while writer.data.count < amount {
-                guard let item = next.next() else { throw FMError.invalidData }
-                encode(item, into: &writer)
-            }
-            let bytes = writer.data
-            pending = Data(bytes.dropFirst(amount))
-            position += amount
-            if position == length {
-                guard pending.isEmpty, next.next() == nil else { throw FMError.invalidData }
-            }
-            return bytes.count == amount ? bytes : Data(bytes.prefix(amount))
-        }
+/// Bounds-checked little-endian reader over borrowed bytes.
+struct ByteReader {
+    private let base: UnsafeRawBufferPointer
+    private(set) var offset = 0
+    init(_ base: UnsafeRawBufferPointer) { self.base = base }
+    var remaining: Int { base.count - offset }
+    mutating func bytes(_ count: Int) throws -> UnsafeRawBufferPointer.SubSequence {
+        guard count >= 0, count <= remaining else { throw FMError.invalidData }
+        defer { offset += count }
+        return base[offset..<(offset + count)]
     }
-
-    /// Reads a snapshot through a bounded, authenticated window. The same record decoder is used for
-    /// the journal and for the in-memory form. `visit` receives every record in file order.
-    static func decodeSnapshot(_ source: CryptoReader, maximum: Int, prepare: (Int) -> Void = { _ in }, visit: (LibraryItem) throws -> Void) throws {
-        guard maximum >= 16, source.size <= UInt64(maximum) else { throw FMError.tooLarge }
-        guard source.size >= 16 else { throw FMError.invalidData }
-        // Records left from the window before, then one more megabyte.
-        var window = Data(), done = false, total: UInt64 = 0, read: UInt64 = 0
-        try source.forEachRecord { index, plain in
-            read += UInt64(plain.count)
-            let last = read == source.size
-            if window.isEmpty { window = plain } else { window.append(plain) }
-            let used: Int = try window.withUnsafeBytes { raw in
-                var reader = ByteReader(raw)
-                if index == 0 {
-                    total = try snapshotCount(&reader, size: source.size)
-                    prepare(Int(total))
-                }
-                while total > 0, last || reader.remaining >= maximumRecordBytes {
-                    if total & 4095 == 0 { try Task.checkCancellation() }
-                    try visit(decodeItem(&reader)); total -= 1
-                }
-                if last { guard total == 0, reader.remaining == 0 else { throw FMError.invalidData }; done = true }
-                return reader.offset
-            }
-            window = Data(window.dropFirst(used))
-        }
-        guard done else { throw FMError.invalidData }
+    mutating func u8() throws -> UInt8 { try bytes(1).first! }
+    mutating func u16() throws -> UInt16 { try integer(UInt16.self) }
+    mutating func u32() throws -> UInt32 { try integer(UInt32.self) }
+    mutating func u64() throws -> UInt64 { try integer(UInt64.self) }
+    mutating func f64() throws -> Double { Double(bitPattern: try u64()) }
+    mutating func uuid() throws -> UUID {
+        let raw = try bytes(16)
+        var value: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        withUnsafeMutableBytes(of: &value) { $0.copyBytes(from: raw) }
+        return UUID(uuid: value)
     }
-    private static func snapshotCount(_ reader: inout ByteReader, size: UInt64) throws -> UInt64 {
-        guard try reader.bytes(4).elementsEqual(snapshotMagic) else { throw FMError.invalidData }
-        guard try reader.u32() == 1 else { throw FMError.unsupported("Unknown private inventory version.") }
-        let count = try reader.u64()
-        // Each record needs at least 35 bytes, which bounds the count by the input size.
-        guard count <= UInt64(maximumItems), count <= (size - 16) / 35 else { throw FMError.invalidData }
-        return count
-    }
-
-    /// The records of a damaged snapshot that can still be read: those before the first unreadable
-    /// megabyte, and those after the last one (records follow each other without a break, so the
-    /// right place to start reading again is the one from which they reach the exact end).
-    static func survivors(_ source: CryptoReader, maximum: Int) throws -> [LibraryItem] {
-        guard source.size >= 16, source.size <= UInt64(maximum) else { return [] }
-        let chunk = UInt64(CryptoReader.chunkSize), chunks = CryptoReader.records(source.size)
-        var intact: [Data?] = []
-        for index in 0..<chunks {
-            try Task.checkCancellation()
-            do { intact.append(try source.read(offset: index * chunk, count: CryptoReader.chunkSize)) }
-            catch let error where KeyDerivation.isDamage(error) { intact.append(nil) }
-        }
-        let head = intact.prefix { $0 != nil }.reduce(into: Data()) { $0.append($1!) }
-        var items: [LibraryItem] = []
-        _ = try? head.withUnsafeBytes { raw in
-            var reader = ByteReader(raw)
-            for _ in 0..<(try snapshotCount(&reader, size: source.size)) { items.append(try decodeItem(&reader)) }
-        }
-        guard intact.contains(where: { $0 == nil }) else { return items }
-        let tail = Data(intact.reversed().prefix { $0 != nil }.reversed().reduce(into: Data()) { $0.append($1!) })
-        for start in 0..<min(tail.count, maximumRecordBytes) {
-            let rest: [LibraryItem]? = try? tail.withUnsafeBytes { raw in
-                var reader = ByteReader(UnsafeRawBufferPointer(rebasing: raw[start...])), found: [LibraryItem] = []
-                while reader.remaining > 0 { found.append(try decodeItem(&reader)) }
-                return found
-            }
-            if let rest { return items + rest }
-        }
-        return items
+    private mutating func integer<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
+        let raw = try bytes(MemoryLayout<T>.size)
+        var value: T = 0
+        withUnsafeMutableBytes(of: &value) { $0.copyBytes(from: raw) }
+        return T(littleEndian: value)
     }
 }
