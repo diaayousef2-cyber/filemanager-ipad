@@ -80,10 +80,15 @@ public enum BrowserInput {
               !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               !text.contains("\\"), !text.contains(where: \.isWhitespace) else { return nil }
         let explicit = text.contains("://")
-        guard let url = URL(string: explicit ? text : "https://" + text), HTTPPolicy.allowed(url),
+        // A router or a computer on the network rarely has a certificate: those open as they are.
+        let nearby = !explicit && URL(string: "http://" + text)?.host.map(HTTPSUpgrade.isNearby) == true
+        guard let url = URL(string: explicit ? text : (nearby ? "http://" : "https://") + text), HTTPPolicy.allowed(url),
               let host = url.host, explicit || host.contains(".") || host.contains(":") || host == "localhost" else { return nil }
         return url
     }
+
+    /// An address typed without a scheme that is tried over HTTPS first.
+    public static func assumesHTTPS(_ input: String) -> Bool { !input.contains("://") && address(input)?.scheme == "https" }
 
     /// Typed text in order: an address, then a shortcut keyword followed by a query, then a search.
     /// Text that names another scheme (`javascript:`, `file:`, `mailto:`) is never searched or opened.
@@ -231,11 +236,61 @@ public enum HTTPSUpgrade {
     public static func eligible(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "http", HTTPPolicy.allowed(url), let raw = url.host?.lowercased(), !raw.isEmpty else { return false }
         if let port = url.port, port != 80 { return false }
-        let host = raw.hasSuffix(".") ? String(raw.dropLast()) : raw
-        guard host.contains("."), !host.contains(":"), host != "localhost" else { return false }
-        if host.split(separator: ".").allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) { return false }
-        for suffix in [".local", ".localhost", ".test", ".internal", ".home.arpa", ".lan", ".home", ".corp", ".intranet", ".invalid", ".example"]
-        where host.hasSuffix(suffix) { return false }
-        return true
+        return raw.contains(".") && !isNearby(raw)
+    }
+
+    /// `localhost`, an IP address, or a name only a local network knows.
+    public static func isNearby(_ name: String) -> Bool {
+        let raw = name.lowercased(), host = raw.hasSuffix(".") ? String(raw.dropLast()) : raw
+        if host == "localhost" || host.contains(":") { return true }
+        if host.contains("."), host.split(separator: ".").allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) { return true }
+        return [".local", ".localhost", ".test", ".internal", ".home.arpa", ".lan", ".home", ".corp", ".intranet", ".invalid", ".example"].contains(where: host.hasSuffix)
+    }
+
+    /// The plain address to try when one typed without a scheme does not answer over HTTPS. A certificate that is
+    /// wrong is not "no answer": that is shown, and never got around quietly.
+    public static func fallback(from failed: URL, after kind: BrowserFailureKind) -> URL? {
+        switch kind {
+        case .cannotConnect, .connectionLost, .timedOut, .insecure(bypassable: false): break
+        default: return nil
+        }
+        guard var parts = URLComponents(url: failed, resolvingAgainstBaseURL: false), parts.scheme?.lowercased() == "https" else { return nil }
+        parts.scheme = "http"
+        return parts.url.flatMap { HTTPPolicy.allowed($0) ? $0 : nil }
+    }
+}
+
+/// Query parameters that say where a link was found, or who opened it, and change nothing on the page.
+public enum TrackingParameters {
+    static let names: Set<String> = [
+        "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "twclid", "ttclid", "yclid", "ysclid", "igshid", "igsh", "li_fat_id", "srsltid", "epik", "irclickid",
+        "mc_cid", "mc_eid", "mkt_tok", "_hsenc", "_hsmi", "__hssc", "__hstc", "__hsfp", "hsctatracking", "vero_id", "vero_conv", "oly_anon_id", "oly_enc_id", "rb_clickid", "s_cid", "sc_cid",
+        "wickedid", "_openstat", "ml_subscriber", "ml_subscriber_hash", "ref_src", "ref_url", "cvid", "oicd", "gad_source", "gad_campaignid", "_branch_match_id", "_branch_referrer", "dm_i",
+        "ef_id", "s_kwcid", "zanpid", "guccounter", "guce_referrer", "guce_referrer_sig", "vgo_ee", "__s", "_gl", "ncid", "cmpid", "fb_action_ids", "fb_action_types", "fb_source"
+    ]
+    static let prefixes = ["utm_", "pk_", "mtm_", "piwik_", "matomo_", "hsa_", "ga_"]
+    /// Names that are tracking on one site only.
+    static let bySite: [(site: String, names: Set<String>)] = [
+        ("youtube.com", ["si", "pp", "feature"]), ("youtu.be", ["si", "feature"]), ("open.spotify.com", ["si", "context"]), ("x.com", ["s", "t"]), ("twitter.com", ["s", "t"]),
+        ("instagram.com", ["igsh", "hl"]), ("tiktok.com", ["is_from_webapp", "sender_device", "_r", "_t"]), ("reddit.com", ["share_id", "rdt"]),
+        ("amazon.com", ["pd_rd_i", "pd_rd_r", "pd_rd_w", "pd_rd_wg", "pf_rd_p", "pf_rd_r", "sprefix", "crid", "dib", "dib_tag"]), ("linkedin.com", ["trackingid", "trk", "refid", "lipi"])
+    ]
+
+    /// The address without them, everything else exactly as it was; nil when there is nothing to take out.
+    public static func strip(_ url: URL) -> URL? {
+        guard HTTPPolicy.allowed(url), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let query = parts.percentEncodedQuery, !query.isEmpty,
+              let host = url.host?.lowercased() else { return nil }
+        // Unsubscribe and sign-in links are signed over the whole address.
+        let path = parts.percentEncodedPath.lowercased()
+        guard !["unsubscribe", "optout", "opt-out", "preferences", "oauth", "signin", "login", "/sso", "callback"].contains(where: path.contains) else { return nil }
+        let own = bySite.filter { ShieldDomain.host(host, isWithin: $0.site) }.reduce(into: Set<String>()) { $0.formUnion($1.names) }
+        let items = query.split(separator: "&", omittingEmptySubsequences: false)
+        let kept = items.filter { item in
+            let name = item.prefix { $0 != "=" }.lowercased()
+            return !(names.contains(name) || own.contains(name) || prefixes.contains(where: name.hasPrefix))
+        }
+        guard kept.count < items.count else { return nil }
+        parts.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
+        return parts.url
     }
 }

@@ -1,0 +1,204 @@
+import AVFoundation
+import VLCKit
+import FileManagerCore
+
+/// Opening, switching and recovering decoders, covers and the background, closing.
+extension PlaybackController {
+    func start() async {
+        guard !stopped, !Task.isCancelled, transport.open() else { return }
+        MediaSession.shared.register(self)
+        restoreChoices()
+        if !hasDeferredStageSeek, persistentLoop == nil, restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
+        do {
+            if let (files, path) = try await SavedStream.source(for: file, vault: vault) {
+                try Task.checkCancellation(); guard !stopped else { await files.close(); return }
+                let server = LocalStreamServer(files: files); self.server = server
+                let url = try await server.start(path: path)
+                try Task.checkCancellation(); guard !stopped else { return }
+                streamURL = url; streamed = true
+                // AVFoundation plays HLS, not DASH; saved DASH folders keep VLC (through the same server).
+                if ["mpd"].contains((file.entry.name as NSString).pathExtension.lowercased()) { usingVLC = true }
+            }
+            if !(streamed && usingVLC) { asset = makeAsset() }
+            guard asset != nil || usingVLC else { throw FMError.invalidData }
+            // A host that refuses the playback session still plays (with the default session).
+            if transport.wantsPlay, !suspended { await MediaSession.shared.prepareAudio(for: self) }
+            try Task.checkCancellation(); guard !stopped else { return }
+            // Settings → Media → Always Use VLC: Apple's decoder stays one tap away when it can play the file.
+            if !usingVLC, UserDefaults.standard.bool(forKey: Self.preferVLCKey) { usingVLC = true; vlcBySetting = true }
+            // Only QuickTime and MPEG-4 files can be edited recordings: anything else VLC opens at once.
+            let ext = (file.entry.name as NSString).pathExtension.lowercased()
+            let mayBeEdited = file.entry.kind == .video && !streamed && ["mov", "mp4", "m4v", "qt"].contains(ext)
+            if usingVLC, !mayBeEdited {
+                startVLC()
+                if let asset { applePlayable = (try? await asset.load(.isPlayable)) == true && !stopped }
+                return
+            }
+            guard let asset else { throw FMError.invalidData }
+            let playable = (try? await asset.load(.isPlayable)) == true
+            try Task.checkCancellation(); guard !stopped else { return }
+            applePlayable = playable
+            if playable, mayBeEdited {
+                editedRecording = await LoopComposer.isEdited(asset)
+                try Task.checkCancellation(); guard !stopped else { return }
+            }
+            // VLC plays an edited recording's whole file (what was trimmed away too, then stops):
+            // Apple's decoder plays exactly its edit.
+            if editedRecording { usingVLC = false }
+            // A short clip that repeats never shows its turn on Apple's one long timeline. VLC as a
+            // general preference gives way to that; VLC chosen for this very file does not.
+            if usingVLC, vlcBySetting, playable, await repeatsShort(asset) { usingVLC = false }
+            try Task.checkCancellation(); guard !stopped else { return }
+            if usingVLC || !playable {
+                usingVLC = true
+                // When Repeat 1 is already selected, prepare the continuous
+                // source before opening VLC, so even its first boundary does
+                // not need a two-decoder handoff.
+                let movie = await initialRepeatMovie(for: asset)
+                try Task.checkCancellation(); guard !stopped, usingVLC else { return }
+                startVLC(movie: movie); return
+            }
+            try await startNative(asset)
+        } catch is CancellationError {} catch { if !stopped { self.error = error.localizedDescription } }
+    }
+
+    /// The file as Apple's decoder opens it: a private one is decrypted in memory as it is read.
+    func makeAsset() -> AVURLAsset? {
+        if let streamURL { return AVURLAsset(url: streamURL) }
+        if let url = file.url { return AVURLAsset(url: url) }
+        guard let reader = file.reader, let loader = EncryptedAssetLoader(reader: reader, name: file.entry.name, sourceID: file.id) else { return nil }
+        self.loader = loader
+        return loader.asset
+    }
+
+    // MARK: Decoders
+
+    /// Plays the same file with VLC (codecs Apple's decoder lacks).
+    func switchDecoder() {
+        guard !usingVLC, !stopped, !editedRecording || !applePlayable else { return }
+        vlcBySetting = false
+        if scrubbing { endScrub() }
+        transport.seekDropped()
+        restoreSeconds = seconds; usingVLC = true; error = nil
+        // A clip that repeats goes straight to its continuous source.
+        guard let asset, transport.wantsPlay, loopApplied?.full == true, duration <= RepeatMovie.longest else { startVLC(); return }
+        teardownNative()
+        Task { [weak self] in
+            guard let self else { return }
+            let movie = await self.initialRepeatMovie(for: asset)
+            guard !self.stopped, self.usingVLC, self.vlc == nil else { return }
+            self.startVLC(movie: movie)
+        }
+    }
+
+    /// Back from VLC to Apple's decoder (system Picture in Picture, AirPlay, saving frames), where it can play the file.
+    func switchToApple() {
+        guard usingVLC, applePlayable, let asset, !stopped else { return }
+        vlcBySetting = false
+        if scrubbing { endScrub() }
+        transport.seekDropped()
+        restoreSeconds = seconds; positionTrusted = false
+        teardownVLC()
+        usingVLC = false; seekable = true; setWaiting(false); error = nil
+        openNative(asset)
+    }
+
+    func openNative(_ asset: AVURLAsset) {
+        Task { [weak self] in
+            guard let self else { return }
+            do { try await self.startNative(asset) } catch is CancellationError {} catch { if !self.stopped { self.error = error.localizedDescription } }
+        }
+    }
+
+    /// Apple's decoder gave up on what it plays. The person hears of it only when nothing else
+    /// helps: a loop's timeline is left for the plain file, a file that had played is opened again
+    /// where it was, and one that still does not play goes to VLC.
+    func nativeFailed(_ message: String?) {
+        guard !stopped, !usingVLC else { return }
+        if timeline != nil, let loop = loopApplied, unbuildable != loop { unbuildable = loop; reopenNative(); return }
+        if nativeReady, nativeRecoveries < (streamed ? 3 : 1) { nativeRecoveries += 1; reopenNative(); return }
+        if !editedRecording, !fellBack { fellBack = true; switchDecoder(); return }
+        error = message ?? "Apple's decoder could not play this file. Try VLC."
+        pause(user: false)
+    }
+
+    /// The file opened again with Apple's decoder at the same place (it failed, or the system's
+    /// media services restarted and every player with them).
+    func reopenNative() {
+        guard !stopped, !usingVLC, transport.started else { return }
+        if scrubbing { endScrub() }
+        transport.seekDropped()
+        restoreSeconds = seconds; positionTrusted = false; composition = nil; selections = [:]
+        teardownNative()
+        guard let asset = makeAsset() else { error = "This file could not be opened again."; return }
+        self.asset = asset
+        openNative(asset)
+    }
+
+    /// The system's media services restarted: nothing made before that plays any more.
+    func mediaServicesReset() {
+        guard !stopped, transport.started else { return }
+        if usingVLC {
+            guard vlc != nil else { return }
+            let choices = (audio: audioChoice, subtitle: subtitleChoice)
+            restoreSeconds = seconds; teardownVLC(); vlcChoicesToRestore = choices; startVLC()
+        } else if player != nil { reopenNative() }
+    }
+
+    // MARK: Covering, interruptions, background
+
+    func setCovered(_ covered: Bool) {
+        if covered {
+            if transport.cover() { pause(user: false, preservingSuspension: true); dropStandby() }
+        } else if transport.uncover() { play(user: false) }
+        refreshActivity()
+    }
+
+    func interruptionBegan() {
+        guard !stopped else { return }
+        // AVPlayer can send its system-pause KVO just before the audio session
+        // posts the interruption. An intervening explicit pause clears this.
+        let wasSystemPaused = systemPauseAt.map { CACurrentMediaTime() - $0 < 1 } ?? false
+        if transport.interrupt(pausedMomentsAgo: wasSystemPaused) { pause(user: false, preservingSuspension: true); dropStandby() }
+    }
+    func interruptionEnded(shouldResume: Bool) {
+        guard !stopped else { return }
+        if transport.endInterruption(shouldResume: shouldResume) { play(user: false) }
+    }
+
+    /// The app went to the background: public audio keeps playing (and video in Picture in
+    /// Picture); VLC video cannot render off screen and pauses.
+    func enteredBackground() {
+        guard !pictureInPictureActive else { return }
+        if usingVLC && file.entry.kind == .video {
+            if playing || transport.resumesAfterSeek { pause(user: false) }
+            dropStandby()
+        }
+    }
+
+    func stateSnapshot() -> PreviewWorkspace {
+        var state = PreviewWorkspace(); state.seconds = seconds; state.rate = rate; state.edits = edits
+        state.repeatMode = repeatMode; state.shuffle = shuffle; state.playNext = playNext; state.usingVLC = usingVLC && !vlcBySetting; state.loop = loop
+        state.wasPlaying = transport.wouldPlay
+        return state
+    }
+
+    func stop() {
+        guard !stopped else { return }
+        notePosition()
+        ResumeCenter.shared.flush(for: file.entry)
+        transport.close()
+        stopPictureInPicture()
+        MediaSession.shared.unregister(self)
+        externalTask?.cancel(); soundTask?.cancel()
+        teardownNative()
+        teardownVLC()
+        seeks.stop(); setWaiting(false); setSeeking(false)
+        loader = nil; ended = nil; navigate = nil; intent = nil; persistLoop = nil
+        server?.stop(); server = nil
+    }
+
+    func notePosition(periodic: Bool = false) {
+        if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration, periodic: periodic) }
+    }
+}

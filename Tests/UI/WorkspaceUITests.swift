@@ -243,15 +243,16 @@ import XCTest
         XCTAssertFalse(search.frame.intersects(lock.frame))
         let settings = app.descendants(matching: .any)["place.settings"].firstMatch
         settings.tap()
-        let bar = app.navigationBars["Settings"]
-        let settingsLock = bar.buttons["library.lock"].firstMatch
-        XCTAssertTrue(settingsLock.waitForExistence(timeout: 5))
-        XCTAssertTrue(settingsLock.isHittable)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "library.lock").count, 1, "one lock in the whole app")
+        XCTAssertTrue(lock.isHittable)
+        let corner = lock.frame
         XCTAssertFalse(app.buttons["Global Pop-up Rules"].exists)
-        bar.buttons.element(boundBy: 0).tap()
+        app.buttons["page.back"].tap()
         app.buttons["explorer.browser"].tap()
-        let browserLock = app.buttons["browser.lock"].firstMatch, newTab = app.buttons["browser.newTab"]
-        XCTAssertTrue(browserLock.waitForExistence(timeout: 8)); XCTAssertTrue(newTab.isHittable)
+        let browserLock = app.buttons["library.lock"].firstMatch, newTab = app.buttons["browser.newTab"]
+        XCTAssertTrue(newTab.waitForExistence(timeout: 8)); XCTAssertTrue(newTab.isHittable)
+        XCTAssertEqual(browserLock.frame, corner, "the lock never moves")
         XCTAssertFalse(newTab.frame.intersects(browserLock.frame))
         newTab.tap(); XCTAssertTrue(browserLock.isHittable)
         browserLock.tap()
@@ -267,7 +268,7 @@ import XCTest
             let target = tile(name, app); XCTAssertTrue(target.waitForExistence(timeout: 12)); target.tap()
         }
         let canvas = pausedPlayer(app)
-        let more = app.buttons["player.more"], lock = app.buttons["player.lock"].firstMatch
+        let more = app.buttons["player.more"], lock = app.buttons["library.lock"].firstMatch
         XCTAssertTrue(lock.isHittable); XCTAssertFalse(lock.frame.intersects(more.frame))
         canvas.tap()
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: more)
@@ -353,6 +354,8 @@ import XCTest
     }
     private func type(_ code: String, _ app: XCUIApplication) {
         for digit in code { app.buttons["passcode.key.\(digit)"].tap() }
+        // Six digits go ahead by themselves.
+        guard code.count < 6 else { return }
         let submit = app.buttons["passcode.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 5)); submit.tap()
     }

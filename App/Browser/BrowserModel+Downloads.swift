@@ -45,11 +45,11 @@ struct WebTransfer {
 
 extension BrowserModel {
     func clearMedia(in tab: UUID) {
-        if discovered[tab] != nil { discovered[tab] = nil }
-        if playbackOnlyTabs.contains(tab) { playbackOnlyTabs.remove(tab) }
-        if protectedTabs[tab] != nil { protectedTabs[tab] = nil }
+        discovered[tab] = nil
+        playbackOnlyTabs.remove(tab)
+        protectedTabs[tab] = nil
     }
-    func scanMedia() { currentView.evaluateJavaScript("window.__fmMediaTools?.scan()", completionHandler: nil) }
+    func scanMedia() { currentView.evaluateJavaScript(BrowserMediaScript.call("scan"), completionHandler: nil) }
 
     func receiveMedia(_ message: WKScriptMessage, tab: UUID) {
         guard let view = message.webView, views[tab] === view, let batch = message.body as? [String: Any] else { return }
@@ -265,7 +265,7 @@ extension BrowserModel {
         let name = DownloadPolicy.filename(link.title, mime: link.mime)
         Task {
             do {
-                let result = try await view.callAsyncJavaScript("return window.__fmMediaTools?.saveBlob(url, name) === true",
+                let result = try await view.callAsyncJavaScript("return " + BrowserMediaScript.call("saveBlob", "url, name") + " === true",
                     arguments: ["url": link.url.absoluteString, "name": name], in: frame, contentWorld: .page)
                 guard result as? Bool == true else { throw FMError.invalidData }
             } catch { self.error = "This temporary media address is gone. Play the media again, then rescan the page." }

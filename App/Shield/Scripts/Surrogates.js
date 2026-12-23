@@ -9,14 +9,20 @@
   'use strict';
   const win = window, apply = kit.apply;
   const SetTimeout = win.setTimeout.bind(win);
-  const redirects = [];
-  for (const [pattern, resource, kinds] of Array.isArray(config && config.redirects) ? config.redirects.slice(0, 600) : []) {
-    try { redirects.push([new RegExp(pattern, 'i'), String(resource), String(kinds || '')]); } catch (_) {}
-  }
+  let redirects = null;
 
   const baitRequest = /(?:googlesyndication|googleadservices|doubleclick\.net|adservice\.google|amazon-adsystem|adnxs\.com|pagead2?|2mdn\.net|imasdk\.googleapis|fundingchoicesmessages|googletagservices|securepubads|google-analytics|googletagmanager|taboola|outbrain|criteo|popads|propellerads|exoclick|adsterra|adblockanalytics|\/ads?(?:[-_.]\w+)?\.js|adsbygoogle|prebid|[/._-]ad(?:s|vert(?:s|ising|isements?)?|frame|banner|server|unit)?[/.?_-])/i;
   const baitImage = /(?:pagead|doubleclick|googlesyndication|adservice|\/ads?\/|\/adv?erts?\/|\/banners?\/|[/_-]ad(?:s|vert)?[_-]?(?:banner|image|unit|choices)?)[^?#]*\.(?:gif|png|jpe?g|webp|svg)(?:[?#]|$)/i;
-  const listed = (url, kind) => { for (const [pattern, resource, kinds] of redirects) if ((!kinds || kinds.includes(kind)) && pattern.test(url)) return resource; return ''; };
+  /// The resource a list answers this address with. Asked only about loads that failed.
+  function listed(url, kind) {
+    if (!redirects) {
+      redirects = [];
+      for (const [pattern, resource, kinds] of Array.isArray(config && config.redirects) ? config.redirects : []) { try { redirects.push([new RegExp(pattern, 'i'), String(resource), String(kinds || '')]); } catch (_) {} }
+    }
+    for (const [pattern, resource, kinds] of redirects) if ((!kinds || kinds.includes(kind)) && pattern.test(url)) return resource;
+    return '';
+  }
+  const known = (url, kind) => { const resource = listed(url, kind); return resource || baitRequest.test(url) ? { resource } : null; };
   /// A failure the network explains (the iPad is offline) stays a failure.
   const online = () => win.navigator.onLine !== false;
   const absolute = value => { try { return new URL(String(value), document.baseURI).href; } catch (_) { return String(value); } };
@@ -87,12 +93,11 @@
         kit.getter(realm.Response.prototype, name, (read, self) => { const face = faces.get(self); return face && name in face ? face[name] : read(); });
       kit.method(realm, 'fetch', (original, self, args) => {
         const result = apply(original, self, args);
-        let url = '', init = args[1] || {}, request = null;
-        try { request = args[0] instanceof realm.Request ? args[0] : null; url = absolute(request ? request.url : args[0]); } catch (_) { return result; }
-        const resource = listed(url, 'x');
-        if (!resource && !baitRequest.test(url)) return result;
         return result.catch(error => {
           if (error && error.name === 'AbortError' || !online()) throw error;
+          const init = args[1] || {}, request = args[0] instanceof realm.Request ? args[0] : null, url = absolute(request ? request.url : args[0]), ad = known(url, 'x');
+          if (!ad) throw error;
+          const resource = ad.resource;
           const mode = init.mode || request && request.mode || 'cors', head = String(init.method || request && request.method || 'GET').toUpperCase() === 'HEAD';
           const [type, text] = answer(url, resource), opaque = mode === 'no-cors' && new URL(url).origin !== location.origin;
           const headers = opaque ? {} : { 'content-type': type, 'cache-control': 'private, max-age=3600', 'date': new Date().toUTCString() };
@@ -108,7 +113,7 @@
     if (typeof realm.XMLHttpRequest === 'function') {
       const proto = realm.XMLHttpRequest.prototype, requests = new WeakMap(), faces = new WeakMap(), ours = new WeakSet();
       const settle = xhr => {
-        const { url, method, resource } = requests.get(xhr), [type, text] = answer(url, resource), body = method === 'HEAD' ? '' : text;
+        const { url, method } = requests.get(xhr), { resource } = known(url, 'x'), [type, text] = answer(url, resource), body = method === 'HEAD' ? '' : text;
         const headers = { 'content-type': type, 'content-length': String(text.length), 'cache-control': 'private, max-age=3600', 'date': new Date().toUTCString() };
         let value = body;
         try {
@@ -124,7 +129,7 @@
         if (ours.has(event) || !requests.has(xhr)) return;
         if (!faces.has(xhr)) {
           const failed = event.type === 'error' || event.type === 'readystatechange' && xhr.readyState === 4 && xhr.status === 0;
-          if (!failed || !online() || !requests.get(xhr).sent) return;
+          if (!failed || !online() || !requests.get(xhr).sent || !known(requests.get(xhr).url, 'x')) return;
           settle(xhr);
           SetTimeout(() => {
             const total = faces.has(xhr) ? faces.get(xhr).responseText.length : 0;
@@ -141,9 +146,8 @@
       // Listening from the start: a page may set its own `onerror` before it calls `open`.
       kit.constructor(realm, 'XMLHttpRequest', xhr => { for (const type of ['readystatechange', 'error', 'loadend']) xhr.addEventListener(type, guard); });
       kit.method(proto, 'open', (original, self, args) => {
-        const url = absolute(args[1]), resource = listed(url, 'x');
-        faces.delete(self); requests.delete(self);
-        if (resource || baitRequest.test(url)) requests.set(self, { url, method: String(args[0]).toUpperCase(), resource, sync: args[2] === false, sent: false });
+        faces.delete(self);
+        requests.set(self, { url: absolute(args[1]), method: String(args[0]).toUpperCase(), sync: args[2] === false, sent: false });
         return apply(original, self, args);
       });
       kit.method(proto, 'send', (original, self, args) => {
@@ -151,7 +155,7 @@
         if (!request) return apply(original, self, args);
         request.sent = true;
         if (!request.sync) return apply(original, self, args);
-        try { return apply(original, self, args); } catch (error) { if (!online()) throw error; settle(self); return undefined; }
+        try { return apply(original, self, args); } catch (error) { if (!online() || !known(request.url, 'x')) throw error; settle(self); return undefined; }
       });
       for (const name of ['readyState', 'status', 'statusText', 'responseURL', 'response', 'responseText', 'responseXML'])
         kit.getter(proto, name, (read, self) => { const face = faces.get(self); return face ? face[name] : read(); });

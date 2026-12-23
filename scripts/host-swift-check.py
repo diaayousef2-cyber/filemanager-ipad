@@ -1,132 +1,151 @@
 #!/usr/bin/env python3
 """Compile the platform-neutral core sources with the host Swift toolchain and run checks.
 
-The iPad app cannot be built on Windows, but most of the core is plain Swift and C.
-This script copies core sources verbatim (cutting out the few Apple-only functions)
-into a SwiftPM package in build/host-swift and builds two executables:
+The iPad app cannot be built on Windows, but most of the core is plain Swift and C. This script
+copies the core sources verbatim into a SwiftPM package in build/host-swift and builds:
 
-- HostChecks: naming, paths, sequence, time text, batch rename (Tests/Host/HostChecks.swift), and the browser
-  shield: filter-list compiler on the bundled lists, WebKit regex subset, pattern/regex differential
-  fuzzing, public suffixes, pop-up and redirect policy (Tests/Host/ShieldChecks.swift); the browser's
-  address, link, failure, HTTPS, settings, bookmark and history rules (Tests/Host/BrowserChecks.swift); the media stage's
-  windows, docks, snapping and resizing (Tests/Host/StageChecks.swift).
-- VaultChecks: the private library itself - passcode and recovery-key rules, the
-  inventory engine, the binary codec, the encrypted journal, catalog v2 and VaultStore -
-  built against Apple's swift-crypto (the open-source CryptoKit) and exercised with
-  differential fuzzing, crash simulation and end-to-end flows (Tests/Host/VaultChecks.swift).
+- HostChecks: every pure rule (names, explorer, playback, stage, browser, shield, export ...),
+  from Tests/Host/*.swift.
 - MediaChecks: the stream demuxers and the MP4 muxer on the recorded streams, then on damaged copies
-  of them (Tests/Host/MediaChecks.swift). `MediaChecks mux in.ts out.mp4 [offsets]` joins one file.
+  of them (Tests/Host/Media*.swift). `MediaChecks mux in.ts out.mp4 [offsets]` joins one file.
+- VaultChecks: the private library and the public store themselves, built against Apple's swift-crypto
+  (the open-source CryptoKit), with differential fuzzing and simulated crashes at every step
+  (Tests/Host/Vault*.swift). Runs as several processes at once.
 
-A non-zero exit means a failed check. The first build fetches and compiles swift-crypto
-(about two minutes); later builds reuse it.
+Files are picked up by themselves:
+- core: every .swift file under the core package. HostChecks and MediaChecks use all of them except
+  NEEDS_CRYPTO; VaultChecks uses all of them. Files that import a framework this system does not have
+  (outside `#if canImport`) are left out and named; APPLE_ONLY lists the few that need saying so.
+- checks: Tests/Host/Vault*.swift and Media*.swift belong to those two programs, everything else
+  there to HostChecks. A new check file only has to be called from the program's main file.
 
-    python scripts/host-swift-check.py [--seed N] [--cases N] [--only host|vault|media]
+Compiler messages point at the original files. Unchanged files keep their time stamps, so a second run
+builds only what changed. A non-zero exit means a failed build or check. The first vault build fetches and
+compiles swift-crypto (about two minutes); later builds reuse it. FM_HOST_OUT=<folder> lets independent
+runs build side by side.
+
+    python scripts/host-swift-check.py [--seed N] [--cases N] [--only host|vault|media] [--bench]
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CORE = ROOT / "Packages/FileManagerCore/Sources"
-# FM_HOST_OUT lets independent runs build side by side without replacing each other's sources.
+PACKAGE = ROOT / "Packages/FileManagerCore"
+CORE = PACKAGE / "Sources/FileManagerCore"
+HOST = ROOT / "Tests/Host"
 OUT = Path(os.environ.get("FM_HOST_OUT") or ROOT / "build/host-swift").resolve()
 
+# Never built here, whatever they import.
+APPLE_ONLY: set[str] = set()
+# Everything that seals data or stores files. Folders end with "/".
+NEEDS_CRYPTO = {"Vault/", "Public/", "Storage/Checksum.swift", "DuplicateSafety.swift", "PublicDuplicateCleanup.swift", "PublicPlaylistStore.swift", "ThumbnailStore.swift"}
+# Modules that exist everywhere this script runs.
+PORTABLE = {"Foundation", "FoundationXML", "FoundationNetworking", "Dispatch", "CGuard", "Crypto", "Swift"}
+# Check files with their own program (scripts/check-repeat-movie.py).
+SEPARATE_CHECKS = {"RepeatMovieChecks.swift"}
 
-def cut_function(source: str, signature: str) -> tuple[str, str]:
-    """Removes the function that starts with `signature` (brace matched); returns (rest, function)."""
-    start = source.index(signature)
-    # Include preceding doc comments and attributes on their own lines.
-    line_start = source.rfind("\n", 0, start) + 1
-    while True:
-        previous = source.rfind("\n", 0, line_start - 1) + 1
-        text = source[previous:line_start].strip()
-        if line_start > 0 and (text.startswith("///") or text.startswith("@")):
-            line_start = previous
-        else:
-            break
-    brace = source.index("{", start)
-    depth, index = 0, brace
-    while True:
-        char = source[index]
-        if char == "{":
+NETWORKING = "#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n"
+
+
+def foreign_imports(text: str) -> list[str]:
+    """Modules imported outside any #if that this system does not have."""
+    depth, found = 0, []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#if"):
             depth += 1
-        elif char == "}":
+        elif line.startswith("#endif"):
             depth -= 1
-            if depth == 0:
-                break
-        index += 1
-    end = source.index("\n", index) + 1
-    return source[:line_start] + source[end:], source[line_start:end]
+        elif depth == 0 and (match := re.match(r"(?:@\w+\s+)?import\s+(?:\w+\s+)?(\w+)", line)) and match[1] not in PORTABLE:
+            found.append(match[1])
+    return found
 
 
-def models_source() -> str:
-    text = (CORE / "FileManagerCore/Models.swift").read_text(encoding="utf-8")
-    text = text.replace("import Darwin\n", "")
-    text, _ = cut_function(text, "public static func child(")  # lstat-based, Apple only
-    return text
+def core_files(crypto: bool) -> dict[str, str]:
+    """Relative path and contents of the core files one program is built from."""
+    files = {}
+    for path in sorted(CORE.rglob("*.swift")):
+        name = path.relative_to(CORE).as_posix()
+        if name in APPLE_ONLY or (not crypto and any(name == e or (e.endswith("/") and name.startswith(e)) for e in NEEDS_CRYPTO)):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if foreign := foreign_imports(text):
+            print(f"Left out {name}: imports {', '.join(foreign)}", flush=True)
+            continue
+        files[name] = located(path, text)
+    return files
 
 
-def public_store_helpers() -> str:
-    text = (CORE / "FileManagerCore/PublicStore.swift").read_text(encoding="utf-8")
-    _, top_level = cut_function(text, "public static func topLevel(")
-    _, join = cut_function(text, "public static func join(")
-    return "import Foundation\n\n/// Verbatim copies of PublicStore's static path helpers.\npublic enum PublicStoreHelpers {\n" + join + top_level + "}\n"
+def located(path: Path, text: str, prefix: str = "") -> str:
+    """The file with the imports other systems need, its messages still naming the original."""
+    return NETWORKING + prefix + f'#sourceLocation(file: "{path.as_posix()}", line: 1)\n' + text
 
 
-# Core files compiled into the vault checks, in addition to Models.swift.
-VAULT_FILES = [
-    "ItemAnnotation.swift", "ItemAttributes.swift", "DuplicateSafety.swift", "FolderOrdering.swift",
-    "BrowserMediaKind.swift", "TimeText.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaPlaylist.swift", "ExplorerArrangement.swift", "VaultKeys.swift", "InventoryCodec.swift",
-    "Inventory.swift", "FileSniffer.swift", "CryptoSupport.swift", "CryptoFile.swift", "StagingArea.swift", "BoundedIO.swift",
-    "DeviceKeyStore.swift", "VaultCatalog.swift", "VaultLedger.swift", "VaultStore.swift", "VaultStore+Transfers.swift", "VaultStore+DownloadPlans.swift", "VaultStore+Undo.swift", "VaultCrossing.swift", "TransferSpool.swift", "MediaBytes.swift",
-    "BackgroundWork.swift", "Checksum.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "Thumbnails.swift", "ThumbnailStore.swift",
-]
-# Pure files that need nothing beyond Foundation.
-PURE_FILES = ["ItemAnnotation.swift", "TimeText.swift", "BrowserMediaKind.swift", "VaultKeys.swift", "InventoryCodec.swift", "Thumbnails.swift", "Inventory.swift", "FileSniffer.swift",
-              "DuplicateSimilarity.swift", "ShieldRegex.swift", "PublicSuffix.swift", "ShieldFilters.swift", "ShieldPolicy.swift", "ShieldRules.swift",
-              "WorkspacePolicies.swift", "PlaybackPolicies.swift", "MediaStagePolicy.swift", "PictureGroups.swift", "MediaPlaylist.swift", "ExportPlanning.swift", "PDFPageLayout.swift", "Subtitles.swift", "LoopbackHTTP.swift", "ExplorerArrangement.swift",
-              "RenamePlanner.swift", "HTTPPolicy.swift", "BrowserSettings.swift", "BrowserInterface.swift", "BrowserInput.swift", "BrowserLibrary.swift"]
+def synchronize(folder: Path, files: dict[str, str]) -> None:
+    """Makes `folder` hold exactly `files`, writing only what differs."""
+    for old in [p for p in folder.rglob("*") if p.is_file()] if folder.exists() else []:
+        if old.relative_to(folder).as_posix() not in files:
+            old.unlink()
+    for name, text in files.items():
+        target = folder / name
+        data = text.encode("utf-8")
+        if not target.is_file() or target.read_bytes() != data:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
 
 
-# The download engine's parsers, demuxers and muxer.
-MEDIA_FILES = ["ItemAnnotation.swift", "MediaPlaylist.swift", "ExplorerArrangement.swift", "TimeText.swift", "BrowserMediaKind.swift", "InventoryCodec.swift", "Thumbnails.swift", "HTTPPolicy.swift", "FileSniffer.swift", "WorkspacePolicies.swift", "PlaybackPolicies.swift",
-               "Subtitles.swift", "SubtitleMerge.swift", "FramedCaptions.swift", "DownloadPolicy.swift", "TransferBlocks.swift", "MediaBytes.swift", "CodecConfig.swift",
-               "TSDemuxer.swift", "FragmentedMP4.swift", "MP4Muxer.swift", "HLSManifest.swift", "DASHManifest.swift", "StreamResource.swift",
-               "StreamCatalog.swift", "ExtractedMedia.swift"]
+def manifest(vault: bool) -> str:
+    crypto = ('    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "4.0.0"..<"5.0.0")],\n' if vault else "")
+    target = """,
+        .executableTarget(name: "VaultChecks", dependencies: [
+            "CGuard", .product(name: "Crypto", package: "swift-crypto"), .product(name: "_CryptoExtras", package: "swift-crypto")
+        ], swiftSettings: [.define("FM_STORAGE_FAULTS"), .unsafeFlags(["-parse-as-library"])])""" if vault else ""
+    return """// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(
+    name: "HostChecks",
+    platforms: [.macOS("15.0")],  // ignored off Apple platforms
+""" + crypto + """    targets: [
+        .target(name: "CGuard", publicHeadersPath: "include"),
+        .target(name: "Core", dependencies: ["CGuard"], swiftSettings: [.unsafeFlags(["-enable-testing"])]),
+        .executableTarget(name: "HostChecks", dependencies: ["Core", "CGuard"], swiftSettings: [.unsafeFlags(["-parse-as-library"])]),
+        .executableTarget(name: "MediaChecks", dependencies: ["Core", "CGuard"], swiftSettings: [.unsafeFlags(["-parse-as-library"])])""" + target + """
+    ]
+)
+"""
 
 
-def vault_models_source() -> str:
-    """Models.swift with PathPolicy.child replaced by a portable version (no lstat on Windows)."""
-    text = models_source()
-    marker = "    public static func filename("
-    portable = (
-        "    /// Host build: Windows has no lstat; the Apple build keeps the symlink-refusing version.\n"
-        "    public static func child(_ path: String, of root: URL) throws -> URL {\n"
-        "        try validate(path)\n"
-        "        return root.appendingPathComponent(path)\n"
-        "    }\n"
-    )
-    return text.replace(marker, portable + marker, 1)
+def prepare(programs: list[str]) -> None:
+    sources = OUT / "Sources"
+    synchronize(sources / "CGuard", {p.relative_to(CORE.parent / "CGuard").as_posix(): p.read_text(encoding="utf-8")
+                                     for p in sorted((CORE.parent / "CGuard").rglob("*")) if p.is_file()})
+    checks = {p.name: p for p in sorted(HOST.glob("*.swift")) if p.name not in SEPARATE_CHECKS}
+    own = {"vault": {n for n in checks if n.startswith("Vault")}, "media": {n for n in checks if n.startswith("Media")}}
+    # HostChecks.swift knows the path rules by their former name.
+    synchronize(sources / "Core", core_files(crypto=False) | {"PublicStoreHelpers.swift": "public typealias PublicStoreHelpers = PublicPath\n"})
+    synchronize(sources / "HostChecks", {n: located(p, p.read_text(encoding="utf-8")) for n, p in checks.items()
+                                         if n not in own["vault"] | own["media"]})
+    media = [checks[n] for n in sorted(own["media"])] + [ROOT / "Extractor/Tests/ExtractionChecks.swift"]
+    synchronize(sources / "MediaChecks", {p.name: located(p, p.read_text(encoding="utf-8"), "@testable import Core\n") for p in media})
+    if "vault" in programs:
+        vault = [checks[n] for n in sorted(own["vault"])] + [PACKAGE / "Tests/FileManagerCoreTests/CrossingFuzz.swift"]
+        # One module with the sources, so the checks reach internal types and simulated faults.
+        synchronize(sources / "VaultChecks", core_files(crypto=True) | {"Checks/" + p.name: located(p, p.read_text(encoding="utf-8")) for p in vault})
+    text = manifest("vault" in programs)
+    if not (OUT / "Package.swift").is_file() or (OUT / "Package.swift").read_text(encoding="utf-8") != text:
+        (OUT / "Package.swift").write_bytes(text.encode("utf-8"))
 
 
-def write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # open(newline=) rather than write_text(newline=), which needs Python 3.10.
-    with path.open("w", encoding="utf-8", newline="\n") as output:
-        output.write(text)
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--seed", type=lambda v: int(v, 0), default=0x5EED_2026_1205)
-    parser.add_argument("--cases", type=int, default=50_000)
-    parser.add_argument("--only", choices=["host", "vault", "media"])
-    args = parser.parse_args()
+def find_swift() -> str:
     if os.name == "nt":
         # A shell opened before the toolchain was installed lacks its variables.
         import winreg
@@ -140,71 +159,52 @@ def main() -> int:
                     os.environ.setdefault("SDKROOT", value)
                 else:
                     os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.expandvars(value)
-    swift = shutil.which("swift")
-    if not swift:
-        sys.exit("swift was not found. Install the Swift toolchain (winget install Swift.Toolchain).")
-    # Sources are rewritten every run; the .build folder (with swift-crypto) is kept.
-    if (OUT / "Sources").exists():
-        shutil.rmtree(OUT / "Sources")
-    write(OUT / "Package.swift", """// swift-tools-version: 5.9
-import PackageDescription
-let package = Package(
-    name: "HostChecks",
-    platforms: [.macOS("15.0")],  // ignored off Apple platforms
-    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "4.0.0"..<"5.0.0")],
-    targets: [
-        .target(name: "CGuard", publicHeadersPath: "include"),
-        .target(name: "Core", dependencies: ["CGuard"]),
-        .executableTarget(name: "HostChecks", dependencies: ["Core", "CGuard"], swiftSettings: [.unsafeFlags(["-parse-as-library"])]),
-        .executableTarget(name: "VaultChecks", dependencies: [
-            "CGuard", .product(name: "Crypto", package: "swift-crypto"), .product(name: "_CryptoExtras", package: "swift-crypto")
-        ], swiftSettings: [.unsafeFlags(["-parse-as-library"])]),
-        .executableTarget(name: "MediaChecks", dependencies: ["CGuard"], swiftSettings: [.unsafeFlags(["-parse-as-library"])])
-    ]
-)
-""")
-    shutil.copytree(CORE / "CGuard", OUT / "Sources/CGuard")
-    write(OUT / "Sources/Core/Models.swift", models_source())
-    write(OUT / "Sources/Core/PublicStoreHelpers.swift", public_store_helpers())
-    for name in PURE_FILES:
-        shutil.copy(CORE / "FileManagerCore" / name, OUT / "Sources/Core" / name)
-    (OUT / "Sources/HostChecks").mkdir(parents=True)
-    shutil.copy(ROOT / "Tests/Host/HostChecks.swift", OUT / "Sources/HostChecks/HostChecks.swift")
-    shutil.copy(ROOT / "Tests/Host/ShieldChecks.swift", OUT / "Sources/HostChecks/ShieldChecks.swift")
-    shutil.copy(ROOT / "Tests/Host/PlaybackChecks.swift", OUT / "Sources/HostChecks/PlaybackChecks.swift")
-    shutil.copy(ROOT / "Tests/Host/StageChecks.swift", OUT / "Sources/HostChecks/StageChecks.swift")
-    shutil.copy(ROOT / "Tests/Host/ExplorerChecks.swift", OUT / "Sources/HostChecks/ExplorerChecks.swift")
-    shutil.copy(ROOT / "Tests/Host/BrowserChecks.swift", OUT / "Sources/HostChecks/BrowserChecks.swift")
-    vault = OUT / "Sources/VaultChecks"
-    write(vault / "Models.swift", vault_models_source())
-    for name in VAULT_FILES:
-        shutil.copy(CORE / "FileManagerCore" / name, vault / name)
-    shutil.copy(ROOT / "Tests/Host/VaultChecks.swift", vault / "VaultChecks.swift")
-    shutil.copy(CORE.parent / "Tests/FileManagerCoreTests/CrossingFuzz.swift", vault / "CrossingFuzz.swift")
-    media = OUT / "Sources/MediaChecks"
-    write(media / "Models.swift", vault_models_source())
-    for name in MEDIA_FILES:
-        text = (CORE / "FileManagerCore" / name).read_text(encoding="utf-8")
-        # Off Apple platforms URLRequest and HTTPURLResponse live in their own module.
-        write(media / name, "#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n" + text)
-    shutil.copy(ROOT / "Tests/Host/MediaChecks.swift", media / "MediaChecks.swift")
-    shutil.copy(ROOT / "Extractor/Tests/ExtractionChecks.swift", media / "ExtractionChecks.swift")
-    product = ["--product", args.only.title() + "Checks"] if args.only else []
-    build = subprocess.run([swift, "build", "-c", "release", "--package-path", str(OUT), *product], cwd=OUT)
-    if build.returncode:
-        return build.returncode
-    bin_path = subprocess.run([swift, "build", "-c", "release", "--package-path", str(OUT), "--show-bin-path"],
-                              cwd=OUT, capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
-    suffix = ".exe" if os.name == "nt" else ""
+    return shutil.which("swift") or sys.exit("swift was not found. Install the Swift toolchain (winget install Swift.Toolchain).")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seed", type=lambda v: int(v, 0), default=0x5EED_2026_1205)
+    parser.add_argument("--cases", type=int, default=50_000)
+    parser.add_argument("--only", choices=["host", "vault", "media"])
+    parser.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) // 2), help="check processes at once")
+    parser.add_argument("--bench", action="store_true", help="time the private library instead of checking it (with --only vault)")
+    args = parser.parse_args()
+    programs = [args.only] if args.only else ["host", "vault", "media"]
+    swift = find_swift()
+    (OUT / "Sources").mkdir(parents=True, exist_ok=True)
+    prepare(programs)
+    base = [swift, "build", "-c", "release", "--package-path", str(OUT)]
+    for product in [["--product", args.only.title() + "Checks"]] if args.only else [[]]:
+        if code := subprocess.run([*base, *product], cwd=OUT).returncode:
+            return code
+    folder = Path(subprocess.run([*base, "--show-bin-path"], cwd=OUT, capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1])
+    env = dict(os.environ, FM_V2_FIXTURE=str(PACKAGE / "Tests/FileManagerCoreTests/Fixtures/RecoveryInterop"),
+               FM_SHIELD_LISTS=str(ROOT / "App/Resources/Shield"), FM_STREAMS=str(ROOT / "Tests/Fixtures/Streams"))
+
+    def command(program: str, *extra: str) -> list[str]:
+        binary = folder / (program.title() + "Checks" + (".exe" if os.name == "nt" else ""))
+        return [str(binary), hex(args.seed), str(args.cases), *extra]
+
+    if args.bench:
+        return subprocess.run(command("vault", "bench"), env=env).returncode
+    runs = []
+    for program in programs:
+        parts = subprocess.run(command("vault", "parts"), env=env, capture_output=True, text=True, check=True).stdout.split() if program == "vault" else [""]
+        runs += [(program + (" " + part if part else ""), command(program, *([part] if part else []))) for part in parts]
+
+    def run(entry: tuple[str, list[str]]) -> tuple[str, int, float, str]:
+        start = time.time()
+        done = subprocess.run(entry[1], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        return entry[0], done.returncode, time.time() - start, done.stdout
+
     status = 0
-    for name in ["HostChecks", "VaultChecks", "MediaChecks"]:
-        if args.only and not name.lower().startswith(args.only):
-            continue
-        binary = Path(bin_path) / (name + suffix)
-        env = dict(os.environ, FM_V2_FIXTURE=str(CORE.parent / "Tests/FileManagerCoreTests/Fixtures/RecoveryInterop"),
-                   FM_SHIELD_LISTS=str(ROOT / "App/Resources/Shield"), FM_STREAMS=str(ROOT / "Tests/Fixtures/Streams"))
-        result = subprocess.run([str(binary), hex(args.seed), str(args.cases)], env=env)
-        status = status or result.returncode
+    with concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as pool:
+        # The output of each process stays together, printed as soon as it ends.
+        for future in concurrent.futures.as_completed([pool.submit(run, entry) for entry in runs]):
+            name, code, seconds, output = future.result()
+            print(f"--- {name}: {'passed' if code == 0 else 'FAILED'} in {seconds:.1f} s\n{output.rstrip()}", flush=True)
+            status = status or code
     return status
 
 

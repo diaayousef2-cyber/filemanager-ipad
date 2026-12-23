@@ -5,8 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const require = createRequire(new URL('../../.tools/node-shield/package.json', import.meta.url));
 const {JSDOM} = require('jsdom');
-const swift = readFileSync(new URL('../../App/Browser/BrowserModel.swift', import.meta.url),'utf8');
-const literal = swift.split('static func makeScript(_ json: String, generation: UInt64, hosts: String) -> String {')[1].split('#"""')[1].split('"""#')[0];
+const script = readFileSync(new URL('../../App/Browser/Scripts/SiteStorage.js', import.meta.url), 'utf8');
 const domain = 'https://storage.example', another = 'https://other.example';
 const original = Object.fromEntries([['theme','amber'],['__proto__','real key'],['kind','a site value'],['generation','another site value']]);
 const seeds = {[domain]:original, [another]:{colour:'blue'}};
@@ -24,7 +23,7 @@ function load(url,shared,seeding,epoch=3,hosts={}) {
     events.push(JSON.parse(JSON.stringify(packet)));
     if(packet.kind==='seed') delete seeding[packet.origin];
   }}}};
-  const source = literal.replaceAll('\\#(generation)',()=>String(epoch)).replace('\\#(hosts)',()=>JSON.stringify(JSON.stringify(hosts))).replace('\\#(json)',()=>JSON.stringify(JSON.stringify(seeding)));
+  const source = '(' + script + ')(' + [JSON.stringify(seeding), String(epoch), JSON.stringify(hosts)].map(value => JSON.stringify(value)).join(',') + ');';
   w.eval(source);
   return dom;
 }

@@ -251,7 +251,7 @@
   if (Array.isArray(options.hidden) && options.hidden.length > 0) hideSelectors(options.hidden, true);
 
   // Styles lists give a site's own elements (`:style(…)`): mostly scrolling and blur that walls take away.
-  if (Array.isArray(options.styles) && options.styles.length > 0) {
+  if (top && Array.isArray(options.styles) && options.styles.length > 0) {
     hideSelectors([], true);
     for (const [selector, style] of options.styles.slice(0, 512)) {
       if (typeof selector !== 'string' || typeof style !== 'string' || /[{}@\\]|url\(|expression/i.test(style)) continue;

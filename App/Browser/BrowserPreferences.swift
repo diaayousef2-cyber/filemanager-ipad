@@ -26,6 +26,8 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
     var reader = ReaderStyle()
     /// Suggestions from open tabs, bookmarks and history while typing an address.
     var suggestions = true
+    /// Take the parameters that only follow people from site to site out of links.
+    var stripTracking = true
 
     init() {}
 
@@ -52,6 +54,7 @@ struct BrowserPreferences: Codable, Equatable, Sendable {
         historyRetention = value(.historyRetention, defaults.historyRetention)
         reader = value(.reader, defaults.reader)
         suggestions = value(.suggestions, defaults.suggestions)
+        stripTracking = value(.stripTracking, defaults.stripTracking)
     }
 
     static func address(_ input: String) -> URL? { BrowserInput.address(input) }

@@ -118,6 +118,11 @@ extension View {
     func arrives(x: CGFloat = 0, y: CGFloat = 0, scale: CGFloat = 1, anchor: UnitPoint = .center) -> some View {
         transition(Arrival(offset: CGSize(width: x, height: y), scale: scale, anchor: anchor))
     }
+    /// One screen gives way to another in the same place. Brings its own animation, so nothing else that
+    /// changes at that moment is animated with it.
+    func screenChange(scale: CGFloat = 0.96, y: CGFloat = 0, anchor: UnitPoint = .center) -> some View {
+        transition(AnyTransition(Arrival(offset: CGSize(width: 0, height: y), scale: scale, anchor: anchor)).animation(Design.Motion.zoom))
+    }
     /// Places something at a point of a space, growing out of `source` there. (An offset would not do:
     /// it moves what is drawn, not the frame a transition scales around.)
     func grows(at place: CGPoint, from source: CGPoint, in space: CGSize, scale: CGFloat = 0.8) -> some View {

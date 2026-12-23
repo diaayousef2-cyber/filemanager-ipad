@@ -406,6 +406,12 @@ public enum ShieldAntiAdblockMethod: String, CaseIterable, Sendable, Codable {
     /// The order walls are retried in: least relaxed first.
     public static let ladder: [ShieldAntiAdblockMethod] = [.standard, .stealth, .cloak, .stealthCloak, .letAdsLoad]
 
+    /// What to try without asking: at once the strongest method that keeps ads blocked, so a website that sees the
+    /// shield is dealt with in one step. Ads are never let through on their own.
+    public func nextAutomatic(skipping tried: Set<ShieldAntiAdblockMethod> = []) -> ShieldAntiAdblockMethod? {
+        self == .stealthCloak || self == .letAdsLoad || tried.contains(.stealthCloak) ? nil : .stealthCloak
+    }
+
     /// The next method to try after this one, skipping those already tried.
     public func next(skipping tried: Set<ShieldAntiAdblockMethod> = []) -> ShieldAntiAdblockMethod? {
         let start = (Self.ladder.firstIndex(of: self) ?? -1) + 1

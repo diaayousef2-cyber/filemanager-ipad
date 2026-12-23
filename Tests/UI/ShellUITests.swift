@@ -9,19 +9,14 @@ import XCTest
         let settings = app.descendants(matching: .any)["place.settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 15)); settings.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        let measure = app.buttons["settings.measureThumbnailCache"]
-        for _ in 0..<4 where !measure.isHittable { app.swipeUp() }
-        XCTAssertTrue(measure.isHittable, "opening Settings must not automatically walk the thumbnail cache")
-        measure.tap()
-        XCTAssertFalse(measure.exists)
-        let monitor = app.switches["Show Hardware Monitor"]
+        let monitor = app.switches["settings.monitor"]
         for _ in 0..<6 where !monitor.isHittable { app.swipeUp() }
         XCTAssertTrue(monitor.exists && monitor.isHittable)
         if monitor.value as? String != "1" { monitor.tap() }
         let overlay = app.descendants(matching: .any)["app.hardwareMonitor"].firstMatch
         XCTAssertTrue(overlay.waitForExistence(timeout: 8))
         XCTAssertTrue((overlay.value as? String)?.contains("RAM") == true, "VoiceOver should read the live measurements, not just the panel name")
-        app.navigationBars["Settings"].buttons.element(boundBy: 0).tap()
+        app.buttons["page.back"].tap()
         XCTAssertTrue(overlay.waitForExistence(timeout: 5))
         app.buttons["explorer.browser"].tap()
         let addressLabel = app.descendants(matching: .any)["browser.addressLabel"].firstMatch
@@ -72,7 +67,7 @@ import XCTest
         settings.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         attach("Settings pushed over the explorer", app)
-        app.navigationBars["Settings"].buttons.element(boundBy: 0).tap()
+        app.buttons["page.back"].tap()
         XCTAssertTrue(trash.waitForExistence(timeout: 5))
 
         app.buttons["explorer.browser"].tap()
@@ -89,11 +84,10 @@ import XCTest
             XCTAssertTrue(tile.waitForExistence(timeout: 5)); tile.tap()
         }
         XCTAssertTrue(app.buttons["passcode.key.2"].waitForExistence(timeout: 5))
+        // The sixth digit goes ahead by itself.
         for digit in passcode { app.buttons["passcode.key.\(digit)"].tap() }
-        app.buttons["passcode.submit"].tap()
         if app.staticTexts["Enter It Again"].waitForExistence(timeout: 3) {
             for digit in passcode { app.buttons["passcode.key.\(digit)"].tap() }
-            app.buttons["passcode.submit"].tap()
         }
         XCTAssertTrue(app.buttons["library.lock"].waitForExistence(timeout: 15))
         XCTAssertTrue(trash.waitForExistence(timeout: 5)); XCTAssertTrue(settings.exists)

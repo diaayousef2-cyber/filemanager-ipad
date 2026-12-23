@@ -1,4 +1,4 @@
-// Seeded fuzz of the media detection script (App/Browser/BrowserMediaScript.swift) under jsdom:
+// Seeded fuzz of the media detection script (App/Browser/Scripts/BrowserMedia.js) under jsdom:
 // random pages with media elements, inline scripts and JSON holding manifest addresses (also with
 // escaped slashes), fetch/XHR bodies, Media Source and DRM calls in random order. The script must
 // never throw, and every report must be a bounded HTTP(S) item of a known kind.
@@ -7,9 +7,10 @@ import { createRequire } from 'node:module';
 const require = createRequire(new URL('../../.tools/node-shield/package.json', import.meta.url));
 const { JSDOM } = require('jsdom');
 
-const swift = readFileSync(new URL('../../App/Browser/BrowserMediaScript.swift', import.meta.url), 'utf8');
-const literal = name => swift.split('static let ' + name + ' = #"""')[1].split('"""#')[0];
-const source = literal('source').replace('\\#(manifestDiscovery)', () => literal('manifestDiscovery'));
+const file = path => readFileSync(new URL('../../App/' + path, import.meta.url), 'utf8');
+const addresses = file('Browser/Scripts/BrowserMediaAddresses.js');
+// Joined with the page kit, as `BrowserScripts` does.
+const source = '(()=>{const kit=(' + file('Shield/Scripts/PageKit.js') + ')();(' + file('Browser/Scripts/BrowserMedia.js').replace('/*MEDIA_ADDRESSES*/', () => addresses) + ')(kit,{"tools":"__fmMediaTools"});})();';
 let seed = BigInt(process.argv[2] ?? '0x5eed2026');
 const cases = Number(process.argv[3] ?? 400);
 function next() { seed = (seed * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n); return Number(seed >> 33n); }
@@ -88,7 +89,7 @@ for (const [radix, shouldDetect] of [[36, true], [93, false]]) {
 // Every way pages hide a stream address, each next to unrelated text.
 {
   const dom = new JSDOM('', { runScripts: 'outside-only' });
-  dom.window.eval(literal('manifestDiscovery') + ';window.find = fmMediaAddresses;');
+  dom.window.eval(addresses + ';window.find = fmMediaAddresses;');
   const { find } = dom.window;
   const url = 'https://cdn7.site.example/hls/a_b/master.m3u8?t=x-Y_z&s=179&e=28800';
   const base64 = Buffer.from(url).toString('base64');

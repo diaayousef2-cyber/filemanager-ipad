@@ -1,89 +1,88 @@
-import SwiftUI
 import PhotosUI
+import SwiftUI
 
-/// The window: the explorer (with Settings pushed over it) or the browser, a document preview over
-/// them, and the media stage over everything: the full-screen player, floating and docked
-/// pictures and the shelf. Each of the explorer and browser has a button in the top-left corner
-/// that switches to the other.
+/// The window: the explorer (with Settings pushed over it), the browser or the albums; a document over them;
+/// the media stage over that (the full-screen player, floating and docked pictures, the shelf); and the
+/// passcode screen over everything. The browser and lock buttons stand in windows of their own (Corners.swift).
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var unlocking = false
-    @State private var shownUnlock = false
-    @State private var generation: UUID?
     var body: some View {
-        StageHost(stage: model.stage, previewing: model.opened != nil) {
-            content
-        } preview: {
-            if let file = model.opened {
-                FilePreview(file: file).id(file.id)
-                    .transition(.move(edge: .bottom))
-            }
+        let unlocking = model.unlockPrompt
+        ZStack {
+            StageHost(stage: model.stage, previewing: model.opened != nil || unlocking) { CurrentScreen() } preview: { OpenDocument() }
+                .disabled(unlocking).accessibilityHidden(unlocking)
+            // Part of the window rather than a cover of it: it opens and gives way without waiting for a presentation.
+            if unlocking { VaultAccessView().screenChange(scale: 1.06).zIndex(1) }
         }
-        .background { AppHUD(monitoring: model.hardwareMonitor).frame(width: 0, height: 0).accessibilityHidden(true) }
-        .animation(Design.Motion.resolved(Design.Motion.move), value: model.opened?.id)
-        .alert("File Manager", isPresented: noticeShown) {
-            Button("OK", role: .cancel) { model.notice = nil }
-        } message: { Text(model.notice ?? "") }
-        .modifier(ExplorerDialogs())
-        .overlay(alignment: .bottom) {
-            ToastHost(model.toasts, bottom: model.selecting ? 76 : 20) { OperationCapsule(center: model.operations) }
-        }
-        // Owned here, above every screen, so a rebuilt explorer cannot drop the result.
-        .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-         .sheet(item: $model.thumbnailCandidate) { entry in
-            if entry.folder { FolderThumbnailEditor(folder: entry) }
-            else if entry.kind == .image { ImageThumbnailEditor(entry: entry) { model.setThumbnail(entry, choice: $0) } }
-            else { ThumbnailEditor(entry: entry) }
-        }
-        .sheet(item: $model.descriptionCandidate) { entry in FileDescriptionEditor(entry: entry) }
-        .sheet(isPresented: $model.paletteShown) { CommandPalette() }
-        .fullScreenCover(isPresented: $model.albumBrowserModal) { AlbumLibraryView(modal: true) }
-        .sheet(item: $model.playlistCandidate) { request in AlbumDestinationPicker(request: request) }
-        .fullScreenCover(isPresented: $unlocking, onDismiss: unlockDismissed) { VaultAccessView().modifier(StatusBarClearance()) }
-        .onAppear { generation = model.presentationID; reconcile() }
-        .onChange(of: model.unlockPrompt) { _, _ in reconcile() }
-    }
-    @ViewBuilder private var content: some View {
-        if model.playlistLibrary {
-            AlbumLibraryView()
-        } else if model.destination == .browser {
-            NavigationStack {
-                BrowserView(model: model.activeBrowser, showFiles: { model.show(.files) })
-                    .id(model.inVault)
-            }
-        } else {
-            NavigationStack {
-                ExplorerView()
-                    .navigationDestination(isPresented: $model.settingsShown) { SettingsView() }
-            }
-        }
-    }
-    private var noticeShown: Binding<Bool> {
-        Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
-    }
-    /// The passcode screen comes and goes with `unlockPrompt`, waiting for UIKit's real dismissal
-    /// before presenting again.
-    private func reconcile() {
-        guard generation == model.presentationID else { return }
-        if shownUnlock { if !model.unlockPrompt { unlocking = false }; return }
-        if model.unlockPrompt { shownUnlock = true; unlocking = true }
-    }
-    private func unlockDismissed() {
-        guard generation == model.presentationID else { return }
-        shownUnlock = false; unlocking = false
-        if model.unlockPrompt { model.unlockPrompt = false }
-        reconcile()
+        .modifier(WindowPresentations())
+        .overlay(alignment: .bottom) { Feedback() }
     }
 }
 
-struct ShareView: UIViewControllerRepresentable {
-    var items: [Any]
-    var completed: () -> Void = {}
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        controller.view.accessibilityIdentifier = "share.activityPanel"
-        controller.completionWithItemsHandler = { _, _, _, _ in completed() }
-        return controller
+/// Explorer, browser or albums. They change in place, the one ahead coming closer.
+private struct CurrentScreen: View {
+    @EnvironmentObject private var model: AppModel
+    var body: some View {
+        ZStack {
+            if model.playlistLibrary {
+                AlbumLibraryView().screenChange(scale: 1.04)
+            } else if model.destination == .browser {
+                NavigationStack {
+                    BrowserView(model: model.activeBrowser, showFiles: { model.leaveBrowser() }).id(model.inVault)
+                }
+                .screenChange(scale: 1.04)
+            } else {
+                @Bindable var model = model
+                NavigationStack {
+                    ExplorerView().navigationDestination(isPresented: $model.settingsShown) { SettingsView() }
+                }
+                .screenChange(scale: 0.96)
+            }
+        }
+        .background(Design.canvas.ignoresSafeArea())
     }
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+/// A PDF, text, web page, archive or Office file, growing out of the item it was opened from.
+private struct OpenDocument: View {
+    @EnvironmentObject private var model: AppModel
+    var body: some View {
+        ZStack {
+            if let file = model.opened {
+                let from = model.openedFrom
+                FilePreview(file: file).id(file.id)
+                    .screenChange(scale: from == nil ? 0.96 : 0.4, y: from == nil ? 80 : 0, anchor: from ?? .bottom)
+            }
+        }
+    }
+}
+
+/// Running operations and the latest toast.
+private struct Feedback: View {
+    @EnvironmentObject private var model: AppModel
+    var body: some View {
+        ToastHost(model.toasts, bottom: model.selecting ? 76 : 20) { OperationCapsule(center: model.operations) }
+    }
+}
+
+/// Sheets, covers and questions any part of the app may ask for. Owned here, above every screen, so a rebuilt
+/// explorer cannot drop them.
+private struct WindowPresentations: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content
+            .message("File Manager", $model.notice)
+            .modifier(ExplorerDialogs())
+            .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+            .sheet(item: $model.thumbnailCandidate) { entry in
+                if entry.folder { FolderThumbnailEditor(folder: entry) }
+                else if entry.kind == .image { ImageThumbnailEditor(entry: entry) { model.setThumbnail(entry, choice: $0) } }
+                else { ThumbnailEditor(entry: entry) }
+            }
+            .sheet(item: $model.descriptionCandidate) { entry in FileDescriptionEditor(entry: entry) }
+            .sheet(isPresented: $model.paletteShown) { CommandPalette() }
+            .fullScreenCover(isPresented: $model.albumBrowserModal) { AlbumLibraryView(modal: true) }
+            .sheet(item: $model.playlistCandidate) { request in AlbumDestinationPicker(request: request) }
+    }
 }

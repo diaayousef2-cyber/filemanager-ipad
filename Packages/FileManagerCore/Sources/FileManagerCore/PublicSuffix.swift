@@ -86,6 +86,13 @@ public enum ShieldDomain {
         return output
     }
 
+    /// `host` and its parents under any public suffix, as lists write them: www.google.co.uk → www.google.*, google.*.
+    public static func entities(of host: String, sites: PublicSuffixList) -> [String] {
+        guard let site = sites.registrableDomain(host), let dot = site.firstIndex(of: ".") else { return [] }
+        let suffix = site.utf8.distance(from: site.startIndex, to: site.endIndex) - site.utf8.distance(from: site.startIndex, to: dot)
+        return suffixes(of: String(host.dropLast(suffix))).map { $0 + ".*" }
+    }
+
     /// A lowercase ASCII host name usable in a WebKit `if-domain` list.
     public static func isValidName(_ value: Substring) -> Bool {
         guard !value.isEmpty, value.utf8.count <= 253, value.first != ".", value.last != ".", value.first != "-" else { return false }

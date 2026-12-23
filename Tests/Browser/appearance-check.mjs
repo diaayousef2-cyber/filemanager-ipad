@@ -3,9 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-const file = readFileSync(new URL('../../App/Browser/BrowserMediaScript.swift', import.meta.url), 'utf8');
-const section = file.split('enum BrowserWebAppearance {')[1];
-const source = section.match(/private static let source = #"""\r?\n([\s\S]*?)\r?\n    """#/)[1];
+const source = readFileSync(new URL('../../App/Browser/Scripts/BrowserAppearance.js', import.meta.url), 'utf8');
 const script = new vm.Script(source);
 function probe({ early = true, dark = true, background = 'transparent', meta = '', declared = 'normal' } = {}) {
   const attrs = new Map(), watchers = new Set(), frames = new Map(); let sequence = 0;

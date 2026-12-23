@@ -30,7 +30,7 @@ struct CapabilityCheck: Identifiable, Sendable {
         let machine = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         add("System", "iPadOS", UIDevice.current.systemVersion, .info)
         add("System", "Model", machine, .info)
-        add("System", "Physical memory", ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory), .info)
+        add("System", "Physical memory", Int64(ProcessInfo.processInfo.physicalMemory).formatted(.byteCount(style: .memory)), .info)
         add("System", "Thermal state", ["Nominal", "Fair", "Serious", "Critical"][min(3, ProcessInfo.processInfo.thermalState.rawValue)], .info)
         add("System", "Low Power Mode", ProcessInfo.processInfo.isLowPowerModeEnabled ? "On" : "Off", .info)
         let guest = Bundle.main.bundlePath.localizedCaseInsensitiveContains("LiveContainer") || ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("LC_") }
@@ -82,7 +82,7 @@ struct CapabilityCheck: Identifiable, Sendable {
     /// Plain text for the device checklist. Contains no paths, names or identifiers.
     static func report(_ checks: [CapabilityCheck]) -> String {
         var lines = ["File Manager capability report, " + Date().formatted(date: .abbreviated, time: .shortened),
-                     "App " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"), ""]
+                     "App " + AppVersion.text, ""]
         var group = ""
         for check in checks {
             if check.group != group { group = check.group; lines.append("## " + group) }
@@ -92,46 +92,53 @@ struct CapabilityCheck: Identifiable, Sendable {
     }
 }
 
+/// What this installation can use, by group, as text to copy.
 struct DiagnosticsView: View {
+    @EnvironmentObject private var model: AppModel
     @State private var checks: [CapabilityCheck] = []
     @State private var running = false
-    @State private var copied = false
     var body: some View {
-        List {
-            if checks.isEmpty && running { HStack { ProgressView(); Text("Checking…").foregroundStyle(.secondary) } }
+        SettingsForm("Device Capabilities") {
+            if checks.isEmpty { Section { ForEach(0..<6, id: \.self) { _ in LabeledContent("Capability name", value: "Available").skeleton() } } }
             ForEach(groups, id: \.self) { group in
-                Section(group) {
-                    ForEach(checks.filter { $0.group == group }) { check in
-                        LabeledContent {
-                            Text(check.value).multilineTextAlignment(.trailing)
-                        } label: {
-                            Label { Text(check.name) } icon: { Image(systemName: symbol(check.state)).foregroundStyle(color(check.state)) }
-                        }
-                    }
-                }
+                Section(group) { ForEach(checks.filter { $0.group == group }) { check in row(check) } }
             }
             Section {
-                Text("Under LiveContainer, permissions, background modes and Face ID come from the host app's settings. These checks show what this installation can actually use.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                Button { UIPasteboard.general.string = CapabilityProbe.report(checks); model.showToast("Report copied", symbol: "doc.on.doc.fill") } label: {
+                    RowLabel("Copy Report", detail: "Plain text without names or paths.", symbol: "doc.on.doc")
+                }
+                .disabled(checks.isEmpty)
+            } footer: {
+                Text("Under LiveContainer, permissions, background modes and Face ID come from the host app’s settings. These checks show what this installation can actually use.")
             }
         }
-        .appNavigationTitle("Device Capabilities")
+        .motion(value: checks.isEmpty)
+        .refreshable { await refresh() }
         .toolbar {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button(copied ? "Copied" : "Copy Report", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = CapabilityProbe.report(checks); copied = true
-                }.disabled(checks.isEmpty)
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("Run Again", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(running)
             }
         }
         .task { await refresh() }
     }
+    private func row(_ check: CapabilityCheck) -> some View {
+        LabeledContent {
+            Text(check.value).multilineTextAlignment(.trailing)
+        } label: {
+            Label { Text(check.name) } icon: { Image(systemName: symbol(check.state)).foregroundStyle(color(check.state)) }
+        }
+        .accessibilityElement(children: .combine)
+    }
     private var groups: [String] { checks.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } } }
-    private func refresh() async { running = true; copied = false; checks = await CapabilityProbe.run(); running = false }
+    private func refresh() async {
+        guard !running else { return }
+        running = true; defer { running = false }
+        checks = await CapabilityProbe.run()
+    }
     private func symbol(_ state: CapabilityCheck.State) -> String {
-        switch state { case .available: return "checkmark.circle.fill"; case .limited: return "exclamationmark.triangle.fill"; case .unavailable: return "xmark.circle.fill"; case .info: return "info.circle" }
+        switch state { case .available: "checkmark.circle.fill"; case .limited: "exclamationmark.triangle.fill"; case .unavailable: "xmark.circle.fill"; case .info: "info.circle" }
     }
     private func color(_ state: CapabilityCheck.State) -> Color {
-        switch state { case .available: return .green; case .limited: return .orange; case .unavailable: return .red; case .info: return .secondary }
+        switch state { case .available: Design.success; case .limited: Design.warning; case .unavailable: Design.danger; case .info: .secondary }
     }
 }

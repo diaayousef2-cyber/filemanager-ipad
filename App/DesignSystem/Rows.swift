@@ -74,3 +74,18 @@ struct CardSection<Content: View>: View {
         }
     }
 }
+
+private struct ReadableColumn: ViewModifier {
+    let maximum: CGFloat
+    @State private var width: CGFloat = 0
+    func body(content: Content) -> some View {
+        content
+            .contentMargins(.horizontal, max(Design.Space.l, (width - maximum) / 2), for: .scrollContent)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+extension View {
+    /// Keeps the rows of a full-window form or list in a readable column in the middle; the page still scrolls edge to edge.
+    func readableColumn(_ maximum: CGFloat = Design.Size.column) -> some View { modifier(ReadableColumn(maximum: maximum)) }
+}

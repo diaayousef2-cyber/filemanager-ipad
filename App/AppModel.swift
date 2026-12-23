@@ -65,6 +65,8 @@ final class AppModel: ObservableObject {
     var hasVault = false
     var presentationID = UUID()
     var opened: OpenFile?
+    /// Where in the window the document was opened from (the tapped item), so its page grows out of it.
+    @ObservationIgnored var openedFrom: UnitPoint?
     /// Every media window: the full-screen player, pictures, docks and the shelf.
     @ObservationIgnored private(set) lazy var stage = MediaStage(app: self)
     /// A full-screen player or a document covers the app: live tiles and web media rest.

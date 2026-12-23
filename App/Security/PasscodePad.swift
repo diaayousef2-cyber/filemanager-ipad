@@ -1,23 +1,26 @@
 import SwiftUI
 import FileManagerCore
 
-/// Numeric keypad for the private library's 4–16 digit passcode.
+/// The keypad of every passcode screen.
 ///
-/// - No system keyboard, so nothing is learned by QuickType or offered by AutoFill.
-/// - Keys are 80 pt, smaller where the screen is short (see `PasscodeLayout`); a hardware
-///   keyboard's digits, Delete and Return work too.
-/// - The maximum length submits automatically. Shorter passcodes submit
-///   with Open or Return.
-/// - VoiceOver reads key labels and how many digits are entered, never the digits.
+/// - No system keyboard, so nothing is learned by QuickType or offered by AutoFill. A hardware keyboard's
+///   digits, Delete and Return work too.
+/// - New passcodes have 4 to 6 digits. The sixth digit submits by itself; shorter ones submit with the
+///   button or Return. Libraries made while longer passcodes were offered still open: see `PasscodeEntry`.
+/// - VoiceOver reads the keys and how many digits are entered, never the digits.
 struct PasscodePad: View {
     @Binding var digits: String
     var submitTitle = "Open"
-    /// Optional shuffled digit layout against smudge attacks.
+    /// The digits that can be typed, and the count that submits at once.
+    var entry = PasscodeEntry.choosing
+    /// Digits in new places each time, against smudges.
     var shuffled = false
-    var biometric: BiometricKind = .none
+    var biometric = BiometricKind.none
     var disabled = false
-    /// Increments on every rejected passcode; the dots shake and the pad vibrates.
+    /// Counts rejected passcodes: the dots shake at each.
     var failures = 0
+    /// Accepted: the dots light up while the library opens.
+    var succeeded = false
     /// The keys' diameter.
     var key: CGFloat = 80
     var onBiometric: () -> Void = {}
@@ -37,24 +40,20 @@ struct PasscodePad: View {
     var body: some View {
         VStack(spacing: key * 0.35) {
             dots
-            Grid(horizontalSpacing: key * 0.275, verticalSpacing: key * 0.2) {
-                ForEach(0..<3, id: \.self) { row in
-                    GridRow { ForEach(order[(row * 3)..<(row * 3 + 3)], id: \.self) { digitKey($0) } }
-                }
-                GridRow {
-                    leftKey
-                    digitKey(order[9])
-                    deleteKey
+            GlassEffectContainer(spacing: 4) {
+                Grid(horizontalSpacing: key * 0.275, verticalSpacing: key * 0.2) {
+                    ForEach(0..<3, id: \.self) { row in
+                        GridRow { ForEach(order[(row * 3)..<(row * 3 + 3)], id: \.self) { digitKey($0) } }
+                    }
+                    GridRow {
+                        biometricKey
+                        digitKey(order[9])
+                        deleteKey
+                    }
                 }
             }
-            Button(action: submit) {
-                Text(submitTitle).font(.headline).frame(minWidth: 180, minHeight: min(50, max(44, key * 0.625)))
-            }
-            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-            .disabled(!canSubmit)
-            .opacity(digits.count >= Passcode.lengths.lowerBound ? 1 : 0)
-            .accessibilityHidden(digits.count < Passcode.lengths.lowerBound)
-            .accessibilityIdentifier("passcode.submit")
+            .opacity(succeeded ? 0.35 : 1)
+            submitButton
         }
         .focusable()
         .focused($focused)
@@ -69,76 +68,139 @@ struct PasscodePad: View {
             focused = true
             if shuffled { order = Array(0...9).shuffled() }
         }
+        // The next step of the same screen asks for new digits: new places again.
+        .onChange(of: submitTitle) { _, _ in if shuffled { Design.Motion.run { order = Array(0...9).shuffled() } } }
+        // An alert or picker took the focus away: the keyboard's digits reach the pad again.
+        .onChange(of: disabled) { _, now in if !now { focused = true } }
+        .motion(Design.Motion.quick, value: digits.count)
+        .motion(Design.Motion.pop, value: succeeded)
         .sensoryFeedback(.error, trigger: failures)
         .sensoryFeedback(.selection, trigger: digits.count)
+        .sensoryFeedback(.success, trigger: succeeded) { _, now in now }
     }
 
-    private var deleteKey: some View {
-        Button(action: deleteLast) {
-            Image(systemName: "delete.left").font(.title2).frame(width: key, height: key).contentShape(Circle())
-        }
-        .buttonStyle(.plain).foregroundStyle(.primary)
-        .disabled(digits.isEmpty || disabled).opacity(digits.isEmpty ? 0.35 : 1)
-        .accessibilityLabel("Delete").accessibilityIdentifier("passcode.delete")
-        .hoverEffect(.highlight)
-    }
-
-    private var canSubmit: Bool { !disabled && Passcode.lengths.contains(digits.count) }
+    // MARK: Dots
 
     private var dots: some View {
-        HStack(spacing: 6) {
-            ForEach(0..<Passcode.lengths.upperBound, id: \.self) { index in
+        // Six places, whatever the passcode's length: the screen says nothing about it.
+        let places = max(PasscodeEntry.newLengths.upperBound, digits.count), rejected = failures > 0 && digits.isEmpty
+        let far: CGFloat = reduceMotion ? 0 : 16
+        return HStack(spacing: 14) {
+            ForEach(0..<places, id: \.self) { index in
+                let filled = succeeded || index < digits.count
                 Circle()
-                    .strokeBorder(failures > 0 && digits.isEmpty && reduceMotion ? Color.red : Color.primary.opacity(index < Passcode.lengths.lowerBound ? 0.7 : 0.35), lineWidth: 1.5)
-                    .background(Circle().fill(index < digits.count ? Color.primary : Color.clear))
-                    .frame(width: 10, height: 10)
+                    .fill(filled ? (succeeded ? Design.accent : Color.primary) : Color.clear)
+                    .overlay { Circle().strokeBorder(rejected ? Design.danger : succeeded ? Design.accent : Color.primary.opacity(0.55), lineWidth: 1.5) }
+                    .frame(width: 13, height: 13)
+                    .scaleEffect(filled ? 1 : 0.85)
+                    .motion(Design.Motion.pop.delay(succeeded ? Double(index) * Design.Motion.step : 0), value: filled)
+                    .transition(.opacity)
             }
         }
-        .modifier(Shake(amount: reduceMotion ? 0 : 12, phase: CGFloat(failures)))
-        .animation(reduceMotion ? nil : .linear(duration: 0.4), value: failures)
+        .frame(height: 16)
+        .keyframeAnimator(initialValue: CGFloat.zero, trigger: failures) { view, x in view.offset(x: x) } keyframes: { _ in
+            KeyframeTrack {
+                CubicKeyframe(-far, duration: 0.07)
+                CubicKeyframe(far, duration: 0.09)
+                CubicKeyframe(-far * 0.6, duration: 0.08)
+                CubicKeyframe(far * 0.4, duration: 0.08)
+                SpringKeyframe(0, duration: 0.3, spring: Design.Motion.Curve.quick.spring)
+            }
+        }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(digits.isEmpty ? "No digits entered" : "\(digits.count) of 4 to 16 digits entered")
+        .accessibilityLabel(digits.isEmpty ? "No digits entered" : digits.count == 1 ? "1 digit entered" : "\(digits.count) digits entered")
         .accessibilityIdentifier("passcode.dots")
     }
+
+    // MARK: Keys
 
     private func digitKey(_ value: Int) -> some View {
         Button { type(value) } label: {
             Text(String(value))
                 .font(.system(size: (key * 0.425).rounded(), weight: .regular, design: .rounded))
+                .foregroundStyle(.primary)
                 .frame(width: key, height: key)
-                .background(Circle().fill(Color.primary.opacity(0.08)))
                 .contentShape(Circle())
+                .floatingGlass(in: Circle(), interactive: true)
         }
-        .buttonStyle(PadKeyStyle())
+        .buttonStyle(PressStyle(scale: 0.93))
         .disabled(disabled)
+        .contentShape(.hoverEffect, Circle()).hoverEffect(.highlight)
         .accessibilityLabel(String(value))
         .accessibilityIdentifier("passcode.key.\(value)")
-        .hoverEffect(.highlight)
     }
-
-    @ViewBuilder private var leftKey: some View {
+    private var deleteKey: some View {
+        sideKey("Delete", symbol: "delete.left", action: deleteLast)
+            .disabled(digits.isEmpty || disabled)
+            .accessibilityIdentifier("passcode.delete")
+    }
+    @ViewBuilder private var biometricKey: some View {
         if biometric != .none {
-            Button(action: onBiometric) {
-                Image(systemName: biometric == .touchID ? "touchid" : (biometric == .opticID ? "opticid" : "faceid"))
-                    .font(.title).frame(width: key, height: key).contentShape(Circle())
-            }
-            .buttonStyle(.plain).foregroundStyle(Design.accent)
-            .disabled(disabled)
-            .accessibilityLabel(biometric == .touchID ? "Use Touch ID" : "Use Face ID")
-            .accessibilityIdentifier("passcode.biometric")
-            .hoverEffect(.highlight)
+            sideKey("Use " + biometric.name, symbol: biometric.symbol, tint: Design.accent, action: onBiometric)
+                .disabled(disabled)
+                .accessibilityIdentifier("passcode.biometric")
         } else {
             Color.clear.frame(width: key, height: key).accessibilityHidden(true)
         }
     }
+    private func sideKey(_ title: String, symbol: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(tint).frame(width: key, height: key).contentShape(Circle())
+        }
+        .buttonStyle(.press)
+        .contentShape(.hoverEffect, Circle()).hoverEffect(.highlight)
+        .accessibilityLabel(title)
+    }
+    private var submitButton: some View {
+        let ready = digits.count >= PasscodeEntry.newLengths.lowerBound
+        return Button(action: submit) { Text(submitTitle).font(.headline).frame(minWidth: 160, minHeight: min(36, max(30, key * 0.45))) }
+            .primaryAction()
+            .disabled(!canSubmit)
+            .opacity(ready && !succeeded ? 1 : 0)
+            .scaleEffect(ready || reduceMotion ? 1 : 0.9)
+            .accessibilityHidden(!ready)
+            .accessibilityIdentifier("passcode.submit")
+    }
 
+    // MARK: Typing
+
+    private var canSubmit: Bool { !disabled && entry.accepts(digits.count) }
     private func type(_ value: Int) {
-        guard !disabled, digits.count < Passcode.lengths.upperBound else { return }
+        guard !disabled, digits.count < entry.maximum else { return }
         digits.append(Character(String(value)))
-        if digits.count == Passcode.lengths.upperBound { onSubmit() }
+        if digits.count == entry.submitsAt || digits.count == entry.maximum { onSubmit() }
     }
     private func deleteLast() { if !digits.isEmpty, !disabled { digits.removeLast() } }
     private func submit() { if canSubmit { onSubmit() } }
+}
+
+/// How many digits a passcode screen takes, and when it goes ahead by itself.
+///
+/// New passcodes have at most six digits, so the sixth submits. An older library may have a longer one: the
+/// first automatic attempt is then refused, the screen waits for the button from there on, and once such a
+/// passcode has opened a library no screen submits early again.
+struct PasscodeEntry: Equatable {
+    static let newLengths = Passcode.lengths.lowerBound...min(6, Passcode.lengths.upperBound)
+    private static let manualKey = "keypadWaitsForButton"
+
+    var maximum: Int
+    var submitsAt: Int?
+
+    func accepts(_ count: Int) -> Bool { count >= Passcode.lengths.lowerBound && count <= maximum }
+
+    static let choosing = PasscodeEntry(maximum: newLengths.upperBound, submitsAt: newLengths.upperBound)
+    /// For a passcode that exists. `refused`: an attempt on this screen was already wrong.
+    static func existing(refused: Bool, defaults: UserDefaults = .standard) -> PasscodeEntry {
+        PasscodeEntry(maximum: Passcode.lengths.upperBound, submitsAt: refused || defaults.bool(forKey: manualKey) ? nil : newLengths.upperBound)
+    }
+    static func accepted(digits count: Int, defaults: UserDefaults = .standard) {
+        if count > newLengths.upperBound, !defaults.bool(forKey: manualKey) { defaults.set(true, forKey: manualKey) }
+    }
+}
+
+extension BiometricKind {
+    var name: String { switch self { case .touchID: "Touch ID"; case .opticID: "Optic ID"; default: "Face ID" } }
+    var symbol: String { switch self { case .touchID: "touchid"; case .opticID: "opticid"; default: "faceid" } }
 }
 
 /// A passcode screen that never scrolls, at every iPad size and orientation and above the keyboard: it
@@ -167,23 +229,16 @@ struct PasscodeLayout<Content: View>: View {
     }
 }
 
-/// Keys darken while pressed, like the system passcode screen.
-private struct PadKeyStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.primary)
-            .background(Circle().fill(Color.primary.opacity(configuration.isPressed ? 0.18 : 0)))
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .animation(.spring(response: 0.18, dampingFraction: 0.7), value: configuration.isPressed)
-    }
-}
-
-/// Horizontal shake that plays once each time `phase` grows by one.
-private struct Shake: GeometryEffect {
-    var amount: CGFloat
-    var phase: CGFloat
-    var animatableData: CGFloat { get { phase } set { phase = newValue } }
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: amount * sin(phase * .pi * 6), y: 0))
+/// Behind the passcode screens: the canvas with a breath of the accent, never the content underneath.
+struct PasscodeBackdrop: View {
+    var lit = false
+    var body: some View {
+        ZStack {
+            Design.canvas
+            RadialGradient(colors: [Design.accent.opacity(lit ? 0.32 : 0.14), .clear], center: UnitPoint(x: 0.5, y: 0.16), startRadius: 0, endRadius: 560)
+        }
+        .ignoresSafeArea()
+        .motion(Design.Motion.progress, value: lit)
+        .accessibilityHidden(true)
     }
 }

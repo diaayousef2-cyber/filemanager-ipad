@@ -1,194 +1,192 @@
+import Darwin
+import os
 import SwiftUI
 import UIKit
-import Combine
-import Darwin
 
-/// The optional diagnostics window is strictly read-only. Lock controls live in the
-/// actual layout of each screen, never in a window above sheets or navigation bars.
+/// The optional hardware monitor: processor, memory and heat in a small window of its own above everything,
+/// at the bottom leading corner. Read-only: touches go through it.
 struct AppHUD: UIViewRepresentable {
     let monitoring: Bool
 
     func makeUIView(context: Context) -> AnchorView { AnchorView() }
     func updateUIView(_ view: AnchorView, context: Context) { view.monitor(monitoring) }
-    static func dismantleUIView(_ view: AnchorView, coordinator: ()) { view.removeHUD() }
+    static func dismantleUIView(_ view: AnchorView, coordinator: ()) { view.monitor(false) }
 
     @MainActor final class AnchorView: UIView {
-        private var hud: UIWindow?
-        private var controller: HUDController?
+        private var hud: MonitorWindow?
         private var enabled = false
 
         override func didMoveToWindow() { super.didMoveToWindow(); synchronize() }
+        override func layoutSubviews() { super.layoutSubviews(); hud?.place() }
         func monitor(_ enabled: Bool) {
             guard self.enabled != enabled else { return }
             self.enabled = enabled; synchronize()
         }
         private func synchronize() {
-            guard enabled, let host = window, let scene = host.windowScene else { removeHUD(); return }
+            guard enabled, let host = window, let scene = host.windowScene else { hud?.close(); hud = nil; return }
             if hud?.windowScene === scene { return }
-            removeHUD()
-            let controller = HUDController(host: host), overlay = DiagnosticsWindow(windowScene: scene)
-            overlay.backgroundColor = .clear
-            overlay.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
-            overlay.rootViewController = controller
-            self.controller = controller; hud = overlay
-            // Never make key: keyboard, focus and all touches belong to the app or its sheets.
-            overlay.isHidden = false
-            controller.startMonitoring()
-        }
-        func removeHUD() {
-            controller?.stopMonitoring()
-            hud?.isHidden = true; hud?.rootViewController = nil; hud = nil; controller = nil
+            hud?.close()
+            hud = MonitorWindow(host: host, scene: scene)
         }
     }
 }
 
-@MainActor private final class DiagnosticsWindow: UIWindow {
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
-}
-
-@MainActor private final class HUDController: UIViewController {
-    private let diagnostics = UILabel()
-    private var enabled = false
-    private var previous: (cpu: UInt64, wall: UInt64)?
-    private var timer: Timer?
+/// Just as big as its label. Never key, and too small to have a say in the status bar.
+@MainActor private final class MonitorWindow: UIWindow {
+    private let monitor = HardwareMonitor()
     private weak var host: UIWindow?
-    private var diagnosticsBottom: NSLayoutConstraint?
-    private var keyboardFrame: CGRect?
+    private var keyboard = CGRect.zero
     private var observers: [NSObjectProtocol] = []
 
-    init(host: UIWindow) { self.host = host; super.init(nibName: nil, bundle: nil) }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Use init(host:)") }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .clear
-        view.isOpaque = false
-        diagnostics.translatesAutoresizingMaskIntoConstraints = false
-        diagnostics.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
-        diagnostics.textColor = .white
-        diagnostics.textAlignment = .center
-        diagnostics.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-        diagnostics.layer.cornerRadius = 7
-        diagnostics.clipsToBounds = true
-        diagnostics.isUserInteractionEnabled = false
-        diagnostics.isAccessibilityElement = true
-        diagnostics.accessibilityLabel = "Hardware usage monitor"
-        diagnostics.accessibilityIdentifier = "app.hardwareMonitor"
-        view.addSubview(diagnostics)
-        let safe = view.safeAreaLayoutGuide
-        let bottom = diagnostics.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -4)
-        diagnosticsBottom = bottom
-        NSLayoutConstraint.activate([
-            diagnostics.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 6),
-            bottom,
-            diagnostics.heightAnchor.constraint(equalToConstant: 20)
-        ])
+    init(host: UIWindow, scene: UIWindowScene) {
+        self.host = host
+        super.init(windowScene: scene)
+        windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        let content = UIHostingController(rootView: MonitorLabel(monitor: monitor) { [weak self] size in self?.label = size })
+        content.view.backgroundColor = .clear
+        content.safeAreaRegions = []
+        rootViewController = content
+        let center = NotificationCenter.default
         observers = [
-            NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: host?.windowScene, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.stopTimer() }
+            center.addObserver(forName: UIScene.didEnterBackgroundNotification, object: scene, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.monitor.stop() } },
+            center.addObserver(forName: UIScene.didActivateNotification, object: scene, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.monitor.start() } },
+            center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+                let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+                MainActor.assumeIsolated { self?.keyboard = frame; self?.place(animated: true) }
             },
-            NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: host?.windowScene, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.beginTimer() }
-            },
-            NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: host?.windowScene?.screen, queue: .main) { [weak self] note in
-                MainActor.assumeIsolated { self?.keyboardWillChange(note) }
-            },
-            NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: host?.windowScene?.screen, queue: .main) { [weak self] note in
-                MainActor.assumeIsolated { self?.keyboardWillChange(note, hiding: true) }
+            center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keyboard = .zero; self?.place(animated: true) }
             }
         ]
+        place()
+        isHidden = false
+        monitor.start()
     }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    override var canBecomeKey: Bool { false }
 
-    func startMonitoring() {
-        loadViewIfNeeded()
-        enabled = true
-        beginTimer(); positionDiagnostics()
-    }
+    private var label = CGSize(width: 230, height: 28) { didSet { if label != oldValue { place() } } }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        if enabled { positionDiagnostics() }
+    /// Bottom leading, above the home indicator, and above the keyboard when that would cover it.
+    func place(animated: Bool = false) {
+        guard let host, host.bounds.width > 0 else { return }
+        let bounds = host.convert(host.bounds, to: nil), insets = host.safeAreaInsets
+        let x = host.effectiveUserInterfaceLayoutDirection == .rightToLeft ? bounds.maxX - insets.right - 10 - label.width : bounds.minX + insets.left + 10
+        var target = CGRect(x: x, y: bounds.maxY - max(6, insets.bottom) - label.height, width: label.width, height: label.height)
+        if target.intersects(keyboard) { target.origin.y = max(bounds.minY + insets.top, keyboard.minY - 6 - label.height) }
+        guard frame != target else { return }
+        if animated { Design.Motion.animate(.move) { self.frame = target } } else { frame = target }
     }
-
-    private func keyboardWillChange(_ note: Notification, hiding: Bool = false) {
-        keyboardFrame = hiding ? .zero : (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-        guard enabled else { return }
-        positionDiagnostics()
-        let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
-        let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 0
-        guard duration > 0, !UIAccessibility.isReduceMotionEnabled else { view.layoutIfNeeded(); return }
-        UIView.animate(withDuration: duration, delay: 0,
-                       options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState, .allowUserInteraction]) {
-            self.view.layoutIfNeeded()
-        }
-    }
-
-    /// The keyboard is a separate system window. Move only if its actual rectangle
-    /// would cover the label; an undocked keyboard elsewhere leaves the HUD alone.
-    private func positionDiagnostics() {
-        guard let host, let screen = host.windowScene?.screen, let bottom = diagnosticsBottom else { return }
-        let keyboard = keyboardFrame.map { view.convert($0, from: screen.coordinateSpace) }
-            ?? view.convert(host.keyboardLayoutGuide.layoutFrame, from: host)
-        let safe = view.safeAreaLayoutGuide.layoutFrame
-        let normal = CGRect(x: safe.minX + 6, y: safe.maxY - 24, width: diagnostics.intrinsicContentSize.width, height: 20)
-        let shift = normal.intersects(keyboard) ? max(0, min(safe.height - 28, normal.maxY - keyboard.minY + 4)) : 0
-        if bottom.constant != -4 - shift { bottom.constant = -4 - shift }
-    }
-
-    private func beginTimer() {
-        guard enabled, timer == nil, let scene = host?.windowScene, scene.activationState != .background, scene.activationState != .unattached else { return }
-        sample()
-        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sample() }
-        }
-        timer.tolerance = 0.3
-        RunLoop.main.add(timer, forMode: .common); self.timer = timer
-    }
-    private func stopTimer() { timer?.invalidate(); timer = nil; previous = nil }
-    func stopMonitoring() {
-        enabled = false; stopTimer()
+    func close() {
+        monitor.stop()
         observers.forEach(NotificationCenter.default.removeObserver); observers = []
+        isHidden = true; rootViewController = nil
     }
+}
 
-    private func sample() {
-        guard enabled else { return }
-        let now = mach_absolute_time()
-        var cpuInfo = task_absolutetime_info_data_t()
-        var cpuCount = mach_msg_type_number_t(MemoryLayout<task_absolutetime_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let cpuResult = withUnsafeMutablePointer(to: &cpuInfo) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(cpuCount)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_ABSOLUTETIME_INFO), $0, &cpuCount)
+private struct MonitorLabel: View {
+    let monitor: HardwareMonitor
+    let resized: (CGSize) -> Void
+    var body: some View {
+        let reading = monitor.reading
+        HStack(spacing: 10) {
+            part("cpu", reading.cpu.map { "\($0)%" } ?? "–", value: Double(reading.cpu ?? 0), tint: (reading.cpu ?? 0) > 600 ? .orange : .white)
+            part("memorychip", reading.memory.map { Format.bytes(Int64($0)) } ?? "–", value: Double(reading.memory ?? 0), tint: reading.lowMemory ? .orange : .white)
+            part(reading.heat.symbol, reading.heat.title, value: 0, tint: reading.heat.tint)
+        }
+        .font(.caption2.weight(.semibold).monospacedDigit())
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.black.opacity(0.68), in: Capsule())
+        .fixedSize()
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { resized($0) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hardware usage monitor")
+        .accessibilityValue(reading.spoken)
+        .accessibilityIdentifier("app.hardwareMonitor")
+    }
+    private func part(_ symbol: String, _ text: String, value: Double, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).foregroundStyle(tint.opacity(0.8)).contentTransition(.symbolEffect(.replace))
+            RollingText(text, value: value).foregroundStyle(tint)
+        }
+    }
+}
+
+/// Samples every two seconds while the app is on the screen.
+@MainActor @Observable final class HardwareMonitor {
+    enum Heat: Equatable {
+        case cool, warm, hot, critical
+        var title: String { switch self { case .cool: "Cool"; case .warm: "Warm"; case .hot: "Hot"; case .critical: "Critical" } }
+        var symbol: String { switch self { case .cool: "thermometer.low"; case .warm: "thermometer.medium"; case .hot, .critical: "thermometer.high" } }
+        var tint: Color { switch self { case .cool: .white; case .warm: .yellow; case .hot: .orange; case .critical: .red } }
+    }
+    struct Reading: Equatable {
+        /// Percent of one core, as Xcode shows it.
+        var cpu: Int?
+        /// Bytes this process holds.
+        var memory: UInt64?
+        /// Less than a tenth of what iPadOS allows is left.
+        var lowMemory = false
+        var heat = Heat.cool
+        var spoken: String {
+            "Processor " + (cpu.map { "\($0) percent" } ?? "unknown") + ", RAM " + (memory.map { Format.bytes(Int64($0)) } ?? "unknown") + ", " + heat.title
+        }
+    }
+    private(set) var reading = Reading()
+    @ObservationIgnored private var sampling: Task<Void, Never>?
+    @ObservationIgnored private var previous: (cpu: UInt64, wall: UInt64)?
+
+    func start() {
+        guard sampling == nil else { return }
+        sampling = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.sample()
+                try? await Task.sleep(for: .seconds(2), tolerance: .milliseconds(300))
             }
         }
-        var cpuText = "CPU —"
-        if cpuResult == KERN_SUCCESS {
-            let ticks = cpuInfo.total_user &+ cpuInfo.total_system
+    }
+    func stop() { sampling?.cancel(); sampling = nil; previous = nil }
+
+    private func sample() {
+        var next = Reading(cpu: reading.cpu, heat: Self.heat)
+        let now = mach_absolute_time()
+        if let ticks = Self.processorTicks() {
             if let previous, ticks >= previous.cpu, now > previous.wall {
-                let percent = Double(ticks - previous.cpu) / Double(now - previous.wall) * 100
-                cpuText = "CPU \(Int(min(10_000, max(0, percent)).rounded()))%"
+                next.cpu = Int(min(10_000, Double(ticks - previous.cpu) / Double(now - previous.wall) * 100).rounded())
             }
             previous = (ticks, now)
         }
-        var vm = task_vm_info_data_t()
-        var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let memoryResult = withUnsafeMutablePointer(to: &vm) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &vmCount)
-            }
-        }
-        let ram = memoryResult == KERN_SUCCESS ? "\(vm.phys_footprint / 1_048_576) MiB" : "—"
-        let thermal: String
+        next.memory = Self.footprint()
+        if let memory = next.memory { next.lowMemory = UInt64(os_proc_available_memory()) < memory / 9 }
+        if reading != next { reading = next }
+    }
+    private static var heat: Heat {
         switch ProcessInfo.processInfo.thermalState {
-        case .nominal: thermal = "Cool"
-        case .fair: thermal = "Warm"
-        case .serious: thermal = "Hot"
-        case .critical: thermal = "Critical"
-        @unknown default: thermal = "—"
+        case .nominal: .cool
+        case .fair: .warm
+        case .serious: .hot
+        case .critical: .critical
+        @unknown default: .cool
         }
-        let text = "  \(cpuText) · RAM \(ram) · \(thermal)  "
-        if diagnostics.text != text {
-            diagnostics.text = text
-            diagnostics.accessibilityValue = text.trimmingCharacters(in: .whitespaces)
+    }
+    /// User and system time of every thread, finished ones included, in `mach_absolute_time` units.
+    private static func processorTicks() -> UInt64? {
+        var info = task_absolutetime_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_absolutetime_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_ABSOLUTETIME_INFO), $0, &count) }
         }
+        return result == KERN_SUCCESS ? info.total_user &+ info.total_system : nil
+    }
+    private static func footprint() -> UInt64? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : nil
     }
 }

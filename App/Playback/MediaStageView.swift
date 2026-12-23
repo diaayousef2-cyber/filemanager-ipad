@@ -481,7 +481,7 @@ struct PictureChrome: View {
             PictureGestureSurface(name: item.name, actions: actions)
                 .allowsHitTesting(!window.passThrough)
             if window.passThrough { handle } else if showing { controls.transition(.opacity) }
-            else if let playback = item.playback { ProgressLine(playback: playback, clock: playback.clock).allowsHitTesting(false) }
+            else if let playback = item.playback { StageProgressLine(playback: playback, clock: playback.clock).allowsHitTesting(false) }
             // Hidden while it resizes, the grip stays in place so the drag carries on.
             if !window.passThrough, docked == nil, showing || resizing { resizeGrip.opacity(resizing ? 0 : 1) }
             if resizing {
@@ -832,7 +832,7 @@ private struct DockDropArea: UIViewRepresentable {
 }
 
 /// The thin played line along a picture's bottom edge while its controls are hidden.
-private struct ProgressLine: View {
+private struct StageProgressLine: View {
     @ObservedObject var playback: PlaybackController
     @ObservedObject var clock: PlaybackClock
     var body: some View {

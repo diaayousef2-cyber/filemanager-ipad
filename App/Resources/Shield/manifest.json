@@ -98,6 +98,30 @@
       "sha256": "4d0341a314d0eacb07bbb4c145a858ecda8b34726d6c03bf1d9679441d098f15"
     },
     {
+      "id": "antiadblock",
+      "title": "Adblock Warning Removal",
+      "summary": "Messages asking to turn off the ad blocker",
+      "category": "ads",
+      "default": true,
+      "url": "https://easylist-downloads.adblockplus.org/antiadblockfilters.txt",
+      "file": "",
+      "version": "",
+      "sha256": "",
+      "bytes": 0
+    },
+    {
+      "id": "adguard-antiadblock",
+      "title": "AdGuard Anti-Adblock",
+      "summary": "Fixes for websites that look for ad blockers",
+      "category": "ads",
+      "default": true,
+      "url": "https://raw.githubusercontent.com/AdguardTeam/AdguardFilters/master/BaseFilter/sections/antiadblock.txt",
+      "file": "",
+      "version": "",
+      "sha256": "",
+      "bytes": 0
+    },
+    {
       "id": "liste-ar",
       "title": "Liste AR",
       "summary": "Ads on Arabic-language sites",

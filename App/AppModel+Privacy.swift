@@ -80,7 +80,8 @@ extension AppModel {
     /// is independent of an older biometric prompt that has not returned yet.
     private func withVaultAccess<T>(_ authenticate: @MainActor () async throws -> (UUID, T)) async throws -> T {
         let token = epoch
-        guard !captured, !inVault, openingVaultEpoch != token else { throw FMError.locked }
+        guard !captured else { throw FMError.unsupported("Stop recording or mirroring the screen first.") }
+        guard !inVault, openingVaultEpoch != token else { throw FMError.locked }
         openingVaultEpoch = token
         defer { if openingVaultEpoch == token { openingVaultEpoch = nil } }
         await pendingLock?.value
@@ -95,6 +96,12 @@ extension AppModel {
     func enterVault(token: UUID, session: UUID) async throws {
         do { try await finishOpeningVault(token: token, session: session) }
         catch {
+            // Half open (its browser, lists or notices could not be read): back out completely. Private
+            // screens over a closed library would show nothing and lose whatever is done in them.
+            if token == epoch, inVault, privateAlbumSession == session {
+                lock()
+                notice = "The library could not be opened. " + error.localizedDescription
+            }
             if token != epoch { await pendingLock?.value }
             await vault.lock(ifSession: session)
             throw error
@@ -139,13 +146,15 @@ extension AppModel {
         self.privateBrowser = privateBrowser
         stepPublicAside()
         activeExplorerDrag = nil; draggedEntries = []; dropConflicts()
-        hasVault = true; inVault = true; breadcrumbs = []; destination = .files; unlockPrompt = false
+        hasVault = true; inVault = true; breadcrumbs = []; destination = .files
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
         privateAlbumSession = session
         folderOrder.beginPrivate(session: session)
         _ = try? await vault.purgeTrashOnOpen(olderThan: Date().addingTimeInterval(-Self.trashRetention), session: session)
         try await verify()
+        // The passcode screen gives way once there is something to see; everything else follows.
+        if found == nil { await refresh(); try await verify(); unlockPrompt = false }
         albumNavigationPath = []; await loadPlaylists()
         try await verify()
         forgetPictureGroups()
@@ -183,6 +192,10 @@ extension AppModel {
             do { try await verify() }
             catch { if let reader = resumed?.reader { await vault.release(reader) }; throw error }
             breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
+            await refresh()
+            do { try await verify() }
+            catch { if let reader = resumed?.reader { await vault.release(reader) }; throw error }
+            unlockPrompt = false
             if let resumed {
                 // Over the browser it waits, as it did when the library locked.
                 if destination == .browser { parkedDocument = ParkedDocument(entry: resumed.entry, preview: snapshot.preview ?? PreviewWorkspace(), library: true); if let reader = resumed.reader { await vault.release(reader) } }
@@ -197,8 +210,7 @@ extension AppModel {
             sealedWorkspaces.removeAll { $0 == found.sealed }; restoringWorkspace = false
         }
         try await verify()
-        await refresh()
-        try await verify()
+        unlockPrompt = false
         // Transfers the app did not finish (a crash, a kill or a lock) are offered again.
         await offerInterruptedCrossings()
         try await verify()
@@ -412,9 +424,8 @@ extension AppModel {
         }
     }
     func captureChanged() {
-        guard UIApplication.shared.applicationState == .active || captured else { return }
         closeForCapture()
-        Task { await becomeActive() }
+        if UIApplication.shared.applicationState == .active { Task { await becomeActive() } }
     }
     /// Recording and mirroring never show the private library: it closes at once, covered while it does.
     /// Everything public can be recorded and shown on a television.

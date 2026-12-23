@@ -4,8 +4,7 @@ import assert from 'node:assert/strict';
 
 const require = createRequire(new URL('../../.tools/node-shield/package.json', import.meta.url));
 const { JSDOM } = require('jsdom');
-const swift = readFileSync(new URL('../../App/Browser/BrowserMediaScript.swift', import.meta.url), 'utf8');
-const source = swift.split('enum BrowserPagination')[1].split('#"""')[1].split('"""#')[0];
+const source = readFileSync(new URL('../../App/Browser/Scripts/BrowserPagination.js', import.meta.url), 'utf8');
 let seed = BigInt(process.argv[2] ?? '0x5eed2026');
 const cases = Number(process.argv[3] ?? 200);
 function next(limit) {

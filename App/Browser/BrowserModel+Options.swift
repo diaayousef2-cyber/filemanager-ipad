@@ -1,0 +1,151 @@
+import SwiftUI
+import WebKit
+import FileManagerCore
+
+// How a page is shown: the tab's choice over the website's over the browser's.
+
+extension BrowserModel {
+    /// The registrable domain settings are kept for.
+    func siteKey(for url: URL?) -> String? {
+        guard let url, Self.allowed(url), let host = url.host else { return nil }
+        return shield.site(PublicSuffixList.normalize(host))
+    }
+
+    func siteSettings(_ key: String?, privately: Bool) -> BrowserSiteSettings? {
+        guard let key else { return nil }
+        return (privately ? incognitoSites[key] : nil) ?? siteSettings[key]
+    }
+
+    func options(for tab: BrowserTab) -> BrowserResolvedOptions {
+        let site = siteSettings(siteKey(for: URL(string: tab.address)), privately: incognitoSession(containing: tab.id))
+        return preferences.resolved(tab: tab.options, site: site)
+    }
+
+    func options(for id: UUID, destination: URL? = nil) -> BrowserResolvedOptions? {
+        guard let entry = tab(id) else { return nil }
+        let url = destination ?? views[id]?.url ?? URL(string: entry.address)
+        let site = siteSettings(siteKey(for: url), privately: incognitoSession(containing: id))
+        return preferences.resolved(tab: entry.options, site: site)
+    }
+
+    func setNavigationPreferences(_ webpage: WKWebpagePreferences, options: BrowserResolvedOptions, destination: URL?) {
+        webpage.preferredContentMode = options.websiteMode == .desktop ? .desktop : .mobile
+        webpage.allowsContentJavaScript = options.allowJavaScript
+        // WebKit's own HTTPS upgrade: quiet fallback, or its warning page in HTTPS-only mode.
+        if let destination, preferences.https != .off, HTTPSUpgrade.eligible(destination), !plainHosts.contains(destination.host?.lowercased() ?? "") {
+            webpage.preferredHTTPSNavigationPolicy = preferences.https == .only ? .userMediatedFallbackToHTTP : .automaticFallbackToHTTP
+        } else {
+            webpage.preferredHTTPSNavigationPolicy = .keepAsRequested
+        }
+    }
+
+    func configureNavigation(_ webView: WKWebView, tab: UUID, preferences webpage: WKWebpagePreferences, destination: URL) -> Bool {
+        guard views[tab] === webView, let current = options(for: tab, destination: destination) else { return false }
+        setNavigationPreferences(webpage, options: current, destination: destination)
+        // The chosen name; automatically, Safari on iPad for the mobile version and the configuration's for desktop.
+        let agent = BrowserIdentity.agent(for: current)
+        if webView.customUserAgent != agent { webView.customUserAgent = agent }
+        applyOptions(current, to: webView, tab: tab)
+        prepareShield(webView, tab: tab, destination: destination)
+        return true
+    }
+
+    /// The iPad is in dark mode (as the app sees it). Pages that match the iPad ask websites for that
+    /// explicitly rather than inheriting it, so a page never misses it.
+    func setSystemDark(_ dark: Bool) {
+        guard systemDark != dark else { return }
+        systemDark = dark
+        for (id, view) in views { if let current = options(for: id) { applyOptions(current, to: view, tab: id) } }
+    }
+
+    func applyAppearance(_ appearance: BrowserAppearance, to view: WKWebView, initial: Bool = false) {
+        let style: UIUserInterfaceStyle = switch appearance {
+        case .system: systemDark ? .dark : .light
+        case .light: .light
+        case .dark: .dark
+        }
+        if initial || view.overrideUserInterfaceStyle != style {
+            view.overrideUserInterfaceStyle = style
+            let canvas = UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            view.backgroundColor = canvas
+            view.scrollView.backgroundColor = canvas
+            view.underPageBackgroundColor = canvas
+        }
+    }
+
+    func applyOptions(_ options: BrowserResolvedOptions, to view: WKWebView, tab: UUID) {
+        applyAppearance(options.appearance, to: view)
+        let zoom = CGFloat(options.zoom) / 100
+        if view.pageZoom != zoom { view.pageZoom = zoom }
+        delegates[tab]?.setPullToRefresh(wanted: options.pullToRefresh)
+        applyShield(to: view, tab: tab)
+    }
+
+    /// Applies changed options to open tabs; those whose version or JavaScript changed reload.
+    func reapplyOptions(_ tabs: [UUID], previous: [UUID: BrowserResolvedOptions]) {
+        for id in tabs {
+            guard let view = views[id], let current = options(for: id) else { continue }
+            applyOptions(current, to: view, tab: id)
+            if current.paging == .off { pagingOffers.clear(id) } else if current.paging != .overlay { pagingOffers.offer(id, false) }
+            if let before = previous[id], before.passkeys != current.passkeys { installScripts(view.configuration.userContentController, tab: id) }
+            if let before = previous[id], current.requiresReload(from: before), pageURL(id) != nil { reload(id) }
+        }
+    }
+
+    func changePreference<Value>(_ key: WritableKeyPath<BrowserPreferences, Value>, to value: Value) {
+        let before = Dictionary(uniqueKeysWithValues: views.keys.compactMap { id in options(for: id).map { (id, $0) } })
+        preferences[keyPath: key] = value
+        reapplyOptions(Array(views.keys), previous: before)
+        if !preferences.collapseBars { resetBars() }
+        save(.library)
+    }
+
+    func setTabOption<Value>(_ key: WritableKeyPath<BrowserTabOptions, Value>, to value: Value) {
+        var new = tabOptions
+        new[keyPath: key] = value
+        setTabOptions(new.isEmpty ? nil : new)
+    }
+
+    func setTabOptions(_ value: BrowserTabOptions?, tab: UUID? = nil) {
+        let id = tab ?? selectedTab
+        guard let (session, index) = tabLocation(id), sessions[session].tabs[index].options != value else { return }
+        let before = options(for: id).map { [id: $0] } ?? [:]
+        sessions[session].tabs[index].options = value
+        reapplyOptions([id], previous: before)
+        if sessions[session].incognito != true { save() }
+    }
+
+    /// Changes a website's settings: saved, or in memory while browsing privately.
+    func changeSite(_ key: String, privately: Bool? = nil, _ change: (inout BrowserSiteSettings) -> Void) {
+        let privateSite = privately ?? incognito
+        let affected = views.keys.filter { siteKey(for: views[$0]?.url ?? pageURL($0)) == key }
+        let before = Dictionary(uniqueKeysWithValues: affected.compactMap { id in options(for: id).map { (id, $0) } })
+        var value = siteSettings(key, privately: privateSite) ?? BrowserSiteSettings()
+        change(&value)
+        value = value.normalized()
+        if privateSite {
+            incognitoSites[key] = value
+        } else {
+            guard value.isEmpty || siteSettings[key] != nil || siteSettings.count < BrowserSiteSettings.maximumSites else {
+                error = "Up to \(BrowserSiteSettings.maximumSites.formatted()) websites can have their own settings."; return
+            }
+            siteSettings[key] = value.isEmpty ? nil : value
+            save(.library)
+        }
+        reapplyOptions(affected, previous: before)
+    }
+
+    func resetSite(_ key: String, privately: Bool? = nil) {
+        if privately ?? incognito { incognitoSites[key] = BrowserSiteSettings(); changeSite(key, privately: true) { $0 = BrowserSiteSettings() } }
+        else { changeSite(key, privately: false) { $0 = BrowserSiteSettings() } }
+    }
+
+    /// ⌘+ / ⌘− / ⌘0: a tab's own zoom changes the tab; otherwise the website's zoom (remembered).
+    func zoom(larger: Bool = false, reset: Bool = false) {
+        let id = selectedTab
+        guard let current = options(for: id) else { return }
+        let value = reset ? 100 : BrowserZoom.step(current.zoom, larger: larger)
+        if tab(id)?.options?.zoom != nil { setTabOption(\.zoom, to: reset ? nil : value) }
+        else if let key = siteKey(for: views[id]?.url ?? pageURL(id)) { changeSite(key) { $0.zoom = value } }
+    }
+}
