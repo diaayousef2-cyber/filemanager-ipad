@@ -1,0 +1,119 @@
+import Foundation
+import FileManagerCore
+
+/// Running file operations, and saving generated files beside their source.
+extension AppModel {
+    // MARK: Operations
+
+    /// Starts a file operation as a job. Jobs run side by side (heavy ones queue per library),
+    /// report progress and failed items to the operation center, and end with one coalesced
+    /// refresh of the listing. A job of the private library is cancelled when it locks; UI
+    /// effects of any job only apply while its library is still the one shown.
+    @discardableResult
+    func startJob(_ title: String, symbol: String = "gearshape.2", weight: FileJob.Weight = .heavy, onError: (@MainActor (Error) -> Void)? = nil,
+                  cleanup: (@MainActor () -> Void)? = nil, _ action: @escaping @MainActor (FileJob) async throws -> Void) -> FileJob {
+        let privateMode = inVault, token = epoch
+        let job = FileJob(title: title, symbol: symbol, privateLibrary: privateMode, weight: weight)
+        operations.start(job, body: { job in
+            guard token == self.epoch || !privateMode else { throw CancellationError() }
+            try await action(job)
+        }, ended: { [weak self] job, error in
+            // Temporary copies go whatever happened, also when the job never got its turn.
+            cleanup?()
+            guard let self else { return }
+            // A private job that ends after its library locked leaves no trace (its title names files).
+            if privateMode, !self.inVault || token != self.epoch { self.operations.remove(job); return }
+            let current = token == self.epoch && privateMode == self.inVault
+            if let error, !(error is CancellationError), current {
+                if let onError { onError(error) } else { self.notice = FileJob.message(error) }
+            }
+            if error is CancellationError, current, job.weight == .heavy { self.showToast("Cancelled", symbol: "xmark.circle") }
+            if current { self.refreshSoon() }
+        })
+        return job
+    }
+    /// Quick work that is not a file operation (opening a file, starting a playlist): it is not
+    /// listed with the jobs, and an error becomes a notice.
+    func attempt(_ action: @escaping @MainActor () async throws -> Void) {
+        let origin = fileInteractionSession
+        Task {
+            guard origin == fileInteractionSession else { return }
+            do { try await action() }
+            catch is CancellationError {}
+            catch { if origin == fileInteractionSession { notice = FileJob.message(error) } }
+        }
+    }
+    /// A job without its own reporting (editor exports, saves).
+    @discardableResult
+    func run(_ title: String, symbol: String = "gearshape.2", weight: FileJob.Weight = .heavy, onError: (@MainActor (Error) -> Void)? = nil,
+             _ action: @escaping @MainActor () async throws -> Void) -> FileJob {
+        startJob(title, symbol: symbol, weight: weight, onError: onError) { _ in try await action() }
+    }
+    /// One refresh for many jobs that end close together.
+    func refreshSoon() {
+        refreshAfterJobs?.cancel()
+        refreshAfterJobs = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            await self.refresh()
+        }
+    }
+    /// Progress for the running job, from any thread.
+    nonisolated func report(_ completed: Int, _ total: Int) { JobContext.job?.report(completed, total) }
+
+    // MARK: Saving what the app made
+
+    /// Capture the token in the initiating UI action, not when a long render eventually
+    /// finishes. Reopening the same backup may give identical item IDs a *new* session.
+    private func mediaParent(for source: ExplorerEntry, session token: UUID?) async throws -> (id: UUID?, token: UUID) {
+        guard let id = source.vaultID, let token, inVault, privateAlbumSession == token else { throw FMError.locked }
+        let item = try await vault.item(id)
+        guard privateAlbumSession == token else { throw FMError.locked }
+        guard !item.folder, item.trashed == nil, source.storage == nil || item.storageID == source.storage else { throw FMError.conflict }
+        return (item.parent, token)
+    }
+    func saveGeneratedData(_ data: Data, name: String, source: ExplorerEntry, session: UUID?) async throws {
+        try Task.checkCancellation()
+        if source.vaultID != nil {
+            let target = try await mediaParent(for: source, session: session)
+            try await vault.importData(data, name: name, parent: target.id, uniquing: true, session: target.token)
+        } else {
+            let folder = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
+            try await publicStore.save(data, named: name, in: folder)
+        }
+    }
+    /// Where frames of a video go: a "<video> Frames" folder beside it, made the first time.
+    enum FrameFolder { case publicPath(String), vault(id: UUID, session: UUID) }
+    func frameFolder(for source: ExplorerEntry, session: UUID?) async throws -> FrameFolder {
+        let name = MediaOutputName.stem(source.name, fallback: "Video") + " Frames"
+        if source.vaultID != nil {
+            let target = try await mediaParent(for: source, session: session)
+            if let existing = try await vault.list(parent: target.id).first(where: { $0.folder && $0.name == name }) {
+                return .vault(id: existing.id, session: target.token)
+            }
+            return .vault(id: try await vault.createFolder(name: name, parent: target.id, session: target.token).id, session: target.token)
+        }
+        let parent = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
+        let path = parent.isEmpty ? name : parent + "/" + name
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: try publicStore.fileURL(path).path, isDirectory: &directory), directory.boolValue { return .publicPath(path) }
+        return .publicPath(try await publicStore.createFolder(name, in: parent))
+    }
+    func saveFrameImage(_ data: Data, name: String, in folder: FrameFolder) async throws {
+        try Task.checkCancellation()
+        switch folder {
+        case let .vault(id, token): try await vault.importData(data, name: name, parent: id, uniquing: true, session: token)
+        case let .publicPath(path): try await publicStore.save(data, named: name, in: path)
+        }
+    }
+    func saveGeneratedFile(_ url: URL, name: String, source: ExplorerEntry, session: UUID?) async throws {
+        try Task.checkCancellation()
+        if source.vaultID != nil {
+            let target = try await mediaParent(for: source, session: session)
+            try await vault.importFile(url, name: name, parent: target.id, session: target.token)
+        } else {
+            let folder = source.publicPath.map { ($0 as NSString).deletingLastPathComponent } ?? "Downloads"
+            try await publicStore.adopt(url, named: name, in: folder)
+        }
+    }
+}

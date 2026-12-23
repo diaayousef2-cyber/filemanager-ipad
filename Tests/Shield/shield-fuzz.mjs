@@ -19,7 +19,12 @@ const { implForWrapper } = require('jsdom/lib/jsdom/living/generated/utils.js');
 
 const pageSource = readFileSync(join(root, 'App/Shield/Scripts/ShieldPage.js'), 'utf8');
 const scriptletSource = readFileSync(join(root, 'App/Shield/Scripts/Scriptlets.js'), 'utf8');
-const surrogateSource = readFileSync(join(root, 'App/Shield/Scripts/Surrogates.js'), 'utf8');
+const script = name => readFileSync(join(root, 'App/Shield/Scripts', name + '.js'), 'utf8');
+const kitSource = script('PageKit');
+/// Joins page-world scripts with their kit, as `ShieldScripts.pageWorld` does.
+const joined = body => '(()=>{const kit=(' + kitSource + ')();' + body + '})();';
+const surrogateSource = joined('const stand=(' + script('StandIns') + ')(kit);(' + script('Surrogates') + ')(kit,stand,{redirects:[["^https?://([^/]+\\\\.)?widgets\\\\.test/","noopjs","s"]]});');
+const withScriptlets = rules => joined('(' + scriptletSource + ')(' + JSON.stringify(rules) + ',kit);');
 const seed = Number(process.argv[2] || 0x5eed2026) >>> 0;
 const cases = Number(process.argv[3] || 400);
 
@@ -238,13 +243,19 @@ async function namesScenario() {
   window.webkit = { messageHandlers: { shield: { postMessage(message) { messages.push(JSON.parse(JSON.stringify(message))); } } } };
   const document = window.document;
   document.body.innerHTML = '<div id="top" class="a b"><span class="c"></span></div><p class="plain-ad">x</p>';
-  window.eval(pageSource + '({"generic":true,"procedural":[".plain-ad"]});');
+  document.body.insertAdjacentHTML('beforeend', '<div id="styled" class="lock"></div><div id="attr" onclick="x" class="blur keep"></div><section id="keep"><b></b></section><aside id="other"></aside><div id="path"></div><i id="xp"><u></u></i>');
+  window.eval(pageSource + '({"generic":true,"procedural":[".plain-ad","#styled:style(overflow: auto !important; color: red)","#attr:remove-attr(onclick)","#attr:remove-class(/^blur$/)","#path:matches-path(/^\\/$/)","#path:matches-path(nope):remove()",":xpath(//i[@id=\\"xp\\"]/u)","#styled:style(background: url(x))"]});');
   document.dispatchEvent(new window.Event('DOMContentLoaded'));
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   await wait(20);
   const sent = () => messages.filter(message => message.type === 'names').flatMap(message => message.names);
   check(['#top', '.a', '.b', '.c', '.plain-ad'].every(name => sent().includes(name)), 'initial names reported: ' + sent().join(' '));
   check(document.querySelector('.plain-ad').style.display === 'none', 'plain CSS procedural entry hides its element');
+  const styled = document.getElementById('styled').style, attr = document.getElementById('attr');
+  check(styled.overflow === 'auto' && styled.getPropertyPriority('overflow') === 'important' && styled.color === 'red' && !styled.background, ':style() sets its own properties, never an address');
+  check(!attr.hasAttribute('onclick') && attr.className === 'keep' && attr.style.display !== 'none', ':remove-attr and :remove-class change only that');
+  check(document.getElementById('path') && document.getElementById('path').style.display === 'none', ':matches-path');
+  check(document.querySelector('u').style.display === 'none' && document.getElementById('xp').style.display !== 'none', ':xpath');
   // Many descendants, then repeated class toggles on <body>: only the new class is reported, once.
   const big = document.body.appendChild(document.createElement('section'));
   for (let i = 0; i < 300; i++) big.appendChild(document.createElement('i')).className = 'n' + i;
@@ -292,7 +303,7 @@ async function surrogateScenario() {
   const gpt = loadScript('https://securepubads.g.doubleclick.net/tag/js/gpt.js');
   const gtm = loadScript('https://www.googletagmanager.com/gtm.js?id=GTM-X');
   const analytics = loadScript('https://www.google-analytics.com/analytics.js');
-  const unrelated = loadScript('https://cdn.news.test/app.js');
+  const unrelated = loadScript('https://cdn.news.test/app.js'), listed = loadScript('https://x.widgets.test/w.js');
   const image = document.createElement('img');
   let imageState = 'none';
   image.onerror = () => { imageState = 'error'; };
@@ -301,6 +312,7 @@ async function surrogateScenario() {
   fire(image, new window.Event('error'));
   check(imageState === 'load', 'a failed bait image looks loaded: ' + imageState);
   check(adsense() === 'load' && gpt() === 'load' && gtm() === 'load' && analytics() === 'load', 'failed ad scripts look loaded: ' + [adsense(), gpt(), gtm(), analytics()]);
+  check(listed() === 'load', 'a script a list redirects looks loaded: ' + listed());
   check(unrelated() === 'error' || unrelated() === 'window-error', 'unrelated failures are untouched: ' + unrelated());
   check(window.adsbygoogle && window.adsbygoogle.loaded === true && window.adsbygoogle.push({}) === 1, 'adsbygoogle stand-in');
   check(window.queued === true, 'queued googletag commands run');
@@ -352,7 +364,7 @@ async function wallScenario() {
   check(document.documentElement.getAttribute('data-fm-show') === 's1a2b s9', 'show keys come back');
   document.dispatchEvent(new window.Event('DOMContentLoaded'));
   const walls = messages.filter(message => message.type === 'wall');
-  check(walls.length === 1 && walls[0].removed === false, 'wall reported once: ' + JSON.stringify(walls));
+  check(walls.length === 1 && walls[0].removed === false && walls[0].typed === false && walls[0].age >= 0, 'wall reported once: ' + JSON.stringify(walls));
   check(window.__fmShield.removeWall() === true, 'wall removed');
   check(!document.getElementById('wall') && !document.getElementById('backdrop'), 'wall and backdrop are gone');
   check(document.body.style.overflow === 'auto' && document.getElementById('content').style.filter === 'none', 'scrolling and focus restored');
@@ -384,7 +396,7 @@ async function wallScenario() {
 function cloakScenario() {
   const errors = [];
   const { window } = makeWindow('https://cloak.test/', errors);
-  const cloakSource = readFileSync(join(root, 'App/Shield/Scripts/Cloak.js'), 'utf8');
+  const cloakSource = joined('(' + script('Cloak') + ')(kit);');
   const document = window.document;
   const style = document.createElement('style');
   style.textContent = '.adsbox, #ad-banner, .story { display: none !important; }';
@@ -411,11 +423,13 @@ const names = ['set-constant', 'abort-on-property-read', 'abort-on-property-writ
   'json-prune', 'prevent-fetch', 'prevent-xhr', 'noeval', 'noeval-if', 'nano-setInterval-booster', 'nano-setTimeout-booster',
   'remove-node-text', 'set-local-storage-item', 'set-session-storage-item', 'remove-cookie', 'disable-newtab-links', '__timer', 'toString', 'constructor',
   'set-cookie', 'trusted-set-cookie', 'trusted-set-local-storage-item', 'href-sanitizer', 'json-prune-fetch-response', 'json-prune-xhr-response',
-  'defuse-detectors', 'popads-dummy', 'refresh-defuser', '__cookie'];
+  'defuse-detectors', 'popads-dummy', 'refresh-defuser', '__cookie', 'replace-node-text', 'replace-argument', 'replace-outbound-text', 'prevent-dom-bypass', 'suppress-native-method', 'set-value',
+  'replace-fetch-response', 'replace-xhr-response', 'json-edit', 'json-edit-fetch-response', 'json-edit-xhr-response', 'jsonl-edit-xhr-response', 'edit-inbound-object', 'edit-object-on-setter', 'xml-prune', 'm3u-prune',
+  'prevent-requestAnimationFrame', 'prevent-innerHTML', 'prevent-canvas', 'set-attr', 'spoof-css', 'set-cookie-reload', 'set-session-value', 'click-element', 'override-element-method', 'alert-buster'];
 const argPool = ['', 'adsBlocked', 'a.b', 'a.b.c', 'window.foo', 'document.cookie', 'false', 'true', 'noopFunc', 'emptyObj', '0', '32768', '-1', '1000', '*',
   '/ad[sb]/', '/(/', '!/x/', '!adblock', 'click', 'load', 'onclick', 'class', 'data-x|onclick', '.ad', '][', 'url:/ads/ method:POST', 'emptyArr',
   'stay', 'script', '#text', 'consent', '$remove$', 'accepted', 'x'.repeat(2000), '__proto__', 'constructor', 'Object.prototype.x', 'JSON.parse',
-  'location.href', 'eval', 'setTimeout', ' ', '"quoted"', "'", '\\'];
+  '.a[?.b==1].c', '..ads=null', '.x+={"a":1}', '[?', 'Element.prototype.appendChild', 'HTMLAnchorElement.prototype.click', 'propsToMatch', 'location.href', 'eval', 'setTimeout', ' ', '"quoted"', "'", '\\'];
 
 function fuzzScriptlets(rand, index) {
   const errors = [];
@@ -425,7 +439,7 @@ function fuzzScriptlets(rand, index) {
   if (rand() < 0.1) calls.push('not-an-array', [42], null);
   // Scriptlets may legitimately replace window.eval; the harness drives the page with its own copy.
   const evaluate = window.eval;
-  try { evaluate(scriptletSource + '(' + JSON.stringify({ 'example.com': calls, 'other.com': [['noeval']] }) + ');'); }
+  try { evaluate(withScriptlets({ 'example.com': calls, 'other.com': [['noeval']] })); }
   catch (error) { check(false, 'Scriptlets.js threw while loading ' + JSON.stringify(calls) + ': ' + error); return; }
   // Page activity: every operation either works or is stopped by a scriptlet's own error.
   const operations = [
@@ -453,7 +467,7 @@ function scriptletBehavior() {
   const run = (calls, code) => {
     const errors = [];
     const { window } = makeWindow('https://example.com/', errors);
-    window.eval(scriptletSource + '(' + JSON.stringify({ 'example.com': calls }) + ');');
+    window.eval(withScriptlets({ 'example.com': calls }));
     let result;
     try { result = window.eval(code); } catch (error) { errors.push(String(error && error.message)); }
     window.close();
@@ -483,9 +497,27 @@ function scriptletBehavior() {
   check(run([['href-sanitizer', 'a.out', '[data-url]']], 'document.body.innerHTML = \'<a class="out" href="https://go.test/r?1" data-url="https://real.test/x">x</a>\'; document.dispatchEvent(new Event("DOMContentLoaded")); document.querySelector("a").href').result === 'https://real.test/x', 'href-sanitizer');
   check(run([['defuse-detectors']], 'let n = 0; blockAdBlock.onNotDetected(function(){}); typeof BlockAdBlock').result === 'function', 'defuse-detectors');
   check(run([['popads-dummy']], 'window.PopAds = 5; typeof PopAds').result === 'object', 'popads-dummy');
+  // Trusted, JSON-path and manifest scriptlets.
+  const text = (calls, code) => String(run(calls, code).result);
+  check(text([['json-edit', '..ads']], 'JSON.stringify(JSON.parse(\'{"a":{"ads":[1],"b":[{"ads":2,"c":3}]}}\'))') === '{"a":{"b":[{"c":3}]}}', 'json-edit removes a name at any depth');
+  check(text([['json-edit', '.items.*[?.kind=="ad"]']], 'JSON.stringify(JSON.parse(\'{"items":[{"kind":"ad"},{"kind":"x"},{"kind":"ad"}]}\'))') === '{"items":[{"kind":"x"}]}', 'json-edit removes matching entries of a list');
+  check(text([['json-edit', '.flags.*[?.name=="AdShield"].on=false']], 'JSON.stringify(JSON.parse(\'{"flags":[{"name":"AdShield","on":true},{"name":"b","on":true}]}\'))') === '{"flags":[{"name":"AdShield","on":false},{"name":"b","on":true}]}', 'json-edit sets a value');
+  check(text([['json-edit', '..renderer.contents[?.*.slot]+={"hidden":true}']], 'JSON.stringify(JSON.parse(\'{"renderer":{"contents":{"a":{"slot":1}}}}\'))') === '{"renderer":{"contents":{"a":{"slot":1},"hidden":true}}}', 'json-edit adds to an object');
+  check(text([['json-edit', '..[']], 'JSON.stringify(JSON.parse(\'{"a":1}\'))') === '{"a":1}', 'a malformed path does nothing');
+  check(text([['set-value', 'premium', 'json:{"a":[1]}']], 'premium.a[0]') === '1' && text([['set-value', 'user', "'1'"]], 'typeof user + user') === 'string1', 'set-value takes any JSON or string');
+  check(text([['replace-argument', 'JSON.stringify', '0', "'x'", 'condition', 'secret']], 'JSON.stringify("secret") + JSON.stringify("other")') === '"x""other"', 'replace-argument swaps matching arguments only');
+  check(text([['replace-outbound-text', 'atob', 'ads', 'none']], 'atob(btoa("/ads.js"))') === '/none.js', 'replace-outbound-text');
+  check(/fm-shield-/.test(text([['suppress-native-method', 'JSON.stringify', '"debugger"', 'abort']], caught('JSON.stringify("debugger")'))), 'suppress-native-method stops a call');
+  check(text([['suppress-native-method', 'JSON.stringify', '"debugger"', 'prevent']], 'JSON.stringify("debugger") + JSON.stringify(1)') === 'undefined1', 'and can answer nothing');
+  check(text([['prevent-innerHTML', 'div', 'adblock']], 'const e = document.createElement("div"); e.innerHTML = "<b>adblock</b>"; const kept = e.innerHTML; e.innerHTML = "ok"; kept + e.innerHTML') === 'ok', 'prevent-innerHTML');
+  check(text([['set-attr', 'ins', 'data-ad-status', 'unfill-optimized'], ['set-attr', 'ins', 'onclick', 'true']], 'document.body.innerHTML = "<ins></ins>"; document.dispatchEvent(new Event("DOMContentLoaded")); document.querySelector("ins").outerHTML') === '<ins data-ad-status="unfill-optimized"></ins>', 'set-attr, never a handler');
+  check(text([['spoof-css', '.box', 'display', 'block', 'max-height', '9px']], 'document.body.innerHTML = \'<i class="box" style="display:none"></i><i style="display:none"></i>\'; const [a, b] = document.querySelectorAll("i"); getComputedStyle(a).display + getComputedStyle(a).getPropertyValue("max-height") + getComputedStyle(b).display') === 'block9pxnone', 'spoof-css');
+  check(text([['override-element-method', 'HTMLAnchorElement.prototype.click', '[target="_blank"]']], 'let n = 0; HTMLAnchorElement.prototype.addEventListener.call(document, "click", () => n++); document.body.innerHTML = "<a target=_blank>1</a><a>2</a>"; for (const a of document.querySelectorAll("a")) a.click(); n') === '1', 'override-element-method');
+  check(text([['json-edit', '.x'], ['replace-argument', 'JSON.stringify', '0', '1']], '[JSON.stringify, JSON.parse].every(f => /native code/.test(Function.prototype.toString.call(f)) && !Object.hasOwn(f, "toString"))') === 'true', 'replaced functions read as the originals');
+
   const errors = [];
   const { window } = makeWindow('https://example.com/', errors);
-  window.eval(scriptletSource + '(' + JSON.stringify({ 'example.com': [['prevent-setTimeout', 'adblock']] }) + ');');
+  window.eval(withScriptlets({ 'example.com': [['prevent-setTimeout', 'adblock']] }));
   window.eval('window.ran = 0; setTimeout(function adblockCheck(){ window.ran++; }, 0); setTimeout(function other(){ window.ran += 10; }, 0);');
   return new Promise(resolve => setTimeout(() => {
     check(window.ran === 10, 'prevent-setTimeout skips only matching callbacks (' + window.ran + ')');

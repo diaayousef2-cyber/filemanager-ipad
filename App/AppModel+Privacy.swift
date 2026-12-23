@@ -183,7 +183,11 @@ extension AppModel {
             do { try await verify() }
             catch { if let reader = resumed?.reader { await vault.release(reader) }; throw error }
             breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
-            if let resumed { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace()) }
+            if let resumed {
+                // Over the browser it waits, as it did when the library locked.
+                if destination == .browser { parkedDocument = ParkedDocument(entry: resumed.entry, preview: snapshot.preview ?? PreviewWorkspace(), library: true); if let reader = resumed.reader { await vault.release(reader) } }
+                else { presentPreview(resumed, state: snapshot.preview ?? PreviewWorkspace()) }
+            }
             if let media = snapshot.media {
                 await stage.restore(media) { token == self.epoch && self.inVault && !self.captured && self.privateAlbumSession == session }
             }
@@ -240,11 +244,15 @@ extension AppModel {
     func lock() {
         let workspace: Data?
         if inVault && !restoringWorkspace {
-            let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), destination: destination, query: search, opened: opened?.entry.vaultID,
-                                          preview: opened == nil ? nil : previewWorkspace, media: stage.snapshot())
+            // A document parked behind the browser is sealed like an open one, so its draft is not lost.
+            let parked = opened == nil ? parkedDocument : nil
+            let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), destination: destination, query: search,
+                                          opened: opened?.entry.vaultID ?? parked?.entry.vaultID,
+                                          preview: opened == nil ? parked?.preview : previewWorkspace, media: stage.snapshot())
             workspace = try? JSONEncoder().encode(snapshot)
         } else { workspace = nil }
         restoringWorkspace = false
+        if inVault { parkedDocument = nil }
         // The private windows close with the library (sealed above, they reopen with it).
         stage.closePrivate()
         activeExplorerDrag = nil; draggedEntries = []
@@ -303,7 +311,8 @@ extension AppModel {
     private func stepPublicAside() {
         guard publicPlace == nil, !inVault else { return }
         let document = opened.flatMap { $0.reader == nil ? $0 : nil }
-        publicPlace = PublicPlace(breadcrumbs: breadcrumbs, destination: destination, search: search, opened: document, preview: previewWorkspace)
+        publicPlace = PublicPlace(breadcrumbs: breadcrumbs, destination: destination, search: search, opened: document, preview: previewWorkspace, parked: parkedDocument)
+        parkedDocument = nil
         if document != nil { opened = nil; previewWorkspace = PreviewWorkspace() }
         stage.stepAside()
         browser.suspend()
@@ -319,7 +328,7 @@ extension AppModel {
             guard let path = folder.publicPath, let url = try? publicStore.fileURL(path), FileManager.default.fileExists(atPath: url.path) else { break }
             folders.append(folder)
         }
-        breadcrumbs = folders; destination = place.destination; search = place.search
+        breadcrumbs = folders; destination = place.destination; search = place.search; parkedDocument = place.parked
         if let document = place.opened, let url = document.url, FileManager.default.fileExists(atPath: url.path) { presentPreview(document, state: place.preview) }
         stage.stepBack()
     }
@@ -329,7 +338,7 @@ extension AppModel {
     func panicLock() {
         guard inVault || unlockPrompt else { return }
         lock()
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        Haptics.thud()
     }
     /// Device lock, protected data loss or screen capture: cover and lock immediately.
     func privacyLock() {

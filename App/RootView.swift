@@ -25,7 +25,9 @@ struct RootView: View {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: { Text(model.notice ?? "") }
         .modifier(ExplorerDialogs())
-        .overlay(alignment: .bottom) { FeedbackOverlay() }
+        .overlay(alignment: .bottom) {
+            ToastHost(model.toasts, bottom: model.selecting ? 76 : 20) { OperationCapsule(center: model.operations) }
+        }
         // Owned here, above every screen, so a rebuilt explorer cannot drop the result.
         .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
          .sheet(item: $model.thumbnailCandidate) { entry in

@@ -1,282 +1,194 @@
-// File Manager anti-adblock defense. Runs in the page's own JavaScript world at document start, in every
-// frame where request blocking is on, before any page script.
+// File Manager anti-adblock defense. Runs in the page's own JavaScript world at document start, in every frame
+// where request blocking is on, before any page script. Joined with the page kit and the stand-ins.
 //
-// When a known ad or analytics script fails to load (because a list blocked it), the page receives a normal
-// `load` event instead of `error`, and a harmless stand-in for that script's API, as uBlock Origin's
-// redirect resources do. Blocked bait requests (fetch, XMLHttpRequest) succeed with an empty answer. Common
-// ad-blocker detector libraries are replaced by versions that never detect anything. Nothing here runs
-// unless a script or request actually failed, so pages where ads are allowed are untouched.
-(function () {
+// When a list blocks an ad or analytics script, the page receives its normal `load` event and a harmless
+// stand-in for the script's interface. Blocked bait requests (fetch, XMLHttpRequest, beacons, images) succeed
+// with a plausible answer. Nothing here acts unless a load actually failed, so pages where ads are allowed,
+// and requests that work, are untouched. `config.redirects` are the lists' own `$redirect` rules for this page.
+(function (kit, standIns, config) {
   'use strict';
-  const win = window, Doc = document;
-  const ObjectDefine = Object.defineProperty, ObjectDescriptor = Object.getOwnPropertyDescriptor, ReflectApply = Reflect.apply;
-  const HasOwn = Object.prototype.hasOwnProperty;
+  const win = window, apply = kit.apply;
   const SetTimeout = win.setTimeout.bind(win);
-  const noop = function () {};
-  const later = fn => { if (typeof fn === 'function') SetTimeout(() => { try { fn(); } catch (_) {} }, 1); };
-
-  // Functions this script replaces report the original source, so `Function.prototype.toString` checks pass.
-  const natives = new WeakMap();
-  const FunctionToString = Function.prototype.toString;
-  try {
-    const toString = new Proxy(FunctionToString, {
-      apply(target, self, args) { return natives.has(self) ? natives.get(self) : ReflectApply(target, self, args); }
-    });
-    natives.set(toString, ReflectApply(FunctionToString, FunctionToString, []));
-    Function.prototype.toString = toString;
-  } catch (_) {}
-  function disguise(replacement, original) {
-    try { natives.set(replacement, ReflectApply(FunctionToString, original, [])); } catch (_) {}
-    return replacement;
+  const redirects = [];
+  for (const [pattern, resource, kinds] of Array.isArray(config && config.redirects) ? config.redirects.slice(0, 600) : []) {
+    try { redirects.push([new RegExp(pattern, 'i'), String(resource), String(kinds || '')]); } catch (_) {}
   }
 
-  // A chainable no-op: every method returns the stub itself, so `a.b().c(x).d()` never throws.
-  function stub(fields) {
-    const own = fields || {};
-    const method = function () { return proxy; };
-    const proxy = new Proxy(method, {
-      get(target, key) {
-        if (HasOwn.call(own, key)) return own[key];
-        if (key === 'then') return undefined;
-        if (key === Symbol.toPrimitive || key === 'toString' || key === 'valueOf') return () => '';
-        if (key === Symbol.iterator) return function* () {};
-        if (key === 'length') return 0;
-        return method;
-      },
-      set(target, key, value) { own[key] = value; return true; },
-      apply() { return proxy; },
-      construct() { return proxy; }
-    });
-    return proxy;
-  }
+  const baitRequest = /(?:googlesyndication|googleadservices|doubleclick\.net|adservice\.google|amazon-adsystem|adnxs\.com|pagead2?|2mdn\.net|imasdk\.googleapis|fundingchoicesmessages|googletagservices|securepubads|google-analytics|googletagmanager|taboola|outbrain|criteo|popads|propellerads|exoclick|adsterra|adblockanalytics|\/ads?(?:[-_.]\w+)?\.js|adsbygoogle|prebid|[/._-]ad(?:s|vert(?:s|ising|isements?)?|frame|banner|server|unit)?[/.?_-])/i;
+  const baitImage = /(?:pagead|doubleclick|googlesyndication|adservice|\/ads?\/|\/adv?erts?\/|\/banners?\/|[/_-]ad(?:s|vert)?[_-]?(?:banner|image|unit|choices)?)[^?#]*\.(?:gif|png|jpe?g|webp|svg)(?:[?#]|$)/i;
+  const listed = (url, kind) => { for (const [pattern, resource, kinds] of redirects) if ((!kinds || kinds.includes(kind)) && pattern.test(url)) return resource; return ''; };
+  /// A failure the network explains (the iPad is offline) stays a failure.
+  const online = () => win.navigator.onLine !== false;
+  const absolute = value => { try { return new URL(String(value), document.baseURI).href; } catch (_) { return String(value); } };
 
-  function define(name, value) {
-    try { win[name] = value; } catch (_) {}
-    if (win[name] !== value) { try { ObjectDefine(win, name, { value, configurable: true, writable: true }); } catch (_) {} }
-  }
+  // MARK: What a blocked address answers
 
-  // MARK: Stand-ins
-
-  function adsbygoogle() {
-    const fill = () => {
-      const slots = Doc.querySelectorAll('ins.adsbygoogle');
-      for (let i = 0; i < slots.length && i < 64; i++) {
-        const slot = slots[i];
-        if (slot.hasAttribute('data-adsbygoogle-status')) continue;
-        slot.setAttribute('data-adsbygoogle-status', 'done');
-        slot.setAttribute('data-ad-status', 'unfilled');
-        const frame = Doc.createElement('iframe');
-        frame.id = 'aswift_' + i;
-        frame.setAttribute('style', 'width:1px!important;height:1px!important;max-width:1px!important;max-height:1px!important;border:0!important');
-        frame.setAttribute('aria-hidden', 'true');
-        frame.tabIndex = -1;
-        slot.appendChild(frame);
-      }
-    };
-    define('adsbygoogle', { loaded: true, push() { try { fill(); } catch (_) {} return 1; } });
-    if (Doc.readyState === 'loading') Doc.addEventListener('DOMContentLoaded', () => { try { fill(); } catch (_) {} }, { once: true });
-    else try { fill(); } catch (_) {}
-  }
-
-  function gpt() {
-    const existing = win.googletag;
-    const queue = existing && Array.isArray(existing.cmd) ? existing.cmd.slice() : [];
-    const run = fn => { if (typeof fn === 'function') { try { fn(); } catch (_) {} } };
-    const slot = id => stub({ getSlotElementId: () => id, getAdUnitPath: () => '', getTargeting: () => [], getTargetingKeys: () => [],
-      getSizes: () => [], getResponseInformation: () => null, getHtml: () => '' });
-    const pubads = stub({ getSlots: () => [], getTargeting: () => [], getTargetingKeys: () => [], isInitialLoadDisabled: () => false, refresh: noop });
-    const tag = {
-      apiReady: true, pubadsReady: true, _loaded_: true,
-      cmd: { push() { for (const fn of arguments) run(fn); return 1; }, length: 0 },
-      pubads: () => pubads,
-      defineSlot: (path, size, id) => slot(id),
-      defineOutOfPageSlot: (path, id) => slot(typeof id === 'string' ? id : ''),
-      display: noop, enableServices: noop, disablePublisherConsole: noop, openConsole: noop, setAdIframeTitle: noop, setConfig: noop,
-      destroySlots: () => true, getConfig: () => ({}), getVersion: () => '', sizeMapping: () => stub({ build: () => [] }),
-      companionAds: () => stub(), content: () => stub()
-    };
-    define('googletag', tag);
-    for (const fn of queue) run(fn);
-  }
-
-  function analytics() {
-    const name = typeof win.GoogleAnalyticsObject === 'string' && /^[A-Za-z_$][\w$]{0,31}$/.test(win.GoogleAnalyticsObject) ? win.GoogleAnalyticsObject : 'ga';
-    const old = win[name];
-    const tracker = stub({ get: () => undefined });
-    const ga = function () {
-      const args = arguments;
-      if (typeof args[0] === 'function') { const ready = args[0]; later(() => ready(tracker)); return; }
-      for (let i = 0; i < args.length; i++) {
-        const fields = args[i];
-        if (fields && typeof fields === 'object' && typeof fields.hitCallback === 'function') later(fields.hitCallback);
-      }
-    };
-    ga.create = () => tracker; ga.getByName = () => tracker; ga.getAll = () => [tracker]; ga.remove = noop; ga.loaded = true;
-    define(name, ga);
-    if (old && Array.isArray(old.q)) for (const queued of old.q) { try { ReflectApply(ga, null, Array.from(queued)); } catch (_) {} }
-  }
-
-  function tagManager() {
-    const layer = win.dataLayer;
-    const callback = item => {
-      if (!item || typeof item !== 'object') return;
-      if (typeof item.eventCallback === 'function') later(item.eventCallback);
-      // gtag('event', name, { event_callback })
-      if (item[0] === 'event' && item[2] && typeof item[2].event_callback === 'function') later(item[2].event_callback);
-    };
-    if (layer && typeof layer.push === 'function') {
-      // The anti-flicker snippet keeps the page invisible until the tag manager loads.
-      try { if (layer.hide && typeof layer.hide.end === 'function') { const end = layer.hide.end; layer.hide.end = noop; end(); } } catch (_) {}
-      try { for (const item of Array.from(layer)) callback(item); } catch (_) {}
-      const push = layer.push;
-      try {
-        layer.push = disguise(function () {
-          for (let i = 0; i < arguments.length; i++) callback(arguments[i]);
-          return ReflectApply(push, this, arguments);
-        }, push);
-      } catch (_) {}
+  function answer(url, resource) {
+    const path = url.split(/[?#]/, 1)[0].toLowerCase();
+    if (/noopvast|noopvmap/.test(resource) || standIns.sources.vast.test(path) && !/\.js$/.test(path))
+      return ['text/xml; charset=UTF-8', /vmap/.test(resource + path) ? '<vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0"></vmap:VMAP>' : '<?xml version="1.0" encoding="UTF-8"?><VAST version="3.0"></VAST>'];
+    if (/json/.test(resource) || /\.json$/.test(path)) return ['application/json; charset=UTF-8', '{}'];
+    if (/\.(?:gif|png|jpe?g|webp)$/.test(path)) return ['image/gif', 'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x01D\x00;'];
+    if (/\.html?$/.test(path)) return ['text/html; charset=UTF-8', '<!doctype html><html><head></head><body></body></html>'];
+    if (/\.js$/.test(path) || /\/(?:js|gtag)\/?$/.test(path) || standIns.find(url)) {
+      // Detectors measure the file and look for its own words.
+      const name = path.split('/').pop() || 'script.js', word = standIns.sources.adsbygoogle.test(path) ? 'adsbygoogle googlesyndication google_ad_client' : name.replace(/\W+/g, ' ');
+      let body = '(function(sttc){"use strict";/* ' + word + ' */';
+      for (let i = 0; body.length < 24000; i++) body += 'var a' + i.toString(36) + '=function(a){return a&&a.' + (word.split(' ')[i % 3] || 'x') + '||' + (i * 7919 % 100003) + '};';
+      return ['text/javascript; charset=UTF-8', body + '}).call(this,"");'];
     }
-    try { Doc.documentElement.classList.remove('async-hide'); } catch (_) {}
-    if (!win.google_tag_manager) define('google_tag_manager', stub());
+    return ['text/plain; charset=UTF-8', ''];
   }
 
-  function apstag() {
-    define('apstag', {
-      _Q: [], init: noop, setDisplayBids: noop, dpa: noop, rpa: noop, upa: noop, targetingKeys: () => [],
-      fetchBids(config, done) { if (typeof done === 'function') later(() => done([])); }
-    });
-  }
+  // MARK: Scripts, stylesheets and images
 
-  function bait() {
-    for (const [name, value] of [['canRunAds', true], ['canShowAds', true], ['isAdBlockActive', false], ['adblockDetected', false]]) {
-      if (!(name in win)) define(name, value);
-    }
-  }
-
-  // MARK: Detector defusers (FuckAdBlock, BlockAdBlock, SniffAdBlock)
-
-  const Detector = function () {};
-  Detector.prototype = {
-    onDetected() { return this; },
-    onNotDetected(fn) { later(fn); return this; },
-    on(detected, fn) { if (!detected) later(fn); return this; },
-    check() { return true; },
-    emitEvent() { return this; },
-    clearEvent: noop,
-    setOption() { return this; }
-  };
-  const detector = new Detector();
-  function defuseDetectors() {
-    for (const name of ['fuckAdBlock', 'blockAdBlock', 'sniffAdBlock']) {
-      try { ObjectDefine(win, name, { configurable: true, get: () => detector, set: noop }); } catch (_) {}
-    }
-    for (const name of ['FuckAdBlock', 'BlockAdBlock', 'SniffAdBlock']) {
-      try { ObjectDefine(win, name, { configurable: true, get: () => Detector, set: noop }); } catch (_) {}
-    }
-  }
-  defuseDetectors();
-
-  // MARK: Failed scripts become loaded ones
-
-  const catalog = [
-    [/googlesyndication\.com\/pagead\/js\/(?:adsbygoogle|show_ads(?:_impl)?)\.js|\/adsbygoogle\.js/i, adsbygoogle],
-    [/(?:googletagservices\.com|securepubads\.g\.doubleclick\.net)\/tag\/js\/gpt\.js/i, gpt],
-    [/google-analytics\.com\/(?:analytics|ga)\.js/i, analytics],
-    [/googletagmanager\.com\/(?:gtm\.js|gtag\/js)/i, tagManager],
-    [/amazon-adsystem\.com\/aax2\/apstag\.js/i, apstag],
-    [/(?:fuck|block|sniff)adblock[^/?#]*\.js/i, defuseDetectors],
-    [/\/(?:ads?|adframe|advert(?:isement|ising|s)?|banners?|pagead|show_ads|prebid[^/?#]*)\.js(?:[?#]|$)/i, bait]
-  ];
-  const standIn = url => { for (const [pattern, install] of catalog) if (pattern.test(url)) return install; return null; };
-
-  // Ad images detectors load to see whether they fail.
-  const baitImage = /(?:pagead|doubleclick|googlesyndication|adservice|\/ads?\/|\/adv?erts?\/|\/banners?\/|[/_-]ad[_-]?(?:banner|image|unit)?)[^?#]*\.(?:gif|png|jpe?g|webp)(?:[?#]|$)/i;
-
-  const imageGuard = event => {
-    const target = event.target;
-    if (!(target instanceof HTMLImageElement) || !baitImage.test(target.src || '')) return;
-    event.stopImmediatePropagation();
-    try { target.dispatchEvent(new Event('load')); } catch (_) {}
-  };
-  // Detectors often use detached images (new Image()), whose errors never reach window: a capture listener on
-  // the image itself runs before the page's own error handlers.
-  const imageSource = win.HTMLImageElement && ObjectDescriptor(HTMLImageElement.prototype, 'src');
-  if (imageSource && imageSource.set && imageSource.configurable) {
-    const guarded = new WeakSet();
-    const set = disguise(function (value) {
-      try { if (!guarded.has(this) && baitImage.test(String(value))) { guarded.add(this); this.addEventListener('error', imageGuard, true); } } catch (_) {}
-      return ReflectApply(imageSource.set, this, [value]);
-    }, imageSource.set);
-    try { ObjectDefine(HTMLImageElement.prototype, 'src', { ...imageSource, set }); } catch (_) {}
-  }
+  const answered = new WeakSet();
+  function loaded(target) { SetTimeout(() => { try { target.dispatchEvent(new Event('load')); } catch (_) {} }, 0); }
 
   win.addEventListener('error', event => {
     const target = event.target;
-    if (target instanceof HTMLImageElement) { imageGuard(event); return; }
-    if (!(target instanceof HTMLScriptElement)) return;
-    const url = target.src;
-    const install = url && standIn(url);
-    if (!install) return;
-    // Page listeners (on window after this one, and on the element) never see the failure.
-    event.stopImmediatePropagation();
-    try { install(); } catch (_) {}
-    try { target.dispatchEvent(new Event('load')); } catch (_) {}
+    if (!target || target === win || !online()) return;
+    if (target instanceof HTMLScriptElement) {
+      const url = target.src, resource = url && listed(url, 's'), maker = url && (standIns.find(url) || standIns.named(resource.replace(/(?:\.js)?(?::\d+)?$/, '')));
+      if (!url || !maker && !resource) return;
+      // Page listeners (on window after this one, and on the element) never see the failure.
+      event.stopImmediatePropagation();
+      standIns.install(maker);
+      try { target.dispatchEvent(new Event('load')); } catch (_) {}
+    } else if (target instanceof HTMLLinkElement) {
+      if (!baitRequest.test(target.href) && !listed(target.href, 'c')) return;
+      event.stopImmediatePropagation(); loaded(target);
+    }
   }, true);
 
-  // MARK: Bait requests that fail succeed instead
-
-  const baitRequest = /(?:googlesyndication|googleadservices|doubleclick\.net|adservice\.google|amazon-adsystem|adnxs\.com|pagead2|\/ads?\.js|adsbygoogle|\/ad(?:s|vert(?:ising|isement)?|frame|banner)[/.?-])/i;
-
-  const nativeFetch = win.fetch;
-  if (typeof nativeFetch === 'function') {
-    try {
-      win.fetch = disguise(function (resource) {
-        const result = ReflectApply(nativeFetch, this, arguments);
-        let url = '';
-        try { url = resource instanceof Request ? resource.url : String(resource); } catch (_) {}
-        if (!baitRequest.test(url)) return result;
-        return result.catch(error => {
-          if (error && error.name === 'AbortError') throw error;
-          return new Response('', { status: 200, statusText: 'OK' });
-        });
-      }, nativeFetch);
-    } catch (_) {}
+  const pictures = new WeakSet();
+  function standForImage(event) {
+    const image = event.target, url = image && image.src || '';
+    if (!url || !online() || !baitImage.test(url) && !baitRequest.test(url) && !listed(url, 'i')) return;
+    event.stopImmediatePropagation();
+    if (answered.has(event)) return;
+    answered.add(event); pictures.add(image);
+    try { image.dispatchEvent(new Event('load')); } catch (_) {}
   }
 
-  const XHR = win.XMLHttpRequest;
-  if (XHR && XHR.prototype && typeof XHR.prototype.open === 'function') {
-    const open = XHR.prototype.open;
-    const watched = new WeakSet(), synthetic = new WeakSet();
-    const watch = xhr => {
-      if (watched.has(xhr)) return;
-      watched.add(xhr);
-      let faked = false;
+  // MARK: Requests, in this window and in the blank frames a page opens to reach untouched ones
+
+  kit.everywhere(realm => {
+    // An image outside the document reports its errors to nobody else: this listener is there before the page's.
+    const watchImage = image => { try { image.addEventListener('error', standForImage, true); } catch (_) {} };
+    kit.constructor(realm, 'Image', watchImage);
+    const watched = new WeakSet();
+    kit.setter(realm.HTMLImageElement.prototype, 'src', (write, self, value) => { if (!watched.has(self)) { watched.add(self); watchImage(self); } return write(value); });
+    for (const name of ['naturalWidth', 'naturalHeight']) kit.getter(realm.HTMLImageElement.prototype, name, (read, self) => { const value = read(); return value === 0 && pictures.has(self) ? 1 : value; });
+
+    if (typeof realm.fetch === 'function') {
+      const faces = new WeakMap();
+      for (const name of ['url', 'type', 'status', 'ok', 'statusText', 'redirected', 'body'])
+        kit.getter(realm.Response.prototype, name, (read, self) => { const face = faces.get(self); return face && name in face ? face[name] : read(); });
+      kit.method(realm, 'fetch', (original, self, args) => {
+        const result = apply(original, self, args);
+        let url = '', init = args[1] || {}, request = null;
+        try { request = args[0] instanceof realm.Request ? args[0] : null; url = absolute(request ? request.url : args[0]); } catch (_) { return result; }
+        const resource = listed(url, 'x');
+        if (!resource && !baitRequest.test(url)) return result;
+        return result.catch(error => {
+          if (error && error.name === 'AbortError' || !online()) throw error;
+          const mode = init.mode || request && request.mode || 'cors', head = String(init.method || request && request.method || 'GET').toUpperCase() === 'HEAD';
+          const [type, text] = answer(url, resource), opaque = mode === 'no-cors' && new URL(url).origin !== location.origin;
+          const headers = opaque ? {} : { 'content-type': type, 'cache-control': 'private, max-age=3600', 'date': new Date().toUTCString() };
+          if (!opaque && head) headers['content-length'] = String(text.length);
+          const response = new realm.Response(opaque || head ? null : text, { status: 200, headers });
+          faces.set(response, opaque ? { url: '', type: 'opaque', status: 0, ok: false, statusText: '', body: null, redirected: false }
+            : { url, type: new URL(url).origin === location.origin ? 'basic' : 'cors', statusText: '', redirected: false });
+          return response;
+        });
+      });
+    }
+
+    if (typeof realm.XMLHttpRequest === 'function') {
+      const proto = realm.XMLHttpRequest.prototype, requests = new WeakMap(), faces = new WeakMap(), ours = new WeakSet();
+      const settle = xhr => {
+        const { url, method, resource } = requests.get(xhr), [type, text] = answer(url, resource), body = method === 'HEAD' ? '' : text;
+        const headers = { 'content-type': type, 'content-length': String(text.length), 'cache-control': 'private, max-age=3600', 'date': new Date().toUTCString() };
+        let value = body;
+        try {
+          if (xhr.responseType === 'json') value = JSON.parse(body || 'null');
+          else if (xhr.responseType === 'arraybuffer') value = new TextEncoder().encode(body).buffer;
+          else if (xhr.responseType === 'blob') value = new Blob([body], { type });
+          else if (xhr.responseType === 'document') value = new DOMParser().parseFromString(body, /xml/.test(type) ? 'text/xml' : 'text/html');
+        } catch (_) { value = null; }
+        faces.set(xhr, { readyState: 4, status: 200, statusText: '', responseURL: url, response: value, responseText: body, responseXML: xhr.responseType === 'document' ? value : null, headers });
+      };
       const guard = event => {
-        if (synthetic.has(event)) return;
-        if (!faked) {
-          const failed = event.type === 'error' || (event.type === 'readystatechange' && xhr.readyState === 4 && xhr.status === 0);
-          if (!failed) return;
-          faked = true;
-          const values = { readyState: 4, status: 200, statusText: 'OK', responseText: '', response: xhr.responseType === 'json' ? null : '' };
-          for (const key of Object.keys(values)) { try { ObjectDefine(xhr, key, { configurable: true, get: () => values[key] }); } catch (_) {} }
+        const xhr = event.target;
+        if (ours.has(event) || !requests.has(xhr)) return;
+        if (!faces.has(xhr)) {
+          const failed = event.type === 'error' || event.type === 'readystatechange' && xhr.readyState === 4 && xhr.status === 0;
+          if (!failed || !online() || !requests.get(xhr).sent) return;
+          settle(xhr);
           SetTimeout(() => {
+            const total = faces.has(xhr) ? faces.get(xhr).responseText.length : 0;
             for (const type of ['readystatechange', 'load', 'loadend']) {
-              const replacement = new Event(type);
-              synthetic.add(replacement);
-              try { xhr.dispatchEvent(replacement); } catch (_) {}
+              const event = type === 'readystatechange' ? new realm.Event(type) : new realm.ProgressEvent(type, { lengthComputable: true, loaded: total, total });
+              ours.add(event);
+              try { xhr.dispatchEvent(event); } catch (_) {}
             }
           }, 0);
         }
-        // Once faked, the real failure events never reach the page.
+        // Once answered, the real failure never reaches the page.
         event.stopImmediatePropagation();
       };
-      for (const type of ['readystatechange', 'error', 'loadend', 'timeout']) xhr.addEventListener(type, guard);
+      // Listening from the start: a page may set its own `onerror` before it calls `open`.
+      kit.constructor(realm, 'XMLHttpRequest', xhr => { for (const type of ['readystatechange', 'error', 'loadend']) xhr.addEventListener(type, guard); });
+      kit.method(proto, 'open', (original, self, args) => {
+        const url = absolute(args[1]), resource = listed(url, 'x');
+        faces.delete(self); requests.delete(self);
+        if (resource || baitRequest.test(url)) requests.set(self, { url, method: String(args[0]).toUpperCase(), resource, sync: args[2] === false, sent: false });
+        return apply(original, self, args);
+      });
+      kit.method(proto, 'send', (original, self, args) => {
+        const request = requests.get(self);
+        if (!request) return apply(original, self, args);
+        request.sent = true;
+        if (!request.sync) return apply(original, self, args);
+        try { return apply(original, self, args); } catch (error) { if (!online()) throw error; settle(self); return undefined; }
+      });
+      for (const name of ['readyState', 'status', 'statusText', 'responseURL', 'response', 'responseText', 'responseXML'])
+        kit.getter(proto, name, (read, self) => { const face = faces.get(self); return face ? face[name] : read(); });
+      kit.method(proto, 'getResponseHeader', (original, self, args) => { const face = faces.get(self); return face ? face.headers[String(args[0]).toLowerCase()] || null : apply(original, self, args); });
+      kit.method(proto, 'getAllResponseHeaders', (original, self, args) => { const face = faces.get(self); return face ? Object.entries(face.headers).map(([name, value]) => name + ': ' + value + '\r\n').join('') : apply(original, self, args); });
+    }
+
+    // A blocked beacon answers false; one that was sent never does (unless its body is over the limit).
+    if (realm.Navigator && realm.Navigator.prototype.sendBeacon) kit.method(realm.Navigator.prototype, 'sendBeacon', (original, self, args) => {
+      const sent = apply(original, self, args), body = args[1], size = body ? body.size || body.byteLength || body.length || 0 : 0;
+      return sent || online() && /^https?:/i.test(absolute(args[0])) && size <= 65536;
+    });
+  });
+  kit.watchFrames();
+
+  // Workers a page builds from its own text can ask for bait too, and no script of ours runs in them. Where a
+  // stronger method is in use, their `fetch` gets the same guard.
+  if (config && config.strong && typeof win.Worker === 'function' && win.URL && URL.createObjectURL) {
+    const texts = new Map();
+    kit.method(URL, 'createObjectURL', (original, self, args) => {
+      const url = apply(original, self, args), blob = args[0];
+      if (blob instanceof Blob && blob.size < 4194304 && !/^(?:image|video|audio|font)\//.test(blob.type)) { if (texts.size >= 32) texts.delete(texts.keys().next().value); texts.set(url, blob); }
+      return url;
+    });
+    const guard = function (source) {
+      const bait = new RegExp(source, 'i');
+      self.fetch = new Proxy(self.fetch, { apply(target, owner, args) {
+        const result = Reflect.apply(target, owner, args);
+        let url = '';
+        try { url = args[0] instanceof Request ? args[0].url : String(args[0]); } catch (_) {}
+        return bait.test(url) ? result.catch(error => { if (error && error.name === 'AbortError') throw error; return new Response('', { status: 200 }); }) : result;
+      } });
     };
-    try {
-      XHR.prototype.open = disguise(function (method, url) {
-        try { if (baitRequest.test(String(url))) watch(this); } catch (_) {}
-        return ReflectApply(open, this, arguments);
-      }, open);
-    } catch (_) {}
+    kit.constructor(win, 'Worker', null, args => {
+      const blob = texts.get(String(args[0]));
+      if (!blob) return args;
+      return [URL.createObjectURL(new Blob(['(' + guard + ')(' + JSON.stringify(baitRequest.source) + ');', blob], { type: blob.type || 'text/javascript' })), ...args.slice(1)];
+    });
   }
-})();
+})

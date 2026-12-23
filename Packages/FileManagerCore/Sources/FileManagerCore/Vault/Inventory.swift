@@ -25,7 +25,7 @@ public final class Inventory {
     private(set) var directlyTrashed: Set<UUID> = []
     /// Visible children per folder, for folders that have any.
     public private(set) var visibleCounts: [UUID: Int] = [:]
-    /// Owner of each file's storage ID.
+    /// Owner of each storage ID that is not simply its file's own ID.
     private var storage: [UUID: UUID] = [:]
     /// Name keys of the non-deleted children per folder (nil key = top level), built on
     /// first use and kept current afterwards. Dropped on memory pressure.
@@ -41,33 +41,35 @@ public final class Inventory {
     }
 
     public init() { items = [:] }
-    /// Loads and validates a complete inventory. `strictNames` also checks that visible
-    /// siblings have distinct names, which folds every name once; data written by this
-    /// app was checked when it was written, so unlocking may skip it.
-    public init(_ list: [LibraryItem], strictNames: Bool) throws {
-        guard list.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
+    /// `strictNames` also checks that visible siblings have distinct names, which folds every name
+    /// once; data written by this app was checked when it was written, so unlocking may skip it.
+    public convenience init(_ list: [LibraryItem], strictNames: Bool) throws {
         var map = [UUID: LibraryItem](minimumCapacity: list.count)
-        var folderCount = 0, rootCount = 0
-        var trashed: [UUID] = []
         for (offset, item) in list.enumerated() {
             if offset & 4095 == 0 { try Task.checkCancellation() }
             guard map.updateValue(item, forKey: item.id) == nil else { throw FMError.invalidData }
-            try Self.validateFields(item)
-            if item.folder { folderCount += 1 }
-            if item.parent == nil { rootCount += 1 }
-            if item.trashed != nil { trashed.append(item.id) }
         }
-        items = map
-        children.reserveCapacity(min(folderCount, list.count / 8))
-        storage.reserveCapacity(list.count - folderCount)
-        roots.reserveCapacity(rootCount)
-        for (offset, item) in list.enumerated() {
+        try self.init(records: map, strictNames: strictNames)
+    }
+    /// Loads and validates a complete inventory.
+    init(records: [UUID: LibraryItem], strictNames: Bool) throws {
+        guard records.count <= InventoryCodec.maximumItems else { throw FMError.tooLarge }
+        items = records
+        var trashed: [UUID] = [], offset = 0
+        for (id, item) in records {
             if offset & 4095 == 0 { try Task.checkCancellation() }
+            offset += 1
+            guard id == item.id else { throw FMError.invalidData }
+            try Self.validateFields(item)
+            if item.trashed != nil { trashed.append(id) }
             if let parent = item.parent {
-                guard let folder = map[parent], folder.folder, parent != item.id else { throw FMError.invalidData }
-                children[parent, default: []].insert(item.id)
-            } else { roots.insert(item.id) }
-            if !item.folder { guard storage.updateValue(item.id, forKey: item.storageID) == nil else { throw FMError.invalidData } }
+                guard parent != id, records[parent]?.folder == true else { throw FMError.invalidData }
+                children[parent, default: []].insert(id)
+            } else { roots.insert(id) }
+            if let content = item.contentID, content != id {
+                // Another record may not keep its data under this ID, by name or by its own ID.
+                guard storage.updateValue(id, forKey: content) == nil, !Self.ownsItsID(records[content]) else { throw FMError.invalidData }
+            }
         }
         // Only nonempty folders can be ancestors. Validate each parent path
         // once; millions of leaf files need no depth entry, Set, or path array.
@@ -84,7 +86,7 @@ public final class Inventory {
                 // A cycle never reaches a root or a validated parent.
                 guard chain.count < Self.maximumDepth else { throw FMError.invalidData }
                 chain.append(id)
-                cursor = map[id]?.parent
+                cursor = records[id]?.parent
             }
             guard depth + chain.count < Self.maximumDepth else { throw FMError.invalidData }
             for id in chain.reversed() { depth += 1; depths[id] = depth }
@@ -96,19 +98,24 @@ public final class Inventory {
         }
     }
 
+    /// A file without a separate content ID keeps its data under its own.
+    private static func ownsItsID(_ item: LibraryItem?) -> Bool { item.map { !$0.folder && $0.storageID == $0.id } ?? false }
     static func validateFields(_ item: LibraryItem) throws {
         try PathPolicy.filename(item.name)
         guard item.size >= 0, item.size <= 1 << 40, item.thumbnail?.valid ?? true,
               item.modified.timeIntervalSinceReferenceDate.isFinite, item.trashed.map({ $0.timeIntervalSinceReferenceDate.isFinite }) ?? true,
               item.parent != item.id else { throw FMError.invalidData }
         if item.folder { guard item.contentID == nil else { throw FMError.invalidData } }
-        if let annotation = item.annotation { try annotation.validate(privateMode: true, kind: item.kind) }
+        // What a loop or a cover may belong to is checked when it is set. A later rename can change the
+        // kind of a file, and must neither fail nor make its record unreadable.
+        try item.annotation?.validate(privateMode: true)
     }
 
     // MARK: Queries
 
     public subscript(id: UUID) -> LibraryItem? { items[id] }
-    func ownsStorage(_ id: UUID) -> Bool { storage[id] != nil }
+    func ownsStorage(_ id: UUID) -> Bool { owner(ofStorage: id) != nil }
+    private func owner(ofStorage id: UUID) -> UUID? { storage[id] ?? (Self.ownsItsID(items[id]) ? id : nil) }
     public func isHidden(_ id: UUID) -> Bool { hidden.contains(id) }
     public func isVisible(_ id: UUID) -> Bool { items[id] != nil && !hidden.contains(id) }
     public func childIDs(of parent: UUID?) -> Set<UUID> { parent.map { children[$0] ?? [] } ?? roots }
@@ -249,7 +256,7 @@ public final class Inventory {
         var claimed: [UUID: UUID] = [:]
         for item in upserts.values where !item.folder {
             guard claimed.updateValue(item.id, forKey: item.storageID) == nil else { throw FMError.invalidData }
-            if let owner = storage[item.storageID], owner != item.id {
+            if let owner = owner(ofStorage: item.storageID), owner != item.id {
                 let released = removed.contains(owner) || (upserts[owner].map { $0.folder || $0.storageID != item.storageID } ?? false)
                 guard released else { throw FMError.invalidData }
             }
@@ -325,7 +332,7 @@ public final class Inventory {
             children[parent]?.remove(item.id)
             if children[parent]?.isEmpty == true { children.removeValue(forKey: parent) }
         } else { roots.remove(item.id) }
-        if !item.folder, storage[item.storageID] == item.id { storage.removeValue(forKey: item.storageID) }
+        if let content = item.contentID, storage[content] == item.id { storage.removeValue(forKey: content) }
         if item.trashed == nil, nameCache[item.parent] != nil {
             let key = FileNaming.key(item.name)
             if nameCache[item.parent]?[key] == item.id { nameCache[item.parent]?.removeValue(forKey: key) }
@@ -334,7 +341,7 @@ public final class Inventory {
     private func attach(_ item: LibraryItem) {
         if item.trashed != nil { directlyTrashed.insert(item.id) }
         if let parent = item.parent { children[parent, default: []].insert(item.id) } else { roots.insert(item.id) }
-        if !item.folder { storage[item.storageID] = item.id }
+        if let content = item.contentID, content != item.id { storage[content] = item.id }
         if item.trashed == nil, nameCache[item.parent] != nil { nameCache[item.parent]?[FileNaming.key(item.name)] = item.id }
     }
     private func decrement(_ parent: UUID?) {
@@ -361,12 +368,90 @@ public final class Inventory {
         }
     }
 
+    // MARK: Repair
+
+    /// A valid inventory made from records that no longer form one, keeping every file with its name:
+    /// after a damaged change was left out, a folder may be missing or two files may share a name.
+    /// A missing folder is put back at the top level as "Recovered Folder" with everything inside it.
+    static func repaired(_ records: [UUID: LibraryItem]) throws -> [UUID: LibraryItem] {
+        var items = [UUID: LibraryItem](minimumCapacity: records.count), storages = Set<UUID>()
+        // A stable order: what wins a conflict must not depend on hashing.
+        let order = records.values.sorted {
+            ($0.trashed == nil) != ($1.trashed == nil) ? $0.trashed == nil : $0.id.uuidString < $1.id.uuidString
+        }
+        for var item in order {
+            item.name = safeName(item.name)
+            item.size = min(max(0, item.size), 1 << 40)
+            func finite(_ date: Date?) -> Date? { date.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil } }
+            item.modified = finite(item.modified) ?? Date(timeIntervalSinceReferenceDate: 0)
+            if let trashed = item.trashed { item.trashed = finite(trashed) ?? Date() }
+            if item.thumbnail?.valid == false { item.thumbnail = nil }
+            if let annotation = item.annotation, (try? annotation.validate(privateMode: true)) == nil { item.annotation = nil }
+            if item.folder { item.contentID = nil }
+            // The same data needs one record.
+            else if !storages.insert(item.storageID).inserted { continue }
+            items[item.id] = item
+        }
+        for item in order where items[item.id] != nil {
+            guard let parent = item.parent, parent != item.id else { items[item.id]?.parent = nil; continue }
+            if let folder = items[parent] { if !folder.folder { items[item.id]?.parent = nil } }
+            else if storages.contains(parent) { items[item.id]?.parent = nil }
+            else { items[parent] = LibraryItem(id: parent, parent: nil, name: "Recovered Folder", folder: true) }
+        }
+        // Folders nested in themselves or too deeply come to the top level.
+        var depths: [UUID: Int] = [:]
+        for id in order.map(\.id) where items[id] != nil {
+            var chain: [UUID] = [], seen = Set<UUID>(), cursor: UUID? = id
+            while let current = cursor, depths[current] == nil {
+                if !seen.insert(current).inserted, let last = chain.last { items[last]?.parent = nil; break }
+                chain.append(current); cursor = items[current]?.parent
+            }
+            for member in chain.reversed() {
+                var depth = items[member]?.parent.flatMap { depths[$0] }.map { $0 + 1 } ?? 0
+                if depth > maximumDepth { items[member]?.parent = nil; depth = 0 }
+                depths[member] = depth
+            }
+        }
+        var taken: [UUID?: Set<String>] = [:]
+        for id in items.values.sorted(by: { $0.id.uuidString < $1.id.uuidString }).map(\.id) {
+            guard let item = items[id], item.trashed == nil else { continue }
+            var used = taken[item.parent] ?? []
+            taken[item.parent] = nil // Changed in place, not copied for every name.
+            let name = try freeName(for: item) { used.contains(FileNaming.key($0)) }
+            used.insert(FileNaming.key(name)); taken[item.parent] = used
+            if name != item.name { items[id]?.name = name }
+        }
+        return items
+    }
+    /// The item's name, a numbered one, or one with its identity: thousands of equal names must
+    /// neither fail nor take quadratic time.
+    static func freeName(for item: LibraryItem, taken: (String) -> Bool) throws -> String {
+        do { return try FileNaming.unique(item.name, folder: item.folder, limit: 32, taken: taken) }
+        catch FMError.conflict {
+            let parts = FileNaming.split(item.name, folder: item.folder)
+            let tail = " " + item.storageID.uuidString.lowercased() + (parts.ext.isEmpty ? "" : "." + parts.ext)
+            var stem = parts.stem
+            while stem.utf8.count + tail.utf8.count > 255, !stem.isEmpty { stem.removeLast() }
+            return try FileNaming.unique(stem + tail, folder: item.folder, taken: taken)
+        }
+    }
+    /// The nearest name this app accepts.
+    private static func safeName(_ name: String) -> String {
+        if (try? PathPolicy.filename(name)) != nil { return name }
+        var text = String(String.UnicodeScalarView(name.unicodeScalars.map { scalar in
+            scalar.value < 32 || scalar.value == 127 || "/\\:".unicodeScalars.contains(scalar) ? "_" : scalar
+        }))
+        while text.utf8.count > 255 { text.removeLast() }
+        while let last = text.last, last == "." || last == " " { text.removeLast() }
+        return (try? PathPolicy.filename(text)) != nil ? text : "Recovered Item"
+    }
+
     // MARK: Consistency (tests)
 
     /// Compares every index with a rebuild from the records. Host fuzzing calls this
     /// after each change; it returns a description of the first difference.
     public func consistencyProblem() -> String? {
-        guard let rebuilt = try? Inventory(Array(items.values), strictNames: false) else { return "records no longer form a valid inventory" }
+        guard let rebuilt = try? Inventory(records: items, strictNames: false) else { return "records no longer form a valid inventory" }
         if rebuilt.children != children { return "children index differs" }
         if rebuilt.roots != roots { return "roots differ" }
         if rebuilt.directlyTrashed != directlyTrashed { return "direct trash index differs" }

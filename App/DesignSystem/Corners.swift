@@ -1,0 +1,493 @@
+import Combine
+import SwiftUI
+import UIKit
+
+// The two corners the owner reaches for without looking: the browser (in the browser itself, Files) at the
+// window's top left, the lock at its top right while the private library is open. There is exactly one of
+// each in the whole app. They live in two tiny windows above everything the app shows, sheets and covers
+// included, so no screen, transition or sheet ever moves, repeats or covers them.
+//
+// Every other screen only leaves the place free:
+// - `appNavigationTitle` keeps it free in navigation bars (and measures where the bar's own buttons would
+//   stand, so the corners line up with them);
+// - bars drawn by the app (player, browser, tab overview, editors) are built with `CornerBar`.
+
+/// What the corners show and where they stand, in points of the app's window.
+@MainActor @Observable final class Corners {
+    enum Place: Equatable { case browser, files }
+    static let shared = Corners()
+
+    /// Nil on the passcode screen and behind the privacy cover.
+    fileprivate(set) var place: Place?
+    fileprivate(set) var lock = false
+    /// Only the glyphs have faded (a movie without its bars); the lock still takes a tap.
+    fileprivate(set) var concealed = false
+    /// Screens of the system that fill the window and have their own buttons there.
+    private(set) var suspensions: Set<UUID> = []
+
+    /// From the window's edges to the middle of each button.
+    fileprivate(set) var leading: CGFloat = 38
+    fileprivate(set) var trailing: CGFloat = 38
+    fileprivate(set) var middle: CGFloat = 51
+    @ObservationIgnored fileprivate var measuredMiddle = false
+
+    static let size = Design.Size.touch
+
+    func suspend(_ id: UUID) { suspensions.insert(id) }
+    func resume(_ id: UUID) { suspensions.remove(id) }
+
+    /// The rooms a bar with this frame (in the window) leaves free so that nothing of it lies under a corner.
+    func room(in frame: CGRect, window: CGSize) -> CornerRoom {
+        CornerRoom.of(bar: frame, window: window, leading: place == nil ? nil : leading, trailing: lock ? trailing : nil, middle: middle)
+    }
+    /// Takes the place of a bar's own outermost buttons, once the bar has settled across the whole window.
+    fileprivate func measured(leading: CGFloat?, trailing: CGFloat?, middle: CGFloat) {
+        func half(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
+        guard (20...120).contains(middle) else { return }
+        if self.middle != half(middle) { self.middle = half(middle) }
+        measuredMiddle = true
+        // Window controls can push the leading buttons in; anything further is a bar caught in a transition.
+        if let leading, (22...160).contains(leading), self.leading != half(leading) { self.leading = half(leading) }
+        if let trailing, (22...80).contains(trailing), self.trailing != half(trailing) { self.trailing = half(trailing) }
+    }
+}
+
+/// Widths kept free at a bar's ends.
+struct CornerRoom: Equatable {
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+
+    /// Geometry only, so it can be checked: `leading` and `trailing` are the buttons' middles from the window's
+    /// edges (nil when that corner is empty), `middle` their height.
+    static func of(bar: CGRect, window: CGSize, leading: CGFloat?, trailing: CGFloat?, middle: CGFloat, size: CGFloat = 44, gap: CGFloat = 8) -> CornerRoom {
+        guard bar.minY < middle + size / 2, bar.maxY > middle - size / 2, bar.width > 0 else { return CornerRoom() }
+        var room = CornerRoom()
+        if let leading { room.leading = min(bar.width / 2, max(0, leading + size / 2 + gap - bar.minX)) }
+        if let trailing { room.trailing = min(bar.width / 2, max(0, bar.maxX - (window.width - trailing - size / 2 - gap))) }
+        return room
+    }
+}
+
+// MARK: The two windows
+
+/// Owns the corners for the life of the app. `follow` once at the app's root, outside anything rebuilt when the library locks.
+@MainActor final class CornerWindows {
+    static let shared = CornerWindows()
+    private var bag: Set<AnyCancellable> = []
+    private weak var model: AppModel?
+    private weak var host: UIWindow?
+    private var windows: [CornerWindow] = []
+
+    func follow(_ model: AppModel, in host: UIWindow) {
+        if self.host !== host {
+            self.host = host
+            windows.forEach { $0.isHidden = true }
+            windows = []
+            if let scene = host.windowScene {
+                windows = [CornerWindow(scene: scene, side: .leading, action: { [weak self] in self?.browse() }),
+                           CornerWindow(scene: scene, side: .trailing, action: { [weak self] in self?.model?.lockFromCorner() })]
+            }
+        }
+        if self.model !== model {
+            self.model = model
+            bag = []
+            let stage = model.stage
+            // Published values arrive before they are stored, so each is taken from its publisher.
+            let library = Publishers.CombineLatest4(model.$inVault, model.$unlockPrompt, model.$obscured, model.$destination)
+            let covering = stage.$state.map { $0.covering }.removeDuplicates()
+            let controls = stage.live.$controlsVisible.removeDuplicates()
+            let preview = model.$opened.map { $0 != nil }.removeDuplicates()
+            let albums = model.$playlistLibrary.combineLatest(model.$albumBrowserModal).map { $0 || $1 }.removeDuplicates()
+            let over = Publishers.CombineLatest4(covering, controls, preview, albums)
+            library.combineLatest(over).sink { [weak self] state in
+                let (inVault, unlocking, obscured, destination) = state.0
+                let (covering, controls, preview, albums) = state.1
+                let corners = Corners.shared, shown = !unlocking && !obscured
+                let place: Corners.Place? = !shown ? nil : destination == .browser && !covering && !preview && !albums ? .files : .browser
+                if corners.place != place { corners.place = place }
+                if corners.lock != (shown && inVault) { corners.lock = shown && inVault }
+                if corners.concealed != (covering && !controls) { corners.concealed = covering && !controls }
+                self?.arrange()
+            }.store(in: &bag)
+        }
+        arrange()
+    }
+
+    /// Stands the windows at their corners; also after the window changed size.
+    func arrange() {
+        guard let host, host.bounds.width > 0 else { return }
+        let corners = Corners.shared
+        if !corners.measuredMiddle {
+            let guess = max(host.safeAreaInsets.top, 0) + 27
+            if corners.middle != guess { corners.middle = guess }
+        }
+        let rightToLeft = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        for window in windows {
+            let leading = window.side == .leading
+            let inset = leading ? corners.leading : corners.trailing
+            let x = leading != rightToLeft ? inset : host.bounds.width - inset
+            window.stand(at: CGPoint(x: host.frame.minX + x, y: host.frame.minY + corners.middle))
+            window.overrideUserInterfaceStyle = host.overrideUserInterfaceStyle
+            window.tintColor = host.tintColor
+            let wanted = leading ? corners.place != nil : corners.lock
+            // Hidden windows take no touches; the face fades by itself first.
+            window.isUserInteractionEnabled = wanted && corners.suspensions.isEmpty
+            if window.isHidden { window.isHidden = false }
+        }
+    }
+
+    private func browse() {
+        guard let model, let place = Corners.shared.place else { return }
+        PanelRegistry.shared.leaveAll { [weak model] in
+            if place == .files { model?.leaveBrowser() } else { model?.openBrowser() }
+        }
+    }
+}
+
+/// Just big enough for its button and the glass around it. Never key: the keyboard and focus stay with the app.
+/// Small on purpose: a window as large as the screen would also decide about the status bar.
+@MainActor private final class CornerWindow: UIWindow {
+    let side: HorizontalEdge
+    private static let margin: CGFloat = 14
+
+    init(scene: UIWindowScene, side: HorizontalEdge, action: @escaping () -> Void) {
+        self.side = side
+        super.init(windowScene: scene)
+        windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 2)
+        backgroundColor = .clear
+        let host = UIHostingController(rootView: CornerFace(side: side, action: action))
+        host.view.backgroundColor = .clear
+        host.safeAreaRegions = []
+        rootViewController = host
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    override var canBecomeKey: Bool { false }
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: Self.margin, dy: Self.margin).contains(point) }
+
+    func stand(at centre: CGPoint) {
+        let side = Corners.size + Self.margin * 2
+        let frame = CGRect(x: centre.x - side / 2, y: centre.y - side / 2, width: side, height: side)
+        if self.frame != frame { self.frame = frame }
+    }
+}
+
+private struct CornerFace: View {
+    let side: HorizontalEdge
+    let action: () -> Void
+    private let corners = Corners.shared
+
+    var body: some View {
+        let shown = corners.suspensions.isEmpty && (side == .leading ? corners.place != nil : corners.lock)
+        let concealed = corners.concealed
+        ZStack {
+            if shown {
+                Button(action: action) {
+                    Group {
+                        if concealed { IconLabel(symbol: symbol).opacity(0) }
+                        else { IconLabel(symbol: symbol).floatingGlass(interactive: true).transition(.opacity) }
+                    }
+                    .frame(width: Corners.size, height: Corners.size).contentShape(Circle())
+                }
+                .buttonStyle(.press)
+                .disabled(concealed && side == .leading)
+                .accessibilityLabel(title).accessibilityIdentifier(identifier).accessibilityHidden(concealed && side == .leading)
+                .help(title)
+                .arrives(scale: 0.6)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .motion(Design.Motion.quick, value: shown)
+        .motion(Design.Motion.fade, value: concealed)
+        .onChange(of: [corners.leading, corners.trailing, corners.middle]) { _, _ in CornerWindows.shared.arrange() }
+        .onChange(of: shown) { _, _ in CornerWindows.shared.arrange() }
+    }
+    private var symbol: String { side == .trailing ? "lock.fill" : corners.place == .files ? "folder" : "globe" }
+    private var title: String { side == .trailing ? "Lock library" : corners.place == .files ? "Files" : "Browser" }
+    private var identifier: String { side == .trailing ? "library.lock" : corners.place == .files ? "browser.files" : "explorer.browser" }
+}
+
+/// Put once behind the app's root view: finds the window and follows its size.
+struct CornerAnchor: UIViewRepresentable {
+    let model: AppModel
+    func makeUIView(context: Context) -> AnchorView { let view = AnchorView(); view.model = model; view.isUserInteractionEnabled = false; return view }
+    func updateUIView(_ view: AnchorView, context: Context) { view.model = model }
+
+    final class AnchorView: UIView {
+        var model: AppModel?
+        override func didMoveToWindow() { super.didMoveToWindow(); follow() }
+        override func layoutSubviews() { super.layoutSubviews(); follow() }
+        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); CornerWindows.shared.arrange() }
+        private func follow() { if let window, let model { CornerWindows.shared.follow(model, in: window) } }
+    }
+}
+
+// MARK: Leaving panels
+
+/// The panels on screen, outermost first, so the browser corner can close them all and ask about unsaved work.
+@MainActor final class PanelRegistry {
+    static let shared = PanelRegistry()
+    struct Panel {
+        let id: UUID
+        var unsaved: Bool
+        /// Shows the panel's own question; it leaves and calls back if the answer is to discard.
+        let ask: (@escaping () -> Void) -> Void
+        let leave: () -> Void
+    }
+    private var panels: [Panel] = []
+
+    func opened(_ panel: Panel) { panels.removeAll { $0.id == panel.id }; panels.append(panel) }
+    func closed(_ id: UUID) { panels.removeAll { $0.id == id } }
+    func changed(_ id: UUID, unsaved: Bool) { if let index = panels.firstIndex(where: { $0.id == id }) { panels[index].unsaved = unsaved } }
+
+    func leaveAll(then action: @escaping () -> Void) {
+        if let panel = panels.last(where: \.unsaved) {
+            // One answer per panel with unsaved work, from the top down.
+            panel.ask { [weak self] in self?.changed(panel.id, unsaved: false); self?.leaveAll(then: action) }
+            return
+        }
+        // Closing the outermost closes everything on it.
+        let outermost = panels.first
+        panels = []
+        outermost?.leave()
+        action()
+    }
+}
+
+// MARK: Leaving the place free
+
+extension Corners {
+    /// The room `bar` leaves free, measured in its window; nil while it is on none.
+    fileprivate func room(of bar: UIView) -> CornerRoom? {
+        guard let window = bar.window else { return nil }
+        var frame = bar.convert(bar.bounds, to: window)
+        // Mirrored layouts put the leading corner on the right.
+        if bar.effectiveUserInterfaceLayoutDirection == .rightToLeft { frame.origin.x = window.bounds.width - frame.maxX }
+        return room(in: frame, window: window.bounds.size)
+    }
+}
+
+/// Lies behind a `CornerBar` and tells it what to leave free, and the height that puts its middle in line with the corners.
+private struct BarRoomReader: UIViewRepresentable {
+    let changed: (CornerRoom, CGFloat) -> Void
+    func makeUIView(context: Context) -> ReaderView { let view = ReaderView(); view.changed = changed; view.isUserInteractionEnabled = false; return view }
+    func updateUIView(_ view: ReaderView, context: Context) { view.changed = changed; view.read() }
+
+    final class ReaderView: UIView {
+        var changed: ((CornerRoom, CGFloat) -> Void)?
+        private var last: (CornerRoom, CGFloat)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow(); read()
+            // Again once the screen or sheet it came with has arrived.
+            Task { [weak self] in try? await Task.sleep(for: .milliseconds(600)); self?.read() }
+        }
+        override func layoutSubviews() { super.layoutSubviews(); read() }
+        func read() {
+            guard let window, let room = Corners.shared.room(of: self) else { return }
+            let height = max(Design.Size.touch, 2 * (Corners.shared.middle - convert(bounds, to: window).minY))
+            if let last, last == (room, height) { return }
+            last = (room, height)
+            Task { @MainActor [weak self] in self?.changed?(room, height) }
+        }
+    }
+}
+
+/// A bar the app draws itself, across the top of a screen: your controls between the two corners, in line
+/// with them. Give it the full width at the top of the safe area. In a pane, a sheet or a docked player that
+/// does not reach the corners it simply takes the whole width.
+struct CornerBar<Content: View>: View {
+    private let spacing: CGFloat
+    private let content: Content
+    @State private var room = CornerRoom(leading: 68, trailing: 0)
+    @State private var height: CGFloat = 54
+
+    init(spacing: CGFloat = Design.Space.s, @ViewBuilder content: () -> Content) { self.spacing = spacing; self.content = content() }
+    var body: some View {
+        // Read here so the bar moves over the moment a corner comes or goes.
+        let corners = Corners.shared
+        let _ = (corners.place, corners.lock, corners.leading, corners.trailing, corners.middle)
+        HStack(spacing: spacing) { content }
+            .padding(.leading, max(Design.Space.m, room.leading)).padding(.trailing, max(Design.Space.m, room.trailing))
+            .frame(maxWidth: .infinity)
+            .frame(height: height < 90 ? height : 54)
+            .background { BarRoomReader { room = $0; height = $1 } }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .motion(Design.Motion.quick, value: room)
+    }
+}
+
+/// Keeps a navigation bar's outer places free where they lie under the corners, puts Back beside the
+/// browser corner on pushed pages, and measures where the bar would have put the corner buttons.
+struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
+    private let items: Items
+    /// Nil until measured: a page fills the window unless it lies in a panel.
+    @State private var room: CornerRoom?
+    @State private var depth = 0
+    @Environment(\.insidePanel) private var insidePanel
+    @Environment(\.dismiss) private var dismiss
+    private let corners = Corners.shared
+
+    init(@ToolbarContentBuilder items: () -> Items) { self.items = items() }
+
+    private var keepsLeading: Bool { corners.place != nil && (room.map { $0.leading > 0 } ?? !insidePanel) }
+    private var keepsTrailing: Bool { corners.lock && (room.map { $0.trailing > 0 } ?? !insidePanel) }
+    /// The system's Back button would stand under the browser corner.
+    private var ownBack: Bool { depth > 0 && keepsLeading }
+
+    func body(content: Content) -> some View {
+        content
+            .navigationBarBackButtonHidden(ownBack)
+            .background {
+                // Follows the corners too: a corner that comes or goes changes what is measured.
+                PageProbe(keepsSwipe: ownBack, corners: [corners.place != nil, corners.lock]) { newDepth, newRoom in
+                    if depth != newDepth { depth = newDepth }
+                    if let newRoom, room != newRoom { room = newRoom }
+                }
+                .accessibilityHidden(true)
+            }
+            .toolbar { bar }
+    }
+    @ToolbarContentBuilder private var bar: some ToolbarContent {
+        if keepsLeading {
+            ToolbarItem(placement: .topBarLeading) { CornerGap(side: .leading) }.sharedBackgroundVisibility(.hidden)
+        }
+        if ownBack {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Back", systemImage: "chevron.backward") { dismiss() }
+                    .labelStyle(.iconOnly).keyboardShortcut("[", modifiers: .command).accessibilityIdentifier("page.back")
+            }
+        }
+        items
+        if keepsTrailing {
+            ToolbarItem(placement: .topBarPinnedTrailing) { CornerGap(side: .trailing) }.sharedBackgroundVisibility(.hidden)
+        }
+    }
+}
+
+/// An empty place in a navigation bar, exactly where a button would stand.
+private struct CornerGap: View {
+    let side: HorizontalEdge
+    var body: some View {
+        Color.clear.frame(width: Corners.size, height: Corners.size)
+            .background { CornerProbe(side: side) }
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Tells the corners where the gap came to stand, once its bar has settled.
+private struct CornerProbe: UIViewRepresentable {
+    let side: HorizontalEdge
+    func makeUIView(context: Context) -> ProbeView { let view = ProbeView(); view.side = side; view.isUserInteractionEnabled = false; return view }
+    func updateUIView(_ view: ProbeView, context: Context) {}
+
+    final class ProbeView: UIView {
+        var side = HorizontalEdge.leading
+        private var pending: Task<Void, Never>?
+        override func didMoveToWindow() { super.didMoveToWindow(); schedule() }
+        override func layoutSubviews() { super.layoutSubviews(); schedule() }
+        private func schedule() {
+            pending?.cancel()
+            guard window != nil else { return }
+            pending = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(450))
+                if !Task.isCancelled { self?.measure() }
+            }
+        }
+        private func measure() {
+            guard let window else { return }
+            var ancestor = superview
+            while let view = ancestor, !(view is UINavigationBar) { ancestor = view.superview }
+            guard let bar = ancestor else { return }
+            let frame = bar.convert(bar.bounds, to: window)
+            // Only the window's own bar tells: not a sheet's, nor one beside a docked player.
+            guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1 else { return }
+            let middle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+            let fromLeft = (side == .leading) == (bar.effectiveUserInterfaceLayoutDirection == .leftToRight)
+            let inset = fromLeft ? middle.x : window.bounds.width - middle.x
+            Corners.shared.measured(leading: side == .leading ? inset : nil, trailing: side == .trailing ? inset : nil, middle: middle.y)
+        }
+    }
+}
+
+/// How deep in its navigation stack a page lies and what its bar must leave free. Hiding the system's Back
+/// button also turns off the swipe from the left edge; this keeps it.
+private struct PageProbe: UIViewControllerRepresentable {
+    let keepsSwipe: Bool
+    let corners: [Bool]
+    let changed: (Int, CornerRoom?) -> Void
+    func makeUIViewController(context: Context) -> Controller { let controller = Controller(); controller.changed = changed; controller.keepsSwipe = keepsSwipe; return controller }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.changed = changed; controller.keepsSwipe = keepsSwipe; controller.report() }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var changed: ((Int, CornerRoom?) -> Void)?
+        var keepsSwipe = false { didSet { if keepsSwipe != oldValue { claimSwipe() } } }
+        private var visible = false
+        private var last: (Int, CornerRoom?)?
+        private weak var previous: (any UIGestureRecognizerDelegate)?
+        private weak var gesture: UIGestureRecognizer?
+
+        override func viewDidLoad() { super.viewDidLoad(); view.isUserInteractionEnabled = false; view.backgroundColor = .clear }
+        override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); report() }
+        override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); report() }
+        override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); visible = true; report(); claimSwipe() }
+        override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); visible = false; claimSwipe() }
+
+        func report() {
+            guard let navigation = navigationController else { return }
+            var page: UIViewController = self
+            while let parent = page.parent, parent !== navigation { page = parent }
+            let now = (navigation.viewControllers.firstIndex(of: page) ?? 0, Corners.shared.room(of: navigation.navigationBar))
+            if let last, last == now { return }
+            last = now
+            Task { @MainActor [weak self] in self?.changed?(now.0, now.1) }
+        }
+        private func claimSwipe() {
+            if visible, keepsSwipe {
+                guard let gesture = navigationController?.interactivePopGestureRecognizer, gesture.delegate !== self else { return }
+                previous = gesture.delegate; self.gesture = gesture
+                gesture.delegate = self; gesture.isEnabled = true
+            } else if let gesture, gesture.delegate === self { gesture.delegate = previous }
+        }
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let navigation = navigationController else { return false }
+            return navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil
+        }
+    }
+}
+
+private struct NoItems: ToolbarContent {
+    var shown = false
+    var body: some ToolbarContent { if shown { ToolbarItem(placement: .topBarTrailing) { EmptyView() } } }
+}
+private struct InsidePanelKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// Set by `PanelSheet`: the page starts without room for the corners until measured.
+    var insidePanel: Bool { get { self[InsidePanelKey.self] } set { self[InsidePanelKey.self] = newValue } }
+}
+
+private struct CornerSuspension: ViewModifier {
+    @State private var id = UUID()
+    func body(content: Content) -> some View {
+        content.onAppear { Corners.shared.suspend(id); CornerWindows.shared.arrange() }
+            .onDisappear { Corners.shared.resume(id); CornerWindows.shared.arrange() }
+    }
+}
+
+extension View {
+    /// The title of every page the app owns, in windows, sheets and covers alike; keeps the corners free.
+    func appNavigationTitle(_ title: LocalizedStringKey) -> some View {
+        navigationTitle(title).modifier(NavigationChrome { NoItems() })
+    }
+    func appNavigationTitle<S: StringProtocol>(_ title: S) -> some View {
+        navigationTitle(title).modifier(NavigationChrome { NoItems() })
+    }
+    /// With the page's own bar items, in the order given. Leading ones go to `.topBarLeading` (they follow the
+    /// browser corner and Back), trailing ones to `.topBarTrailing`; `.principal`, `.bottomBar` and
+    /// `.confirmationAction` as usual. Prefer this to a separate `.toolbar`, whose order beside the corners
+    /// is up to the system. Never use `.cancellationAction` or `.navigation` on a page that fills the window.
+    func appNavigationTitle<S: StringProtocol, Items: ToolbarContent>(_ title: S, @ToolbarContentBuilder items: () -> Items) -> some View {
+        navigationTitle(title).modifier(NavigationChrome(items: items))
+    }
+    /// For a system screen that fills the window and has its own buttons in the corners (document camera).
+    func hidesCorners() -> some View { modifier(CornerSuspension()) }
+}

@@ -1,8 +1,9 @@
 // File Manager shield scriptlets. Runs in the page's own JavaScript world at document start, in every
 // frame, before any page script. The app passes only data — scriptlet names and string arguments from
 // filter lists, keyed by host — and every behavior is implemented here; lists never supply code.
-// Each scriptlet is independent and wrapped so a failure can only disable that one rule.
-(function (rules) {
+// Each scriptlet is independent and wrapped so a failure can only disable that one rule. Built-in functions
+// are replaced through the page kit, so a page that checks them reads the originals.
+(function (rules, kit) {
   'use strict';
   const calls = rules && Object.prototype.hasOwnProperty.call(rules, location.hostname) ? rules[location.hostname] : null;
   if (!Array.isArray(calls) || calls.length === 0) return;
@@ -63,6 +64,197 @@
     }
   }
 
+  /// A value as trusted lists write it: a constant, `json:…`, a quoted string, `{"value": …}` or plain text.
+  function literal(raw) {
+    const text = typeof raw === 'string' ? raw : '', known = constant(text);
+    if (known) return known;
+    if (text.startsWith('json:')) { try { return { value: JSON.parse(text.slice(5)) }; } catch (_) { return null; } }
+    if (/^\{.*\}$/s.test(text)) { try { const parsed = JSON.parse(text); return { value: 'value' in parsed ? parsed.value : parsed }; } catch (_) { return null; } }
+    const quoted = /^(['"])(.*)\1$/s.exec(text);
+    return { value: quoted ? quoted[2] : text };
+  }
+
+  /// `name, value` pairs after a scriptlet's fixed arguments: `condition, x, includes, y`.
+  function extras(list) {
+    const out = {};
+    for (let i = 0; i + 1 < list.length; i += 2) if (/^[\w-]{1,24}$/.test(list[i])) out[list[i]] = list[i + 1];
+    return out;
+  }
+
+  /// What a rule replaces: `/pattern/flags` with `$1` groups, plain text, or everything (`*`).
+  function replacer(pattern, replacement) {
+    const regex = /^\/(.+)\/([gimsuy]*)$/s.exec(pattern || '');
+    let find;
+    try { find = regex ? new RegExp(regex[1], regex[2]) : pattern === '*' || !pattern ? /^[\s\S]*$/ : pattern; } catch (_) { return null; }
+    return text => {
+      if (typeof find === 'string') return text.split(find).join(replacement || '');
+      find.lastIndex = 0;
+      return text.replace(find, replacement || '');
+    };
+  }
+
+  function details(resource, init) {
+    const request = resource instanceof Request ? resource : null;
+    return { url: request ? request.url : String(resource), method: (init && init.method) || (request && request.method) || 'GET' };
+  }
+
+  /// Runs `edit(text, url)` over the answers of matching requests, fetched either way. `edit` returns the same
+  /// text when it changes nothing, and the page then gets the original answer.
+  function editResponses(properties, edit, useFetch, useXHR) {
+    const matches = requestMatcher(properties);
+    if (useFetch && typeof win.fetch === 'function') wrap(win, 'fetch', original => function (resource, init) {
+      const result = ReflectApply(original, this, arguments);
+      let info;
+      try { info = details(resource, init); } catch (_) { return result; }
+      if (!matches(info)) return result;
+      return result.then(response => response.clone().text().then(text => {
+        const next = edit(text, info.url);
+        if (next === text) return response;
+        const copy = new Response(next, { status: response.status, statusText: response.statusText, headers: response.headers });
+        for (const name of ['url', 'type', 'redirected']) { try { ObjectDefine(copy, name, { value: response[name], configurable: true }); } catch (_) {} }
+        return copy;
+      }).catch(() => response));
+    });
+    if (!useXHR || !win.XMLHttpRequest) return;
+    const proto = XMLHttpRequest.prototype, targets = new WeakMap(), done = new WeakMap();
+    wrap(proto, 'open', original => function (method, url) {
+      done.delete(this);
+      try { if (matches({ method: String(method), url: String(url) })) targets.set(this, String(url)); else targets.delete(this); } catch (_) {}
+      return ReflectApply(original, this, arguments);
+    });
+    const edited = (xhr, read) => {
+      if (xhr.readyState !== 4) return read();
+      if (!done.has(xhr)) { const text = read(); let next = text; try { next = edit(text, targets.get(xhr)); } catch (_) {} done.set(xhr, next); }
+      return done.get(xhr);
+    };
+    kit.getter(proto, 'responseText', (read, self) => targets.has(self) ? edited(self, read) : read());
+    kit.getter(proto, 'response', (read, self) => {
+      if (!targets.has(self)) return read();
+      if (self.responseType === '' || self.responseType === 'text') return edited(self, read);
+      if (self.responseType !== 'json' || self.readyState !== 4) return read();
+      if (!done.has(self)) {
+        const value = read();
+        let next = value;
+        try { const text = JSON.stringify(value), changed = edit(text, targets.get(self)); if (changed !== text) next = JSON.parse(changed); } catch (_) {}
+        done.set(self, next);
+      }
+      return done.get(self);
+    });
+  }
+
+  // MARK: JSON paths (uBlock Origin's syntax): `.a.b`, `..name`, `.*`, `[?.key=="x"]`, then `=value` to set or
+  // `+={…}` to add; without either, what the path names is removed.
+
+  function jsonPath(source) {
+    const text = String(source || '').trim();
+    let at = text[0] === '$' ? 1 : 0;
+    const take = pattern => { const found = pattern.exec(text.slice(at)); if (found) at += found[0].length; return found; };
+    const name = () => { const quoted = take(/^(["'])((?:\\.|(?!\1).)*)\1/); if (quoted) return quoted[2]; const plain = take(/^(?:\*|[\w$@-]+)/); return plain ? plain[0] : null; };
+    function steps(nested) {
+      const list = [];
+      while (at < text.length && list.length < 24) {
+        const deep = text.startsWith('..', at);
+        if (deep || text[at] === '.') {
+          at += deep ? 2 : 1;
+          if (text[at] === '[' && text[at + 1] !== '?') { at++; const key = name(); if (key === null || text[at++] !== ']') return null; list.push({ deep, key }); continue; }
+          if (text[at] === '[') { if (deep) list.push({ deep, key: '*' }); continue; }
+          const key = name();
+          if (key === null) return null;
+          list.push({ deep, key }); continue;
+        }
+        if (text.startsWith('[?', at)) {
+          at += 2;
+          const inner = steps(true);
+          if (!inner) return null;
+          const operator = take(/^(?:==|!=|\*=|\^=|\$=|<=|>=|<|>)/);
+          let value;
+          if (operator) {
+            const raw = take(/^(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|\/(?:\\.|[^/])+\/[a-z]*|[\w.+-]+)/);
+            if (!raw) return null;
+            const word = raw[0], close = word.lastIndexOf('/');
+            try { value = word[0] === "'" ? word.slice(1, -1) : word[0] === '/' ? new RegExp(word.slice(1, close), word.slice(close + 1).replace('g', '')) : JSON.parse(word); } catch (_) { value = word; }
+          }
+          if (text[at++] !== ']') return null;
+          list.push({ test: inner, operator: operator && operator[0], value }); continue;
+        }
+        if (text[at] === '[') { at++; const key = name(); if (key === null || text[at++] !== ']') return null; list.push({ key }); continue; }
+        if (nested || text[at] === '=' || text[at] === '+') break;
+        return null;
+      }
+      return list;
+    }
+    const path = steps(false);
+    if (!path || !path.length) return null;
+    if (at >= text.length) return { path, change: { kind: 'delete' } };
+    const add = text.startsWith('+=', at);
+    if (!add && text[at] !== '=') return null;
+    try { return { path, change: { kind: add ? 'add' : 'set', value: JSON.parse(text.slice(at + (add ? 2 : 1))) } }; } catch (_) { return null; }
+  }
+
+  /// Every `[owner, key, value]` a path names.
+  function jsonSelect(root, path, budget) {
+    let found = [[null, null, root]];
+    for (const step of path) {
+      const next = [];
+      for (const place of found) {
+        const value = place[2];
+        if (step.test) { if (jsonTest(value, step, budget)) next.push(place); continue; }
+        if (value === null || typeof value !== 'object') continue;
+        const pending = [value];
+        while (pending.length && budget.left-- > 0) {
+          const object = pending.pop();
+          for (const key of Object.keys(object)) {
+            if (step.key === '*' || step.key === key) next.push([object, key, object[key]]);
+            if (step.deep && object[key] !== null && typeof object[key] === 'object') pending.push(object[key]);
+          }
+        }
+      }
+      found = next;
+      if (!found.length) break;
+    }
+    return found;
+  }
+
+  function jsonTest(value, step, budget) {
+    const found = step.test.length ? jsonSelect(value, step.test, budget) : [[null, null, value]];
+    if (!step.operator) return found.length > 0;
+    const want = step.value;
+    return found.some(([, , item]) => {
+      if (want instanceof RegExp) return want.test(String(item)) === (step.operator !== '!=');
+      switch (step.operator) {
+        case '==': return item === want;
+        case '!=': return item !== want;
+        case '*=': return String(item).includes(want);
+        case '^=': return String(item).startsWith(want);
+        case '$=': return String(item).endsWith(want);
+        case '<': return item < want;
+        case '>': return item > want;
+        case '<=': return item <= want;
+        default: return item >= want;
+      }
+    });
+  }
+
+  /// Applies an edit in place; true when something changed.
+  function jsonEdit(object, rule) {
+    if (object === null || typeof object !== 'object') return false;
+    let changed = false;
+    // From the end, so removing an array's entries keeps the places of the others.
+    for (const [owner, key, value] of jsonSelect(object, rule.path, { left: 200000 }).reverse()) {
+      if (rule.change.kind === 'add') { if (value && typeof value === 'object') { Object.assign(value, rule.change.value); changed = true; } continue; }
+      if (!owner) continue;
+      if (rule.change.kind === 'set') owner[key] = rule.change.value;
+      else if (Array.isArray(owner)) owner.splice(Number(key), 1);
+      else delete owner[key];
+      changed = true;
+    }
+    return changed;
+  }
+
+  const jsonText = rule => text => { let object; try { object = JSON.parse(text); } catch (_) { return text; } return jsonEdit(object, rule) ? JSON.stringify(object) : text; };
+  const jsonLines = rule => text => text.split('\n').map(line => /^\s*[{[]/.test(line) ? jsonText(rule)(line) : line).join('\n');
+  const propsOf = list => { const at = list.indexOf('propsToMatch'); return at === -1 ? '' : list[at + 1]; };
+
   // Waits for each object along `chain` ("a.b.c") to exist, then hands the last owner and name to `apply`.
   function trapChain(chain, apply) {
     const step = (owner, path) => {
@@ -97,15 +289,15 @@
 
   function abort() { throw new ReferenceError(magic); }
 
+  /// Replaces a built-in: `make(original)` gives an ordinary function that uses `this` and its arguments.
   function wrap(owner, name, make) {
-    const original = owner && owner[name];
-    if (typeof original !== 'function') return;
-    const replacement = make(original);
-    try {
-      ObjectDefine(replacement, 'toString', { value: function () { return source(original); }, configurable: true });
-      owner[name] = replacement;
-    } catch (_) {}
+    if (!owner) return;
+    let replacement;
+    kit.method(owner, name, (original, self, args) => ReflectApply(replacement || (replacement = make(original)), self, args));
   }
+
+  /// The same for a function named by a path ("JSON.stringify"), once the page has it.
+  function wrapChain(chain, make) { trapChain(chain, (owner, name) => { if (typeof owner[name] === 'function') wrap(owner, name, make); }); }
 
   function onReady(run) {
     if (Doc.readyState === 'loading') Doc.addEventListener('DOMContentLoaded', run, { once: true });
@@ -175,7 +367,12 @@
     if (raw === 'emptyObj') return '{}';
     if (raw === 'emptyArr') return '[]';
     if (raw === 'emptyStr' || raw === undefined || raw === '') return '';
-    return '';
+    const filler = count => 'var a=function(b){return b};'.repeat(Math.ceil(count / 28)).slice(0, count);
+    const size = /^length:(\d{1,7})(?:-(\d{1,7}))?$/.exec(raw);
+    if (size) return filler(Math.min(1048576, Math.max(Number(size[1]), Math.floor((Number(size[1]) + Number(size[2] || size[1])) / 2))));
+    if (raw.startsWith('war:')) return '/* ' + raw.slice(4, 80) + ' google_ad_client */' + filler(24000);
+    // Only trusted lists get here with other text (checked when a list is compiled).
+    return raw;
   }
 
   const cookieValues = new Set(['', 'true', 'false', 'yes', 'y', 'no', 'n', 'ok', 'on', 'off', 'accept', 'accepted', 'notaccepted', 'reject',
@@ -313,16 +510,17 @@
         wrap(Response.prototype, 'json', original => function (...args) { return ReflectApply(original, this, args).then(clean); });
       }
     },
-    'prevent-fetch'(properties, body) {
+    'prevent-fetch'(properties, body, shape) {
       const matches = requestMatcher(properties);
+      let headers = { 'Content-Type': 'text/plain' }, type = /^(?:cors|opaque)$/.test(shape || '') ? shape : 'basic';
+      if (/^\{/.test(shape || '')) { try { const given = JSON.parse(shape); headers = given.headers || headers; type = given.type || type; } catch (_) {} }
       wrap(win, 'fetch', original => function (resource, init) {
-        let details;
-        try {
-          const request = resource instanceof Request ? resource : null;
-          details = { url: request ? request.url : String(resource), method: (init && init.method) || (request && request.method) || 'GET' };
-        } catch (_) { return ReflectApply(original, this, [resource, init]); }
-        if (!matches(details)) return ReflectApply(original, this, [resource, init]);
-        return Promise.resolve(new Response(responseBody(body), { status: 200, statusText: 'OK', headers: { 'Content-Type': 'text/plain' } }));
+        let info;
+        try { info = details(resource, init); } catch (_) { return ReflectApply(original, this, arguments); }
+        if (!matches(info)) return ReflectApply(original, this, arguments);
+        const response = new Response(responseBody(body), { status: 200, statusText: 'OK', headers });
+        try { for (const [name, value] of [['url', new URL(info.url, Doc.baseURI).href], ['type', type]]) ObjectDefine(response, name, { value, configurable: true }); } catch (_) {}
+        return Promise.resolve(response);
       });
     },
     'prevent-xhr'(properties, body) {
@@ -540,6 +738,230 @@
         SetTimeout(() => { try { win.stop(); } catch (_) {} }, Math.min(seconds * 1000, 600000));
       });
     },
+    // Text inside inline scripts and styles, changed before they run.
+    'replace-node-text'(nodeName, pattern, replacement, ...rest) {
+      const name = needle(nodeName), change = replacer(pattern, replacement), options = extras(rest);
+      if (!change || !pattern) return;
+      const has = options.includes || options.condition ? needle(options.includes || options.condition) : null, without = options.excludes ? needle(options.excludes) : null;
+      let left = Number(options.sedCount) || Infinity;
+      const own = Doc.currentScript;
+      const visit = node => {
+        if (left <= 0 || node === own || !name.test(node.nodeName.toLowerCase())) return;
+        const before = node.textContent;
+        if (has && !has.test(before) || without && without.test(before)) return;
+        const after = change(before);
+        if (after !== before) { node.textContent = after; left--; }
+      };
+      const observer = new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          visit(node);
+          // The parser adds a script first and its text after.
+          if (node.nodeType === 3 && node.parentNode && node.parentNode.childNodes.length === 1) visit(node.parentNode);
+        }
+        if (left <= 0) observer.disconnect();
+      });
+      observer.observe(Doc, { childList: true, subtree: true });
+      if (Doc.documentElement) for (const node of Doc.documentElement.getElementsByTagName('*')) visit(node);
+      if (options.stay === undefined) win.addEventListener('load', () => SetTimeout(() => observer.disconnect(), 5000), { once: true });
+    },
+    'replace-argument'(chain, position, raw, ...rest) {
+      const index = parseInt(position, 10), options = extras(rest), when = options.condition ? needle(options.condition) : null;
+      const swap = /^repl:\/(.+)\/(.*)\/([a-z]*)$/s.exec(raw || ''), value = swap ? null : literal(raw);
+      if (!(index >= 0 && index < 16) || !swap && !value) return;
+      const change = swap && replacer('/' + swap[1] + '/' + swap[3], swap[2]);
+      wrapChain(chain, original => function (...args) {
+        const old = args[index];
+        let match = true;
+        try { match = !when || when.test(typeof old === 'function' ? source(old) : typeof old === 'object' ? JSON.stringify(old) : old); } catch (_) { match = false; }
+        if (match) args[index] = change ? change(String(old)) : value.value;
+        return ReflectApply(original, this, args);
+      });
+    },
+    'replace-outbound-text'(chain, pattern, replacement, ...rest) {
+      const change = replacer(pattern, replacement), options = extras(rest), when = options.condition ? needle(options.condition) : null;
+      if (!change) return;
+      wrapChain(chain, original => function () { const out = ReflectApply(original, this, arguments); return typeof out === 'string' && (!when || when.test(out)) ? change(out) : out; });
+    },
+    // A page that fetches untouched functions from a frame it makes finds this window's guards there too.
+    'prevent-dom-bypass'(chain) {
+      wrapChain(chain, original => function (...args) {
+        const result = ReflectApply(original, this, args);
+        for (const node of args) {
+          if (!(node instanceof Element)) continue;
+          for (const frame of node.localName === 'iframe' ? [node] : node.getElementsByTagName('iframe')) { try { kit.enter(frame.contentWindow); } catch (_) {} }
+        }
+        return result;
+      });
+    },
+    'suppress-native-method'(chain, signature, how, stack) {
+      const wanted = String(signature || '').split(/\s*\|\s*/).map(part => { const quoted = /^"(.*)"$/s.exec(part); return part === '' ? null : needle(quoted ? quoted[1] : part); });
+      const trace = stack ? needle(stack) : null;
+      wrapChain(chain, original => function (...args) {
+        const matches = wanted.every((test, index) => !test || index < args.length && test.test(typeof args[index] === 'object' ? JSON.stringify(args[index]) : args[index]));
+        if (matches && (!trace || trace.test(new Error().stack))) { if (how === 'prevent') return undefined; abort(); }
+        return ReflectApply(original, this, args);
+      });
+    },
+    'set-value'(chain, raw) { const value = literal(raw); if (value) trapChain(chain, (owner, name) => defineConstant(owner, name, value.value)); },
+    'replace-fetch-response'(pattern, replacement, properties, ...rest) {
+      const change = replacer(pattern, replacement), options = extras(rest), when = options.includes ? needle(options.includes) : null;
+      if (change) editResponses(properties, text => !when || when.test(text) ? change(text) : text, true, false);
+    },
+    'replace-xhr-response'(pattern, replacement, properties) { const change = replacer(pattern, replacement); if (change) editResponses(properties, change, false, true); },
+    'json-edit'(path) {
+      const rule = jsonPath(path);
+      if (!rule) return;
+      const clean = object => { try { jsonEdit(object, rule); } catch (_) {} return object; };
+      wrap(JSON, 'parse', original => function () { return clean(ReflectApply(original, this, arguments)); });
+      if (win.Response) wrap(Response.prototype, 'json', original => function () { return ReflectApply(original, this, arguments).then(clean); });
+    },
+    'json-edit-fetch-response'(path, ...rest) { const rule = jsonPath(path); if (rule) editResponses(propsOf(rest), jsonText(rule), true, false); },
+    'json-edit-xhr-response'(path, ...rest) { const rule = jsonPath(path); if (rule) editResponses(propsOf(rest), jsonText(rule), false, true); },
+    'jsonl-edit-xhr-response'(path, ...rest) { const rule = jsonPath(path); if (rule) editResponses(propsOf(rest), jsonLines(rule), false, true); },
+    'jsonl-edit-fetch-response'(path, ...rest) { const rule = jsonPath(path); if (rule) editResponses(propsOf(rest), jsonLines(rule), true, false); },
+    'edit-inbound-object'(chain, position, path) {
+      const rule = jsonPath(path), index = parseInt(position, 10);
+      if (!rule || !(index >= 0 && index < 16)) return;
+      wrapChain(chain, original => function (...args) { try { if (args[index] && typeof args[index] === 'object') jsonEdit(args[index], rule); } catch (_) {} return ReflectApply(original, this, args); });
+    },
+    'edit-object-on-setter'(chain, path) {
+      const rule = jsonPath(String(path || '').replace(/^v2:/, ''));
+      if (!rule) return;
+      trapChain(chain, (owner, name) => {
+        const descriptor = ObjectDescriptor(owner, name);
+        if (descriptor && descriptor.configurable === false) return;
+        const edit = next => { try { jsonEdit(next, rule); } catch (_) {} return next; };
+        let value = edit(owner[name]);
+        try { ObjectDefine(owner, name, { configurable: true, enumerable: true, get() { return value; }, set(next) { value = edit(next); } }); } catch (_) {}
+      });
+    },
+    // Ads joined into a stream: their parts leave the manifest.
+    'xml-prune'(selector, check, url) {
+      if (!selector) return;
+      const xpath = /^xpath\((.*)\)$/s.exec(selector);
+      editResponses(url, text => {
+        if (!/^\s*</.test(text)) return text;
+        const xml = new DOMParser().parseFromString(text, 'text/xml');
+        if (xml.getElementsByTagName('parsererror').length) return text;
+        let nodes = [];
+        try {
+          if (check && !/^xpath\(/.test(check) && !xml.querySelector(check)) return text;
+          if (xpath) { const found = xml.evaluate(xpath[1], xml, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); for (let i = 0; i < found.snapshotLength; i++) nodes.push(found.snapshotItem(i)); }
+          else nodes = Array.from(xml.querySelectorAll(selector));
+        } catch (_) { return text; }
+        if (!nodes.length) return text;
+        for (const node of nodes) { if (node.nodeType === 2) node.ownerElement.removeAttribute(node.nodeName); else node.remove(); }
+        return new XMLSerializer().serializeToString(xml);
+      }, true, true);
+    },
+    'm3u-prune'(pattern, url) {
+      if (!pattern) return;
+      const regex = /^\/(.+)\/([gimsuy]*)$/s.exec(pattern), wanted = needle(pattern);
+      editResponses(url, text => {
+        if (!/^\s*#EXTM3U/.test(text)) return text;
+        if (regex && /[ms]/.test(regex[2])) { try { return text.replace(new RegExp(regex[1], regex[2].includes('g') ? regex[2] : regex[2] + 'g'), ''); } catch (_) { return text; } }
+        const lines = text.split(/\r?\n/), kept = [];
+        for (let i = 0; i < lines.length; i++) {
+          // A segment is its tags and the address after them.
+          if (/^#EXTINF/.test(lines[i])) {
+            let end = i + 1;
+            while (end < lines.length && (lines[end] === '' || lines[end][0] === '#')) end++;
+            if (end < lines.length && wanted.test(lines[end])) { i = end; continue; }
+          }
+          kept.push(lines[i]);
+        }
+        return kept.join('\n');
+      }, true, true);
+    },
+    'prevent-requestAnimationFrame'(search) {
+      const text = needle(search);
+      wrap(win, 'requestAnimationFrame', original => function (callback) { return ReflectApply(original, this, [text.test(source(callback)) ? function () {} : callback]); });
+    },
+    'prevent-innerHTML'(selector, pattern) {
+      const text = needle(pattern);
+      kit.setter(Element.prototype, 'innerHTML', (write, self, value) => { let match = false; try { match = (!selector || self.matches(selector)) && text.test(value); } catch (_) {} return match ? undefined : write(value); });
+    },
+    'prevent-canvas'(type) {
+      const kind = needle(type);
+      if (win.HTMLCanvasElement) wrap(HTMLCanvasElement.prototype, 'getContext', original => function (name) { return kind.test(name) ? null : ReflectApply(original, this, arguments); });
+    },
+    'set-attr'(selector, name, value) {
+      if (!selector || !/^[\w:-]{1,64}$/.test(name || '') || /^on/i.test(name)) return;
+      const copy = /^\[([\w:-]+)\]$/.exec(value || ''), plain = value || '';
+      if (!copy && !/^(?:|true|false|-?\d{1,5}|yes|no|on|off|none|hidden|visible|auto|unfill-optimized?|filled|unfilled|done|[\d,*%\s-]+)$/i.test(plain)) return;
+      observe(() => {
+        let nodes;
+        try { nodes = Doc.querySelectorAll(selector); } catch (_) { return; }
+        for (const node of nodes) {
+          const next = copy ? node.getAttribute(copy[1]) : plain;
+          if (next !== null && node.getAttribute(name) !== next && !/^\s*javascript:/i.test(next)) node.setAttribute(name, next);
+        }
+      }, true);
+    },
+    // What a page reads back about an element's style: detectors compare it with what they set.
+    'spoof-css'(selector, ...pairs) {
+      const shown = {};
+      for (let i = 0; i + 1 < pairs.length; i += 2) if (/^[\w-]{1,40}$/.test(pairs[i])) { shown[pairs[i]] = pairs[i + 1]; shown[pairs[i].replace(/-(\w)/g, (_, letter) => letter.toUpperCase())] = pairs[i + 1]; }
+      if (!selector || !Object.keys(shown).length) return;
+      const own = Object.prototype.hasOwnProperty, match = element => { try { return element.matches(selector); } catch (_) { return false; } };
+      wrap(win, 'getComputedStyle', original => function (element) {
+        const style = ReflectApply(original, this, arguments);
+        if (!element || !match(element)) return style;
+        return new Proxy(style, { get(target, key) {
+          if (typeof key === 'string' && own.call(shown, key)) return shown[key];
+          if (key === 'getPropertyValue') return name => own.call(shown, name) ? shown[name] : target.getPropertyValue(name);
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });
+      });
+      const height = parseFloat(shown.height), width = parseFloat(shown.width);
+      if (height > 0 || width > 0) wrap(Element.prototype, 'getBoundingClientRect', original => function () {
+        const rect = ReflectApply(original, this, arguments);
+        return match(this) ? new DOMRect(rect.x, rect.y, width > 0 ? width : rect.width, height > 0 ? height : rect.height) : rect;
+      });
+    },
+    'set-cookie-reload'(name, value, path) {
+      const before = Doc.cookie;
+      scriptlets.__cookie(name, value, path, false);
+      if (Doc.cookie === before || win !== win.top) return;
+      // Once: a site that refuses the cookie must not reload for ever.
+      try { if (win.sessionStorage.getItem('fm-reloaded') !== name) { win.sessionStorage.setItem('fm-reloaded', name); location.reload(); } } catch (_) {}
+    },
+    'set-session-value'(key, value) {
+      if (typeof key !== 'string' || key === '' || key.length > 256 || typeof value !== 'string' || value.length > 4096) return;
+      try { win.sessionStorage.setItem(key, value); } catch (_) {}
+    },
+    'click-element'(selectors, condition, delay) {
+      const steps = String(selectors || '').split(/\s*,\s*(?![^([]*[)\]])/).filter(Boolean).slice(0, 8);
+      if (!steps.length) return;
+      for (const item of String(condition || '').split(',')) {
+        const [, not, kind, key] = /^\s*(!?)(cookie|localStorage):([^=]+)/.exec(item) || [];
+        if (!kind) continue;
+        let has = false;
+        try { has = kind === 'cookie' ? ('; ' + Doc.cookie).includes('; ' + key + '=') : win.localStorage.getItem(key) !== null; } catch (_) {}
+        if (has === (not === '!')) return;
+      }
+      const until = Date.now() + 10000;
+      let at = 0;
+      const tick = () => {
+        let target = null;
+        try { target = Doc.querySelector(steps[at]); } catch (_) { return; }
+        if (target) { target.click(); at++; }
+        if (at < steps.length && Date.now() < until) SetTimeout(tick, 200);
+      };
+      onReady(() => SetTimeout(tick, Math.min(10000, Math.max(0, Number(delay) || 1))));
+    },
+    'override-element-method'(chain, selector, how) {
+      wrapChain(chain, original => function () {
+        let match = false;
+        try { match = !selector || this.matches(selector); } catch (_) {}
+        if (!match) return ReflectApply(original, this, arguments);
+        if (how === 'throw') abort();
+        return undefined;
+      });
+    },
+    'alert-buster'() { wrap(win, 'alert', () => function () { return undefined; }); },
+    'window-close-if'(pattern) { const text = needle(pattern); if (win === win.top && text.test(location.pathname + location.search)) { try { win.close(); } catch (_) {} } },
     'disable-newtab-links'() {
       Doc.addEventListener('click', event => {
         let target = event.target;
@@ -551,10 +973,10 @@
     }
   };
 
-  for (const call of calls.slice(0, 256)) {
+  for (const call of calls.slice(0, 400)) {
     if (!Array.isArray(call) || typeof call[0] !== 'string' || call[0].startsWith('__')) continue;
     const scriptlet = Object.prototype.hasOwnProperty.call(scriptlets, call[0]) ? scriptlets[call[0]] : null;
     if (typeof scriptlet !== 'function') continue;
-    try { scriptlet(...call.slice(1, 11).map(value => (typeof value === 'string' ? value : ''))); } catch (_) {}
+    try { scriptlet(...call.slice(1, 13).map(value => (typeof value === 'string' ? value : ''))); } catch (_) {}
   }
 })

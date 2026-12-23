@@ -49,6 +49,8 @@ struct PublicPlace {
     var search: String
     var opened: OpenFile?
     var preview: PreviewWorkspace
+    /// A document waiting behind the browser.
+    var parked: ParkedDocument?
 }
 
 /// A separate opaque window also covers sheets, Quick Look, and full-screen players.

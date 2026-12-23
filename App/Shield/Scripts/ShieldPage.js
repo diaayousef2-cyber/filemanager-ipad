@@ -195,11 +195,17 @@
     }
   }
 
+  /// Whether an ancestor is scanned anyway: the parser reports every element it adds, each inside the last.
+  function within(node, roots) {
+    for (let at = node.parentNode, depth = 0; at && depth < 64; at = at.parentNode, depth++) if (roots.has(at)) return true;
+    return false;
+  }
+
   function flushNames() {
     nameTimer = 0;
     const names = [], roots = deepRoots, changed = changedElements;
     deepRoots = new Set(); changedElements = new Set();
-    for (const root of roots) if (root.isConnected) collectNames(root, names);
+    for (const root of roots) if (root.isConnected && !within(root, roots)) collectNames(root, names);
     for (const element of changed) if (element.isConnected && !roots.has(element)) visit(element, names);
     for (let i = 0; i < names.length; i += 2000) post({ type: 'names', names: names.slice(i, i + 2000) });
   }
@@ -214,7 +220,20 @@
     if (!nameTimer) nameTimer = setTimeout(flushNames, sentNames.size === 0 ? 0 : 80);
   }
 
-  function hideSelectors(list) {
+  // Detectors add an empty element named like an ad and look whether it was hidden. Such bait is out of sight
+  // already (far off the page, or a pixel high), and an ad slot without anything in it shows nothing, so
+  // neither is hidden: there is nothing to detect, and nothing to see.
+  const offPage = [];
+  for (const side of ['left', 'top']) for (const gap of ['', ' ']) for (const far of ['-9', '-1', '-5']) offPage.push('[style*="position"][style*="' + side + ':' + gap + far + '" i]');
+  for (const side of ['height', 'width']) for (const gap of ['', ' ']) for (const size of ['0;', '0px', '1px', '2px']) for (const start of ['^="', '*=";', '*="; ', '*=" '])
+    offPage.push('[style' + start + side + ':' + gap + size + '" i]');
+  const spare = ':not(' + offPage.join(',') + ')';
+  const baitName = /(?:^|[.#])(?:adsbox|ad-?sense|ads?-?box|adblock|pub_\d+x\d+m?|text-?_?ads?(?:-links)?|ad-?_?text|ad-?_?placement|ad-?_?banner|banner-?_?ads?|adbadge|bannerad|sponsors?|afs_ads|ads?|advert|advertisement|google-ad|ad-?_?unit|ad-?_?zone|ad-?_?container)(?=$|[.#:])/i;
+  const filled = ':has(iframe,img,ins,a,video,object,embed,canvas,svg,script,div,span,picture)';
+  const careful = selector => selector + spare + (baitName.test(selector) ? filled : '');
+
+  /// Hides what lists name. `exact` selectors (the person's, a site's own) are used as they are.
+  function hideSelectors(list, exact) {
     if (!Array.isArray(list)) return 0;
     try {
       if (!sheet) sheet = new CSSStyleSheet();
@@ -224,12 +243,21 @@
     let added = 0;
     for (const selector of list.slice(0, 5000)) {
       if (typeof selector !== 'string') continue;
-      try { sheet.insertRule(selector + '{display:none!important}', sheet.cssRules.length); added++; } catch (_) {}
+      try { sheet.insertRule((exact === true ? selector : careful(selector)) + '{display:none!important}', sheet.cssRules.length); added++; } catch (_) {}
     }
     return added;
   }
 
-  if (Array.isArray(options.hidden) && options.hidden.length > 0) hideSelectors(options.hidden);
+  if (Array.isArray(options.hidden) && options.hidden.length > 0) hideSelectors(options.hidden, true);
+
+  // Styles lists give a site's own elements (`:style(…)`): mostly scrolling and blur that walls take away.
+  if (Array.isArray(options.styles) && options.styles.length > 0) {
+    hideSelectors([], true);
+    for (const [selector, style] of options.styles.slice(0, 512)) {
+      if (typeof selector !== 'string' || typeof style !== 'string' || /[{}@\\]|url\(|expression/i.test(style)) continue;
+      try { sheet.insertRule(selector + '{' + style + '}', sheet.cssRules.length); } catch (_) {}
+    }
+  }
 
   // MARK: Elements shown again
   // List selectors a person showed on this page carry `:not(:root[data-fm-show~="key"] *)` in WebKit's rules;
@@ -255,7 +283,9 @@
   // MARK: Procedural cosmetic filters (main frame)
 
   const procedural = top && Array.isArray(options.procedural) ? options.procedural.slice(0, 256) : [];
-  const operators = ['has-text', 'upward', 'remove', 'min-text-length', 'matches-css', 'matches-attr'];
+  const operators = ['has-text', 'upward', 'remove', 'min-text-length', 'matches-css', 'matches-css-before', 'matches-css-after', 'matches-attr',
+    'matches-path', 'matches-media', 'others', 'xpath', 'watch-attr', 'style', 'remove-attr', 'remove-class'];
+  const actions = new Set(['remove', 'style', 'remove-attr', 'remove-class']);
 
   function textTest(raw) {
     const regex = /^\/(.+)\/([imsu]*)$/.exec(raw);
@@ -318,12 +348,13 @@
         }
         return output;
       }
-      case 'matches-css': {
+      case 'matches-css': case 'matches-css-before': case 'matches-css-after': {
+        const pseudo = step.name === 'matches-css' ? null : step.name.replace('matches-css-', '::');
         const colon = step.argument.indexOf(':');
         if (colon <= 0) return [];
         const property = step.argument.slice(0, colon).trim(), test = textTest(step.argument.slice(colon + 1).trim());
         if (!test) return [];
-        for (const node of nodes) { try { if (test(getComputedStyle(node).getPropertyValue(property))) output.push(node); } catch (_) {} }
+        for (const node of nodes) { try { if (test(getComputedStyle(node, pseudo).getPropertyValue(property))) output.push(node); } catch (_) {} }
         return output;
       }
       case 'matches-attr': {
@@ -338,23 +369,56 @@
         }
         return output;
       }
-      case 'remove': return nodes;
-      default: return [];
+      case 'matches-path': { const test = textTest(step.argument); return test && test(location.pathname + location.search) ? nodes : []; }
+      case 'matches-media': return matchMedia(step.argument).matches ? nodes : [];
+      case 'others': {
+        // Everything beside the element and its ancestors.
+        const keep = new Set();
+        for (const node of nodes) for (let at = node; at && at !== document.documentElement; at = at.parentElement) keep.add(at);
+        const others = new Set();
+        for (const node of keep) { const parent = node.parentElement; if (parent && node !== document.body) for (const child of parent.children) if (!keep.has(child) && !child.matches('script,style,link')) others.add(child); }
+        return Array.from(others);
+      }
+      case 'xpath': {
+        const found = new Set();
+        for (const node of nodes) {
+          try { const result = document.evaluate(step.argument, node, null, XPathResult.UNORDERED_NODE_SNAPSHOT_TYPE, null); for (let i = 0; i < Math.min(2000, result.snapshotLength); i++) if (result.snapshotItem(i).nodeType === 1) found.add(result.snapshotItem(i)); } catch (_) {}
+        }
+        return Array.from(found);
+      }
+      case 'watch-attr': return nodes;
+      default: return actions.has(step.name) ? nodes : [];
     }
   }
 
   const compiled = procedural.map(parseProcedural).filter(Boolean);
+  const watchesAttributes = compiled.some(rule => rule.steps.some(step => step.name === 'remove-attr' || step.name === 'remove-class' || step.name === 'watch-attr'));
   const hiddenNodes = new WeakSet();
   let hiddenCount = 0, reported = 0, runs = 0, scheduled = false;
+
+  function change(node, action) {
+    const quoted = /^"(.*)"$|^'(.*)'$/.exec(action.argument), name = quoted ? quoted[1] || quoted[2] || '' : action.argument;
+    if (action.name === 'style') {
+      if (hiddenNodes.has(node) || /[{}@\\]|url\(/i.test(action.argument)) return;
+      hiddenNodes.add(node);
+      for (const part of action.argument.split(';')) { const [property, value] = part.split(/:(.*)/s); if (value) node.style.setProperty(property.trim(), value.replace(/!\s*important/i, '').trim(), /!\s*important/i.test(value) ? 'important' : ''); }
+      return;
+    }
+    const test = /^\/.+\/[a-z]*$/.test(name) ? textTest(name) : value => value === name;
+    if (!test) return;
+    if (action.name === 'remove-attr') { for (const attribute of Array.from(node.attributes)) if (test(attribute.name)) node.removeAttribute(attribute.name); }
+    else for (const item of Array.from(node.classList)) if (test(item)) node.classList.remove(item);
+  }
 
   function runProcedural() {
     scheduled = false;
     runs++;
     for (const rule of compiled) {
       let nodes;
-      try { nodes = Array.from(document.querySelectorAll(rule.base || '*')).slice(0, 2000); } catch (_) { continue; }
+      try { nodes = !rule.base && rule.steps[0] && rule.steps[0].name === 'xpath' ? [document] : Array.from(document.querySelectorAll(rule.base || '*')).slice(0, 2000); } catch (_) { continue; }
       for (const step of rule.steps) { if (nodes.length === 0) break; nodes = apply(nodes, step); }
-      const remove = rule.steps.some(step => step.name === 'remove');
+      const action = rule.steps.find(step => actions.has(step.name)), remove = action && action.name === 'remove';
+      if (action && !remove) { for (const node of nodes) { try { change(node, action); } catch (_) {} } continue; }
       for (const node of nodes) {
         if (hiddenNodes.has(node)) continue;
         hiddenNodes.add(node);
@@ -376,7 +440,7 @@
   if (compiled.length > 0) {
     const start = () => {
       runProcedural();
-      new MutationObserver(scheduleProcedural).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      new MutationObserver(scheduleProcedural).observe(document.documentElement, { childList: true, subtree: true, characterData: true, ...(watchesAttributes ? { attributes: true, attributeFilter: ['class', 'style', 'id', 'hidden'] } : {}) });
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
   }
@@ -510,7 +574,8 @@
     '\\bad[\\s-]?block', '\\bads?[\\s-]blocker', '\\bdisable (?:your |the )?(?:ad|content)', 'whitelist (?:us|this|our)', 'allow ?list (?:us|this|our)',
     'turn off (?:your |the )?ad', 'pause (?:your |the )?ad', 'bloqueur de pub', 'bloqueur d.annonces', 'werbe-?blocker', 'bloqueador de anuncios',
     'blocco degli annunci', 'blocco pubblicit', 'блокировщик рекламы', 'reklam engelleyici', 'مانع الإعلانات', 'مانع الاعلانات',
-    'حاجب الإعلانات', 'حاجب الاعلانات', 'حجب الإعلانات', 'حجب الاعلانات'
+    'حاجب الإعلانات', 'حاجب الاعلانات', 'حجب الإعلانات', 'حجب الاعلانات', 'تعطيل (?:مانع|حاجب)', 'desactiv\\w* (?:tu|el|su) bloqueador', 'bloqueador de (?:publicidad|an[uú]ncios)',
+    'reklamblock', 'annonsblock', 'blokowani[ea] reklam', '広告ブロック', '广告(?:拦截|屏蔽)', '廣告(?:攔截|封鎖)', '광고 ?차단', '\\ballow ads (?:on|to)', 'advertising blocker'
   ].join('|'), 'i');
   let wall = null, wallReported = false, wallChecks = 0;
 
@@ -528,7 +593,7 @@
         try { style = getComputedStyle(node); } catch (_) { break; }
         if (!positioned(style) || style.display === 'none' || style.visibility === 'hidden') continue;
         if (coverage(node.getBoundingClientRect()) < 0.2) continue;
-        const text = node.textContent || '';
+        const text = (node.innerText || node.textContent || '') + (node.shadowRoot ? node.shadowRoot.textContent : '');
         if (text.length > 6000 || text.length < 12) continue;
         if (wallText.test(text)) return node;
       }
@@ -578,6 +643,13 @@
     return removed > 0;
   }
 
+  /// Sites put a wall back, or lock scrolling again: it is taken away for as long as they keep trying (a while).
+  function keepOpen() {
+    let rounds = 0;
+    const again = () => { if (++rounds > 12) return; if (findWall()) removeWall(); else if (rounds < 4) unlockPage(); setTimeout(again, rounds < 6 ? 700 : 3000); };
+    setTimeout(again, 400);
+  }
+
   function checkWall() {
     if (wallReported || !wallOptions.detect || !top) return;
     wallChecks++;
@@ -586,24 +658,38 @@
     wall = found;
     wallReported = true;
     const removed = wallOptions.remove === true && removeWall();
-    post({ type: 'wall', removed });
+    if (removed) keepOpen();
+    // What the app needs to choose between taking the wall away and loading the page again: is there a page
+    // under it, has something been typed that a reload would lose, and how old is the page.
+    const fields = Array.from(document.querySelectorAll('textarea,input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])')).slice(0, 200);
+    post({ type: 'wall', removed, age: Math.round(performance.now()), typed: fields.some(field => field.value && field.value !== field.defaultValue),
+      content: (document.body.innerText || '').length - (found.innerText || '').length > 600 || !!document.querySelector('video,article,main img') });
   }
 
   if (wallOptions.detect && top) {
-    let wallTimer = 0;
+    let wallTimer = 0, last = 0, observer = null, stopping = 0;
     const scheduleWall = () => {
-      if (wallReported || wallTimer || wallChecks > 40) return;
-      wallTimer = setTimeout(() => { wallTimer = 0; checkWall(); }, 500);
+      if (wallReported || wallTimer || wallChecks > 60) return;
+      wallTimer = setTimeout(() => { wallTimer = 0; checkWall(); }, wallChecks < 6 ? 150 : 500);
     };
-    const startWall = () => {
+    // Walls appear within seconds of loading; after 30 only the person's own taps and new pages look again.
+    const watchWall = () => {
       checkWall();
-      const observer = new MutationObserver(scheduleWall);
+      if (observer) observer.disconnect();
+      observer = new MutationObserver(scheduleWall);
       observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
-      // Walls appear within seconds of loading; stop watching after 30.
-      setTimeout(() => observer.disconnect(), 30000);
-      for (const delay of [1500, 4000, 9000]) setTimeout(checkWall, delay);
+      clearTimeout(stopping);
+      stopping = setTimeout(() => observer.disconnect(), 30000);
+      for (const delay of [700, 1500, 4000, 9000, 20000]) setTimeout(checkWall, delay);
     };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startWall, { once: true }); else startWall();
+    const look = () => { const now = performance.now(); if (now - last > 3000) { last = now; setTimeout(checkWall, 400); } };
+    window.addEventListener('pointerup', look, { capture: true, passive: true });
+    // A site that changes pages without loading starts over.
+    let address = location.pathname;
+    const moved = () => { if (address === location.pathname) return; address = location.pathname; wallReported = false; wallChecks = 0; watchWall(); };
+    if (globalThis.navigation && navigation.addEventListener) navigation.addEventListener('currententrychange', moved);
+    window.addEventListener('popstate', moved);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchWall, { once: true }); else watchWall();
   }
 
   // How many elements each selector matches now (-1 when the selector is not valid CSS), for the inspector.
@@ -621,7 +707,7 @@
   window.__fmShield = Object.freeze({
     hide: hideSelectors,
     count: countSelectors,
-    removeWall,
+    removeWall: () => { const removed = removeWall(); if (removed) keepOpen(); return removed; },
     zapper(command, value) {
       switch (command) {
         case 'start': return startZapper();

@@ -43,6 +43,22 @@ public struct ItemAnnotation: Codable, Hashable, Sendable {
         try value.validate(privateMode: privateMode)
         return value
     }
+    /// The parts of a private record's metadata that can be read. Something another version wrote
+    /// differently must not take the description beside it along, nor the record that holds it.
+    static func surviving(_ data: Data) -> Self? {
+        if let whole = try? decode(data, privateMode: true) { return whole.isEmpty ? nil : whole }
+        struct Part<Value: Decodable>: Decodable {
+            let value: Value?
+            init(from decoder: Decoder) throws { value = try? decoder.singleValueContainer().decode(Value.self) }
+        }
+        struct Parts: Decodable { var note: Part<String>?, alwaysLoop: Part<ABLoop>?, folderArtwork: Part<AlbumCover>? }
+        guard data.count <= maximumEncodedBytes, let parts = try? JSONDecoder().decode(Parts.self, from: data) else { return nil }
+        let kept = [Self(note: parts.note?.value), Self(alwaysLoop: parts.alwaysLoop?.value), Self(folderArtwork: parts.folderArtwork?.value)]
+            .filter { (try? $0.validate(privateMode: true)) != nil }
+        let result = Self(note: kept.lazy.compactMap(\.note).first, alwaysLoop: kept.lazy.compactMap(\.alwaysLoop).first,
+                          folderArtwork: kept.lazy.compactMap(\.folderArtwork).first)
+        return result.isEmpty ? nil : result
+    }
 }
 
 /// Field-level edits are merged inside the store actor so independent
