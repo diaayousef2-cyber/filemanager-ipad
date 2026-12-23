@@ -257,11 +257,11 @@ import FileManagerCore
         let view = coordinator.makeView()
         defer { coordinator.tearDown() }
         let collection = try XCTUnwrap(view.subviews.compactMap { $0 as? ExplorerUICollectionView }.first)
-        func rows() -> Int { (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) } }
+        func shownRows() -> Int { (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) } }
         var state = ExplorerCollectionState(); state.context = model.listingContext; state.listing = rows
         coordinator.update(state)
         let position = try XCTUnwrap(coordinator.indexPath(for: projects.id))
-        XCTAssertNotNil(coordinator.entry(at: position)); XCTAssertEqual(rows(), state.listing.items.count)
+        XCTAssertNotNil(coordinator.entry(at: position)); XCTAssertEqual(shownRows(), state.listing.items.count)
         model.openFolder(projects)
         // No await: refresh() for Projects has not begun, and UIKit still has the old state.
         XCTAssertEqual(origin.request, model.folderReadOrigin.request)
@@ -271,11 +271,11 @@ import FileManagerCore
         XCTAssertNil(coordinator.entry(at: position))
         state.context = model.listingContext
         coordinator.update(state)
-        XCTAssertEqual(rows(), 0, "no row of the folder before under the new title"); XCTAssertNil(coordinator.indexPath(for: projects.id))
+        XCTAssertEqual(shownRows(), 0, "no row of the folder before under the new title"); XCTAssertNil(coordinator.indexPath(for: projects.id))
         try await settle(model)
         state.listing = model.listing
         coordinator.update(state)
-        XCTAssertEqual(rows(), model.listing.items.count)
+        XCTAssertEqual(shownRows(), model.listing.items.count)
         XCTAssertEqual(model.listing.context, model.listingContext)
         XCTAssertFalse(model.visible.contains { $0.id == projects.id })
     }

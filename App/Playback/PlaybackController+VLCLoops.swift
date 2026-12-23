@@ -367,7 +367,7 @@ extension PlaybackController {
         arrange()
         prepareStandbys(for: loopApplied, at: cue)
         scheduleTurn()
-        watchFront(next, from: next.time?.value)
+        watchFront(next, from: next.time.value)
         return true
     }
 
@@ -377,7 +377,7 @@ extension PlaybackController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak player] in
             MainActor.assumeIsolated {
                 guard let self, let player, self.vlc === player, self.playing, !self.scrubbing, !self.holdingTurn, !self.buffering,
-                      self.successor == nil, let loop = self.loopApplied, player.time?.value == time else { return }
+                      self.successor == nil, let loop = self.loopApplied, player.time.value == time else { return }
                 self.standbyFailures += 1
                 self.seekVLC(player, to: loop.start)
             }
