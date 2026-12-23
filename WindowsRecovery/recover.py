@@ -1,6 +1,6 @@
 """Offline, read-only recovery for File Manager's private library.
 
-Format v2 opens with the library's 4-16 digit passcode. Keep your passcode safe.
+Format v2 opens with the library's passcode (4 to 6 digits, up to 16 in older versions). Keep your passcode safe.
 Format v1 (older backups) opens with its
 passphrase. No device key, Apple service,
 network request or original installation is needed. Secrets are prompted, never accepted
@@ -193,8 +193,9 @@ def _uuid(value):
         raise RecoveryError("Invalid key metadata.") from error
 
 
-def read_catalog_v2(directory):
-    failure = None
+def read_catalogs_v2(directory):
+    """Every catalog copy that reads and differs from the one before it; usually one."""
+    found, failure = [], None
     for name in CATALOG_NAMES:
         path = Path(directory) / name
         if not path.exists():
@@ -212,10 +213,17 @@ def read_catalog_v2(directory):
                 catalog["passcode"] = (_b64(slot.get("salt"), 16), iterations, _b64(slot.get("wrappedKey"), 60))
             if raw.get("spare") is not None:
                 catalog["spare"] = _b64(raw["spare"], 92)
-            return catalog
+            if catalog not in found:
+                found.append(catalog)
         except (RecoveryError, OSError) as error:
             failure = error
-    raise failure or RecoveryError("No library catalog was found in this folder.")
+    if not found:
+        raise failure or RecoveryError("No library catalog was found in this folder.")
+    return found
+
+
+def read_catalog_v2(directory):
+    return read_catalogs_v2(directory)[0]
 
 
 def _hkdf(material, salt, info):
@@ -238,19 +246,28 @@ def _try_passcode(slot, vault_bytes, digits):
 
 
 def open_passcode_v2(directory, digits):
-    catalog = read_catalog_v2(directory)
-    if catalog["passcode"] is None:
+    digits, catalogs = normalize_passcode(digits), read_catalogs_v2(directory)
+    if all(catalog["passcode"] is None for catalog in catalogs):
         raise RecoveryError("This library has no passcode.")
-    master = _try_passcode(catalog["passcode"], catalog["vault"].bytes, normalize_passcode(digits))
-    if master is None:
-        raise RecoveryError("Incorrect passcode.")
-    return master, catalog
+    # A copy damaged inside a key looks like a wrong passcode; the other one may still open.
+    for catalog in catalogs:
+        master = catalog["passcode"] and _try_passcode(catalog["passcode"], catalog["vault"].bytes, digits)
+        if master:
+            spares = [other["spare"] for other in [catalog] + catalogs if other["spare"] is not None]
+            return master, dict(catalog, spares=spares)
+    raise RecoveryError("Incorrect passcode.")
 
 
 def open_spare(catalog, master):
-    if catalog["spare"] is None:
+    if not catalog["spares"]:
         return None
-    plain = unseal(master, catalog["spare"], b"FileManager/spare/v2" + catalog["vault"].bytes)
+    for index, sealed in enumerate(catalog["spares"]):
+        try:
+            plain = unseal(master, sealed, b"FileManager/spare/v2" + catalog["vault"].bytes)
+            break
+        except InvalidTag:
+            if index == len(catalog["spares"]) - 1:
+                raise RecoveryError("The reference to the second library is damaged.")
     if len(plain) != 64:
         raise RecoveryError("Invalid second library reference.")
     return plain[:32], uuid.UUID(bytes=plain[32:48]), uuid.UUID(bytes=plain[48:64])
@@ -408,8 +425,9 @@ def _blob_keys(master, blob_id, domain):
     return key(b"header"), key(b"payload")
 
 
-def read_chunked(path, master, domain, limit, expected_id=None):
-    """Decrypts a whole chunked file (header, HMAC, AES-GCM records) into memory."""
+def read_chunks(path, master, domain, limit, expected_id=None):
+    """Decrypts a chunked file (header, HMAC, AES-GCM records) into memory: its ID and one entry per
+    chunk, None for a damaged one. Raises when the header itself is damaged."""
     info = regular(path)
     with path.open("rb") as handle:
         header = handle.read(64)
@@ -427,21 +445,71 @@ def read_chunked(path, master, domain, limit, expected_id=None):
         for index in range(chunks):
             length = min(CHUNK, size - index * CHUNK)
             record = handle.read(length + 28)
-            if len(record) != length + 28:
-                raise RecoveryError("Truncated encrypted file.")
-            parts.append(cipher.decrypt(record[:12], record[12:], header[:32] + struct.pack("<Q", index)))
-    return blob_id, b"".join(parts)
+            try:
+                parts.append(cipher.decrypt(record[:12], record[12:], header[:32] + struct.pack("<Q", index)))
+            except (InvalidTag, ValueError):
+                parts.append(None)
+    return blob_id, parts
 
 
-def _classify(data, offset, length, authentication_failed):
-    """'tail' for bytes an interrupted append can leave, 'damage' otherwise."""
-    if all(byte == 0 for byte in data[offset:]):
-        return "tail"
-    if length is None or length > len(data) - offset - 4:
-        return "tail"
-    if authentication_failed and offset + 4 + length == len(data):
-        return "tail"
-    return "damage"
+def surviving_items(parts):
+    """The records of a damaged snapshot that can still be read: those before the first damaged
+    chunk and those after the last one. Records follow each other without a break, so the right
+    place to start again is the one from which they reach the exact end."""
+    items, head = [], b"".join(parts[:parts.index(None)] if None in parts else parts)
+    reader = _Reader(head)
+    try:
+        if bytes(reader.take(4)) == b"FMI2" and reader.unpack("<I") == 1:
+            for _ in range(min(reader.unpack("<Q"), MAX_ITEMS)):
+                items.append(_decode_item(reader))
+    except UnsupportedInventoryError:
+        raise
+    except RecoveryError:
+        pass
+    if None not in parts:
+        return items
+    tail = b"".join(parts[len(parts) - parts[::-1].index(None):])
+    for start in range(min(len(tail), 512 + 16384)):
+        reader, found = _Reader(tail), []
+        reader.offset = start
+        try:
+            while reader.remaining:
+                found.append(_decode_item(reader))
+        except RecoveryError:
+            continue
+        return items + found
+    return items
+
+
+def _replay(data, journal_id, master, only_first=False):
+    """The changes of a journal in order, as (change, exact). After a damaged record the later ones
+    follow with exact False: each holds the complete new state of the items it names. Ends with
+    (None, damaged). Bytes an interrupted append can leave at the end are not damage."""
+    cipher = AESGCM(_hkdf(master, journal_id.bytes, b"FileManager/journal/v2"))
+    offset, sequence, exact = 24, 0, True
+    while offset < len(data):
+        length = struct.unpack("<I", data[offset:offset + 4])[0] if len(data) - offset >= 4 else None
+        if length is None or 28 <= length <= RECORD_LIMIT and length > len(data) - offset - 4 or not any(data[offset:]):
+            break
+        if not 28 <= length <= RECORD_LIMIT:
+            exact = False
+            break
+        sealed = data[offset + 4:offset + 4 + length]
+        aad = b"FileManager/journal/v2" + journal_id.bytes + struct.pack("<Q", sequence)
+        try:
+            change = decode_change(cipher.decrypt(sealed[:12], sealed[12:], aad))
+        except UnsupportedInventoryError:
+            raise
+        except (InvalidTag, RecoveryError):
+            exact = False
+        else:
+            if (yield change, exact) is False:  # It does not fit the records it was made for.
+                exact = False
+        if only_first:
+            break
+        sequence += 1
+        offset += 4 + length
+    yield None, not exact
 
 
 def load_inventory_v2(directory, master):
@@ -450,107 +518,122 @@ def load_inventory_v2(directory, master):
     Returns (records, incomplete, hints, removed): the best surviving file list, whether
     anything was left out, the newest journal record per storage ID for naming files without
     a record, and the storage IDs whose deletion the journal records (never recovered).
-    Falls back to the previous snapshot, then to an empty list, exactly like the app.
+    Every record that still authenticates is used, wherever it is, exactly like the app.
     """
     journal = None
     path = directory / "journal.dat"
     try:
         data = read_bounded(path, JOURNAL_LIMIT)
-        if len(data) >= 24 and data[:8] == b"FMJ2\x01\x00\x00\x00":
+        if len(data) >= 24:
             journal = (data, uuid.UUID(bytes=data[8:24]))
     except (RecoveryError, OSError):
         pass
-    journal_unreadable = journal is None and path.exists()
+    sound = journal is not None and journal[0][:8] == b"FMJ2\x01\x00\x00\x00"
+
+    def resolve(*known):
+        """The journal with the snapshot it really follows. Nothing authenticates its header, but every
+        record is bound to its snapshot: when the header is damaged, the first record tells."""
+        nonlocal journal, sound
+        for candidate in known:
+            if journal is None or candidate is None:
+                continue
+            if candidate == journal[1]:
+                return
+            change, _state = next(_replay(journal[0], candidate, master, only_first=True))
+            if change is not None:
+                journal, sound = (journal[0], candidate), False
+                return
 
     def snapshot(name):
-        try:
-            snapshot_id, plain = read_chunked(directory / name, master, b"inventory", SNAPSHOT_LIMIT)
-            items = decode_snapshot(plain)
-        except UnsupportedInventoryError:
-            raise
-        except (RecoveryError, InvalidTag, OSError):
+        """(its ID or None, records, intact), or None when there is no file."""
+        if not (directory / name).exists():
             return None
-        return (items, snapshot_id) if len({i["id"] for i in items}) == len(items) else None
-
-    base, rebuilt = snapshot("inventory.dat"), False
-    if base is None:
-        base = snapshot("inventory-previous.dat")
-        if base is None or journal is None or journal[1] != base[1]:
-            rebuilt = True
-    items, snapshot_id = base if base else ([], None)
-    by_id = {item["id"]: item for item in items}
-    damaged, hints, removed = journal_unreadable, {}, set()
-
-    def records(data, journal_id):
-        key = _hkdf(master, journal_id.bytes, b"FileManager/journal/v2")
-        cipher, offset, sequence = AESGCM(key), 24, 0
-        while offset < len(data):
-            if len(data) - offset < 4:
-                yield None, _classify(data, offset, None, False)
-                return
-            length = struct.unpack("<I", data[offset:offset + 4])[0]
-            if not 28 <= length <= RECORD_LIMIT or length > len(data) - offset - 4:
-                yield None, _classify(data, offset, length, False)
-                return
-            sealed = data[offset + 4:offset + 4 + length]
-            aad = b"FileManager/journal/v2" + journal_id.bytes + struct.pack("<Q", sequence)
+        try:
+            snapshot_id, parts = read_chunks(directory / name, master, b"inventory", SNAPSHOT_LIMIT)
+        except (RecoveryError, OSError):
+            return None, [], False
+        if None not in parts:
             try:
-                change = decode_change(cipher.decrypt(sealed[:12], sealed[12:], aad))
-            except InvalidTag:
-                yield None, _classify(data, offset, length, True)
-                return
+                items = decode_snapshot(b"".join(parts))
+                if len({i["id"] for i in items}) == len(items):
+                    return snapshot_id, items, True
             except UnsupportedInventoryError:
                 raise
             except RecoveryError:
-                yield None, "damage"
-                return
-            yield change, None
-            sequence += 1
-            offset += 4 + length
+                pass
+        return snapshot_id, surviving_items(parts), False
 
-    if journal is not None and snapshot_id is not None and journal[1] == snapshot_id:
-        for change, stop in records(*journal):
+    by_id, hints, removed = {}, {}, set()
+
+    def apply(change):
+        upserts, removals = change
+        for item_id in removals:
+            # A repeated removal in one accepted record is idempotent, exactly as in the app.
+            gone = by_id.pop(item_id, None)
+            if gone is not None and not gone["folder"]:
+                removed.add(gone["blob"])
+        for item in upserts:
+            old = by_id.get(item["id"])
+            if old and not old["folder"] and old["blob"] != item["blob"]:
+                removed.add(old["blob"])     # an edited note's previous version
+            by_id[item["id"]] = item
+
+    def follow():
+        """Replays the journal over the records it follows; returns whether any was damaged."""
+        changes, answer = _replay(*journal, master), None
+        while True:
+            change, state = changes.send(answer)
             if change is None:
-                damaged = damaged or stop == "damage"
-                break
-            upserts, removals = change
-            if any(item_id not in by_id for item_id in removals):
-                damaged = True
-                break
-            for item_id in removals:
-                # A repeated removal in one accepted record is idempotent,
-                # exactly as in the app. Do not mutate until the entire list
-                # above is known to refer to the pre-record inventory.
-                gone = by_id.pop(item_id, None)
-                if gone is not None and not gone["folder"]:
-                    removed.add(gone["blob"])
-            for item in upserts:
-                old = by_id.get(item["id"])
-                if old and not old["folder"] and old["blob"] != item["blob"]:
-                    removed.add(old["blob"])     # an edited note's previous version
-                by_id[item["id"]] = item
-    elif journal is not None and rebuilt:
-        storage_of = {}
-        for change, _stop in records(*journal):
-            if change is None:
-                break
-            upserts, removals = change
-            for item in upserts:
-                if not item["folder"]:
-                    if item["id"] in storage_of:
-                        hints.pop(storage_of[item["id"]], None)
-                    hints[item["blob"]] = item
-                    storage_of[item["id"]] = item["blob"]
-            for item_id in removals:
-                blob = storage_of.pop(item_id, None)
-                hints.pop(blob, None)
-                # Deletions apply to the older base too: removed files stay removed.
-                gone = by_id.pop(item_id, None)
-                if gone and not gone["folder"]:
-                    blob = blob or gone["blob"]
-                if blob:
-                    removed.add(blob)
-    return list(by_id.values()), rebuilt or damaged, hints, removed
+                return state
+            answer = True
+            # Do not change anything until the whole list is known to refer to existing records.
+            if state and any(item_id not in by_id for item_id in change[1]):
+                answer = False
+            else:
+                apply(change)
+
+    current, incomplete = snapshot("inventory.dat"), False
+    if current and current[2]:
+        resolve(current[0])
+        by_id = {item["id"]: item for item in current[1]}
+        if journal is None:
+            incomplete = path.exists()
+        elif journal[1] == current[0]:
+            incomplete = follow() or not sound
+        else:
+            previous = snapshot("inventory-previous.dat")
+            if not previous or previous[0] != journal[1]:
+                # Not the journal a finished compaction leaves: it may name files this list lacks.
+                named = {}
+                for change, _exact in _replay(*journal, master):
+                    if change is not None:
+                        for item_id in change[1]:
+                            named.pop(item_id, None)
+                        named.update((item["id"], item) for item in change[0])
+                hints = {item["blob"]: item for item in named.values() if not item["folder"]}
+    else:
+        previous = snapshot("inventory-previous.dat")
+        resolve(current and current[0], previous and previous[0])
+        if previous and previous[2] and journal and journal[1] == previous[0]:
+            by_id = {item["id"]: item for item in previous[1]}
+            incomplete = follow()   # An interrupted compaction: nothing is lost.
+        else:
+            incomplete = True
+            for source in (previous, current):      # older records first
+                by_id.update((item["id"], item) for item in (source[1] if source else []))
+            for change, _exact in _replay(*journal, master) if journal else ():
+                if change is not None:
+                    apply(change)
+    removed -= {item["blob"] for item in by_id.values()}
+    return list(by_id.values()), incomplete, hints, removed
+
+
+def _data_path(directory, blob):
+    """A file's data, also when an interrupted deletion had set it aside."""
+    for suffix in (".dat", ".deleted"):
+        if (directory / (blob + suffix)).exists():
+            return directory / (blob + suffix)
+    return None
 
 
 def sniff_extension(head: bytes):
@@ -631,6 +714,41 @@ def validate_items(records):
     return by_id
 
 
+def arrange_items(records):
+    """A usable tree from records that `validate_items` refuses, keeping every file: a missing folder
+    returns at the top level, an impossible place becomes the top level. Two names that are equal only
+    to this tool need nothing: the output gives every file a name of its own."""
+    by_id, storage = {}, set()
+    for item in sorted(records, key=lambda i: i["trashed"]):
+        item = dict(item)
+        try:
+            valid_name(item["name"])
+        except (RecoveryError, UnicodeError):
+            item["name"] = "".join("_" if ord(c) < 32 or ord(c) == 127 or c in "/\\:" else c for c in item["name"]).rstrip(". ")[:80] or "Recovered Item"
+        if not item["folder"]:
+            if item["blob"] in storage:
+                continue
+            storage.add(item["blob"])
+        by_id[item["id"]] = item
+    for item in list(by_id.values()):
+        parent = item["parent"]
+        if parent is None:
+            continue
+        if parent == item["id"] or parent in by_id and not by_id[parent]["folder"]:
+            item["parent"] = None
+        elif parent not in by_id:
+            by_id[parent] = dict(id=parent, parent=None, blob=parent, name="Recovered Folder", size=0, folder=True, trashed=False)
+    for item in by_id.values():
+        seen, cursor = {item["id"]}, item
+        while cursor["parent"] is not None:
+            if cursor["parent"] in seen or len(seen) > MAX_DEPTH:
+                cursor["parent"] = None
+                break
+            cursor = by_id[cursor["parent"]]
+            seen.add(cursor["id"])
+    return by_id
+
+
 def inventory(source: Path, password: str):
     """Format v1: the passphrase opens the catalog."""
     regular(source, directory=True)
@@ -681,15 +799,23 @@ def libraries(source: Path, secret: str):
 
     def add(label, directory, key):
         records, incomplete, hints, removed = load_inventory_v2(directory, key)
+        if incomplete:
+            # Records from different moments may name files deleted later: without data they are not files.
+            records = [item for item in records if item["folder"] or _data_path(directory, item["blob"]) is not None]
         try:
             by_id = validate_items(records)
         except RecoveryError:
-            # The list is unusable; every file is recovered from its data instead.
-            by_id, incomplete = {}, True
+            by_id = arrange_items(records)
+            incomplete = incomplete or list(by_id.values()) != sorted(records, key=lambda i: i["trashed"])
         found.append((label, directory, key, by_id, incomplete, hints, removed))
 
     add("main", source, master)
-    spare = open_spare(catalog, master)
+    try:
+        spare = open_spare(catalog, master)
+    except RecoveryError as error:
+        # Nothing of the main library depends on it.
+        spare = None
+        warnings.append(str(error) + " Files from that library could not be recovered.")
     if spare is not None:
         spare_master, folder, _vault = spare
         directory = source / str(folder)
@@ -707,7 +833,7 @@ def extract_blob(source, output, master, item, progress, cancelled):
     written as zeros, so every intact part of a damaged file survives; returns how many
     chunks were damaged. A missing file or an unreadable header raises."""
     blob_id = uuid.UUID(item["blob"])
-    path = source / (str(blob_id) + ".dat")
+    path = _data_path(source, str(blob_id)) or source / (str(blob_id) + ".dat")
     size = item["size"]
     chunks = (size + CHUNK - 1) // CHUNK
     regular(path)
@@ -741,17 +867,18 @@ def extract_blob(source, output, master, item, progress, cancelled):
     return damaged
 
 
-def _orphans(directory, items, master, removed=frozenset()):
+def _orphans(directory, items, master, removed=frozenset(), uncertain=False):
     """Authentic file data in `directory` that no record names and no recorded deletion
-    covers: (storage id, size, first bytes)."""
+    covers: (storage id, size, first bytes). Data set aside for a deletion counts only when the
+    records are `uncertain`; otherwise they say that it was deleted."""
     referenced = {item["blob"] for item in items.values() if not item["folder"]} | set(removed)
     found = []
-    for path in sorted(directory.glob("*.dat")):
+    for path in sorted(directory.glob("*.dat")) + (sorted(directory.glob("*.deleted")) if uncertain else []):
         try:
             blob_id = uuid.UUID(path.stem)
         except ValueError:
             continue
-        if str(blob_id) in referenced or path.name != str(blob_id) + ".dat":
+        if str(blob_id) in referenced or path.stem != str(blob_id):
             continue
         try:
             regular(path)
@@ -772,6 +899,7 @@ def _orphans(directory, items, master, removed=frozenset()):
                         head = b""
         except (RecoveryError, OSError):
             continue
+        referenced.add(str(blob_id))
         found.append((str(blob_id), size, head))
     return found
 
@@ -781,7 +909,7 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
     cannot be read is listed in recovery-map.json, a damaged one is saved with its intact
     parts, and file data without a record is recovered into "Recovered Without Names".
 
-    `secret` is the 4-16 digit passcode for format v2 backups or the passphrase for v1.
+    `secret` is the passcode for format v2 backups or the passphrase for v1.
     """
     chosen_output = Path(output).absolute()
     source, output = native_path(source), native_path(output)
@@ -879,7 +1007,7 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
                 mapping.append(entry)
             if version == 2:
                 # File data without a record: from an interrupted import or a damaged list.
-                for blob_id, size, head in _orphans(directory, items, master, removed):
+                for blob_id, size, head in _orphans(directory, items, master, removed, incomplete):
                     if cancelled():
                         raise RecoveryError("Recovery cancelled.")
                     hint = hints.get(blob_id)

@@ -16,6 +16,8 @@ int fm_item_xattr_missing(int64_t result);
 int fm_download_rename_exclusive(const char *from, const char *to);
 // Exchange two names in a single filesystem transaction; no destructive fallback.
 int fm_file_exchange(const char *first, const char *second);
+// Entries of a folder whose names do not start with a dot, or -1 when it cannot be read.
+int64_t fm_visible_children(const char *path);
 typedef struct {
     uint64_t device, inode;
     int64_t birth_seconds, bytes;

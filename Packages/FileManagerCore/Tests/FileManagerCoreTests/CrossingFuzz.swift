@@ -80,7 +80,6 @@ enum CrossingFuzz {
     /// A benign display fallback must never permit retiring an item whose
     /// only persistent metadata could not be authenticated or decoded.
     static func metadataIntegrity(base: URL) async throws {
-        #if canImport(Darwin) || os(Linux)
         let fm = FileManager.default
         let publicRoot = base.appendingPathComponent("Public")
         try fm.createDirectory(at: publicRoot, withIntermediateDirectories: true)
@@ -114,7 +113,6 @@ enum CrossingFuzz {
         let imported = try await vault.item(id)
         guard imported.annotation?.folderArtwork?.source.item == media.id, media.name == "renamed.jpg" else { throw FMError.invalidData }
         await vault.lock()
-        #endif
     }
 
     /// Deterministic regressions for an external edit that preserves both length

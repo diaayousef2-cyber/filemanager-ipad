@@ -312,7 +312,7 @@ final class AppModel: ObservableObject {
     private func observeSystemConditions() {
         systemObservers = [
             NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in ThumbnailLoader.shared.memoryWarning(); self?.folderBackPages.clear() }
+                Task { @MainActor [weak self] in ThumbnailLoader.shared.memoryWarning(); self?.folderBackPages.clear(); await self?.vault.dropCaches() }
             }
         ]
     }

@@ -11,6 +11,8 @@ copies the core sources verbatim into a SwiftPM package in build/host-swift and 
 - VaultChecks: the private library and the public store themselves, built against Apple's swift-crypto
   (the open-source CryptoKit), with differential fuzzing and simulated crashes at every step
   (Tests/Host/Vault*.swift). Runs as several processes at once.
+- PackageTests (only with --only tests): the core package's own XCTest files, those that need no Apple
+  framework. `--filter Name` runs some of them.
 
 Files are picked up by themselves:
 - core: every .swift file under the core package. HostChecks and MediaChecks use all of them except
@@ -22,9 +24,10 @@ Files are picked up by themselves:
 Compiler messages point at the original files. Unchanged files keep their time stamps, so a second run
 builds only what changed. A non-zero exit means a failed build or check. The first vault build fetches and
 compiles swift-crypto (about two minutes); later builds reuse it. FM_HOST_OUT=<folder> lets independent
-runs build side by side.
+runs build side by side. FM_HOST_QUICK=1 builds the vault sources without optimization, for quick
+rounds of edit and check (not for --bench).
 
-    python scripts/host-swift-check.py [--seed N] [--cases N] [--only host|vault|media] [--bench]
+    python scripts/host-swift-check.py [--seed N] [--cases N] [--only host|vault|media|tests] [--part NAME] [--bench]
 """
 from __future__ import annotations
 
@@ -90,10 +93,23 @@ def located(path: Path, text: str, prefix: str = "") -> str:
     return NETWORKING + prefix + f'#sourceLocation(file: "{path.as_posix()}", line: 1)\n' + text
 
 
+def package_tests(folder: Path) -> dict[str, str]:
+    """The package's XCTest files that can be built here."""
+    files = {}
+    for path in sorted(folder.glob("*.swift")):
+        # swift-crypto is CryptoKit under another name.
+        text = re.sub(r"(?m)^import CryptoKit$", "import Crypto", path.read_text(encoding="utf-8")).replace("canImport(CryptoKit)", "canImport(Crypto)")
+        if foreign := [name for name in foreign_imports(text) if name not in {"XCTest", "FileManagerCore"}]:
+            print(f"Left out {path.name}: imports {', '.join(foreign)}", flush=True)
+            continue
+        files[path.name] = located(path, text)
+    return files
+
+
 def synchronize(folder: Path, files: dict[str, str]) -> None:
     """Makes `folder` hold exactly `files`, writing only what differs."""
     for old in [p for p in folder.rglob("*") if p.is_file()] if folder.exists() else []:
-        if old.relative_to(folder).as_posix() not in files:
+        if old.relative_to(folder).as_posix() not in files and "Fixtures" not in old.parts:
             old.unlink()
     for name, text in files.items():
         target = folder / name
@@ -103,12 +119,24 @@ def synchronize(folder: Path, files: dict[str, str]) -> None:
             target.write_bytes(data)
 
 
-def manifest(vault: bool) -> str:
-    crypto = ('    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "4.0.0"..<"5.0.0")],\n' if vault else "")
-    target = """,
-        .executableTarget(name: "VaultChecks", dependencies: [
-            "CGuard", .product(name: "Crypto", package: "swift-crypto"), .product(name: "_CryptoExtras", package: "swift-crypto")
-        ], swiftSettings: [.define("FM_STORAGE_FAULTS"), .unsafeFlags(["-parse-as-library"])])""" if vault else ""
+def manifest(programs: list[str]) -> str:
+    vault, tests = "vault" in programs, "tests" in programs
+    crypto = ('    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "4.0.0"..<"5.0.0")],\n' if vault or tests else "")
+    products = '"CGuard", .product(name: "Crypto", package: "swift-crypto"), .product(name: "_CryptoExtras", package: "swift-crypto")'
+    # Unoptimized: the vault sources build in a fraction of the time and the checks run a little slower.
+    plain = ', "-Onone"' if os.environ.get("FM_HOST_QUICK") else ""
+    target = ""
+    if vault or tests:
+        target += f""",
+        .target(name: "FileManagerCore", dependencies: [{products}],
+                swiftSettings: [.define("FM_STORAGE_FAULTS"), .unsafeFlags(["-enable-testing"{plain}])])"""
+    if vault:
+        target += f""",
+        .executableTarget(name: "VaultChecks", dependencies: ["FileManagerCore", {products}],
+                          swiftSettings: [.unsafeFlags(["-parse-as-library"{plain}])])"""
+    if tests:
+        target += f""",
+        .testTarget(name: "PackageTests", dependencies: ["FileManagerCore", {products}], resources: [.copy("Fixtures")])"""
     return """// swift-tools-version: 5.9
 import PackageDescription
 let package = Package(
@@ -136,11 +164,16 @@ def prepare(programs: list[str]) -> None:
                                          if n not in own["vault"] | own["media"]})
     media = [checks[n] for n in sorted(own["media"])] + [ROOT / "Extractor/Tests/ExtractionChecks.swift"]
     synchronize(sources / "MediaChecks", {p.name: located(p, p.read_text(encoding="utf-8"), "@testable import Core\n") for p in media})
+    if "vault" in programs or "tests" in programs:
+        synchronize(sources / "FileManagerCore", core_files(crypto=True))
     if "vault" in programs:
         vault = [checks[n] for n in sorted(own["vault"])] + [PACKAGE / "Tests/FileManagerCoreTests/CrossingFuzz.swift"]
-        # One module with the sources, so the checks reach internal types and simulated faults.
-        synchronize(sources / "VaultChecks", core_files(crypto=True) | {"Checks/" + p.name: located(p, p.read_text(encoding="utf-8")) for p in vault})
-    text = manifest("vault" in programs)
+        synchronize(sources / "VaultChecks", {p.name: located(p, p.read_text(encoding="utf-8"), "@testable import FileManagerCore\n") for p in vault})
+    if "tests" in programs:
+        folder = PACKAGE / "Tests/FileManagerCoreTests"
+        synchronize(OUT / "Tests/PackageTests", package_tests(folder))
+        shutil.copytree(folder / "Fixtures", OUT / "Tests/PackageTests/Fixtures", dirs_exist_ok=True)
+    text = manifest(programs)
     if not (OUT / "Package.swift").is_file() or (OUT / "Package.swift").read_text(encoding="utf-8") != text:
         (OUT / "Package.swift").write_bytes(text.encode("utf-8"))
 
@@ -166,21 +199,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=lambda v: int(v, 0), default=0x5EED_2026_1205)
     parser.add_argument("--cases", type=int, default=50_000)
-    parser.add_argument("--only", choices=["host", "vault", "media"])
-    parser.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) // 2), help="check processes at once")
+    parser.add_argument("--only", choices=["host", "vault", "media", "tests"])
+    parser.add_argument("--part", help="one group of the vault checks (VaultChecks.parts), or the filter of --only tests")
+    parser.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 2), help="check processes at once")
     parser.add_argument("--bench", action="store_true", help="time the private library instead of checking it (with --only vault)")
     args = parser.parse_args()
     programs = [args.only] if args.only else ["host", "vault", "media"]
     swift = find_swift()
     (OUT / "Sources").mkdir(parents=True, exist_ok=True)
     prepare(programs)
+    if args.only == "tests":
+        # One process: the tests share the staging area.
+        return subprocess.run([swift, "test", "-c", "release", "--package-path", str(OUT), *(["--filter", args.part] if args.part else [])],
+                              cwd=OUT, env=dict(os.environ, FM_FAST_PASSCODES="1")).returncode
     base = [swift, "build", "-c", "release", "--package-path", str(OUT)]
     for product in [["--product", args.only.title() + "Checks"]] if args.only else [[]]:
         if code := subprocess.run([*base, *product], cwd=OUT).returncode:
             return code
     folder = Path(subprocess.run([*base, "--show-bin-path"], cwd=OUT, capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1])
     env = dict(os.environ, FM_V2_FIXTURE=str(PACKAGE / "Tests/FileManagerCoreTests/Fixtures/RecoveryInterop"),
-               FM_SHIELD_LISTS=str(ROOT / "App/Resources/Shield"), FM_STREAMS=str(ROOT / "Tests/Fixtures/Streams"))
+               FM_FIXTURES=str(ROOT / "Tests/Fixtures"), FM_SHIELD_LISTS=str(ROOT / "App/Resources/Shield"), FM_STREAMS=str(ROOT / "Tests/Fixtures/Streams"))
 
     def command(program: str, *extra: str) -> list[str]:
         binary = folder / (program.title() + "Checks" + (".exe" if os.name == "nt" else ""))
@@ -191,6 +229,7 @@ def main() -> int:
     runs = []
     for program in programs:
         parts = subprocess.run(command("vault", "parts"), env=env, capture_output=True, text=True, check=True).stdout.split() if program == "vault" else [""]
+        parts = [p for p in parts if not args.part or p == args.part]
         runs += [(program + (" " + part if part else ""), command(program, *([part] if part else []))) for part in parts]
 
     def run(entry: tuple[str, list[str]]) -> tuple[str, int, float, str]:
@@ -205,7 +244,22 @@ def main() -> int:
             name, code, seconds, output = future.result()
             print(f"--- {name}: {'passed' if code == 0 else 'FAILED'} in {seconds:.1f} s\n{output.rstrip()}", flush=True)
             status = status or code
+    if "vault" in programs and not args.part and not status:
+        status = recovery_check(command("vault", "write"), env)
     return status
+
+
+def recovery_check(write: list[str], env: dict) -> int:
+    """The Windows recovery tool on a library that the present code writes."""
+    if subprocess.run([sys.executable, "-c", "import cryptography"], capture_output=True).returncode:
+        print("--- recovery of a new library: skipped (pip install -r WindowsRecovery/requirements.txt)")
+        return 0
+    library = OUT / "written-library"
+    shutil.rmtree(library, ignore_errors=True)
+    code = subprocess.run([*write, str(library)], env=env).returncode \
+        or subprocess.run([sys.executable, str(ROOT / "Tests/Recovery/app_library_tests.py"), str(library)]).returncode
+    print(f"--- recovery of a new library: {'FAILED' if code else 'passed'}")
+    return code
 
 
 if __name__ == "__main__":

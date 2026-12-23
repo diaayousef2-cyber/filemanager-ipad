@@ -2,12 +2,8 @@ import AVFoundation
 import VLCKit
 import FileManagerCore
 
-/// Play, pause, speed and the edits of the picture.
+/// Play, pause, and the edits of the picture.
 extension PlaybackController {
-    var effectiveRate: Float { boosted ? max(2, rate) : rate }
-    /// The speed the timeline's thumb glides at between time reports (0: it stays).
-    var timelineRate: Double { playing && !scrubbing && !waiting ? Double(effectiveRate) : 0 }
-
     func play(user: Bool = true) {
         guard !stopped, !suspended else { return }
         // A scrub whose end never came (its timeline went away under the finger) ends here.
@@ -70,36 +66,6 @@ extension PlaybackController {
             transport.run(); reopenVLC(vlc, at: 0); MediaSession.shared.changed(self); return
         }
         transport.playAfterSeek(); seek(0); if !scrubbing, !seeks.busy { finishSeek() }
-    }
-
-    /// A speed chosen by a person is remembered for this file.
-    func setRate(_ value: Float, user: Bool = true) {
-        guard !stopped, value.isFinite else { return }
-        let position = timelinePosition()
-        rate = min(3, max(0.25, value))
-        changeSpeed(at: position)
-        MediaSession.shared.changed(self)
-        if user { rememberChoices(); intent?(.rate(rate)) }
-    }
-
-    private func changeSpeed(at position: Double) {
-        guard playing else { return }
-        if let vlc {
-            cancelTurn()
-            vlc.rate = effectiveRate
-            if clockFiltered { repeatClock.reset(seconds: continuousRepeat ? repeatClock.seconds : position, at: CACurrentMediaTime()) }
-            continuousReport = nil
-            if lastReport != nil { lastReport = (position, CACurrentMediaTime()); if !continuousRepeat { scheduleTurn() } }
-        } else { player?.rate = effectiveRate }
-    }
-
-    /// Holding a finger on the video plays at 2× until it lifts.
-    func setBoost(_ value: Bool) {
-        guard !stopped, boosted != value else { return }
-        let position = timelinePosition()
-        boosted = value
-        changeSpeed(at: position)
-        MediaSession.shared.timeChanged(self)
     }
 
     /// Seeks by `delta` seconds as one user action (buttons, keys, double-tap).

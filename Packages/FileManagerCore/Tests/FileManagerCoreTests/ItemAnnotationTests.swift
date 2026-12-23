@@ -53,7 +53,9 @@ final class ItemAnnotationTests: XCTestCase {
         XCTAssertGreaterThan(reader.size, UInt64(CryptoReader.chunkSize))
         let canonical = InventoryCodec.encodeSnapshot(items, count: items.count)
         XCTAssertEqual(try reader.all(), canonical)
-        XCTAssertEqual(try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot), items)
+        var decoded: [FileManagerCore.LibraryItem] = []
+        try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot) { decoded.append($0) }
+        XCTAssertEqual(decoded, items)
     }
 
     func testCrossingRetainsDescriptionLoopAndFolderArtwork() async throws {

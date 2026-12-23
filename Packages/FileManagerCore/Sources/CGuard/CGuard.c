@@ -4,6 +4,9 @@
 #include <errno.h>
 #if defined(__APPLE__) || defined(__linux__)
 #include <sys/xattr.h>
+#include <dirent.h>
+#elif defined(_WIN32)
+#include "WindowsHost.h"
 #endif
 
 int fm_safe_path(const uint8_t *p, size_t n) {
@@ -65,9 +68,11 @@ int64_t fm_item_xattr_read(const char *path, const char *name, void *value, size
     char qualified[256];
     if (!fm_user_xattr(name, qualified)) return -EINVAL;
     ssize_t result = lgetxattr(path, qualified, value, length);
+#elif defined(_WIN32)
+    return fm_windows_attribute_read(path, name, value, length);
 #else
     (void)path; (void)name; (void)value; (void)length;
-    return -ENOENT; // Non-Apple/non-Linux hosts have no native metadata namespace.
+    return -ENOENT;
 #endif
 #if defined(__APPLE__) || defined(__linux__)
     return result < 0 ? -errno : (int64_t)result;
@@ -80,6 +85,8 @@ int fm_item_xattr_write(const char *path, const char *name, const void *value, s
     char qualified[256];
     if (!fm_user_xattr(name, qualified)) return -EINVAL;
     int result = lsetxattr(path, qualified, value, length, 0);
+#elif defined(_WIN32)
+    return fm_windows_attribute_write(path, name, value, length);
 #else
     (void)path; (void)name; (void)value; (void)length;
     return -EINVAL;
@@ -95,6 +102,8 @@ int fm_item_xattr_remove(const char *path, const char *name) {
     char qualified[256];
     if (!fm_user_xattr(name, qualified)) return -EINVAL;
     int result = lremovexattr(path, qualified);
+#elif defined(_WIN32)
+    return fm_windows_attribute_remove(path, name);
 #else
     (void)path; (void)name;
     return -ENOENT;
@@ -110,5 +119,25 @@ int fm_item_xattr_missing(int64_t result) {
     return result == -ENODATA;
 #else
     return result == -ENOENT;
+#endif
+}
+
+// The number under a folder tile. Building a string for every name of every folder on screen
+// costs ten times as much as reading the directories.
+int64_t fm_visible_children(const char *path) {
+#if defined(__APPLE__) || defined(__linux__)
+    DIR *directory = opendir(path);
+    if (!directory) return -1;
+    int64_t count = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(directory))) { if (entry->d_name[0] != '.') ++count; }
+    if (errno) count = -1;
+    (void)closedir(directory);
+    return count;
+#elif defined(_WIN32)
+    return fm_windows_children(path);
+#else
+    (void)path; return -1;
 #endif
 }

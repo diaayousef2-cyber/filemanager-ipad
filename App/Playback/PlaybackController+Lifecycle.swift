@@ -190,7 +190,7 @@ extension PlaybackController {
         transport.close()
         stopPictureInPicture()
         MediaSession.shared.unregister(self)
-        externalTask?.cancel(); soundTask?.cancel()
+        externalTask?.cancel(); soundTask?.cancel(); speedWork?.cancel()
         teardownNative()
         teardownVLC()
         seeks.stop(); setWaiting(false); setSeeking(false)

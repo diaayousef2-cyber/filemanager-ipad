@@ -7,7 +7,7 @@ struct EmptyState<Actions: View>: View {
     private let message: String?
     private let actions: Actions
 
-    init(_ title: String, symbol: String, message: String? = nil, @ViewBuilder actions: () -> Actions = { EmptyView() }) {
+    init(_ title: String, symbol: String, message: String? = nil, @ViewBuilder actions: () -> Actions) {
         self.title = title; self.symbol = symbol; self.message = message; self.actions = actions()
     }
     var body: some View {
@@ -18,6 +18,10 @@ struct EmptyState<Actions: View>: View {
         } actions: { actions }
         .entrance()
     }
+}
+
+extension EmptyState where Actions == EmptyView {
+    init(_ title: String, symbol: String, message: String? = nil) { self.init(title, symbol: symbol, message: message) { EmptyView() } }
 }
 
 /// A search that found nothing.

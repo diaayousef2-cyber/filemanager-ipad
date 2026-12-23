@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import WebKit
 import FileManagerCore
@@ -90,6 +91,7 @@ extension BrowserModel {
     func committed(_ view: WKWebView, tab: UUID) {
         guard views[tab] === view else { return }
         userNavigations.remove(tab)
+        assumedSecure[tab] = nil
         pagingOffers.clear(tab)
         dialogGates[tab] = nil
         visitGrants[tab] = visitGrants[tab]?.filter { $0.hasPrefix((siteKey(for: view.url) ?? "") + "|") }
@@ -150,8 +152,8 @@ extension BrowserModel {
     /// Addresses and titles that change without a load. A page that keeps changing its title (a counter, a
     /// marquee) is followed once a second, not each time: every change redraws the tab strip.
     func observePage(_ view: WKWebView, tab: UUID) {
-        let changes = view.publisher(for: \.url).map { _ in () }.debounce(for: .milliseconds(240), scheduler: RunLoop.main)
-        let titles = view.publisher(for: \.title).map { _ in () }.throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)
+        let changes = view.publisher(for: \.url).map { _ in true }.debounce(for: .milliseconds(240), scheduler: RunLoop.main)
+        let titles = view.publisher(for: \.title).map { _ in true }.throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)
         pageObservations[tab] = changes.merge(with: titles)
             .sink { [weak self, weak view] _ in
                 MainActor.assumeIsolated {

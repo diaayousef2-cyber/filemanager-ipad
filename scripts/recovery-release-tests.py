@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "Tests" / "Recovery"))
+import app_library_tests
 import recovery_v2_tests
 
 EXCLUDED = {
@@ -34,6 +35,7 @@ if __name__ == "__main__":
             print("Outside this release's known-passcode recovery scope:", name, flush=True)
         else:
             selected.addTest(case)
+    selected.addTests(loader.loadTestsFromModule(app_library_tests))
     if loader.errors or not selected.countTestCases():
         raise SystemExit("Recovery test discovery failed: " + " ".join(loader.errors))
     if EXCLUDED != skipped:

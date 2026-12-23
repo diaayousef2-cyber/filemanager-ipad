@@ -9,12 +9,13 @@ Steps:
   syntax    tree-sitter parse of every Swift file (needs PYTHONPATH=.tools/python or pip tree-sitter)
   host      scripts/host-swift-check.py: pure core rules plus the real vault sources built
             against swift-crypto (needs a Swift toolchain)
+  package   the core package's XCTest suites that need no Apple framework, on the same toolchain
   repeatmovie virtual short-video repeats checked by independent audio/video decode (needs swiftc and FFmpeg)
   recovery  Windows recovery tool suites, format v1 and v2 (needs the cryptography package)
   cguard    production C guards with AddressSanitizer and UBSan (needs clang or .tools/zig)
   shieldjs  seeded fuzz of the browser shield's JavaScript under jsdom (needs Node; installs jsdom once)
   extractor Extractor/fm_extract.py with the real yt-dlp and gallery-dl against a local server
-  browserjs seeded fuzz of the browser's Reader extractor under jsdom (needs Node; installs jsdom once)
+  browserjs seeded fuzz of the browser's Reader and App/Browser/Scripts/*.js under jsdom (needs Node; installs jsdom once)
 
 A step whose tool is missing is reported as skipped, not passed. Exit status is 1 when any
 step that ran failed, 2 when nothing ran.
@@ -70,6 +71,12 @@ def host(quick: bool):
     return run("Host Swift and vault checks", [sys.executable, "scripts/host-swift-check.py", "--cases", "5000" if quick else "50000"])
 
 
+def package(_quick: bool):
+    if not shutil.which("swift") and os.name != "nt":
+        return "skipped (no Swift toolchain)", 0
+    return run("Core package tests", [sys.executable, "scripts/host-swift-check.py", "--only", "tests"])
+
+
 def repeatmovie(_quick: bool):
     missing = [tool for tool in ("swiftc", "ffmpeg", "ffprobe") if not shutil.which(tool)]
     if missing:
@@ -101,7 +108,8 @@ def cguard(_quick: bool):
     binary = out / ("cguard-fuzz.exe" if os.name == "nt" else "cguard-fuzz")
     build = compiler + ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-I", "Packages/FileManagerCore/Sources/CGuard/include",
-                        "Packages/FileManagerCore/Sources/CGuard/CGuard.c", "Tests/CGuardFuzz.c", "-o", str(binary)]
+                        *sorted(str(p.relative_to(ROOT)) for p in (ROOT / "Packages/FileManagerCore/Sources/CGuard").glob("*.c")),
+                        "Tests/CGuardFuzz.c", "-o", str(binary)]
     if zig:
         build.insert(2, "-fno-temp-file")
     status, elapsed = run("C guard build (ASan + UBSan)", build)
@@ -131,7 +139,7 @@ def extractor(_quick: bool):
     return run("Advanced Detection", [sys.executable, "Extractor/Tests/extractor_tests.py"])
 
 
-STEPS = {"extractor": extractor, "syntax": syntax, "host": host, "repeatmovie": repeatmovie, "recovery": recovery, "cguard": cguard, "shieldjs": shieldjs, "browserjs": browserjs}
+STEPS = {"extractor": extractor, "syntax": syntax, "host": host, "package": package, "repeatmovie": repeatmovie, "recovery": recovery, "cguard": cguard, "shieldjs": shieldjs, "browserjs": browserjs}
 
 
 def main() -> int:

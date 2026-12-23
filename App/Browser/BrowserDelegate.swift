@@ -11,6 +11,7 @@ import FileManagerCore
     var lastCrash: Double?
     private var paneGestures: [UIGestureRecognizer] = []
     private var loadingObservation: NSKeyValueObservation?
+    private var progressObservations: [NSKeyValueObservation] = []
     /// WebKit's "this page makes sound" (a private property, observed only where it exists).
     private static let soundKey = "_isPlayingAudio"
     private var observesSound = false
@@ -53,8 +54,14 @@ import FileManagerCore
         swipe.attach(to: view)
         self.swipe = swipe
         loadingObservation = view.observe(\.isLoading, options: [.new]) { [weak self] web, _ in
-            MainActor.assumeIsolated { self?.set(web.isLoading, in: \.loadingTabs) }
+            // After the current update: a view is often made, and starts loading, while SwiftUI draws.
+            DispatchQueue.main.async { [weak self, weak web] in MainActor.assumeIsolated { if let web { self?.follow(web) } } }
         }
+        progressObservations = [
+            view.observe(\.estimatedProgress, options: [.new]) { [weak self] web, _ in MainActor.assumeIsolated { self?.followProgress(web) } },
+            view.observe(\.canGoBack, options: [.new]) { [weak self] web, _ in DispatchQueue.main.async { [weak self, weak web] in MainActor.assumeIsolated { if let web { self?.follow(web) } } } },
+            view.observe(\.canGoForward, options: [.new]) { [weak self] web, _ in DispatchQueue.main.async { [weak self, weak web] in MainActor.assumeIsolated { if let web { self?.follow(web) } } } },
+        ]
         observesSound = view.responds(to: NSSelectorFromString(Self.soundKey))
         if observesSound { view.addObserver(self, forKeyPath: Self.soundKey, options: [.new], context: nil) }
         observeResources(of: view, true)
@@ -63,6 +70,7 @@ import FileManagerCore
     func detach(from view: WKWebView) {
         loadingObservation?.invalidate()
         loadingObservation = nil
+        progressObservations = []
         if observesSound { view.removeObserver(self, forKeyPath: Self.soundKey); observesSound = false }
         view.scrollView.delegate = nil
         for gesture in paneGestures { view.removeGestureRecognizer(gesture) }
@@ -76,14 +84,27 @@ import FileManagerCore
         refresh = nil
     }
 
-    private func set(_ value: Bool, in tabs: ReferenceWritableKeyPath<BrowserModel, Set<UUID>>) {
-        guard let model, model[keyPath: tabs].contains(tab) != value else { return }
-        if value { model[keyPath: tabs].insert(tab) } else { model[keyPath: tabs].remove(tab) }
+    /// The page's own state, for its tab and bar only.
+    private func follow(_ web: WKWebView) {
+        guard let model, self.view === web else { return }
+        let page = model.page(tab)
+        if page.loading != web.isLoading { page.loading = web.isLoading }
+        if page.canGoBack != web.canGoBack { page.canGoBack = web.canGoBack }
+        if page.canGoForward != web.canGoForward { page.canGoForward = web.canGoForward }
+        if page.secure != web.hasOnlySecureContent { page.secure = web.hasOnlySecureContent }
+        if !web.isLoading, page.progress != 1 { page.progress = 1 }
+    }
+
+    private func followProgress(_ web: WKWebView) {
+        guard let model, self.view === web else { return }
+        let page = model.page(tab), value = web.estimatedProgress
+        // A step anyone can see: WebKit reports many smaller ones.
+        if abs(value - page.progress) >= 0.01 || value >= 1 && page.progress != 1 { page.progress = value }
     }
 
     nonisolated override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
         let sounding = (change?[.newKey] as? NSNumber)?.boolValue ?? false
-        onMain { [weak self] in self?.set(sounding, in: \.audibleTabs) }
+        onMain { [weak self] in guard let self else { return }; self.model?.audibleTabs.set(sounding, self.tab) }
     }
 
     /// Off on pages that handle overscroll themselves (maps, editors, games).
@@ -315,6 +336,10 @@ import FileManagerCore
                 // While lists load at startup, wait briefly so the page is still filtered.
                 if model.shieldWaitsForLists(tab: tab, url: url) { await model.shield.ready(within: 2) }
             }
+            if let clean = model.withoutTracking(navigationAction, tab: tab, url: url) {
+                model.continueNavigation(webView, tab: tab, action: navigationAction, at: clean)
+                return (.cancel, preferences)
+            }
             guard model.configureNavigation(webView, tab: tab, preferences: preferences, destination: url) else { return (.cancel, preferences) }
             swipe?.leaving()
         } else if BrowserModel.allowed(url) {
@@ -325,7 +350,11 @@ import FileManagerCore
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         let kind = model?.addNavigationMedia(navigationResponse.response, in: webView, tab: tab)
-        if navigationResponse.canShowMIMEType { decisionHandler(.allow) }
+        // The website says to save this, whatever kind it is.
+        let attachment = (navigationResponse.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?
+            .trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment") == true
+        if attachment { decisionHandler(.download) }
+        else if navigationResponse.canShowMIMEType { decisionHandler(.allow) }
         else { decisionHandler(kind?.isManifest == true ? .cancel : .download) }
     }
 
@@ -468,6 +497,7 @@ import FileManagerCore
                 let filename = DownloadPolicy.filename(suggestedFilename, mime: response.mimeType)
                 // nil: the download center took it over (WebKit's own transfer stops here).
                 completionHandler(try await model.prepareWebDownload(download, response: response, filename: filename))
+                if let tab = self?.tab { model.closeEmptyPopup(tab) }
             } catch { model.error = error.localizedDescription; model.finishWebDownload(download, error: error); completionHandler(nil) }
         }
     }
@@ -482,9 +512,22 @@ enum PageTouch {
       if (window.__fmTouch) return;
       let last = null;
       const remember = e => { last = e.target instanceof Element ? e.target : null; };
+      // Fields the person typed in: a page with text not sent yet is not put to sleep.
+      const typed = new Set();
+      addEventListener('input', e => {
+        const field = e.composedPath()[0];
+        if (!e.isTrusted || !(field instanceof HTMLElement)) return;
+        const text = field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement && /^(?:text|email|tel|url|number|)$/.test(field.type) || field.isContentEditable;
+        if (text && typed.size < 64) typed.add(new WeakRef(field));
+      }, {capture: true, passive: true});
+      addEventListener('submit', () => typed.clear(), true);
       addEventListener('touchstart', remember, {capture: true, passive: true});
       addEventListener('pointerdown', remember, {capture: true, passive: true});
       window.__fmTouch = {
+        draft() {
+          for (const ref of typed) { const field = ref.deref(); if (field?.isConnected && (field.value ?? field.textContent ?? '').trim().length > 2) return true; }
+          return false;
+        },
         image() {
           if (!last || !last.isConnected) return null;
           let node = last.closest('img, picture, video[poster]');
@@ -515,6 +558,23 @@ enum PageTouch {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(400))
                     once.finish(nil)
+                }
+            }
+        }
+    }
+
+    /// Whether the page holds text the person typed and has not sent. No answer within 300 ms is no.
+    @MainActor static func holdsDraft(_ view: WKWebView) async -> Bool {
+        let once = Once<Bool>()
+        return await withCheckedContinuation { continuation in
+            MainActor.assumeIsolated {
+                once.continuation = continuation
+                view.callAsyncJavaScript("return window.__fmTouch?.draft() === true", arguments: [:], in: nil, in: ReaderScript.world) { result in
+                    once.finish((try? result.get()) as? Bool == true)
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    once.finish(false)
                 }
             }
         }

@@ -365,6 +365,8 @@ enum ShieldChecks {
         check(!json.contains("entity\\\\.example") && json.contains("mixed\\\\.example") && !json.contains(".*\"]"), "WebKit gets only names it can match")
         check(json.contains("/ads(\\\\.min)?\\\\.js") && json.contains("first-party"), "a site's own ads.js loads")
         check(ShieldFilterCompiler.compile([ShieldFilterSource(id: "empty", text: "##.x")]).contentRuleLists().joined().contains("ads(") == false, "no exceptions without blocks")
+        check(ShieldAntiAdblockMethod.standard.nextAutomatic() == .stealthCloak && ShieldAntiAdblockMethod.cloak.nextAutomatic(skipping: [.stealthCloak]) == nil
+              && ShieldAntiAdblockMethod.stealthCloak.nextAutomatic() == nil && ShieldAntiAdblockMethod.letAdsLoad.nextAutomatic() == nil, "walls are answered in one step, never with ads")
         // The same text from a list that is not trusted.
         let plain = ShieldFilterCompiler.compile([ShieldFilterSource(id: "other", text: list, trusted: false)]).pageRules.rules(for: "news.com", sites: sites)
         check(!plain.scriptlets.contains { ["set-value", "replace-node-text"].contains($0.name) }, "other lists cannot use trusted scriptlets")

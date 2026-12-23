@@ -237,3 +237,33 @@ extension BrowserModel {
         return tabs[(index + (forward ? 1 : -1) + tabs.count) % tabs.count].id
     }
 }
+
+// MARK: Finding a tab
+
+/// An open tab, in whichever session it is.
+struct BrowserTabMatch: Identifiable {
+    let session: BrowserSession
+    let tab: BrowserTab
+    var id: UUID { tab.id }
+}
+
+extension BrowserModel {
+    /// Open tabs whose title or address has every word of `query`: this session's first, then the others'.
+    /// Incognito tabs are found only from Incognito, and from there nothing else is searched.
+    func findTabs(_ query: String) -> [BrowserTabMatch] {
+        let words = SearchWords(query)
+        guard !words.isEmpty else { return [] }
+        let searched = incognito ? sessions.filter { $0.incognito == true } : sessions.filter { $0.incognito != true }
+        let ordered = searched.filter { $0.id == selectedSession } + searched.filter { $0.id != selectedSession }
+        return ordered.flatMap { session in
+            session.tabs.filter { $0.address != "about:blank" && words.match($0.title, $0.address) }.map { BrowserTabMatch(session: session, tab: $0) }
+        }
+    }
+
+    /// Goes to a tab in any session.
+    func open(_ match: BrowserTabMatch) {
+        guard sessions.contains(where: { $0.id == match.session.id }) else { return }
+        switchSession(match.session.id)
+        selectTab(match.tab.id)
+    }
+}

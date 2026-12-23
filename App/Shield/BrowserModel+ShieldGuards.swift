@@ -220,6 +220,7 @@ extension BrowserModel {
         shieldNotices[opener] = nil
     }
 
-    var currentShieldTab: ShieldTabState? { shieldTabs[selectedTab] }
+    /// What the shield knows about the page on screen. Reading it follows that page's shield activity.
+    var currentShieldTab: ShieldTabState? { _ = page(selectedTab).shieldRevision; return shieldTabs[selectedTab] }
     var currentShieldStats: ShieldPageStats { shieldStats[selectedTab] ?? ShieldPageStats() }
 }

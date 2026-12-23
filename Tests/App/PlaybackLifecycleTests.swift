@@ -65,7 +65,7 @@ import FileManagerCore
         let id = UUID()
         let item = ExplorerEntry(id: id.uuidString, name: "movie.mp4", kind: .video, size: 1, modified: .distantPast, vaultID: id)
         center.note(item, position: 90, duration: 1800); await center.waitForWrites()
-        let persisted = await model.vault.resumeBook()
+        let persisted = try await model.vault.checkedResumeBook()
         XCTAssertEqual(persisted.position(for: id.uuidString), 90)
         let closing = center.takePrivate()
         XCTAssertNil(closing.book); XCTAssertNil(closing.pending)

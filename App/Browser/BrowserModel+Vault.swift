@@ -182,7 +182,7 @@ extension BrowserModel {
                 self.cookieRestorations[profile] = nil
             }
         }
-        if !privateLibrary, session.incognito != true, !sessionsSaved { save(.sessions); persistNow() }
+        if !privateLibrary, session.incognito != true, !sessionsSaved { save(.sessions); persistSoon() }
         return store
     }
 

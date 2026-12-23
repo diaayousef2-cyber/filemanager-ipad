@@ -32,7 +32,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 /// decoders follow it. The rest of the class is in one file per topic:
 ///
 /// - `+Lifecycle`: opening, switching decoders, recovering, covers and the background, closing
-/// - `+Transport`: play, pause, speed, sound, edits; `+Seeking`: seeks, scrubbing, frames, the clock
+/// - `+Transport`: play, pause, edits; `+Speed`; `+Seeking`: seeks, scrubbing, frames, the clock
 /// - `+Apple`, `+AppleLoops`: Apple's decoder; `+VLC`, `+VLCLoops`, `+VLCRepeat`: VLC
 /// - `+Loops`: A–B and repeat; `+Tracks`: subtitles, audio tracks, chapters; `+Choices`: what is
 ///   remembered for a file; `+Sound`: profiles, volume boost, levels
@@ -51,7 +51,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 /// Members without `private` are shared by these files. Views only read them, except where the
 /// comment says otherwise.
 @MainActor final class PlaybackController: ObservableObject {
-    static let rates: [Float] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    /// Speeds for menus and the Lock Screen (`PlaybackSpeed.presets`).
+    static let rates: [Float] = PlaybackSpeed.presets.map(Float.init)
     let file: OpenFile
     let vault: VaultStore
     let clock = PlaybackClock()
@@ -79,7 +80,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published var scrubRate = 1.0
     /// Where the current scrub started, for the "+0:30" under the time bubble.
     var scrubOrigin = 0.0
+    /// The speed chosen (`setSpeed`), and what this item can play at.
     @Published var rate: Float = 1
+    @Published var speedRange = PlaybackSpeed.range
     /// Temporary 2× while a finger holds the video.
     @Published var boosted = false
     @Published var edits = VideoEdits()
@@ -179,6 +182,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var previewFrame: Int?
     /// A place asked for (a seek, the end of a scrub), shown until the player reports being there.
     var clockHold: (seconds: Double, until: CFTimeInterval)?
+    var speedWork: DispatchWorkItem?
     private var waitWork: DispatchWorkItem?
     private var slowSeekWork: DispatchWorkItem?
     private var slowSeek = false { didSet { if slowSeek != oldValue { refreshActivity() } } }
@@ -274,7 +278,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var standbyWatch: DispatchWorkItem?
     /// Waiting players that failed for this item: after two, its loops are VLC's own.
     var standbyFailures = 0
-    /// Waiting players alive in the whole app: past four, loops are VLC's own (decoders are limited).
+    /// Waiting players alive in the whole app. Far more than a screen of looping panes needs; past
+    /// that, loops are VLC's own.
+    static let standbyLimit = 12
     static var standbys = 0
     /// The player that just handed over: its last picture stays behind the new one for a moment.
     var leaving: (player: VLCMediaPlayer, work: DispatchWorkItem)?
@@ -286,7 +292,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// Time spent restarting a stepped decoder before its media clock advances.
     var resumeMeasurement: CFTimeInterval?
     var resumeLatency = 0.045
-    /// Settings → Media → Seamless VLC Loops (a second decoder per looping VLC item).
+    /// No longer read: VLC loops are always seamless. (The settings row still names it.)
     static let seamlessVLCKey = "seamlessVLCLoops"
     /// Settings → Media → Seamless Loops for Edited Videos (off: they loop by a seek).
     static let seamlessEditedKey = "seamlessEditedLoops"
@@ -319,7 +325,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     init(file: OpenFile, state: PreviewWorkspace, vault: VaultStore) {
         self.file = file; self.vault = vault
         transport = PlaybackTransport(playing: state.wasPlaying)
-        rate = state.rate.isFinite ? min(3, max(0.25, state.rate)) : 1
+        rate = Float(PlaybackSpeed.bounded(Double(state.rate)))
         edits = state.edits; repeatMode = state.repeatMode; shuffle = state.shuffle; playNext = state.playNext; usingVLC = state.usingVLC
         loop = state.loop.flatMap { $0.start.isFinite && $0.start >= 0 && ($0.end.map { $0.isFinite && $0 > 0 } ?? true) ? $0 : nil }
         let start = state.seconds.isFinite ? max(0, state.seconds) : 0

@@ -80,8 +80,12 @@ extension BrowserModel {
     func publishShieldStats(immediately: Bool) {
         if immediately {
             statsFlush?.cancel(); statsFlush = nil
-            let current = shieldTabs.compactMapValues { $0.stats.total > 0 ? $0.stats : nil }
-            if shieldStats != current { shieldStats = current }
+            for (tab, state) in shieldTabs {
+                let page = page(tab), stats = state.stats.total > 0 ? state.stats : nil
+                guard page.shieldStats != stats else { continue }
+                page.shieldStats = stats
+                page.shieldRevision &+= 1
+            }
             return
         }
         guard statsFlush == nil else { return }
@@ -91,6 +95,13 @@ extension BrowserModel {
             self.statsFlush = nil
             self.publishShieldStats(immediately: true)
         }
+    }
+
+    func forgetShield(_ id: UUID) {
+        shieldTabs[id] = nil
+        noticeTimers.removeValue(forKey: id)?.cancel()
+        if zapper?.tab == id { zapper = nil }
+        for key in shieldTabs.keys where shieldTabs[key]?.opener == id { shieldTabs[key]?.opener = nil }
     }
 
     // MARK: Notices

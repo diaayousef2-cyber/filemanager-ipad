@@ -101,7 +101,7 @@ import XCTest
         browser.changePreference(\.homepage, to: URL(string: "https://example.test/home"))
         browser.newTab()
         XCTAssertEqual(browser.currentPageURL?.path, "/home")
-        browser.suspend()
+        browser.persistNow()
         let restored = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: browser.shield)
         XCTAssertEqual(restored.tabs, browser.tabs)
         XCTAssertEqual(restored.preferences, browser.preferences)
@@ -154,7 +154,7 @@ import XCTest
         XCTAssertEqual(browser.recentlyClosedTabs.count, 1)
     }
 
-    func testPartialSiteSettingsAreReadableButNeverOverwriteTheSavedOriginal() throws {
+    func testPartialSiteSettingsAreUsedAndTheSavedOriginalIsKeptBesideTheNewOne() throws {
         let (baseline, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
         let saved = root.appendingPathComponent("Browser Library.json")
@@ -162,10 +162,16 @@ import XCTest
         try source.write(to: saved)
         let browser = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: baseline.shield)
         XCTAssertEqual(browser.siteSettings["healthy.org"]?.zoom, 125)
-        XCTAssertTrue(browser.protectedParts.contains(.library))
+        XCTAssertTrue(browser.keptOriginals.contains(.library))
+        XCTAssertEqual(try Data(contentsOf: saved), source, "opening it writes nothing")
         browser.changePreference(\.suggestions, to: !browser.preferences.suggestions)
         browser.persistNow()
-        XCTAssertEqual(try Data(contentsOf: saved), source)
+        let originals = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("Browser Library.original-") }
+        XCTAssertEqual(try originals.map { try Data(contentsOf: $0) }, [source], "what could not be read is never lost")
+        let again = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: baseline.shield)
+        XCTAssertEqual(again.siteSettings["healthy.org"]?.zoom, 125)
+        XCTAssertEqual(again.preferences.suggestions, browser.preferences.suggestions, "and saving goes on")
+        XCTAssertTrue(again.keptOriginals.isEmpty)
     }
 
     func testUndoRestoresOriginalOpenerAfterDraggingAChildBeforeItsParent() throws {
@@ -435,7 +441,7 @@ import XCTest
         XCTAssertNil(privateStorage)
         try await setCookie("profile_test", value: "temporary", in: privateView)
         XCTAssertTrue(browser.sessionEntries.isEmpty)
-        browser.suspend()
+        browser.persistNow()
         let snapshot = root.appendingPathComponent("Browser.json")
         for name in ["Browser.json", "Browser History.json", "Browser Library.json"] {
             let file = root.appendingPathComponent(name)

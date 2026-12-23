@@ -13,7 +13,7 @@ final class PublicReplacementTests: XCTestCase {
         try Data([17]).write(to: destURL.appendingPathComponent("old"))
         try Data([34]).write(to: sourceURL.appendingPathComponent("new"))
         let old = try XCTUnwrap(PublicFileIdentity.read(destURL))
-        let replaced = try await store.replaceFile(sourceURL, at: dst, expected: old)
+        let replaced = try await store.replacePublication(sourceURL, at: dst, expected: old)?.displacedTrash
         let id = try XCTUnwrap(replaced), trash = try store.trashedURL(id)
         XCTAssertEqual(PublicFileIdentity.read(trash), old)
         XCTAssertEqual(try Data(contentsOf: trash.appendingPathComponent("old")), Data([17]))
@@ -38,7 +38,7 @@ final class PublicReplacementTests: XCTestCase {
         XCTAssertNotEqual(PublicFileIdentity.read(try store.fileURL(copied)), externalID)
         try Data([22]).write(to: owned)
         let replacement = try XCTUnwrap(PublicFileIdentity.read(owned))
-        let retired = try await store.replaceFile(owned, at: path, expected: id, consumingCopy: replacement)
+        let retired = try await store.replacePublication(owned, at: path, expected: id, consumingCopy: replacement)?.displacedTrash
         let trashURL = try store.trashedURL(XCTUnwrap(retired))
         XCTAssertEqual(PublicFileIdentity.read(trashURL), id)
         XCTAssertEqual(PublicFileIdentity.read(try store.fileURL(path)), replacement)
@@ -60,7 +60,7 @@ final class PublicReplacementTests: XCTestCase {
         try await store.setAnnotation(src, value: ItemAnnotation(note: "keep me", folderArtwork: cover))
         let source = try store.fileURL(src), destination = try store.fileURL(dest)
         let previous = try XCTUnwrap(PublicFileIdentity.read(destination))
-        _ = try await store.replaceFile(source, at: dest, expected: previous)
+        _ = try await store.replacePublication(source, at: dest, expected: previous)?.displacedTrash
         XCTAssertEqual(PublicStore.annotation(at: source)?.folderArtwork, cover)
         let target = dest + "/art.jpg", newID = try XCTUnwrap(PublicFileIdentity.read(store.fileURL(target)))
         XCTAssertNotEqual(oldCoverID, newID)

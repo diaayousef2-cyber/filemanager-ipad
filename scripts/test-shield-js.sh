@@ -10,3 +10,5 @@ if [ ! -d .tools/node-shield/node_modules/jsdom ]; then
   (cd .tools/node-shield && { [ -f package.json ] || echo '{"private":true}' > package.json; } && npm install --no-audit --no-fund jsdom@26)
 fi
 node Tests/Shield/shield-fuzz.mjs "${1:-0x5eed2026}" "${2:-400}"
+# How many ad-blocker detectors see the shield (headless Edge or Chrome; skips itself without one).
+node Tests/Shield/detectors.mjs

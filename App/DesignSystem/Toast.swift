@@ -69,7 +69,7 @@ struct ToastHost<Above: View>: View {
     private let center: ToastCenter
     private let bottom: CGFloat
     private let above: Above
-    init(_ center: ToastCenter, bottom: CGFloat = 20, @ViewBuilder above: () -> Above = { EmptyView() }) {
+    init(_ center: ToastCenter, bottom: CGFloat = 20, @ViewBuilder above: () -> Above) {
         self.center = center; self.bottom = bottom; self.above = above()
     }
     var body: some View {
@@ -135,7 +135,7 @@ struct NoticeBanner<Actions: View>: View {
     private let actions: Actions
 
     init(_ text: String, detail: String? = nil, symbol: String = "info.circle.fill", tone: Toast.Tone = .neutral, floating: Bool = false,
-         dismiss: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions = { EmptyView() }) {
+         dismiss: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
         self.text = text; self.detail = detail; self.symbol = symbol; self.tone = tone; self.floating = floating; self.dismiss = dismiss; self.actions = actions()
     }
     var body: some View {
@@ -161,5 +161,10 @@ struct NoticeBanner<Actions: View>: View {
         }
         .frame(minHeight: Design.Size.touch)
         .accessibilityElement(children: .contain)
+    }
+}
+extension NoticeBanner where Actions == EmptyView {
+    init(_ text: String, detail: String? = nil, symbol: String = "info.circle.fill", tone: Toast.Tone = .neutral, floating: Bool = false, dismiss: (() -> Void)? = nil) {
+        self.init(text, detail: detail, symbol: symbol, tone: tone, floating: floating, dismiss: dismiss) { EmptyView() }
     }
 }

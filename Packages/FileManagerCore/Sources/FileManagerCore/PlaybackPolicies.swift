@@ -147,6 +147,9 @@ public enum LoopTiming {
     }
 }
 
+/// The fastest any player runs (`PlaybackSpeed.range`).
+enum PlaybackSpeedLimit { static let fastest = 4.0 }
+
 /// Reject impossible VLCKit interpolation events. The pinned watch-time
 /// interpolator sometimes emits a timestamp from the previous input or even
 /// seconds beyond the movie. A bounded, wall-clock-consistent anchor prevents
@@ -172,7 +175,7 @@ public struct VLCRepeatClock: Sendable {
     /// have reached the end; a continuous movie never wraps internally.
     public mutating func accept(_ raw: Double, at now: Double, rate: Double, end: Double,
                                 start: Double = 0, mayWrap: Bool = false, frameTolerance: Double? = nil) -> Double? {
-        guard raw.isFinite, now.isFinite, rate.isFinite, rate > 0, rate <= 3,
+        guard raw.isFinite, now.isFinite, rate.isFinite, rate > 0, rate <= PlaybackSpeedLimit.fastest,
               end.isFinite, end > start, raw >= 0, raw <= end else { correction = nil; return nil }
         guard let previous = seconds else { reset(seconds: raw, at: now); acceptedFirst = true; return raw }
         guard now >= at else { return nil }
@@ -389,13 +392,40 @@ public struct ResumePoint: Codable, Equatable, Sendable {
     }
 }
 
+/// What a person chose for one file (its speed, subtitles, sound), used again the next time it is
+/// opened. Only what differs from the defaults is kept.
+public struct MediaChoices: Codable, Equatable, Sendable {
+    public var rate: Double?
+    /// The player's own track names: "off", "external:Film.en.srt", "embedded:0", "audio:1".
+    public var subtitle: String?
+    public var subtitleDelay: Double?
+    public var audio: String?
+    public var soundProfile: String?
+    public var soundBoost: Double?
+    public var updated = Date(timeIntervalSinceReferenceDate: 0)
+    public init() {}
+    public var isEmpty: Bool { rate == nil && subtitle == nil && subtitleDelay == nil && audio == nil && soundProfile == nil && soundBoost == nil }
+    fileprivate static let textBytes = 1024
+    /// Usable values only: the book also comes from backups and older versions.
+    fileprivate var bounded: MediaChoices {
+        var value = self
+        func text(_ value: String?) -> String? { value.flatMap { !$0.isEmpty && $0.utf8.count <= Self.textBytes ? $0 : nil } }
+        func number(_ value: Double?, _ range: ClosedRange<Double>) -> Double? { value.flatMap { $0.isFinite && range.contains($0) ? $0 : nil } }
+        value.subtitle = text(subtitle); value.audio = text(audio); value.soundProfile = text(soundProfile)
+        value.rate = number(rate, 0.1...PlaybackSpeedLimit.fastest); value.subtitleDelay = number(subtitleDelay, -30...30); value.soundBoost = number(soundBoost, 0...12)
+        if !updated.timeIntervalSinceReferenceDate.isFinite { value.updated = Date(timeIntervalSinceReferenceDate: 0) }
+        return value
+    }
+}
+
 public struct ResumeBook: Codable, Equatable, Sendable {
     public static let capacity = 2_000
+    public static let choiceCapacity = 1_000
     private static let keyBytes = 4096, nameBytes = 1024
     /// An escaped JSON byte needs at most six bytes (\u0001). The remaining
     /// 256 cover the entry syntax and three finite floating-point values. A
     /// bound on a read, not an allocation: normal books cost their actual size.
-    public static let maximumEncodedBytes = capacity * ((keyBytes + nameBytes) * 6 + 256) + 64
+    public static let maximumEncodedBytes = capacity * ((keyBytes + nameBytes) * 6 + 256) + choiceCapacity * ((keyBytes + 3 * MediaChoices.textBytes) * 6 + 512) + 128
 
     private static func validKey(_ key: String) -> Bool { !key.isEmpty && key.utf8.count <= keyBytes }
 
@@ -416,7 +446,22 @@ public struct ResumeBook: Codable, Equatable, Sendable {
     public static let minimumDuration = 120.0
     public static let minimumPosition = 60.0
     public private(set) var points: [String: ResumePoint] = [:]
+    /// Remembered whatever the media's length, and also after it was watched to its end.
+    public private(set) var choices: [String: MediaChoices] = [:]
     public init() {}
+
+    /// Keeps `value` for `key` (nothing chosen: forgets it). True when that changed the book.
+    @discardableResult
+    public mutating func choose(_ value: MediaChoices, for key: String, now: Date) -> Bool {
+        guard Self.validKey(key), now.timeIntervalSinceReferenceDate.isFinite else { return false }
+        var next = value.bounded
+        next.updated = choices[key]?.updated ?? now
+        guard next != choices[key] else { return false }
+        if next.isEmpty { return choices.removeValue(forKey: key) != nil }
+        next.updated = now; choices[key] = next
+        if choices.count > Self.choiceCapacity, let oldest = choices.min(by: { $0.value.updated < $1.value.updated })?.key { choices[oldest] = nil }
+        return true
+    }
 
     /// Nothing is remembered near the end; finishing forgets the position.
     public static func finished(position: Double, duration: Double) -> Bool {
@@ -470,10 +515,18 @@ public struct ResumeBook: Codable, Equatable, Sendable {
             if next[path].map({ $0.updated > point.updated }) != true { next[path] = point }
         }
         points = next
+        var kept: [String: MediaChoices] = [:]
+        for (key, value) in choices {
+            guard let destination = resolve(key) else { continue }
+            let path = Self.validKey(destination) ? destination : key
+            if kept[path].map({ $0.updated > value.updated }) != true { kept[path] = value }
+        }
+        choices = kept
     }
     /// Forgets `path` and everything below it (deleted public items).
     public mutating func remove(prefix path: String) {
         points = points.filter { $0.key != path && !$0.key.hasPrefix(path + "/") }
+        choices = choices.filter { $0.key != path && !$0.key.hasPrefix(path + "/") }
     }
 
     /// One compact canonical form for public, sealed and restored history.
@@ -490,7 +543,7 @@ public struct ResumeBook: Codable, Equatable, Sendable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
-    private enum CodingKeys: String, CodingKey { case points }
+    private enum CodingKeys: String, CodingKey { case points, choices }
     private struct PathKey: CodingKey {
         var stringValue: String
         init(stringValue: String) { self.stringValue = stringValue }
@@ -514,6 +567,17 @@ public struct ResumeBook: Codable, Equatable, Sendable {
             point.name = Self.displayName(point.name)
             points[key.stringValue] = point
         }
+        // Books written before choices were remembered have none; a damaged choice is only dropped.
+        guard let chosen = try? container.nestedContainer(keyedBy: PathKey.self, forKey: .choices) else { return }
+        for key in chosen.allKeys.prefix(Self.choiceCapacity) where Self.validKey(key.stringValue) {
+            guard let value = try? chosen.decode(MediaChoices.self, forKey: key).bounded, !value.isEmpty else { continue }
+            choices[key.stringValue] = value
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(points, forKey: .points)
+        if !choices.isEmpty { try container.encode(choices, forKey: .choices) }
     }
 }
 

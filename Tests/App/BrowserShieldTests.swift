@@ -168,6 +168,32 @@ import FileManagerCore
         XCTAssertEqual(browser.tabs.count, 2)
     }
 
+    /// A website that saw the shield: its wall goes, its next pages use the strongest method that blocks ads, and
+    /// what worked is saved, in Incognito only in memory. A method the person chose is never replaced.
+    func testWallsAreHandledQuietlyAndWhatWorksIsRemembered() throws {
+        let (browser, root, window) = try makeBrowser()
+        defer { cleanUp(browser, root, window) }
+        let tab = browser.selectedTab, page = try XCTUnwrap(URL(string: "https://news.test/story"))
+        func arrive() { browser.prepareShield(browser.currentView, tab: tab, destination: page); browser.shieldTabs[tab]?.wall = false }
+        arrive()
+        browser.handleWall(tab, ["removed": true])
+        XCTAssertEqual(browser.antiAdblockTrial["news.test"], .stealthCloak, "one step to the strongest method, without asking")
+        XCTAssertNil(browser.shieldNotices[tab])
+        arrive()
+        XCTAssertTrue(browser.shieldEffective(tab: tab).cloak)
+        XCTAssertTrue(browser.shieldEffective(tab: tab).ads, "ads are never let through on their own")
+        browser.changeShieldSettings { $0.remember(ShieldLearned(method: .stealthCloak, removeWall: true, date: .now), for: "news.test") }
+        browser.antiAdblockTrial = [:]
+        browser.persistNow()
+        let restored = BrowserModel(snapshotURL: browser.sessionsURL, shield: browser.shield)
+        let effective = restored.effectiveShield(for: page, privately: false)
+        XCTAssertTrue(effective.cloak && effective.removeWall && effective.stealth)
+        restored.changeScope(.site("news.test"), reload: false) { $0.cloak = false; $0.stealth = false; $0.antiAdblock = true }
+        XCTAssertFalse(restored.effectiveShield(for: page, privately: false).cloak, "a choice of the person's own beats what was learned")
+        restored.forgetLearnedShield("news.test")
+        XCTAssertTrue(restored.preferences.shield.learned.isEmpty)
+    }
+
     func testAutoplayAdsStopWithoutTouchingTheMainVideo() async throws {
         let (browser, root, window) = try makeBrowser()
         defer { cleanUp(browser, root, window) }
@@ -205,7 +231,7 @@ import FileManagerCore
         browser.setShieldsUp(false, scope: .site("private.example"))
         XCTAssertEqual(browser.scopeSettings(.site("private.example"), privately: true).shields, false)
         XCTAssertNil(browser.preferences.shield.scopes["private.example"], "Incognito site changes are never saved")
-        browser.suspend()
+        browser.persistNow()
 
         let restored = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: browser.shield)
         XCTAssertEqual(restored.preferences.shield.scopes["127.0.0.1"]?.hide, ["#zap"])
@@ -291,7 +317,7 @@ import FileManagerCore
         }
         let on = median(up), off = median(down)
         print(String(format: "SHIELD page load median: shields up %.1f ms, down %.1f ms (%+.1f%%)", on, off, (on - off) / off * 100))
-        browser.suspend()
+        browser.persistNow()
     }
 
     // MARK: Helpers
@@ -312,7 +338,7 @@ import FileManagerCore
 
     private func cleanUp(_ browser: BrowserModel, _ root: URL, _ window: UIWindow) {
         window.isHidden = true
-        browser.suspend()
+        browser.persistNow()
         try? FileManager.default.removeItem(at: root)
     }
 

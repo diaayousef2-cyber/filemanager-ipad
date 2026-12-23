@@ -57,11 +57,11 @@ enum VaultBench {
             let items = library(count), big = items[0].id
             var ledger = try VaultLedger.create(in: root, master: master, items: items, replacing: true)
             await time("write a snapshot of 200k") { ledger = try VaultLedger.create(in: root, master: master, items: items, replacing: true) }
-            await time("load 200k, empty journal") { _ = try VaultLedger.load(from: root, master: master, readOnly: true) }
+            await time("load 200k, empty journal") { _ = try VaultLedger.load(from: root, master: master) }
             await time("index 200k") { _ = try Inventory(items, strictNames: false) }
             for index in 0..<5_000 { var item = items[index * 7 + 1]; item.name = "Renamed \(index)"; try ledger.append(InventoryChange(upserts: [item])) }
             ledger.close()
-            await time("load 200k, 5,000 changes") { _ = try VaultLedger.load(from: root, master: master, readOnly: true) }
+            await time("load 200k, 5,000 changes") { _ = try VaultLedger.load(from: root, master: master) }
             await time("unlock 200k", repeats: 2) { try await store.unlock(passcode: "2468") }
             await time("first change in a folder of 20k", repeats: 1) { _ = try await store.createFolder(name: "New", parent: big) }
             var serial = 0

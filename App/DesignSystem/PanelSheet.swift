@@ -120,8 +120,8 @@ private struct PanelFrame: ViewModifier {
     func body(content: Content) -> some View {
         switch size {
         case .small: content.presentationDetents([.medium, .large]).presentationSizing(.form).presentationContentInteraction(.scrolls)
-        case .standard: content.presentationDetents([.large, .medium]).presentationSizing(.form)
-        case .large: content.presentationDetents([.large]).presentationSizing(.form)
+        case .standard: content.presentationDetents([.large]).presentationSizing(.form)
+        case .large: content.presentationDetents([.large]).presentationSizing(.form).presentationContentInteraction(.scrolls)
         case .page: content.presentationDetents([.large]).presentationSizing(.page).presentationContentInteraction(.scrolls)
         case .popover:
             content.frame(minWidth: 320, idealWidth: 400, maxWidth: 520, minHeight: 280, idealHeight: 560)
@@ -134,7 +134,7 @@ private struct PanelFrame: ViewModifier {
 struct PanelHeader<Controls: View>: View {
     private let title: String
     private let controls: Controls
-    init(_ title: String, @ViewBuilder controls: () -> Controls = { EmptyView() }) { self.title = title; self.controls = controls() }
+    init(_ title: String, @ViewBuilder controls: () -> Controls) { self.title = title; self.controls = controls() }
     var body: some View {
         HStack(spacing: Design.Space.xs) {
             Text(title).font(Design.Typography.panel).lineLimit(1).padding(.leading, Design.Space.s).accessibilityAddTraits(.isHeader)
@@ -145,4 +145,7 @@ struct PanelHeader<Controls: View>: View {
         .padding(.horizontal, Design.Space.s).padding(.vertical, Design.Space.xs)
         .frame(minHeight: Design.Size.touch)
     }
+}
+extension PanelHeader where Controls == EmptyView {
+    init(_ title: String) { self.init(title) { EmptyView() } }
 }

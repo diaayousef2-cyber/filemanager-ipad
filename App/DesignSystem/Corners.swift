@@ -112,7 +112,7 @@ struct CornerRoom: Equatable {
             library = model.inVault
             inBrowser = model.destination == .browser && model.opened == nil && !model.albumBrowserVisible
         } onChange: { [weak self, weak model] in
-            Task { @MainActor in if let model { self?.watch(model) } }
+            Task { @MainActor [weak self, weak model] in if let model { self?.watch(model) } }
         }
         show()
     }
@@ -179,7 +179,10 @@ struct CornerRoom: Equatable {
     func stand(at centre: CGPoint) {
         let side = Corners.size + Self.margin * 2
         let frame = CGRect(x: centre.x - side / 2, y: centre.y - side / 2, width: side, height: side)
-        if self.frame != frame { self.frame = frame }
+        guard self.frame != frame else { return }
+        // A small correction glides; a new window size does not.
+        if !isHidden, abs(self.frame.midX - frame.midX) + abs(self.frame.midY - frame.midY) < 40 { Design.Motion.animate(.move) { self.frame = frame } }
+        else { self.frame = frame }
     }
 }
 
@@ -405,14 +408,22 @@ private struct CornerProbe: UIViewRepresentable {
                 if !Task.isCancelled { self?.measure() }
             }
         }
+        private var presented: Bool {
+            var responder: UIResponder? = next
+            while let current = responder {
+                if let controller = current as? UIViewController { return controller.presentingViewController != nil }
+                responder = current.next
+            }
+            return false
+        }
         private func measure() {
             guard let window else { return }
             var ancestor = superview
             while let view = ancestor, !(view is UINavigationBar) { ancestor = view.superview }
             guard let bar = ancestor else { return }
             let frame = bar.convert(bar.bounds, to: window)
-            // Only the window's own bar tells: not a sheet's, nor one beside a docked player.
-            guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1 else { return }
+            // Only the window's own bar tells: not a sheet's (as wide as a narrow window, but lower), nor one beside a docked player.
+            guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1, !presented else { return }
             let middle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
             let fromLeft = (side == .leading) == (bar.effectiveUserInterfaceLayoutDirection == .leftToRight)
             let inset = fromLeft ? middle.x : window.bounds.width - middle.x

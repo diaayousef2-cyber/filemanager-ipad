@@ -1,5 +1,5 @@
 #!/bin/bash
-# Seeded fuzz of the browser's bundled JavaScript (App/Browser/Reader.js) under jsdom.
+# Seeded fuzz of the browser's bundled JavaScript (App/Browser/Reader.js and App/Browser/Scripts/*.js) under jsdom.
 #   bash scripts/test-browser-js.sh [seed] [cases]
 # Needs Node 20+ on PATH; jsdom is installed once into .tools/node-shield (shared with the shield fuzz).
 set -euo pipefail

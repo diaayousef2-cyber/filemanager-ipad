@@ -81,8 +81,9 @@ struct BackupSettings: View {
         model.run("Backing up library", symbol: "externaldrive.badge.plus", onError: { if current { message = $0.localizedDescription } }) {
             guard current else { throw CancellationError() }
             let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
-            let app = model
-            let report = try await app.vault.backup(into: parent, session: session) { done, total in app.report(Int(done / 1_048_576), Int(total / 1_048_576)) }
+            // Files are copied outside this task, where the current job is not known.
+            let app = model, job = JobContext.job
+            let report = try await app.vault.backup(into: parent, session: session) { done, total in job?.report(Int(done / 1_048_576), Int(total / 1_048_576)) }
             guard current else { return }
             var text = "Saved “\(report.folder.lastPathComponent)”. Every chunk was checked while copying. It opens with your passcode."
             if !report.damaged.isEmpty {
@@ -96,8 +97,8 @@ struct BackupSettings: View {
             guard current else { throw CancellationError() }
             let scope = parent.startAccessingSecurityScopedResource(); defer { if scope { parent.stopAccessingSecurityScopedResource() } }
             let destination = parent.appendingPathComponent("File Manager Export " + UUID().uuidString.prefix(8), isDirectory: true)
-            let app = model
-            try await app.vault.exportDecrypted(to: destination, session: session) { done, total in app.report(done, total) }
+            let app = model, job = JobContext.job
+            try await app.vault.exportDecrypted(to: destination, session: session) { done, total in job?.report(done, total) }
             guard current else { return }
             message = "The complete decrypted library was exported to " + destination.lastPathComponent + "."
         }

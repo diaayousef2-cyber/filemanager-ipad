@@ -125,28 +125,43 @@ final class RepeatMovieTests: XCTestCase {
                            UInt64(movie.header.count) + UInt64(pass * movie.payload.count))
         }
     }
+    /// A large pass repeated for an hour is longer than 32 bits can address, and is still stored once.
     func test64BitOffsetsCanSeekPastFourGiBWithoutDuplicatingPayload() throws {
         var source = try fixture("2s")
-        let payload = try box(["mdat"], in: source)
-        XCTAssertEqual(payload.upperBound, source.count)
-        let originalPrefix = Array(source[payload.lowerBound..<(payload.lowerBound + 80)])
-        let count = 2_500_000
-        source.append(Data(count: count - payload.count))
-        withUnsafeBytes(of: UInt32(count + 8).bigEndian) { bytes in
-            source.replaceSubrange((payload.lowerBound - 8)..<(payload.lowerBound - 4), with: bytes)
-        }
+        let media = try box(["mdat"], in: source), sizes = try box(["moov", "trak", "mdia", "minf", "stbl", "stsz"], in: source)
+        XCTAssertEqual(media.upperBound, source.count)
+        let originalPrefix = Array(source[media.lowerBound..<(media.lowerBound + 80)])
+        // The last picture grows; everything before it stays where it was.
+        let last = sizes.lowerBound + 12 + 4 * (Int(try field(source, sizes.lowerBound + 8)) - 1), extra = 2_500_000
+        func set(_ value: Int, at offset: Int) { withUnsafeBytes(of: UInt32(value).bigEndian) { source.replaceSubrange(offset..<(offset + 4), with: $0) } }
+        let old = Int(try field(source, last))
+        set(old + extra, at: last); set(media.count + extra + 8, at: media.lowerBound - 8)
+        source.append(Data(count: extra))
         let movie = try RepeatMovie.build(source, expectedDuration: 2)
-        XCTAssertEqual(movie.payload.count, count)
+        XCTAssertGreaterThan(movie.payload.count, extra); XCTAssertLessThanOrEqual(movie.payload.count, media.count + extra)
         XCTAssertGreaterThan(movie.length, UInt64(UInt32.max))
         let offsets = try box(["moov", "trak", "mdia", "minf", "stbl", "co64"], in: movie.header)
         XCTAssertEqual(try field(movie.header, offsets.lowerBound + 4), UInt64(movie.repeats))
         let address = try field(movie.header, offsets.lowerBound + 8 + 8 * (movie.repeats - 1), 8)
-        XCTAssertEqual(address, UInt64(movie.header.count + count * (movie.repeats - 1)))
+        XCTAssertEqual(address, UInt64(movie.header.count + movie.payload.count * (movie.repeats - 1)))
         XCTAssertGreaterThan(address, UInt64(UInt32.max))
         var result = [UInt8](repeating: 0, count: originalPrefix.count)
         let read = result.withUnsafeMutableBufferPointer { movie.read(offset: address, into: $0.baseAddress!, count: $0.count) }
         XCTAssertEqual(read, originalPrefix.count)
         XCTAssertEqual(result, originalPrefix)
+    }
+
+    /// Sound rarely ends with the picture. A little longer or shorter, the picture sets the pass;
+    /// much longer, the last picture stays until the sound is over.
+    func testSoundOfAnotherLengthDoesNotForceSeeks() throws {
+        let source = try fixture("hevc-17")
+        func sound(_ seconds: Double) throws -> RepeatMovie.PCM { try XCTUnwrap(RepeatMovie.PCM(bytes: Data(repeating: 0x21, count: Int(seconds * 48_000) * 2), rate: 48_000, channels: 1)) }
+        XCTAssertEqual(try RepeatMovie.build(source, expectedDuration: 1.76, maximumRepeats: 4, replacingAudio: sound(1.76)).duration, 1.7)
+        XCTAssertEqual(try RepeatMovie.build(source, expectedDuration: 1.7, maximumRepeats: 4, replacingAudio: sound(1.62)).duration, 1.7)
+        XCTAssertEqual(try RepeatMovie.build(source, expectedDuration: 2.6, maximumRepeats: 4, replacingAudio: sound(2.6)).duration, 2.6, accuracy: 0.001)
+        XCTAssertThrowsError(try RepeatMovie.build(source, expectedDuration: 1.7, replacingAudio: sound(1.2)), "half the sound is missing, not padding")
+        XCTAssertFalse(RepeatMovie.isMatroska(source))
+        XCTAssertThrowsError(try RepeatMovie.make(Data([0x1A, 0x45, 0xDF, 0xA3, 0x80]), expectedDuration: 1))
     }
 
     func testUnsupportedAndDamagedMoviesFailClosed() throws {

@@ -46,11 +46,10 @@ final class LedgerReplayIndexTests: XCTestCase {
                 try ledger.append(change)
                 guard turn % 8 == 0 else { continue }
                 let snapshot = try FileSystemSupport.Stamp(ledger.snapshotURL), journal = try FileSystemSupport.Stamp(ledger.journalURL)
-                let loaded = try VaultLedger.load(from: root, master: key, readOnly: true)
+                let loaded = try VaultLedger.load(from: root, master: key)
                 XCTAssertFalse(loaded.damaged || loaded.rebuilt || loaded.repaired)
                 XCTAssertEqual(loaded.ledger.records, UInt64(turn))
-                XCTAssertEqual(loaded.items.count, expected.count)
-                XCTAssertEqual(Dictionary(loaded.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), expected)
+                XCTAssertEqual(loaded.items, expected)
                 XCTAssertEqual(try FileSystemSupport.Stamp(ledger.snapshotURL), snapshot)
                 XCTAssertEqual(try FileSystemSupport.Stamp(ledger.journalURL), journal)
             }
@@ -64,10 +63,10 @@ final class LedgerReplayIndexTests: XCTestCase {
             try ledger.append(.init(upserts: [c]))
             try ledger.append(.init(upserts: [.init(name: "unapplied")], removals: [a.id, UUID()]))
             let snapshot = try FileSystemSupport.Stamp(ledger.snapshotURL), journal = try FileSystemSupport.Stamp(ledger.journalURL)
-            let read = try VaultLedger.load(from: root, master: key, readOnly: true)
+            let read = try VaultLedger.load(from: root, master: key)
             XCTAssertTrue(read.damaged)
             XCTAssertEqual(read.ledger.records, 1)
-            XCTAssertEqual(Set(read.items), [a, b, c])
+            XCTAssertEqual(Set(read.items.values), [a, b, c])
             XCTAssertEqual(try FileSystemSupport.Stamp(ledger.snapshotURL), snapshot)
             XCTAssertEqual(try FileSystemSupport.Stamp(ledger.journalURL), journal)
         }
@@ -77,16 +76,16 @@ final class LedgerReplayIndexTests: XCTestCase {
         try fixture { root, key in
             let kept = FileManagerCore.LibraryItem(name: "keep"), dropped = FileManagerCore.LibraryItem(name: "drop")
             let ledger = try VaultLedger.create(in: root, master: key, items: [kept, dropped])
-            try ledger.compact([kept, dropped], count: 2)
+            try ledger.compact([kept, dropped])
             var hint = kept; hint.name = "newer name"
             try ledger.append(.init(upserts: [hint], removals: [dropped.id]))
             // Only the earlier snapshot survived; its generation is older
             // than the useful naming and deletion records in the journal.
             try FileManager.default.removeItem(at: ledger.snapshotURL)
-            let read = try VaultLedger.load(from: root, master: key, readOnly: true)
+            let read = try VaultLedger.load(from: root, master: key)
             XCTAssertTrue(read.rebuilt)
-            XCTAssertEqual(read.items, [kept])
-            XCTAssertEqual(read.hints[kept.storageID], hint)
+            XCTAssertEqual(read.items, [hint.id: hint], "The newer name and the deletion both apply to the older snapshot")
+            XCTAssertTrue(read.hints.isEmpty)
             XCTAssertFalse(FileManager.default.fileExists(atPath: ledger.snapshotURL.path))
         }
     }

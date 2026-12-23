@@ -40,6 +40,10 @@ LISTS = [
      "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"),
     ("ublock-quick-fixes", "uBlock Quick Fixes", "Fast fixes for new anti-adblock walls and ad tricks", "unbreak", True,
      "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt"),
+    ("antiadblock", "Adblock Warning Removal", "Messages asking to turn off the ad blocker", "ads", True,
+     "https://easylist-downloads.adblockplus.org/antiadblockfilters.txt"),
+    ("adguard-antiadblock", "AdGuard Anti-Adblock", "Fixes for websites that look for ad blockers", "ads", True,
+     "https://raw.githubusercontent.com/AdguardTeam/AdguardFilters/master/BaseFilter/sections/antiadblock.txt"),
     ("liste-ar", "Liste AR", "Ads on Arabic-language sites", "regional", True,
      "https://easylist-downloads.adblockplus.org/Liste_AR.txt"),
     ("ublock-annoyances", "uBlock Annoyances", "Newsletter prompts, overlays and other nuisances", "annoyances", False,
@@ -124,6 +128,8 @@ def main() -> int:
     if args.check:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         for entry in manifest["lists"] + [manifest["suffixes"]]:
+            if not entry["file"]:  # Not bundled yet: the app downloads it on first use.
+                continue
             data = (OUT / entry["file"]).read_bytes()
             if hashlib.sha256(data).hexdigest() != entry["sha256"]:
                 print(f"{entry['file']}: checksum mismatch")

@@ -16,7 +16,7 @@ final class SecurityTests: XCTestCase {
     func testRestoreReplacementRefusesPartialAndExchangesOnce() async throws {
         let backup = VaultStore(root: scratch.appendingPathComponent("Backup"), keys: MemoryDeviceKeyStore())
         let active = VaultStore(root: scratch.appendingPathComponent("Private"), keys: MemoryDeviceKeyStore())
-        let code = "0369246810294817"
+        let code = "036924"
         try await backup.setup(passcode: code)
         let item = try await backup.createText(name: "saved.txt", text: "restored", parent: nil)
         try await backup.setSecondPasscode("7328")
@@ -64,8 +64,10 @@ final class SecurityTests: XCTestCase {
         let canonical = InventoryCodec.encodeSnapshot(items, count: items.count)
         XCTAssertGreaterThan(canonical.count, 2 * CryptoReader.chunkSize)
         XCTAssertEqual(try reader.all(), canonical)
-        XCTAssertEqual(try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot), items)
-        XCTAssertThrowsError(try InventoryCodec.decodeSnapshot(reader, maximum: 16))
+        var decoded: [FileManagerCore.LibraryItem] = []
+        try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot) { decoded.append($0) }
+        XCTAssertEqual(decoded, items)
+        XCTAssertThrowsError(try InventoryCodec.decodeSnapshot(reader, maximum: 16) { _ in })
     }
 
     private final class HeldSource: MediaByteSource, @unchecked Sendable {
@@ -118,6 +120,8 @@ final class SecurityTests: XCTestCase {
         try fm.moveItem(at: blob, to: aside)
         let repaired = try VaultLedger.load(from: root, master: master)
         XCTAssertTrue(repaired.damaged)
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(VaultLedger.repairMarker).path), "Reading changes nothing")
+        try repaired.ledger.settle(repaired.items.values)
         repaired.ledger.close()
         XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(VaultLedger.repairMarker).path))
         let restarted = VaultStore(root: root, keys: keys)
@@ -140,12 +144,12 @@ final class SecurityTests: XCTestCase {
             try ledger.append(InventoryChange(upserts: items))
             all.formUnion(items.map(\.id))
         }
-        let loaded = try VaultLedger.load(from: scratch, master: key, readOnly: true)
-        XCTAssertEqual(Set(loaded.items.map(\.id)), all)
+        let loaded = try VaultLedger.load(from: scratch, master: key)
+        XCTAssertEqual(Set(loaded.items.keys), all)
         let old = try Data(contentsOf: ledger.journalURL)
         try old.write(to: ledger.journalURL, options: .atomic)
         XCTAssertThrowsError(try ledger.append(InventoryChange(upserts: [LibraryItem(name: "lost", folder: true)])))
-        XCTAssertThrowsError(try ledger.compact(loaded.items, count: loaded.items.count))
+        XCTAssertThrowsError(try ledger.compact(loaded.items.values))
         XCTAssertEqual(try Data(contentsOf: ledger.journalURL), old)
     }
 
@@ -269,6 +273,7 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(try CryptoReader(url: file, master: key, expectedID: id).all(), Data([1,2,3]))
         XCTAssertThrowsError(try CryptoReader(url: file, master: key, expectedID: UUID()))
     }
+    #if canImport(Darwin)
     func testEncryptedPullStreamSeekShortReadsRevocationAndClose() throws {
         let plain = Data((0..<(2 * CryptoReader.chunkSize + 19)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
         let file = scratch.appendingPathComponent("stream.dat"), key = SymmetricKey(size: .bits256)
@@ -313,6 +318,7 @@ final class SecurityTests: XCTestCase {
         // A revoked reader never opens again.
         stream.close(); stream.open(); XCTAssertEqual(stream.streamStatus, .error)
     }
+    #endif
     func testVaultPortableRestoreAndRecursiveDeletion() async throws {
         let root = scratch.appendingPathComponent("old"), restoredRoot = scratch.appendingPathComponent("new")
         let store = VaultStore(root: root, keys: MemoryDeviceKeyStore()), restored = VaultStore(root: restoredRoot, keys: MemoryDeviceKeyStore())
@@ -397,7 +403,7 @@ final class SecurityTests: XCTestCase {
         let group = PictureGroup(name: "old group", members: [PictureGroupMember(source: PlaylistReference(item: UUID()), name: "old", kind: "image")])
         do { try await store.savePictureGroups([group], session: old); XCTFail("Old groups reached the other library") } catch FMError.locked {}
         do { try await store.saveFolderOrders(["": ["old"]], session: old); XCTFail("Old order reached the other library") } catch FMError.locked {}
-        let groups = try await store.pictureGroups(), orders = await store.folderOrders()
+        let groups = try await store.pictureGroups(), orders = try await store.checkedFolderOrders()
         XCTAssertTrue(groups.isEmpty); XCTAssertTrue(orders.isEmpty)
         try await store.savePictureGroups([group], session: fresh)
         try await store.saveFolderOrders(["": ["new"]], session: fresh)
@@ -425,9 +431,9 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual(try files.map(FileSystemSupport.Stamp.init), before)
         await vault.lock()
         try await vault.unlock(passcode: "2468")
-        let restoredBook = await vault.resumeBook()
+        let restoredBook = try await vault.checkedResumeBook()
         let restoredGroups = try await vault.pictureGroups()
-        let restoredOrders = await vault.folderOrders()
+        let restoredOrders = try await vault.checkedFolderOrders()
         let restoredBrowser = try await vault.browserState()
         XCTAssertEqual(restoredBook, book)
         XCTAssertEqual(restoredGroups, [group])
@@ -443,14 +449,14 @@ final class SecurityTests: XCTestCase {
         try copy.write(to: orderURL, options: .atomic)
         do { try await vault.saveFolderOrders(["": ["stale"]]); XCTFail("Overwrote external revision") } catch FMError.conflict {}
         XCTAssertEqual(try Data(contentsOf: orderURL), copy)
-        _ = await vault.folderOrders()
+        _ = try await vault.checkedFolderOrders()
         try await vault.saveFolderOrders(["": ["fresh"]])
-        let fresh = await vault.folderOrders()
+        let fresh = try await vault.checkedFolderOrders()
         XCTAssertEqual(fresh, ["": ["fresh"]])
         await vault.lock()
     }
 
-    func testUnreadablePrivateBrowserMetadataCannotBeReplacedByDefaults() async throws {
+    func testDamagedPrivateBrowserMetadataIsSetAsideNotLost() async throws {
         let vault = VaultStore(root: scratch.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
         try await vault.setup(passcode: "2468")
         let original = Data("{\"bookmarks\":[\"keep\"]}".utf8)
@@ -463,11 +469,23 @@ final class SecurityTests: XCTestCase {
         try await vault.unlock(passcode: "2468")
         let failed = try await vault.browserState()
         XCTAssertNil(failed[.library])
+        XCTAssertEqual(try Data(contentsOf: file), broken, "Reading changes nothing")
+        // No key can open it any more. A new document starts, and the damaged one is kept beside it.
+        try await vault.saveBrowserState(Data("{}".utf8), part: .library)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: vault.root.path).filter { $0.hasPrefix("damaged-") }
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(try Data(contentsOf: vault.root.appendingPathComponent(XCTUnwrap(kept.first)).appendingPathComponent("browser-library.dat")), broken)
+        // One that merely could not be read is never replaced.
+        await vault.lock()
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        try await vault.unlock(passcode: "2468")
+        _ = try await vault.browserState()
         do {
             try await vault.saveBrowserState(Data("{}".utf8), part: .library)
-            XCTFail("An empty UI snapshot replaced unreadable encrypted data")
+            XCTFail("An empty UI snapshot replaced unreadable data")
         } catch {}
-        XCTAssertEqual(try Data(contentsOf: file), broken)
+        try FileManager.default.removeItem(at: file)
         try intact.write(to: file, options: .atomic)
         let restored = try await vault.browserState()
         XCTAssertEqual(restored[.library], original)

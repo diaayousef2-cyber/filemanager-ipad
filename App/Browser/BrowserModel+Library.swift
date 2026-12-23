@@ -1,0 +1,147 @@
+import SwiftUI
+import WebKit
+import FileManagerCore
+
+extension BrowserModel {
+    // MARK: Bookmarks
+
+    func bookmark(for tab: UUID) -> BrowserBookmark? { pageURL(tab).flatMap { bookmarks.bookmarks(address: $0.absoluteString).first } }
+
+    @discardableResult
+    private func editBookmarks<T>(_ change: (inout BookmarkTree) throws -> T) -> T? {
+        var tree = bookmarks
+        do {
+            let result = try change(&tree)
+            if tree != bookmarks { bookmarks = tree; save(.library) }
+            return result
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    @discardableResult
+    func addBookmark(title: String, address: String, in folder: UUID?) -> UUID? {
+        editBookmarks { try $0.add(title: title, address: address, in: folder) }
+    }
+
+    @discardableResult
+    func newBookmarkFolder(_ title: String, in parent: UUID?) -> UUID? { editBookmarks { try $0.addFolder(title: title, in: parent) } }
+    /// Title, URL and destination from one editor save form one mutation.
+    /// A stale or invalid destination cannot commit a rename by itself.
+    func editBookmark(_ id: UUID, title: String, address: String?, folder: UUID?) {
+        editBookmarks { tree in
+            try tree.update(id, title: title, address: address)
+            if tree.item(id)?.parent != folder { try tree.move(id, to: folder) }
+        }
+    }
+
+    /// A bookmark or folder dropped in the bookmarks: into `parent`, between its rows at `index` (nil: at the
+    /// end). Only this browser's own drags count; a folder dropped into itself is simply put back.
+    @discardableResult
+    func dropBookmarks(_ drags: [BookmarkDrag], in parent: UUID?, atListed index: Int?) -> Bool {
+        guard browsingAvailable, !drags.isEmpty, drags.allSatisfy({ $0.owner == tabDragToken }),
+              !bookmarks.path(to: parent).contains(where: { item in drags.contains { $0.id == item.id } }) else { return false }
+        return editBookmarks { try $0.place(drags.map(\.id), in: parent, atListed: index) } != nil
+    }
+    func deleteBookmark(_ id: UUID) { deleteBookmarks([id]) }
+    func deleteBookmarks(_ ids: Set<UUID>) { editBookmarks { try $0.remove(ids) } }
+
+    // MARK: History and browsing data
+
+    func deleteHistory(_ ids: Set<UUID>) {
+        history.remove(ids: ids)
+        save(.history)
+    }
+
+    /// Clears the current session's history from `since` on (nil: all of it).
+    func clearHistory(since: Date? = nil) {
+        history.remove(session: selectedSession, since: since)
+        clearRecentlyClosed(selectedSession, since: since)
+        if !incognito { save(.history) }
+    }
+
+    static let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache]
+
+    /// Clears what the person picked in the chosen profiles, from `since` on. Bookmarks are never touched.
+    func clearBrowsingData(profiles: [UUID], since: Date?, history clearHistory: Bool, siteData: Bool, cache: Bool) async {
+        var types = Set<String>()
+        if siteData { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting(Self.cacheTypes)) }
+        if cache { types.formUnion(Self.cacheTypes) }
+        let start = since ?? .distantPast
+        let unique = Set(profiles)
+        var pending: [UUID: UUID] = [:]
+        // Apply all user-selected erasures before yielding once; an immediate vault lock must
+        // checkpoint the cleared snapshot, not whichever profile an asynchronous call reached.
+        for profile in unique {
+            if clearHistory {
+                history.remove(session: profile, since: since)
+                clearRecentlyClosed(profile, since: since)
+            }
+            if siteData {
+                trustExceptions[profile] = nil
+                credentials = credentials.filter { !$0.key.hasPrefix(profile.uuidString) }
+                pending[profile] = beginVaultPurge(profile)
+            }
+        }
+        for profile in unique {
+            defer { finishVaultPurge(pending[profile], profile: profile) }
+            guard !types.isEmpty, let store = storeToErase(profile) else { continue }
+            await awaitProfileCookies(profile)
+            let cutoff = privateLibrary && siteData ? Date.distantPast : start
+            await store.removeData(ofTypes: types, modifiedSince: cutoff)
+        }
+        if clearHistory {
+            save(.history)
+            // Pictures of visited pages, and what was learned about websites, go with the visits.
+            HistoryPictures.removeAll()
+            if since == nil, !preferences.shield.learned.isEmpty { changeShieldSettings { $0.learned = [:] } }
+        }
+        snapshots.removeAll()
+        if browsingAvailable, siteData, unique.contains(selectedSession) {
+            for id in visibleTabs where pageURL(id) != nil { reload(id) }
+        }
+    }
+
+    struct WebsiteRecord: Identifiable {
+        var id: String { displayName }
+        var displayName: String
+        var dataTypes: Set<String>
+        var native: [WKWebsiteDataRecord] = []
+    }
+
+    func websiteRecords(_ profile: UUID) async -> [WebsiteRecord] {
+        guard let store = profileStore(profile) else { return [] }
+        await awaitProfileCookies(profile)
+        let native = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
+        var rows: [String: WebsiteRecord] = [:]
+        for record in native {
+            let key = record.displayName
+            var row = rows[key] ?? WebsiteRecord(displayName: key, dataTypes: [])
+            row.dataTypes.formUnion(record.dataTypes)
+            row.native.append(record)
+            rows[key] = row
+        }
+        for host in vaultStoredHosts(profile) {
+            let site = shield.site(host)
+            rows[site, default: WebsiteRecord(displayName: site, dataTypes: [])].dataTypes.insert(WKWebsiteDataTypeLocalStorage)
+        }
+        return Array(rows.values)
+    }
+
+    func removeWebsiteRecords(_ records: [WebsiteRecord], profile: UUID) async {
+        guard !records.isEmpty else { return }
+        let hosts = Set(records.map(\.displayName))
+        let pending = beginVaultPurge(profile, hosts: hosts)
+        if let store = storeToErase(profile) {
+            await awaitProfileCookies(profile)
+            let native = records.flatMap(\.native)
+            if !native.isEmpty { await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: native) }
+        }
+        finishVaultPurge(pending, profile: profile)
+        let rule = BrowserStoragePurge(hosts: hosts)
+        if browsingAvailable, selectedSession == profile {
+            for id in visibleTabs where pageURL(id)?.host.map(rule.matches) == true { reload(id) }
+        }
+    }
+}

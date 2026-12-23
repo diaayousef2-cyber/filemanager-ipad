@@ -251,7 +251,7 @@ class RecoveryV2Tests(unittest.TestCase):
         self.assertTrue((output / "gone.txt").exists(), "the removal was the last change")
         self.assertTrue((output / "Trips" / "b.txt").exists())
 
-    def test_middle_damage_recovers_consistent_prefix_and_the_rest_unnamed(self):
+    def test_middle_damage_costs_only_the_damaged_change(self):
         backup, output = self.copy("middle-damage")
         data = bytearray((backup / "journal.dat").read_bytes())
         data[24 + 4 + 20] ^= 1          # inside the first record
@@ -259,19 +259,28 @@ class RecoveryV2Tests(unittest.TestCase):
         recover.recover(backup, output, PASSCODE)
         report = self.report(output)
         self.assertTrue(report["incomplete"])
-        self.assertTrue((output / "gone.txt").exists())
-        # The file the lost record added still comes back, without its name.
-        unnamed = list((output / "Recovered Without Names").iterdir())
-        self.assertEqual([p.read_bytes() for p in unnamed], [b"x"])
+        # The later records are complete by themselves: the renamed file and the deletion both count.
+        self.assertEqual((output / "Trips" / "b.txt").read_bytes(), b"x")
+        self.assertFalse((output / "gone.txt").exists())
+        self.assertFalse((output / "Recovered Without Names").exists())
 
     def test_stale_journal_is_ignored(self):
         backup, output = self.copy("stale")
-        data = bytearray((backup / "journal.dat").read_bytes())
-        data[8:24] = uid(77).bytes
-        (backup / "journal.dat").write_bytes(bytes(data))
+        (backup / "journal.dat").write_bytes(fx.journal(fx.MASTER, uid(77), tree()[1], "stale"))
         recover.recover(backup, output, PASSCODE)
         self.assertTrue((output / "gone.txt").exists(), "snapshot state only")
         self.assertFalse((output / "Trips" / "b.txt").exists())
+
+    def test_a_damaged_journal_header_costs_nothing(self):
+        for position in (1, 5, 8, 23):      # its mark, its version, the snapshot it follows
+            with self.subTest(position):
+                backup, output = self.copy(f"journal-header-{position}")
+                data = bytearray((backup / "journal.dat").read_bytes())
+                data[position] ^= 0x40
+                (backup / "journal.dat").write_bytes(bytes(data))
+                recover.recover(backup, output, PASSCODE)
+                self.assertFalse((output / "gone.txt").exists())
+                self.assertEqual((output / "Trips" / "b.txt").read_bytes(), b"x")
 
     def test_damaged_snapshot_falls_back_to_previous_then_rebuilds(self):
         # The previous snapshot with its own journal loses nothing (an interrupted compaction).
@@ -280,18 +289,18 @@ class RecoveryV2Tests(unittest.TestCase):
         recover.recover(backup, output, PASSCODE)
         self.assertTrue((output / "Trips" / "b.txt").exists())
         self.assertFalse(self.report(output)["incomplete"])
-        # No usable snapshot: every file still comes back; journal records supply names.
+        # No usable snapshot: every file still comes back, those in the journal in their folder.
         backup, output = self.copy("rebuild")
         data = bytearray((backup / "inventory.dat").read_bytes())
         data[-5] ^= 0x20
         (backup / "inventory.dat").write_bytes(bytes(data))
         recover.recover(backup, output, PASSCODE)
         self.assertTrue(self.report(output)["incomplete"])
+        self.assertEqual((output / "Recovered Folder" / "b.txt").read_bytes(), b"x", "named from the journal; its folder has lost its name")
         unnamed = {p.name: p.read_bytes() for p in (output / "Recovered Without Names").iterdir()}
-        self.assertEqual(unnamed.get("b.txt"), b"x", "named from the journal")
         # No surviving snapshot can tie the deleted entry to a storage ID.
         # All four independently stored byte strings must survive exactly once.
-        self.assertCountEqual(unnamed.values(), [b"x", b"note body\n", b"deleted later\n", PHOTO])
+        self.assertCountEqual(unnamed.values(), [b"note body\n", b"deleted later\n", PHOTO])
         self.assertTrue(any(name.endswith(".txt") for name in unnamed if unnamed[name] == b"note body\n"), "named by content")
 
     def test_damaged_files_keep_every_intact_part(self):
@@ -355,6 +364,50 @@ class RecoveryV2Tests(unittest.TestCase):
         recover.recover(backup, output, PASSCODE)
         self.assertFalse(any(p.name == "planted.txt" for p in output.rglob("*")))
         self.assertTrue(self.report(output)["incomplete"])
+
+    def test_a_large_damaged_list_keeps_the_records_around_the_damage(self):
+        folder = uid(1)
+        entries = [fx.item(folder, "Trips", folder=True)]
+        entries += [fx.item(uid(1000 + n), f"photo {n} {'x' * (n % 150)}.heic", parent=folder, size=0) for n in range(24_000)]
+        files = {str(uid(1000 + n)): b"" for n in range(0, 24_000, 1500)}
+        root = fx.write_backup(self.run_dir / "large" / "Index", entries, [], files, passcode=PASSCODE, iterations=FAST)
+        data = bytearray((root / "inventory.dat").read_bytes())
+        chunks = (len(data) - 64 + recover.CHUNK + 27) // (recover.CHUNK + 28)
+        self.assertGreaterEqual(chunks, 3)
+        data[64 + (recover.CHUNK + 28) + 500] ^= 1     # the second of three or more
+        (root / "inventory.dat").write_bytes(bytes(data))
+        recover.recover(root, self.run_dir / "large" / "out", PASSCODE)
+        names = {p.name for p in (self.run_dir / "large" / "out" / "Trips").iterdir()}
+        self.assertIn(entries[1]["name"], names)
+        self.assertIn(entries[1 + 22_500]["name"], names)
+        everywhere = [p for p in (self.run_dir / "large" / "out").rglob("*") if p.is_file() and p.name != "recovery-map.json"]
+        self.assertEqual(len(everywhere), len(files))
+
+    def test_names_and_folders_survive_records_that_do_not_fit_together(self):
+        folder, a, b, c = uid(1), uid(2), uid(3), uid(4)
+        entries = [fx.item(folder, "Trips", folder=True), fx.item(a, "stra\u00dfe.txt", parent=folder, size=1), fx.item(b, "strasse.txt", parent=folder, size=1),
+                   fx.item(c, "lost.txt", parent=uid(99), size=1)]
+        root = fx.write_backup(self.run_dir / "misfit" / "Index", entries, [], {str(a): b"a", str(b): b"b", str(c): b"c"}, passcode=PASSCODE, iterations=FAST)
+        recover.recover(root, self.run_dir / "misfit" / "out", PASSCODE)
+        out = self.run_dir / "misfit" / "out"
+        self.assertCountEqual([p.read_bytes() for p in (out / "Trips").iterdir()], [b"a", b"b"])
+        self.assertEqual((out / "Recovered Folder" / "lost.txt").read_bytes(), b"c")
+
+    def test_one_catalog_copy_damaged_inside_its_key(self):
+        backup, output = self.copy("catalog-key")
+        catalog = json.loads((backup / "catalog.dat").read_text(encoding="utf-8"))
+        key = catalog["passcode"]["wrappedKey"]
+        catalog["passcode"]["wrappedKey"] = ("B" if key[0] == "A" else "A") + key[1:]
+        (backup / "catalog.dat").write_text(json.dumps(catalog), encoding="utf-8")
+        recover.recover(backup, output, PASSCODE)
+        self.assertTrue((output / "Trips" / "note.txt").exists())
+
+    def test_data_set_aside_by_an_interrupted_deletion(self):
+        backup, output = self.copy("aside")
+        note = str(uid(2))
+        (backup / (note + ".dat")).rename(backup / (note + ".deleted"))
+        recover.recover(backup, output, PASSCODE)
+        self.assertEqual((output / "Trips" / "note.txt").read_bytes(), b"note body\n")
 
     def test_seeded_corruption_fuzz_never_loses_the_snapshot_files(self):
         rng = random.Random(SEED)

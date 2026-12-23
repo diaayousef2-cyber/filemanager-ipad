@@ -1,25 +1,24 @@
 import AVFoundation
 import FileManagerCore
 
-/// Edit-applied PCM for one audible pass, not a second audio player or a cache on disk.
-/// An unsupported timeline falls back to the original media with its audio intact.
+/// The sound of one short clip, decoded with its edits applied, for a repeat that must not play the
+/// encoder's padding at every turn. In memory only; not a second player.
 enum ShortLoopAudio {
+    /// Everything from the clip's start to `length`. Where there is no sound (it starts late or
+    /// ends early) there is silence, so the picture and the sound keep their places.
     static func read(asset: AVURLAsset, length: Double) async throws -> RepeatMovie.PCM? {
-        guard length.isFinite, length > 0, length <= 3, !Task.isCancelled,
+        guard length.isFinite, length > 0, length <= RepeatMovie.longest + 1, !Task.isCancelled,
               try await !asset.load(.hasProtectedContent) else { return nil }
+        // A second language must not disappear from the choices.
         let tracks = try await asset.loadTracks(withMediaType: .audio)
-        guard tracks.count == 1, let track = tracks.first else { return nil }
-        let descriptions = try await track.load(.formatDescriptions)
-        guard descriptions.count == 1, let description = descriptions.first,
-              let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
-              (1...2).contains(stream.mChannelsPerFrame), (8_000...48_000).contains(stream.mSampleRate),
-              stream.mSampleRate.rounded() == stream.mSampleRate else { return nil }
-        let rate = Int(stream.mSampleRate), channels = Int(stream.mChannelsPerFrame), stride = channels * 2
+        guard tracks.count == 1, let track = tracks.first,
+              let description = try await track.load(.formatDescriptions).first,
+              let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee, stream.mSampleRate.isFinite else { return nil }
+        // More channels than two are mixed down, odd or very high rates converted.
+        let whole = stream.mSampleRate.rounded() == stream.mSampleRate && (8_000...48_000).contains(stream.mSampleRate)
+        let rate = whole ? Int(stream.mSampleRate) : 48_000, channels = stream.mChannelsPerFrame == 1 ? 1 : 2, stride = channels * 2
         let range = try await track.load(.timeRange)
-        // Do not fill a truncated output with silence, move a deliberately delayed
-        // track, drop an audible tail, or downmix multichannel audio.
-        guard range.start.seconds.isFinite, range.end.seconds.isFinite,
-              abs(range.start.seconds) <= 0.001, abs(range.end.seconds - length) <= 0.001 else { return nil }
+        guard range.start.seconds.isFinite, range.duration.seconds.isFinite, range.start.seconds < length else { return nil }
         let frames = Int(ceil(length * Double(rate)))
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: length, preferredTimescale: 1_000_000_000))
@@ -32,6 +31,7 @@ enum ShortLoopAudio {
         let provider = reader.outputProvider(for: output)
         try reader.start()
         defer { if reader.status == .reading { reader.cancelReading() } }
+        // Silence to begin with; every packet goes to its own place.
         var bytes = Data(count: frames * stride), filled = 0
         while let sample = try await provider.next() {
             try Task.checkCancellation()
@@ -44,22 +44,24 @@ enum ShortLoopAudio {
                       asbd.mBitsPerChannel == 16 else { return false }
                 let n = CMSampleBufferGetNumSamples(buffer), pts = CMSampleBufferGetPresentationTimeStamp(buffer)
                 let index = CMTimeConvertScale(pts, timescale: Int32(rate), method: .roundHalfAwayFromZero)
-                guard index.isNumeric, abs(index.seconds) <= 4, n > 0, n <= rate * 4,
+                guard index.isNumeric, abs(index.seconds) <= RepeatMovie.longest + 2, n > 0, n <= rate * 4,
                       CMBlockBufferGetDataLength(data) == n * stride else { return false }
                 let start = Int(index.value), end = start + n
                 let lo = max(0, start), hi = min(frames, end)
-                guard hi > lo else { return true } // legitimate priming/padding outside the presentation
-                guard lo == filled else { return false }
+                guard hi > lo else { return true } // priming or padding outside the presentation
                 let ok = bytes.withUnsafeMutableBytes { raw in
                     CMBlockBufferCopyDataBytes(data, atOffset: (lo - start) * stride, dataLength: (hi - lo) * stride,
                                                destination: raw.baseAddress!.advanced(by: lo * stride)) == kCMBlockBufferNoErr
                 }
-                if ok { filled = hi }; return ok
+                if ok { filled += hi - lo }; return ok
             }
             guard complete else { return nil }
         }
+        // Read to its end, and as much of it as the track promises: a damaged track must not turn
+        // into silence unnoticed.
+        let promised = min(length, range.end.seconds) - max(0, range.start.seconds)
         guard !Task.isCancelled, reader.status == .completed, filled > 0,
-              frames - filled <= 1 else { return nil }
+              Double(filled) >= promised * Double(rate) * 0.95 - Double(rate) * 0.05 else { return nil }
         return RepeatMovie.PCM(bytes: bytes, rate: rate, channels: channels)
     }
 }

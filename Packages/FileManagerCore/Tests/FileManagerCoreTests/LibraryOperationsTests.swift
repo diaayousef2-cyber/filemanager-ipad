@@ -269,6 +269,7 @@ final class LibraryOperationsTests: XCTestCase {
         XCTAssertEqual(remaining, [original.id])
     }
 
+    #if canImport(Darwin)
     func testScanStampRejectsSameSizeRestoredMtimeAndMismatchedOpenDescriptor() throws {
         let first = scratch.appendingPathComponent("first.bin"), other = scratch.appendingPathComponent("other.bin")
         try Data([1,2,3,4]).write(to: first); try Data([1,2,3,4]).write(to: other)
@@ -281,6 +282,7 @@ final class LibraryOperationsTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(original.contentModificationDate)], ofItemAtPath: first.path)
         XCTAssertFalse(stamp.matches(first, descriptor: fd.fileDescriptor))
     }
+    #endif
 
     func testPrivatePackageProtectionAndLaterSameSizeKeeperEdit() async throws {
         let store = try await vault(), bytes = Data([1,3,3,7])

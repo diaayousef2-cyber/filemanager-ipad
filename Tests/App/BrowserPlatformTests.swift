@@ -60,7 +60,7 @@ import FileManagerCore
         browser.closeTab(other)
         XCTAssertTrue(pending.answered)
         XCTAssertNil(browser.prompts[other])
-        browser.suspend()
+        browser.persistNow()
     }
 
     // MARK: Sign-in (B-51)
@@ -85,7 +85,7 @@ import FileManagerCore
         browser.reload()
         try await wait { !browser.currentView.isLoading && browser.activeTab.title == "Signed in" }
         XCTAssertNil(browser.prompts[tab], "the remembered sign-in is reused")
-        browser.suspend()
+        browser.persistNow()
         for name in ["Browser.json", "Browser History.json", "Browser Library.json"] {
             let file = root.appendingPathComponent(name)
             if let text = try? String(contentsOf: file, encoding: .utf8) { XCTAssertFalse(text.contains("secret"), name) }
@@ -115,7 +115,7 @@ import FileManagerCore
         try await wait { browser.pageErrors[tab] != nil }
         XCTAssertEqual(browser.pageErrors[tab]?.kind, .cannotConnect)
         XCTAssertFalse(browser.pageErrors[tab]?.canVisitAnyway ?? true)
-        browser.suspend()
+        browser.persistNow()
     }
 
     // MARK: Reader, overscroll, image menu, fullscreen
@@ -156,7 +156,7 @@ import FileManagerCore
         XCTAssertEqual(image?.absoluteString, base + "pixel.png")
         let data = try await browser.imageData(try XCTUnwrap(image), tab: tab, page: browser.currentPageURL)
         XCTAssertNotNil(UIImage(data: data))
-        browser.suspend()
+        browser.persistNow()
     }
 
     private final class VoiceRecorder: ReaderSpeechOutput {
@@ -223,7 +223,7 @@ import FileManagerCore
     func testUrgentBookmarkSavePreemptsHistoryAndColdNoOpDoesNotWrite() async throws {
         let (browser, root) = try makeBrowser()
         defer { browser.tearDown(); try? FileManager.default.removeItem(at: root) }
-        browser.save(.history) // ten seconds, scheduled first
+        browser.save(.history) // a slow part, scheduled first
         let id = try XCTUnwrap(browser.addBookmark(title: "Keep", address: "https://example.com/", in: nil))
         try await wait { FileManager.default.fileExists(atPath: browser.libraryURL.path) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: browser.historyURL.path), "a slow timer cannot postpone an unrelated urgent part")
@@ -264,17 +264,17 @@ import FileManagerCore
         let sessions = root.appendingPathComponent("Browser.json")
         let history = root.appendingPathComponent("Browser History.json")
         let library = root.appendingPathComponent("Browser Library.json")
-        browser.suspend()
+        browser.persistNow()
         browser.navigate(base + "image")
         try await waitForTitle("Image page", browser)
         XCTAssertTrue(browser.hasUnsavedChanges)
         XCTAssertFalse(FileManager.default.fileExists(atPath: history.path), "history waits (throttled), it is not written per page")
-        browser.suspend()
+        browser.persistNow()
         let historyDate = try modified(history)
         let libraryDate = try? modified(library)
         XCTAssertNotNil(try? modified(sessions))
         browser.newTab(url: URL(string: base + "article"))
-        browser.suspend()
+        browser.persistNow()
         XCTAssertEqual(try modified(history), historyDate, "a tab change does not rewrite history")
         XCTAssertEqual(try? modified(library), libraryDate, "nor the library")
         browser.addBookmark(title: "Pic", address: base + "image", in: nil)
@@ -286,7 +286,7 @@ import FileManagerCore
         let group = try browser.applyGroup(draft)
         browser.openSplit()
         browser.changePreference(\.paging, to: .off)
-        browser.suspend()
+        browser.persistNow()
         XCTAssertFalse(browser.hasUnsavedChanges)
 
         let restored = BrowserModel(snapshotURL: sessions, shield: browser.shield)
@@ -338,7 +338,7 @@ import FileManagerCore
         XCTAssertNil(browser.siteSettings[key], "Incognito choices stay in memory")
         browser.deleteSession(browser.selectedSession)
         XCTAssertTrue(browser.incognitoSites.isEmpty)
-        browser.suspend()
+        browser.persistNow()
     }
 
     /// The next page and pull to refresh: a browser setting, and a website's own choice over it.
@@ -361,7 +361,7 @@ import FileManagerCore
         browser.changeSite(key) { $0.pullToRefresh = true; $0.paging = nil }
         XCTAssertNotNil(view.scrollView.refreshControl, "the website's choice beats the browser's")
         XCTAssertEqual(browser.options(for: browser.selectedTab)?.paging, .overlay)
-        browser.suspend()
+        browser.persistNow()
     }
 
     func testGroupingByWebsiteAndClosingDuplicates() async throws {
@@ -385,7 +385,7 @@ import FileManagerCore
         }
         browser.groupTabsByWebsite()
         XCTAssertEqual(browser.groups.count, 2, "grouping again changes nothing")
-        browser.suspend()
+        browser.persistNow()
     }
 
     // MARK: Groups, split panes, residency (F-71, F-74, B-55)
@@ -396,8 +396,7 @@ import FileManagerCore
         let first = browser.selectedTab
         for index in 0..<14 { browser.newTab(url: URL(string: base + "image?n=\(index)")) }
         for tab in browser.tabs { browser.selectTab(tab.id); _ = browser.currentView }
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertLessThanOrEqual(browser.views.count, browser.residentLimit)
+        try await wait { browser.views.count <= browser.residentLimit }
         XCTAssertNotNil(browser.views[browser.selectedTab])
 
         var draft = TabGroupDraft(browser, members: [first])
@@ -429,7 +428,7 @@ import FileManagerCore
         browser.trimMemory()
         XCTAssertEqual(Set(browser.views.keys), [other], "memory pressure keeps only what is on screen")
         XCTAssertTrue(browser.snapshots.images.isEmpty)
-        browser.suspend()
+        browser.persistNow()
     }
 
     // MARK: Back and Forward across tabs
@@ -494,7 +493,7 @@ import FileManagerCore
         browser.closeTab(second)
         XCTAssertEqual(browser.selectedTab, last)
         XCTAssertEqual(browser.origins(of: last).map(\.id), [first])
-        browser.suspend()
+        browser.persistNow()
         let restored = BrowserModel(snapshotURL: root.appendingPathComponent("Browser.json"), shield: browser.shield)
         XCTAssertEqual(restored.origins(of: last).map(\.id), [first], "the chain survives a relaunch")
         browser.closeTab(last)
@@ -527,7 +526,7 @@ import FileManagerCore
         XCTAssertEqual(browser.tabs.map(\.id), order)
         guard await shown("Second browser fixture", browser) else { return }
         XCTAssertTrue(browser.canGoBack(order[0]), "a reopened tab keeps its pages")
-        browser.suspend()
+        browser.persistNow()
     }
 
     // MARK: Clearing data (B-86, F-108)
@@ -550,12 +549,12 @@ import FileManagerCore
         let saved = try XCTUnwrap(browser.bookmark(for: browser.selectedTab), "bookmarks are never cleared")
         browser.deleteBookmark(saved.id)
         XCTAssertNil(browser.bookmark(for: browser.selectedTab))
-        browser.suspend()
+        browser.persistNow()
     }
 
     func testFirstSiteScriptSeesDarkAndForegroundKeepsDocumentAtFullHeight() async throws {
         let (browser, root) = try makeBrowser()
-        defer { browser.suspend(); try? FileManager.default.removeItem(at: root) }
+        defer { browser.persistNow(); try? FileManager.default.removeItem(at: root) }
         let web = browser.currentView
         show(web)
         let controller = try XCTUnwrap(window?.rootViewController)
@@ -597,11 +596,19 @@ import FileManagerCore
         }
         delegate.webViewWebContentProcessDidTerminate(web)
         XCTAssertEqual(browser.pageErrors[tab]?.crashed, true, "a second actual termination cannot start a reload loop")
+
+        // A page nobody looks at that iPadOS ended just sleeps: no error waits for the person's return.
+        browser.newTab()
+        delegate.webViewWebContentProcessDidTerminate(web)
+        try await wait { browser.views[tab] == nil }
+        XCTAssertNil(browser.pageErrors[tab])
+        browser.selectTab(tab)
+        XCTAssertNotNil(browser.liveWebView(tab))
     }
 
     func testBookmarkDropTargetsAndNestedMovesAreAtomic() throws {
         let (browser, root) = try makeBrowser()
-        defer { browser.suspend(); try? FileManager.default.removeItem(at: root) }
+        defer { browser.persistNow(); try? FileManager.default.removeItem(at: root) }
         let source = try XCTUnwrap(browser.newBookmarkFolder("Source", in: nil))
         let dest = try XCTUnwrap(browser.newBookmarkFolder("Destination", in: nil))
         let record = try XCTUnwrap(browser.bookmarks.item(source))

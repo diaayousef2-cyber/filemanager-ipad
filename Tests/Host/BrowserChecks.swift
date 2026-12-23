@@ -8,6 +8,7 @@ enum BrowserChecks {
     static func run(seed: UInt64, cases: Int) {
         inputExamples()
         inputFuzz(seed: seed, cases: max(5_000, cases / 5))
+        addressExamples()
         linkExamples()
         linkFuzz(seed: seed &+ 1, cases: max(5_000, cases / 5))
         failureTable()
@@ -59,6 +60,21 @@ enum BrowserChecks {
         check(doubled == shortcuts, "sanitize drops duplicates and invalid ones")
     }
 
+    /// Addresses typed without a scheme, their plain fallback, and links without what only follows people.
+    static func addressExamples() {
+        check(BrowserInput.address("192.168.1.1/setup")?.scheme == "http" && BrowserInput.address("printer.local")?.scheme == "http" && BrowserInput.address("localhost:3000")?.scheme == "http", "nearby names open as they are")
+        check(BrowserInput.assumesHTTPS("example.com") && !BrowserInput.assumesHTTPS("http://example.com") && !BrowserInput.assumesHTTPS("nas.local") && !BrowserInput.assumesHTTPS("two words"), "what is tried securely first")
+        let typed = URL(string: "https://old.example.com:8443/a?b=1#c")!
+        check(HTTPSUpgrade.fallback(from: typed, after: .cannotConnect)?.absoluteString == "http://old.example.com:8443/a?b=1#c", "nothing answers: plain")
+        check(HTTPSUpgrade.fallback(from: typed, after: .insecure(bypassable: true)) == nil && HTTPSUpgrade.fallback(from: typed, after: .hostNotFound) == nil
+              && HTTPSUpgrade.fallback(from: URL(string: "http://x.com")!, after: .timedOut) == nil, "a wrong certificate is shown, not avoided")
+        func clean(_ text: String) -> String? { TrackingParameters.strip(URL(string: text)!)?.absoluteString }
+        check(clean("https://a.com/p?id=1&utm_source=x&UTM_Medium=y&q=%2B%20&fbclid=z#top") == "https://a.com/p?id=1&q=%2B%20#top", "the rest stays exactly as it was")
+        check(clean("https://a.com/p?gclid=1") == "https://a.com/p" && clean("https://a.com/p?id=1") == nil && clean("https://a.com/p") == nil, "all or nothing")
+        check(clean("https://www.youtube.com/watch?v=1&si=2&t=9") == "https://www.youtube.com/watch?v=1&t=9" && clean("https://a.com/?si=2") == nil, "names of one site only")
+        check(clean("https://mail.a.com/unsubscribe?u=1&utm_id=2") == nil && clean("https://a.com/oauth/callback?utm_source=x") == nil, "signed links are left alone")
+    }
+
     static func inputFuzz(seed: UInt64, cases: Int) {
         var random = Random(state: seed)
         let alphabet = Array("ab yt w:/.%+?#@&=\\日本🔒\n\t-_~javscriptfle")
@@ -66,6 +82,7 @@ enum BrowserChecks {
             let text = String((0..<random.int(0...40)).map { _ in random.pick(alphabet) })
             switch BrowserInput.resolve(text, shortcuts: SearchShortcut.defaults) {
             case .address(let url)?, .shortcut(let url, _)?:
+                if let clean = TrackingParameters.strip(url) { check(HTTPPolicy.allowed(clean) && TrackingParameters.strip(clean) == nil && clean.host == url.host && clean.path == url.path, "stripping settles in one step: \(url)") }
                 check(["http", "https"].contains(url.scheme ?? "") && url.host != nil && url.user == nil && url.password == nil, "input gives an allowed URL: \(text.debugDescription)")
             case .search(let query)?:
                 check(!query.isEmpty && !query.lowercased().hasPrefix("javascript:"), "search text \(text.debugDescription)")
@@ -550,6 +567,10 @@ enum BrowserChecks {
             let days = BrowsingHistory.days(history.entries, calendar: Calendar(identifier: .gregorian))
             check(days.flatMap(\.entries) == history.entries, "days keep every entry in order")
         }
+        var found = BrowsingHistory()
+        found.record(title: "Café Größe", address: "https://shop.example/Menu", session: sessions[0]); found.record(title: "Other", address: "https://b.com/", session: sessions[1])
+        check(found.search("cafe menu", session: sessions[0]).count == 1 && found.search("CAFÉ", session: sessions[0]).count == 1, "words in title and address, without case or accents")
+        check(found.search("cafe other", session: sessions[0]).isEmpty && found.search("other", session: sessions[0]).isEmpty && found.search(" ", session: sessions[0]).count == 1, "every word, this session only")
         var big = BrowsingHistory()
         let session = UUID()
         for index in 0..<(BrowsingHistory.limit + 50) { big.record(title: "p", address: "https://x.com/\(index)", session: session, date: Date(timeIntervalSince1970: Double(index))) }
