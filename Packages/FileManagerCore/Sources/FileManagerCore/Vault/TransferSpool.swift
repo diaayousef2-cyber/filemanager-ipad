@@ -353,7 +353,7 @@ public final class CryptoBlobWriter: @unchecked Sendable {
     public func read(chunk index: Int) throws -> Data? {
         guard index >= 0, index < chunks else { throw FMError.invalidData }
         let (key, record) = try lock.withLock { () -> (SymmetricKey, Data) in
-            guard let handle, let key else { throw FMError.locked }
+            guard let handle, let key = self.key else { throw FMError.locked }
             try handle.seek(toOffset: 64 + UInt64(index) * UInt64(Self.chunkSize + 28))
             return (key, try BoundedIO.readUpTo(handle, count: length(of: index) + 28))
         }

@@ -68,7 +68,7 @@ struct UpNextPanel: View {
                     if first + rows.count < total { more(total - first - rows.count, "after") }
                 }
                 .listStyle(.plain)
-                .environment(\.editMode, .constant(editing ? .active : .inactive))
+                .environment(\.editMode, Binding<EditMode>.constant(editing ? EditMode.active : EditMode.inactive))
                 .onAppear { load(); proxy.scrollTo(item.file.entry.id, anchor: .center) }
             }
             .toolbar {

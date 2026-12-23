@@ -41,7 +41,7 @@ struct ThumbnailEditor: View {
     let entry: ExplorerEntry
     var onSave: ((ThumbnailChoice?) -> Void)? = nil
     @Environment(\.scenePhase) private var phase
-    @StateObject private var playback = EditorSource()
+    @StateObject private var playback = ThumbnailEditorSource()
     @State private var preview: EditorPictures?
     @State private var drawnPlan: PreviewPlan?
     @State private var matte = ThumbnailCrop.Matte.adaptive
@@ -124,7 +124,7 @@ struct ThumbnailEditor: View {
             Color.black
             if playback.ready {
                 if let preview {
-                    CropStage(pictures: preview, aspect: playback.aspect, placement: $placement, matte: matte, interactive: mode != .automatic, animates: stageVisible && phase == .active)
+                    ThumbnailCropStage(pictures: preview, aspect: playback.aspect, placement: $placement, matte: matte, interactive: mode != .automatic, animates: stageVisible && phase == .active)
                 } else if drawnPlan == previewPlan, previewPlan != .off {
                     ContentUnavailableView("Frame unavailable", systemImage: "film", description: Text("Try another frame.")).foregroundStyle(.white)
                 } else { ProgressView().tint(.white) }
@@ -359,7 +359,7 @@ struct ThumbnailEditor: View {
 }
 
 /// Metadata and one seekable source for the selected preview moments.
-@MainActor final class EditorSource: ObservableObject {
+@MainActor final class ThumbnailEditorSource: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var failure: String?
     private(set) var duration = 0.0
@@ -444,7 +444,7 @@ struct ThumbnailFramingControls: View {
     }
 }
 
-struct CropStage: UIViewRepresentable {
+struct ThumbnailCropStage: UIViewRepresentable {
     let pictures: EditorPictures
     let aspect: Double
     @Binding var placement: CropPlacement
