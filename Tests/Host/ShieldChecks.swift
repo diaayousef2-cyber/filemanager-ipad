@@ -317,6 +317,58 @@ enum ShieldChecks {
         check(set.statistics.badfiltered == 1, "badfilter counted")
         check(!json.contains("allowed-window"), "a pop-up exception is not a general exception")
         auditExamples()
+        pageRuleExamples()
+    }
+
+    /// What the page runs because WebKit's lists cannot say it: `site.*` names, `:style()`, stand-in resources and
+    /// trusted scriptlets; and a site's own bait files, which load.
+    static func pageRuleExamples() {
+        let list = """
+        video.*##+js(set, adsBlocked, false)
+        video.*,~video.example##.promo
+        news.com,video.*##.banner-top
+        video.*#@#.kept
+        video.*##.kept
+        ~video.*##.generic-ad
+        news.com##body:style(overflow: auto !important; position: static !important)
+        news.com##.x:style(background: url(https://evil.test/))
+        news.com##.y:style(color: red } body { display: none)
+        news.com##.z:has-text(ad):style(height: 0)
+        news.com##.lock:remove-class(lock)
+        ||sdk.example/ima3.js$script,redirect=google-ima.js:5
+        *$script,redirect-rule=noopjs,domain=video.*
+        ||cdn.example/x.js$script,xhr,redirect-rule=noopjs,domain=news.com
+        ||entity.example^$script,domain=video.*
+        ||mixed.example^$script,domain=video.*|news.com
+        news.com##+js(trusted-set, premium, json:true)
+        news.com##+js(rpnt, script, adblock, x)
+        news.com##+js(prevent-fetch, /ads/, <b>text</b>)
+        news.com##+js(prevent-fetch, /bait/, length:2000)
+        """
+        let sites = PublicSuffixList(text: "com\nco.uk\nexample\nuk")
+        let set = ShieldFilterCompiler.compile([ShieldFilterSource(id: "test", text: list)])
+        validate(set, context: "page rules")
+        let uk = set.pageRules.rules(for: "www.video.co.uk", sites: sites)
+        check(uk.scriptlets == [ShieldScriptletCall(name: "set-constant", arguments: ["adsBlocked", "false"])], "site.* matches under any public suffix: \(uk.scriptlets)")
+        check(uk.hidden == [".promo", ".banner-top"], "site.* hiding, less its exceptions: \(uk.hidden)")
+        check(set.pageRules.rules(for: "video.example", sites: sites).hidden == [".banner-top"], "an exclusion beats site.*")
+        check(set.pageRules.rules(for: "video.evil.com", sites: sites).isEmpty && set.pageRules.rules(for: "notvideo.com", sites: sites).isEmpty, "only the site's own name counts")
+        check(ShieldDomain.entities(of: "a.b.video.co.uk", sites: sites) == ["a.b.video.*", "b.video.*", "video.*"] && ShieldDomain.entities(of: "co.uk", sites: sites).isEmpty, "names under any suffix")
+        let news = set.pageRules.rules(for: "news.com", sites: sites)
+        check(news.styles == [ShieldStyleRule(selector: "body", declarations: "overflow: auto !important; position: static !important")], ":style() on plain CSS, never an address or a second rule: \(news.styles)")
+        check(news.procedural.contains(".z:has-text(ad):style(height: 0)") && news.procedural.contains(".lock:remove-class(lock)"), "new operators run in the page: \(news.procedural)")
+        check(news.scriptlets.contains { $0.name == "set-value" } && news.scriptlets.contains { $0.name == "replace-node-text" }, "trusted scriptlets from a trusted list")
+        check(news.redirects.contains { $0.resource == "noopjs" && $0.kinds == "sx" && $0.pattern.contains("cdn") }, "redirect-rule: \(news.redirects)")
+        check(set.pageRules.rules(for: "other.com", sites: sites).redirects.map(\.resource) == ["google-ima.js"], "a generic redirect everywhere")
+        let json = set.contentRuleLists().joined()
+        check(json.contains("sdk\\\\.example") && !json.contains("cdn\\\\.example"), "redirect= blocks, redirect-rule= does not")
+        check(!json.contains("entity\\\\.example") && json.contains("mixed\\\\.example") && !json.contains(".*\"]"), "WebKit gets only names it can match")
+        check(json.contains("/ads(\\\\.min)?\\\\.js") && json.contains("first-party"), "a site's own ads.js loads")
+        check(ShieldFilterCompiler.compile([ShieldFilterSource(id: "empty", text: "##.x")]).contentRuleLists().joined().contains("ads(") == false, "no exceptions without blocks")
+        // The same text from a list that is not trusted.
+        let plain = ShieldFilterCompiler.compile([ShieldFilterSource(id: "other", text: list, trusted: false)]).pageRules.rules(for: "news.com", sites: sites)
+        check(!plain.scriptlets.contains { ["set-value", "replace-node-text"].contains($0.name) }, "other lists cannot use trusted scriptlets")
+        check(plain.scriptlets.filter { $0.name == "prevent-fetch" }.map(\.arguments) == [["/ads/"], ["/bait/", "length:2000"]], "nor choose a request's answer freely: \(plain.scriptlets)")
     }
 
     /// Regressions from the A08 audits (B-160 to B-163).
@@ -383,7 +435,7 @@ enum ShieldChecks {
             }
             let set = ShieldFilterCompiler.compile([ShieldFilterSource(id: "fuzz", text: lines.joined(separator: random.chance(20) ? "\r\n" : "\n"))])
             validate(set, context: "fuzz")
-            _ = set.pageRules.rules(for: "example.com")
+            _ = set.pageRules.rules(for: "example.com", sites: .minimal)
             for selector in set.genericIndex.selectors { check(ShieldFilterCompiler.isPlainSelector(selector), "indexed selector is plain CSS: \(selector)") }
             _ = set.hosts.blocksPopup(URL(string: "https://example.com/a")!, openerHost: "x.example.com")
         }
@@ -395,11 +447,13 @@ enum ShieldChecks {
         let root = URL(fileURLWithPath: directory)
         guard let manifest = try? JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("manifest.json"))) as? [String: Any],
               let entries = manifest["lists"] as? [[String: Any]] else { check(false, "shield manifest unreadable"); return }
-        let sources = entries.compactMap { entry -> ShieldFilterSource? in
+        // Lists without a bundled copy are downloaded by the app.
+        let bundled = entries.filter { ($0["file"] as? String)?.isEmpty == false }
+        let sources = bundled.compactMap { entry -> ShieldFilterSource? in
             guard let file = entry["file"] as? String, let text = try? String(contentsOf: root.appendingPathComponent(file), encoding: .utf8) else { return nil }
             return ShieldFilterSource(id: file, text: text, group: ShieldListGroup(category: entry["category"] as? String ?? ""))
         }
-        check(sources.count == entries.count, "every bundled list is readable")
+        check(sources.count == bundled.count, "every bundled list is readable")
         let start = Date()
         let set = ShieldFilterCompiler.compile(sources)
         let elapsed = Date().timeIntervalSince(start)
@@ -422,6 +476,11 @@ enum ShieldChecks {
             if chunk.kind.isNetwork { check(Array(chunk.rules.suffix(allows.count)) == allows, "allows close every network list") }
         }
         check(chunks.contains { !$0.kind.isNetwork && $0.rules.contains { $0.contains("data-fm-show~=\\\"s1\\\"") } }, "shown selector rewritten")
+        let generic = set.pageRules.rules(for: "nothing-lists-name.example", sites: .minimal)
+        check(generic.redirects.count < 300 && generic.scriptlets.count < 40, "little runs everywhere: \(generic.redirects.count) redirects, \(generic.scriptlets.count) scriptlets")
+        let lookups = Date()
+        for host in ["www.youtube.com", "www.google.co.uk", "m.facebook.com", "news.example"] { for _ in 0..<250 { _ = set.pageRules.rules(for: host, sites: .minimal) } }
+        print("SHIELD page rules: \(set.pageRules.count) entries, \(generic.redirects.count) redirects everywhere, \(String(format: "%.2f", Date().timeIntervalSince(lookups))) ms a lookup")
         print("SHIELD corpus: \(sources.count) lists, \(statistics.contentRules) WebKit rules, \(statistics.scriptlets) scriptlets, \(statistics.unsupported) unsupported, \(String(format: "%.2f", elapsed)) s")
         if let suffixes = try? String(contentsOf: root.appendingPathComponent("public_suffix_list.txt"), encoding: .utf8) {
             let list = PublicSuffixList(text: suffixes)

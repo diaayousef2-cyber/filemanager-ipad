@@ -1,9 +1,11 @@
-import Combine
+import Observation
 import PhotosUI
 import SwiftUI
 import FileManagerCore
 
-@MainActor
+/// What the app shows and does. Observed property by property: a view redraws only when something it reads
+/// changes. (`ObservableObject` stays for `@EnvironmentObject`, which hands the model down; it never publishes.)
+@MainActor @Observable
 final class AppModel: ObservableObject {
     private static var preparedTemporaryArea = false
     /// Items in Recently Deleted are removed automatically after this interval.
@@ -20,14 +22,14 @@ final class AppModel: ObservableObject {
     /// Every download (A10): public ones, and the private library's while it is open.
     let downloads: DownloadCenter
     /// The private library's own browser (in memory), while the library is open.
-    @Published var privateBrowser: BrowserModel?
+    var privateBrowser: BrowserModel?
     /// The browser for the library on screen.
     var activeBrowser: BrowserModel { inVault ? (privateBrowser ?? browser) : browser }
-    @Published var destination = Destination.files { didSet { if oldValue != destination { selection = []; updateVisible() } } }
+    var destination = Destination.files { didSet { if oldValue != destination { selection = []; updateVisible() } } }
     /// Settings, pushed over the explorer.
-    @Published var settingsShown = false
+    var settingsShown = false
     /// Items in the open library's Recently Deleted, for its tile below the root listing.
-    @Published var trashCount: Int?
+    var trashCount: Int?
     var folderContext: String { Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: false) }
     var folderReadOrigin: ExplorerReadOrigin {
         ExplorerReadOrigin(request: refreshID, epoch: epoch, context: folderContext)
@@ -37,104 +39,107 @@ final class AppModel: ObservableObject {
         entries = rows
         return true
     }
-    var entriesContext: String?
-    @Published var entries: [ExplorerEntry] = [] { didSet {
+    @ObservationIgnored var entriesContext: String?
+    var entries: [ExplorerEntry] = [] { didSet {
         entriesContext = folderContext
         updateVisible()
     } }
     /// Filtered, sorted and grouped `entries` (or search results).
     let folderBackPages = FolderBackPages()
-    @Published var listing = ExplorerListing()
+    var listing = ExplorerListing()
     var visible: [ExplorerEntry] { listing.context == listingContext ? listing.items : [] }
-    @Published var inVault = false
-    @Published var breadcrumbs: [ExplorerEntry] = []
-    @Published var notice: String?
+    var inVault = false
+    var breadcrumbs: [ExplorerEntry] = []
+    var notice: String?
     /// File operations of this session (memory only).
     let operations = OperationCenter()
     /// Undo and Redo for file operations (memory only).
     let history = UndoHistory()
     /// The name-conflict question on screen, and the ones waiting behind it.
-    @Published var conflict: ConflictQuestion?
-    var conflictQueue: [ConflictQuestion] = []
-    var conflictPresentation: Task<Void, Never>?
-    @Published var loading = false
-    @Published var filtering = false
-    @Published var unlockPrompt = false
-    @Published var hasVault = false
-    @Published var presentationID = UUID()
-    @Published var opened: OpenFile?
+    var conflict: ConflictQuestion?
+    @ObservationIgnored var conflictQueue: [ConflictQuestion] = []
+    @ObservationIgnored var conflictPresentation: Task<Void, Never>?
+    var loading = false
+    var filtering = false
+    var unlockPrompt = false
+    var hasVault = false
+    var presentationID = UUID()
+    var opened: OpenFile?
     /// Every media window: the full-screen player, pictures, docks and the shelf.
-    private(set) lazy var stage = MediaStage(app: self)
+    @ObservationIgnored private(set) lazy var stage = MediaStage(app: self)
     /// A full-screen player or a document covers the app: live tiles and web media rest.
-    private(set) var contentHidden = false
-    @Published var playlists: [FileAlbum] = []
-    @Published var playlistLoadFailed = false
-    @Published var loadingPlaylists = true
-    @Published var playlistLibrary = false
-    @Published var albumBrowserModal = false
+    @ObservationIgnored private(set) var contentHidden = false
+    var playlists: [FileAlbum] = []
+    var playlistLoadFailed = false
+    var loadingPlaylists = true
+    var playlistLibrary = false
+    var albumBrowserModal = false
     var albumBrowserVisible: Bool { playlistLibrary || albumBrowserModal }
-    @Published var albumNavigationPath: [UUID] = []
-    @Published var playlistCandidate: AlbumDestinationRequest?
+    var albumNavigationPath: [UUID] = []
+    var playlistCandidate: AlbumDestinationRequest?
     /// Saved picture groups of the open library, read the first time they are needed.
-    @Published var pictureGroups: [PictureGroup] = []
-    @Published var pictureGroupsState = PictureGroupsState.unread
-    @Published var pictureGroupsShown = false
-    var pictureGroupGeneration = UUID()
-    var pictureGroupRead: (generation: UUID, task: Task<Void, Never>)?
-    var pictureGroupOpenGeneration = UUID()
+    var pictureGroups: [PictureGroup] = []
+    var pictureGroupsState = PictureGroupsState.unread
+    var pictureGroupsShown = false
+    @ObservationIgnored var pictureGroupGeneration = UUID()
+    @ObservationIgnored var pictureGroupRead: (generation: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored var pictureGroupOpenGeneration = UUID()
     /// Saves run one after another, so an older list never overwrites a newer one.
-    var pictureGroupSave: Task<Void, Never>?
+    @ObservationIgnored var pictureGroupSave: Task<Void, Never>?
     /// Superseded group edits are replaced in memory before the next write.
-    var pendingPictureGroupWrite: PictureGroupWrite?
-    @Published var muteAllMedia = false {
-        didSet { UserDefaults.standard.set(muteAllMedia, forKey: "muteAllMedia"); MediaSession.shared.globalMute = muteAllMedia; browser.setGlobalMute(muteAllMedia); privateBrowser?.setGlobalMute(muteAllMedia) }
+    @ObservationIgnored var pendingPictureGroupWrite: PictureGroupWrite?
+    var muteAllMedia = false {
+        didSet { guard oldValue != muteAllMedia else { return }; UserDefaults.standard.set(muteAllMedia, forKey: "muteAllMedia"); MediaSession.shared.globalMute = muteAllMedia; browser.setGlobalMute(muteAllMedia); privateBrowser?.setGlobalMute(muteAllMedia) }
     }
-    var playlistGeneration = UUID()
+    @ObservationIgnored var playlistGeneration = UUID()
     var privateAlbumSession: UUID?
     /// At most one in-flight write and one latest pending snapshot. The lock
     /// barrier waits for the drain, including its final queued snapshot.
-    var playlistSave: Task<Void, Never>?
-    var pendingAlbumWrite: AlbumWrite?
+    @ObservationIgnored var playlistSave: Task<Void, Never>?
+    @ObservationIgnored var pendingAlbumWrite: AlbumWrite?
     /// Source changes invalidate resolution; appearance-only changes do not.
     var albumSourceRevisions: [UUID: UUID] = [:]
     var albumRowRevisions: [UUID: UUID] = [:]
-    @Published var albumFilesystemRevision = UUID()
+    var albumFilesystemRevision = UUID()
     let albumMoveIndex = AlbumPublicMoveIndex()
-    @Published var obscured = false
-    @Published var hardwareMonitor = UserDefaults.standard.bool(forKey: "hardwareMonitor") {
+    var obscured = false
+    var hardwareMonitor = UserDefaults.standard.bool(forKey: "hardwareMonitor") {
         didSet { if hardwareMonitor != oldValue { UserDefaults.standard.set(hardwareMonitor, forKey: "hardwareMonitor") } }
     }
-    @Published var privacyTimeout = PrivacyTimeout.seconds30 { didSet { UserDefaults.standard.set(privacyTimeout.rawValue, forKey: "privacyTimeout") } }
-    var previewWorkspace = PreviewWorkspace()
+    var privacyTimeout = PrivacyTimeout.seconds30 { didSet { if oldValue != privacyTimeout { UserDefaults.standard.set(privacyTimeout.rawValue, forKey: "privacyTimeout") } } }
+    @ObservationIgnored var previewWorkspace = PreviewWorkspace()
     // Lifecycle state shared with AppModel+Privacy.swift.
     /// Each library's sealed workspace (the main and the second library keep their own); only the
     /// library that sealed one can open it.
-    var sealedWorkspaces: [Data] = []
+    @ObservationIgnored var sealedWorkspaces: [Data] = []
     let browserDrafts = BrowserDraftMemory()
     /// My Files as it was when a private library opened: it comes back when that library locks.
-    var publicPlace: PublicPlace?
+    @ObservationIgnored var publicPlace: PublicPlace?
     /// The document that was open when the browser button was tapped (AppModel+Corners.swift).
-    var parkedDocument: ParkedDocument?
-    var restoringWorkspace = false
-    var inactiveSince: TimeInterval?
-    var lifecycleID = UUID()
-    var privacyTimer: Task<Void, Never>?
-    var backgroundTask = UIBackgroundTaskIdentifier.invalid
-    var downloadLease: UUID?
-    var downloadCheckpointTimer: Task<Void, Never>?
-    var faceDownMonitor: FaceDownMonitor?
-    @Published var lockFaceDown = false { didSet { if oldValue != lockFaceDown { UserDefaults.standard.set(lockFaceDown, forKey: "lockFaceDown"); updateFaceDownLock() } } }
-    @Published var search = "" { didSet { if search.utf8.count > 4096 { search = String(search.prefix(1024)) }; if oldValue != search { searchChanged() } } }
+    @ObservationIgnored var parkedDocument: ParkedDocument?
+    @ObservationIgnored var restoringWorkspace = false
+    /// When the app went to the background (`MonotonicTime`); nil on screen.
+    @ObservationIgnored var inactiveSince: TimeInterval?
+    /// Back from the background, and the listing has not been read again yet.
+    @ObservationIgnored var returning = false
+    @ObservationIgnored var lifecycleID = UUID()
+    @ObservationIgnored var privacyTimer: Task<Void, Never>?
+    @ObservationIgnored var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored var downloadLease: UUID?
+    @ObservationIgnored var downloadCheckpointTimer: Task<Void, Never>?
+    @ObservationIgnored var faceDownMonitor: FaceDownMonitor?
+    var lockFaceDown = false { didSet { if oldValue != lockFaceDown { UserDefaults.standard.set(lockFaceDown, forKey: "lockFaceDown"); updateFaceDownLock() } } }
+    var search = "" { didSet { if search.utf8.count > 4096 { search = String(search.prefix(1024)) }; if oldValue != search { searchChanged() } } }
     /// Kind, size and date filters beside the search text.
-    @Published var searchTokens: [SearchToken] = [] { didSet { if oldValue != searchTokens { searchChanged() } } }
+    var searchTokens: [SearchToken] = [] { didSet { if oldValue != searchTokens { searchChanged() } } }
     /// Searches the whole library rather than the current folder.
-    @Published var searchEverywhere = false { didSet { if oldValue != searchEverywhere { searchChanged() } } }
-    @Published var searching = false
+    var searchEverywhere = false { didSet { if oldValue != searchEverywhere { searchChanged() } } }
+    var searching = false
     var searchResultsContext: String?
     var searchResults: [ExplorerEntry]? { didSet { searchResultsContext = searchResults == nil ? nil : listingContext } }
-    var searchTask: Task<Void, Never>?
-    @Published var ascending = true { didSet { UserDefaults.standard.set(ascending, forKey: "ascending"); updateVisible() } }
-    @Published var sort = SortKey.name {
+    @ObservationIgnored var searchTask: Task<Void, Never>?
+    var ascending = true { didSet { guard oldValue != ascending else { return }; UserDefaults.standard.set(ascending, forKey: "ascending"); updateVisible() } }
+    var sort = SortKey.name {
         didSet {
             guard oldValue != sort else { return }
             UserDefaults.standard.set(sort.rawValue, forKey: "sort")
@@ -153,40 +158,40 @@ final class AppModel: ObservableObject {
     }
     /// Places of the open folder's items in the Manual order.
     var manualOrder: [String: Int] = [:]
-    var manualRankRequest = UUID()
-    var supplyingManualOrder = false
+    @ObservationIgnored var manualRankRequest = UUID()
+    @ObservationIgnored var supplyingManualOrder = false
     let folderOrder: FolderOrderStore
-    var durationTask: Task<Void, Never>?
-    @Published var layout = ExplorerLayout.grid { didSet { if oldValue != layout { UserDefaults.standard.set(layout.rawValue, forKey: "layout") } } }
-    @Published var tileSize = 180.0 { didSet { if oldValue != tileSize { UserDefaults.standard.set(tileSize, forKey: "tileSize") } } }
-    @Published var hideNames = false { didSet { if oldValue != hideNames { UserDefaults.standard.set(hideNames, forKey: "hideNames") } } }
+    @ObservationIgnored var durationTask: Task<Void, Never>?
+    var layout = ExplorerLayout.grid { didSet { if oldValue != layout { UserDefaults.standard.set(layout.rawValue, forKey: "layout") } } }
+    var tileSize = 180.0 { didSet { if oldValue != tileSize { UserDefaults.standard.set(tileSize, forKey: "tileSize") } } }
+    var hideNames = false { didSet { if oldValue != hideNames { UserDefaults.standard.set(hideNames, forKey: "hideNames") } } }
     /// Videos get wide, larger tiles in their own section.
-    @Published var largeVideoTiles = true { didSet { if oldValue != largeVideoTiles { UserDefaults.standard.set(largeVideoTiles, forKey: "largeVideoTiles") } } }
+    var largeVideoTiles = true { didSet { if oldValue != largeVideoTiles { UserDefaults.standard.set(largeVideoTiles, forKey: "largeVideoTiles") } } }
     /// The video whose thumbnail is being chosen.
-    @Published var thumbnailCandidate: ExplorerEntry?
-    @Published var descriptionCandidate: ExplorerEntry?
+    var thumbnailCandidate: ExplorerEntry?
+    var descriptionCandidate: ExplorerEntry?
     /// Sections per kind (folders, videos, photos, …) in `kindOrder`.
-    @Published var groupByKind = true { didSet { if oldValue != groupByKind { UserDefaults.standard.set(groupByKind, forKey: "groupByKind"); updateVisible() } } }
-    @Published var kindOrder = KindOrder() { didSet { if oldValue != kindOrder { UserDefaults.standard.set(kindOrder.serialized, forKey: "kindOrder"); if groupByKind { updateVisible() } } } }
+    var groupByKind = true { didSet { if oldValue != groupByKind { UserDefaults.standard.set(groupByKind, forKey: "groupByKind"); updateVisible() } } }
+    var kindOrder = KindOrder() { didSet { if oldValue != kindOrder { UserDefaults.standard.set(kindOrder.serialized, forKey: "kindOrder"); if groupByKind { updateVisible() } } } }
     /// Folded sections, by section identifier. Memory only.
-    @Published var collapsedSections: Set<String> = []
-    @Published var showExtensions = true { didSet { if oldValue != showExtensions { UserDefaults.standard.set(showExtensions, forKey: "showExtensions") } } }
-    @Published var confirmDeletion = false { didSet { if oldValue != confirmDeletion { UserDefaults.standard.set(confirmDeletion, forKey: "confirmDeletion") } } }
+    var collapsedSections: Set<String> = []
+    var showExtensions = true { didSet { if oldValue != showExtensions { UserDefaults.standard.set(showExtensions, forKey: "showExtensions") } } }
+    var confirmDeletion = false { didSet { if oldValue != confirmDeletion { UserDefaults.standard.set(confirmDeletion, forKey: "confirmDeletion") } } }
 
     // Selection, clipboard and feedback
-    @Published var selecting = false { didSet { if !selecting { selection = [] } } }
-    @Published var selection: Set<String> = [] { didSet { if selection.isEmpty { selectionWitnesses.removeAll() } } }
-    var selectionWitnesses: [String: ExplorerSelectionWitness] = [:]
-    var albumOpenTask: Task<Void, Never>?
-    var navigationRequest = UUID() {
+    var selecting = false { didSet { if !selecting { selection = [] } } }
+    var selection: Set<String> = [] { didSet { if selection.isEmpty { selectionWitnesses.removeAll() } } }
+    @ObservationIgnored var selectionWitnesses: [String: ExplorerSelectionWitness] = [:]
+    @ObservationIgnored var albumOpenTask: Task<Void, Never>?
+    @ObservationIgnored var navigationRequest = UUID() {
         didSet { if oldValue != navigationRequest { albumOpenTask?.cancel(); albumOpenTask = nil } }
     }
-    var exportPresentation = UUID()
-    var searchRequest = UUID()
-    @Published var clipboard: FileClipboard?
+    @ObservationIgnored var exportPresentation = UUID()
+    @ObservationIgnored var searchRequest = UUID()
+    var clipboard: FileClipboard?
     /// The only route from an explorer Paste action to the system clipboard.
     /// Keeping it lazy also lets tests exercise the responder without touching a user's clipboard.
-    var readSystemPastePayload: @MainActor () -> (data: Data, name: String)? = { AppModel.systemPastePayload() }
+    @ObservationIgnored var readSystemPastePayload: @MainActor () -> (data: Data, name: String)? = { AppModel.systemPastePayload() }
     /// What just happened, in one line. Observed by its own overlay only.
     let toasts = ToastCenter()
     var toast: Toast? {
@@ -194,50 +199,50 @@ final class AppModel: ObservableObject {
         set { if let newValue { toasts.show(newValue) } else { toasts.dismiss() } }
     }
     /// Closing a share sheet removes the temporary copies it was given.
-    @Published var sheet: ExplorerSheet? { didSet { if let oldValue, oldValue.id != sheet?.id { Self.discardTemporaryCopies(oldValue) } } }
-    @Published var prompt: ExplorerPrompt? { didSet { if let prompt, prompt.id != oldValue?.id { promptText = prompt.initialText } } }
+    var sheet: ExplorerSheet? { didSet { if let oldValue, oldValue.id != sheet?.id { Self.discardTemporaryCopies(oldValue) } } }
+    var prompt: ExplorerPrompt? { didSet { if let prompt, prompt.id != oldValue?.id { promptText = prompt.initialText } } }
     /// The text field of the current prompt. Set when a prompt appears and never cleared on
     /// dismissal, because an alert may clear its binding before running the chosen action.
-    @Published var promptText = ""
-    @Published var confirmation: ExplorerConfirmation?
-    var photoImportContext: PhotoImportContext?
-    @Published var importingPhotos = false {
+    var promptText = ""
+    var confirmation: ExplorerConfirmation?
+    @ObservationIgnored var photoImportContext: PhotoImportContext?
+    var importingPhotos = false {
         didSet { if importingPhotos && !oldValue { photoImportContext = PhotoImportContext(model: self) } }
     }
     /// The Photos picker's selection; picked items are imported at once.
-    @Published var pickedPhotos: [PhotosPickerItem] = [] {
+    var pickedPhotos: [PhotosPickerItem] = [] {
         didSet { if !pickedPhotos.isEmpty { let items = pickedPhotos; pickedPhotos = []; if let context = photoImportContext { photoImportContext = nil; importPicked(items, context: context) } } }
     }
-    @Published var paletteShown = false
+    var paletteShown = false
     /// Bumped by ⌘F to focus the search field.
-    @Published var searchFocusRequest = 0
+    var searchFocusRequest = 0
     /// Folders recently chosen in Move To… and Copy To…, memory only.
-    @Published var recentDestinations: [RecentDestination] = []
+    var recentDestinations: [RecentDestination] = []
     /// Items being dragged from the explorer, for drop targets outside the collection.
-    var activeExplorerDrag: UUID?
+    @ObservationIgnored var activeExplorerDrag: UUID?
     var draggedEntries: [ExplorerEntry] = [] { didSet { dragIndex = ExplorerDragIndex(draggedEntries) } }
     private(set) var dragIndex = ExplorerDragIndex()
     var dragging: Set<String> { dragIndex.ids }
     /// Item to scroll to and highlight after "Show in Folder".
-    @Published var highlighted: String?
+    var highlighted: String?
 
-    var sequence = FolderSequence()
+    @ObservationIgnored var sequence = FolderSequence()
     var epoch = UUID()
-    var openingVaultEpoch: UUID?
-    var refreshAfterJobs: Task<Void, Never>?
-    var pendingLock: Task<Void, Never>?
-    private var started = false
-    var refreshID = UUID()
-    var loadTask: Task<[ExplorerEntry], Error>?
-    var visibilityID = UUID()
-    var visibilityTask: Task<Void, Never>?
-    var listingRevision = 0
+    @ObservationIgnored var openingVaultEpoch: UUID?
+    @ObservationIgnored var refreshAfterJobs: Task<Void, Never>?
+    @ObservationIgnored var pendingLock: Task<Void, Never>?
+    @ObservationIgnored private var started = false
+    @ObservationIgnored var refreshID = UUID()
+    @ObservationIgnored var loadTask: Task<[ExplorerEntry], Error>?
+    @ObservationIgnored var visibilityID = UUID()
+    @ObservationIgnored var visibilityTask: Task<Void, Never>?
+    @ObservationIgnored var listingRevision = 0
     /// Back and Forward, memory only.
-    @Published var backStack: [ExplorerLocation] = []
-    @Published var forwardStack: [ExplorerLocation] = []
-    private var systemObservers: [NSObjectProtocol] = []
+    var backStack: [ExplorerLocation] = []
+    var forwardStack: [ExplorerLocation] = []
+    @ObservationIgnored private var systemObservers: [NSObjectProtocol] = []
     /// Refreshes the public folder on screen when it changes from outside the app.
-    lazy var folderWatcher = PublicFolderWatcher { [weak self] in
+    @ObservationIgnored lazy var folderWatcher = PublicFolderWatcher { [weak self] in
         guard let self, self.destination == .files, !self.listsVault else { return }
         Task { await self.refresh() }
     }
@@ -304,8 +309,8 @@ final class AppModel: ObservableObject {
     /// Memory pressure drops the pictures in memory (power and heat are the live tiles' clock's).
     private func observeSystemConditions() {
         systemObservers = [
-            NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
-                Task { @MainActor in ThumbnailLoader.shared.memoryWarning() }
+            NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in ThumbnailLoader.shared.memoryWarning(); self?.folderBackPages.clear() }
             }
         ]
     }

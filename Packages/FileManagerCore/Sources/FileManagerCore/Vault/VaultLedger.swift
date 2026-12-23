@@ -93,7 +93,7 @@ final class VaultLedger {
 
     /// Writes a new snapshot of `items` and an empty journal into `directory`.
     @discardableResult
-    static func create<S: Collection>(in directory: URL, master: SymmetricKey, items: S, replacing: Bool = false) throws -> VaultLedger where S.Element == LibraryItem {
+    static func create(in directory: URL, master: SymmetricKey, items: [LibraryItem], replacing: Bool = false) throws -> VaultLedger {
         let ledger = VaultLedger(directory: directory, master: master)
         try ledger.writeSnapshot(items, replacing: replacing)
         try ledger.writeEmptyJournal(replacing: replacing)
@@ -112,9 +112,9 @@ final class VaultLedger {
     /// Finishes a repair that opening had to postpone. Nothing is recorded before it succeeds.
     func settle<S: Collection>(_ items: S) throws where S.Element == LibraryItem {
         guard let pending else { return }
-        if pending != .emptyJournal || handle == nil { try Self.markRecovery(in: directory, repair: true) }
         switch pending {
         case .rewrite:
+            try Self.markRecovery(in: directory, repair: true)
             try Self.preserveMetadata(in: directory)
             begin(UUID())
             try writeSnapshot(items, replacing: true)
@@ -211,7 +211,7 @@ final class VaultLedger {
         do { try writeSnapshot(items, replacing: true) }
         catch {
             // A full disk must not also block the small changes that could free it.
-            if case let (id, bytes, key) = previous { snapshotID = id; snapshotBytes = bytes; self.key = key }
+            (snapshotID, snapshotBytes, key) = previous
             restamp(old)
             throw error
         }

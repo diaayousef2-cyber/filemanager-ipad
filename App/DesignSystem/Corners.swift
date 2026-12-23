@@ -1,4 +1,5 @@
 import Combine
+import Observation
 import SwiftUI
 import UIKit
 
@@ -73,7 +74,8 @@ struct CornerRoom: Equatable {
 /// Owns the corners for the life of the app. `follow` once at the app's root, outside anything rebuilt when the library locks.
 @MainActor final class CornerWindows {
     static let shared = CornerWindows()
-    private var bag: Set<AnyCancellable> = []
+    private var stageWatch: AnyCancellable?
+    private var shown = false, library = false, inBrowser = false, covering = false, bare = false
     private weak var model: AppModel?
     private weak var host: UIWindow?
     private var windows: [CornerWindow] = []
@@ -90,26 +92,36 @@ struct CornerRoom: Equatable {
         }
         if self.model !== model {
             self.model = model
-            bag = []
             let stage = model.stage
-            // Published values arrive before they are stored, so each is taken from its publisher.
-            let library = Publishers.CombineLatest4(model.$inVault, model.$unlockPrompt, model.$obscured, model.$destination)
-            let covering = stage.$state.map { $0.covering }.removeDuplicates()
-            let controls = stage.live.$controlsVisible.removeDuplicates()
-            let preview = model.$opened.map { $0 != nil }.removeDuplicates()
-            let albums = model.$playlistLibrary.combineLatest(model.$albumBrowserModal).map { $0 || $1 }.removeDuplicates()
-            let over = Publishers.CombineLatest4(covering, controls, preview, albums)
-            library.combineLatest(over).sink { [weak self] state in
-                let (inVault, unlocking, obscured, destination) = state.0
-                let (covering, controls, preview, albums) = state.1
-                let corners = Corners.shared, shown = !unlocking && !obscured
-                let place: Corners.Place? = !shown ? nil : destination == .browser && !covering && !preview && !albums ? .files : .browser
-                if corners.place != place { corners.place = place }
-                if corners.lock != (shown && inVault) { corners.lock = shown && inVault }
-                if corners.concealed != (covering && !controls) { corners.concealed = covering && !controls }
-                self?.arrange()
-            }.store(in: &bag)
+            stageWatch = stage.$state.map { $0.covering }.removeDuplicates()
+                .combineLatest(stage.live.$controlsVisible.removeDuplicates())
+                .sink { [weak self] covering, controls in
+                    self?.covering = covering; self?.bare = covering && !controls
+                    self?.show()
+                }
+            watch(model)
         }
+        arrange()
+    }
+
+    /// Reads what the corners depend on, and again whenever one of those changes.
+    private func watch(_ model: AppModel) {
+        guard self.model === model else { return }
+        withObservationTracking {
+            shown = !model.unlockPrompt && !model.obscured
+            library = model.inVault
+            inBrowser = model.destination == .browser && model.opened == nil && !model.albumBrowserVisible
+        } onChange: { [weak self, weak model] in
+            Task { @MainActor in if let model { self?.watch(model) } }
+        }
+        show()
+    }
+    private func show() {
+        let corners = Corners.shared
+        let place: Corners.Place? = !shown ? nil : inBrowser && !covering ? .files : .browser
+        if corners.place != place { corners.place = place }
+        if corners.lock != (shown && library) { corners.lock = shown && library }
+        if corners.concealed != bare { corners.concealed = bare }
         arrange()
     }
 

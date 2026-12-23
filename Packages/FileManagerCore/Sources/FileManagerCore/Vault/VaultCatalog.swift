@@ -17,13 +17,19 @@ import Crypto
 /// second library's master key and folder, sealed with its own master key (AAD
 /// "FileManager/spare/v2" ‖ vault ID).
 ///
-/// The catalog is written twice, to `catalog.dat` and a hidden `.catalog-copy.dat`, and
-/// read from whichever copy is intact.
+/// The catalog is written twice, to `catalog.dat` and a hidden `.catalog-copy.dat`. A copy that
+/// looks sound but was damaged inside a key only shows when the passcode does not open it, so
+/// unlocking tries the other copy before it calls a passcode wrong.
 struct VaultCatalog: Codable, Equatable {
     static let fileName = "catalog.dat"
     static let copyName = ".catalog-copy.dat"
     static let formatName = "File Manager private library"
+    #if FM_STORAGE_FAULTS
+    /// The host checks open thousands of libraries.
+    nonisolated(unsafe) static var iterations = 600_000
+    #else
     static let iterations = 600_000
+    #endif
     struct Slot: Codable, Equatable {
         var salt: Data
         var iterations: Int
@@ -44,15 +50,25 @@ struct VaultCatalog: Codable, Equatable {
         let fm = FileManager.default
         return fm.fileExists(atPath: directory.appendingPathComponent(fileName).path) || fm.fileExists(atPath: directory.appendingPathComponent(copyName).path)
     }
-    /// The intact copy of the catalog. Damage to one copy is repaired from the other the
-    /// next time the catalog is written.
+    /// The first copy of the catalog that reads.
     static func read(_ directory: URL) throws -> VaultCatalog {
+        guard let first = try copies(directory).first else { throw FMError.invalidData }
+        return first
+    }
+    /// Every copy that reads and differs from the ones before it; usually one. Throws when none reads.
+    static func copies(_ directory: URL) throws -> [VaultCatalog] {
         try FileSystemSupport.requireDirectory(directory)
-        var failure: Error = FMError.invalidData
+        var found: [VaultCatalog] = [], failure: Error?
         for name in [fileName, copyName] {
-            do { return try readFile(directory.appendingPathComponent(name)) } catch { if name == fileName { failure = error } }
+            do { let catalog = try readFile(directory.appendingPathComponent(name)); if !found.contains(catalog) { found.append(catalog) } }
+            catch { failure = failure ?? error }
         }
-        throw failure
+        if found.isEmpty, let failure { throw failure }
+        return found
+    }
+    /// Both copies are on disk and equal to this one.
+    func isStored(in directory: URL) -> Bool {
+        [Self.fileName, Self.copyName].allSatisfy { (try? Self.readFile(directory.appendingPathComponent($0))) == self }
     }
     private static func readFile(_ url: URL) throws -> VaultCatalog {
         let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])

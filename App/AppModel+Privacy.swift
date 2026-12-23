@@ -10,7 +10,7 @@ import FileManagerCore
 ///   Playback, downloads and timers continue.
 /// - **Background**: cover, pause media, flush the browser snapshot, keep downloads running
 ///   for as long as iPadOS allows (then checkpoint them), start the lock timer.
-/// - **Screen capture** (recording, AirPlay mirroring): immediate lock.
+/// - **Screen capture** (recording, AirPlay mirroring): the private library locks at once; public screens stay visible.
 extension AppModel {
     // MARK: Opening
 
@@ -340,7 +340,7 @@ extension AppModel {
         lock()
         Haptics.thud()
     }
-    /// Device lock, protected data loss or screen capture: cover and lock immediately.
+    /// Device lock or protected data loss: cover and lock immediately.
     func privacyLock() {
         lifecycleID = UUID()
         PrivacyShield.shared.show(); obscured = true
@@ -358,25 +358,26 @@ extension AppModel {
     }
     func sceneInactive() {
         sequence.reset()
-        guard inVault || unlockPrompt else { return }
+        // Face ID itself makes the app inactive: covering then would flash between the passcode screen and the library.
+        guard inVault || unlockPrompt, openingVaultEpoch != epoch else { return }
         PrivacyShield.shared.show()
     }
+    /// May be called twice for one trip (the scene's phase and UIKit's notification).
     func sceneBackground() {
         lifecycleID = UUID()
         sequence.reset()
-        if inVault || unlockPrompt {
-            PrivacyShield.shared.show(); obscured = true
-            // Remember what was actually playing before VLC's background stop.
-            stage.setCovered(true)
-        }
+        if inVault || unlockPrompt { PrivacyShield.shared.show(); obscured = true }
+        guard inactiveSince == nil else { return }
+        inactiveSince = MonotonicTime.now
+        returning = true
+        // Remember what was actually playing before VLC's background stop.
+        if obscured { stage.setCovered(true) }
         stage.enteredBackground()
         ResumeCenter.shared.flush()
         browser.suspend(); privateBrowser?.suspend()
         downloads.enteredBackground()
         downloads.askForNotifications()
         beginBackgroundDownloads()
-        guard inactiveSince == nil else { return }
-        inactiveSince = ProcessInfo.processInfo.systemUptime
         if unlockPrompt { lock(); return }
         guard inVault, privacyTimeout != .never else { return }
         if privacyTimeout == .immediately { lock(); return }
@@ -388,30 +389,39 @@ extension AppModel {
             if inactiveSince != nil { lock() }
         }
     }
+    /// May be called twice as well: only the newest call uncovers, and what a return needs is remembered until one does.
     func becomeActive() async {
         let activation = UUID(); lifecycleID = activation
         endBackgroundDownloads()
         privacyTimer?.cancel(); privacyTimer = nil
-        // Set only by a real trip to the background, never by a Control Center glance.
-        let wasAway = inactiveSince != nil
-        if let start = inactiveSince, inVault, privacyTimeout.expired(since: start, now: ProcessInfo.processInfo.systemUptime) { lock() }
+        if let start = inactiveSince, inVault, privacyTimeout.expired(since: start, now: MonotonicTime.now) { lock() }
         inactiveSince = nil
-        if captured { privacyLock(); return }
+        closeForCapture()
         // Wait for the private tree to be cleared before uncovering an expired session.
         await pendingLock?.value
         guard lifecycleID == activation, inactiveSince == nil else { return }
-        guard !captured, UIApplication.shared.isProtectedDataAvailable else { privacyLock(); return }
+        guard UIApplication.shared.isProtectedDataAvailable else { privacyLock(); return }
         obscured = false; stage.setCovered(false); PrivacyShield.shared.hide(); downloads.becameActive()
         hasVault = await vault.exists
-        // Files may have changed through the Files app while the app was away.
-        if wasAway {
+        // Set only by a real trip to the background, never by a Control Center glance: files may have
+        // changed through the Files app meanwhile.
+        if returning {
+            returning = false
             albumFilesystemRevision = UUID()
             if destination.explorer { await refresh() }
         }
     }
     func captureChanged() {
-        if captured { privacyLock() }
-        else if UIApplication.shared.applicationState == .active { Task { await becomeActive() } }
+        guard UIApplication.shared.applicationState == .active || captured else { return }
+        closeForCapture()
+        Task { await becomeActive() }
+    }
+    /// Recording and mirroring never show the private library: it closes at once, covered while it does.
+    /// Everything public can be recorded and shown on a television.
+    private func closeForCapture() {
+        guard captured, inVault || unlockPrompt else { return }
+        PrivacyShield.shared.show(); obscured = true
+        lock()
     }
 
     // MARK: Downloads while in the background

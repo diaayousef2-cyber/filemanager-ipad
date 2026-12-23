@@ -19,7 +19,11 @@ public struct ShieldFilterSource: Sendable {
     public let id: String
     public let text: String
     public let group: ShieldListGroup
-    public init(id: String, text: String, group: ShieldListGroup = .ads) { self.id = id; self.text = text; self.group = group }
+    /// uBlock Origin's own lists and the person's filters may use `trusted-` scriptlets, which take free text.
+    public let trusted: Bool
+    public init(id: String, text: String, group: ShieldListGroup = .ads, trusted: Bool = true) {
+        self.id = id; self.text = text; self.group = group; self.trusted = trusted
+    }
 }
 
 /// What a compiled WebKit list holds, so each tab installs only the kinds its settings allow.
@@ -73,11 +77,20 @@ public struct ShieldDomainScope: Sendable, Hashable {
     }
     public var isGeneric: Bool { include.isEmpty }
 
-    public func applies(to host: String) -> Bool {
+    /// `entities` are the host's names under any public suffix (`ShieldDomain.entities`), for `site.*`.
+    public func applies(to host: String, entities: [String] = []) -> Bool {
         var best = -1, allowed = include.isEmpty
-        for domain in include where domain.utf8.count > best && ShieldDomain.host(host, isWithin: domain) { best = domain.utf8.count; allowed = true }
-        for domain in exclude where domain.utf8.count >= best && ShieldDomain.host(host, isWithin: domain) { best = domain.utf8.count; allowed = false }
+        func matches(_ domain: String) -> Bool { domain.utf8.last == 42 ? entities.contains(domain) : ShieldDomain.host(host, isWithin: domain) }
+        for domain in include where domain.utf8.count > best && matches(domain) { best = domain.utf8.count; allowed = true }
+        for domain in exclude where domain.utf8.count >= best && matches(domain) { best = domain.utf8.count; allowed = false }
         return allowed
+    }
+
+    /// The same scope without `site.*` names, which WebKit cannot express; nil when nothing else is included.
+    var withoutEntities: ShieldDomainScope? {
+        guard include.contains(where: { $0.utf8.last == 42 }) || exclude.contains(where: { $0.utf8.last == 42 }) else { return self }
+        let named = include.filter { $0.utf8.last != 42 }
+        return named.isEmpty && !include.isEmpty ? nil : ShieldDomainScope(include: named, exclude: exclude.filter { $0.utf8.last != 42 })
     }
 }
 
@@ -88,62 +101,98 @@ public struct ShieldScriptletCall: Sendable, Hashable, Codable {
     public init(name: String, arguments: [String]) { self.name = name; self.arguments = arguments }
 }
 
-/// Per-site rules that run in the page: scriptlets and procedural cosmetic filters.
+/// A style a list gives a site's own elements (`body:style(overflow: auto !important)`).
+public struct ShieldStyleRule: Sendable, Equatable {
+    public let selector: String
+    public let declarations: String
+    public init(selector: String, declarations: String) { self.selector = selector; self.declarations = declarations }
+}
+
+/// What a page is given when a list blocks an address (`$redirect=`): a pattern and a resource's name.
+public struct ShieldRedirect: Sendable, Hashable {
+    public let pattern: String
+    public let resource: String
+    /// `s` scripts, `i` images, `x` requests, `c` stylesheets; empty for all.
+    public let kinds: String
+}
+
+/// Per-site rules that run in the page: scriptlets, procedural cosmetic filters, and the hiding and styles
+/// WebKit's rule lists cannot express.
 public struct ShieldPageRules: Sendable, Equatable {
     public var scriptlets: [ShieldScriptletCall] = []
-    /// uBlock-style procedural selectors (`:has-text`, `:upward`, `:remove`), run by the shield script.
+    /// uBlock-style procedural selectors (`:has-text`, `:upward`, `:remove`…), run by the shield script.
     public var procedural: [String] = []
+    /// Selectors hidden on sites named under any suffix (`site.*`).
+    public var hidden: [String] = []
+    public var styles: [ShieldStyleRule] = []
+    public var redirects: [ShieldRedirect] = []
     public init(scriptlets: [ShieldScriptletCall] = [], procedural: [String] = []) {
         self.scriptlets = scriptlets; self.procedural = procedural
     }
-    public var isEmpty: Bool { scriptlets.isEmpty && procedural.isEmpty }
+    public var isEmpty: Bool { scriptlets.isEmpty && procedural.isEmpty && hidden.isEmpty && styles.isEmpty }
 }
 
-/// Domain-indexed lookup for scriptlets and procedural filters.
+/// Domain-indexed lookup for everything a page runs.
 public struct ShieldPageRuleIndex: Sendable {
-    struct Entry: Sendable { let scope: ShieldDomainScope; let scriptlet: ShieldScriptletCall?; let procedural: String? }
+    enum Rule: Sendable { case scriptlet(ShieldScriptletCall), procedural(String), hide(String), style(ShieldStyleRule), redirect(ShieldRedirect) }
+    struct Entry: Sendable { let scope: ShieldDomainScope; let rule: Rule }
     var entries: [Entry] = []
     var byDomain: [String: [Int32]] = [:]
     var generic: [Int32] = []
     /// Disabled scriptlets per domain ("" disables every scriptlet there); "*" holds generic exceptions.
     var scriptletExceptions: [String: Set<String>] = [:]
+    /// Disabled selectors per domain, procedural or plain, the same way.
     var proceduralExceptions: [String: Set<String>] = [:]
+
+    public static let maximumPerPage = 256
 
     public var count: Int { entries.count }
 
-    mutating func add(_ scope: ShieldDomainScope, scriptlet: ShieldScriptletCall? = nil, procedural: String? = nil) {
+    mutating func add(_ scope: ShieldDomainScope, _ rule: Rule) {
         guard entries.count < 400_000 else { return }
         let index = Int32(entries.count)
-        entries.append(Entry(scope: scope, scriptlet: scriptlet, procedural: procedural))
+        entries.append(Entry(scope: scope, rule: rule))
         if scope.isGeneric { generic.append(index) } else { for domain in scope.include { byDomain[domain, default: []].append(index) } }
     }
 
     static func key(_ call: ShieldScriptletCall) -> String { ([call.name] + call.arguments).joined(separator: "\u{1F}") }
 
-    public func rules(for host: String) -> ShieldPageRules {
+    /// `sites` resolves names like `google.*`; without it only plain domains match.
+    public func rules(for host: String, sites: PublicSuffixList? = nil) -> ShieldPageRules {
         let host = PublicSuffixList.normalize(host)
-        let suffixes = ShieldDomain.suffixes(of: host)
+        let entities = sites.map { ShieldDomain.entities(of: host, sites: $0) } ?? []
+        let names = ShieldDomain.suffixes(of: host) + entities
         var candidates = generic
-        for domain in suffixes { candidates += byDomain[domain] ?? [] }
+        for domain in names { candidates += byDomain[domain] ?? [] }
         var disabledScriptlets = scriptletExceptions["*"] ?? []
         // "" in either set disables every scriptlet or procedural filter there (a site the lists exempt).
-        var disabledProcedural = proceduralExceptions["*"] ?? []
-        for domain in suffixes {
+        var disabledSelectors = proceduralExceptions["*"] ?? []
+        for domain in names {
             disabledScriptlets.formUnion(scriptletExceptions[domain] ?? [])
-            disabledProcedural.formUnion(proceduralExceptions[domain] ?? [])
+            disabledSelectors.formUnion(proceduralExceptions[domain] ?? [])
         }
+        let selectorsAllowed = !disabledSelectors.contains(""), scriptletsAllowed = !disabledScriptlets.contains("")
         var output = ShieldPageRules()
-        var seenScriptlets = Set<String>(), seenProcedural = Set<String>()
+        var seen = Set<String>(), redirects = Set<ShieldRedirect>()
         for index in Set(candidates).sorted() {
             let entry = entries[Int(index)]
-            guard entry.scope.applies(to: host) else { continue }
-            if let call = entry.scriptlet, !disabledScriptlets.contains(""), output.scriptlets.count < 256 {
+            guard entry.scope.applies(to: host, entities: entities) else { continue }
+            switch entry.rule {
+            case .scriptlet(let call):
+                guard scriptletsAllowed, output.scriptlets.count < Self.maximumPerPage else { continue }
                 let key = Self.key(call)
-                if !disabledScriptlets.contains(key), seenScriptlets.insert(key).inserted { output.scriptlets.append(call) }
-            }
-            if let selector = entry.procedural, !disabledProcedural.contains(""), !disabledProcedural.contains(selector), output.procedural.count < 256,
-               seenProcedural.insert(selector).inserted {
-                output.procedural.append(selector)
+                if !disabledScriptlets.contains(key), seen.insert("j" + key).inserted { output.scriptlets.append(call) }
+            case .procedural(let selector):
+                guard selectorsAllowed, output.procedural.count < Self.maximumPerPage, !disabledSelectors.contains(selector) else { continue }
+                if seen.insert("p" + selector).inserted { output.procedural.append(selector) }
+            case .hide(let selector):
+                guard selectorsAllowed, output.hidden.count < 4 * Self.maximumPerPage, !disabledSelectors.contains(selector) else { continue }
+                if seen.insert("h" + selector).inserted { output.hidden.append(selector) }
+            case .style(let rule):
+                guard selectorsAllowed, output.styles.count < Self.maximumPerPage, !disabledSelectors.contains(rule.selector + ":style(" + rule.declarations + ")") else { continue }
+                if !output.styles.contains(rule) { output.styles.append(rule) }
+            case .redirect(let redirect):
+                if output.redirects.count < Self.maximumPerPage, redirects.insert(redirect).inserted { output.redirects.append(redirect) }
             }
         }
         return output
@@ -249,6 +298,7 @@ public struct ShieldStatistics: Sendable, Equatable {
     public var cosmeticSelectors = 0
     public var scriptlets = 0
     public var procedural = 0
+    public var redirects = 0
     public var hosts = 0
     public var unsupported = 0
     public var badfiltered = 0
@@ -312,7 +362,7 @@ public struct ShieldRuleSet: Sendable {
     public func contentRuleChunks(maximumRules: Int = 120_000, invalidSelectors: Set<String> = [], userExceptions: [String] = [],
                                   shown: [String: String] = [:], kinds: Set<ShieldChunkKind>? = nil) -> [ShieldRuleChunk] {
         var output: [ShieldRuleChunk] = []
-        let shared = exceptionRules + siteExceptions
+        let shared = exceptionRules + siteExceptions + (blockGroups.isEmpty ? [] : ShieldFilterCompiler.baitExceptions)
         for group in ShieldListGroup.allCases where kinds?.contains(.network(group)) ?? true {
             let blocks = blockGroups[group] ?? [], tail = (importantGroups[group] ?? []) + userExceptions
             guard !blocks.isEmpty || !(importantGroups[group] ?? []).isEmpty else { continue }
@@ -341,8 +391,8 @@ public struct ShieldRuleSet: Sendable {
 /// Converts Adblock Plus / uBlock Origin filter lists into WebKit content rules and shield data.
 /// Unsupported syntax is counted and skipped; nothing from a list is ever executed as code.
 public enum ShieldFilterCompiler {
-    // Compiled WebKit lists must not reuse older finite-quantifier semantics.
-    public static let version = 5
+    // Compiled WebKit lists must not be reused once what is compiled changes.
+    public static let version = 6
 
     public struct Options: Sendable {
         /// Build WebKit JSON (skip when the compiled lists are already cached and only page data is needed).
@@ -363,7 +413,7 @@ public enum ShieldFilterCompiler {
     public static func compile(_ sources: [ShieldFilterSource], options: Options = Options()) -> ShieldRuleSet {
         var state = State(options: options)
         for source in sources { state.collectBadfilters(source.text) }
-        for source in sources { state.group = source.group; state.parse(source.text) }
+        for source in sources { state.group = source.group; state.trusted = source.trusted; state.parse(source.text) }
         return state.finish()
     }
 
@@ -380,6 +430,9 @@ public enum ShieldFilterCompiler {
         var genericHide = false
         var elementHide = false
         var specificHide = false
+        /// What a blocked load is answered with, and whether the rule only says that (`$redirect-rule`).
+        var redirect: String?
+        var redirectOnly = false
     }
 
     static let typeNames: [String: [String]] = [
@@ -391,11 +444,11 @@ public enum ShieldFilterCompiler {
     static let subresourceTypes = ["fetch", "font", "image", "media", "other", "ping", "script", "style-sheet", "svg-document", "websocket"]
     static let subresourceField = "\"resource-type\":" + jsonArray(subresourceTypes)
     static let allTypes: Set<String> = ["script", "image", "style-sheet", "fetch", "child-document", "media", "font", "ping", "websocket", "other"]
-    static let ignoredOptions: Set<String> = ["reason", "redirect"]
+    static let ignoredOptions: Set<String> = ["reason"]
     static let skippedOptions: Set<String> = [
         "csp", "removeparam", "replace", "urltransform", "uritransform", "urlskip", "header", "permissions", "method",
         "rewrite", "cname", "ipaddress", "to", "denyallow", "empty", "mp4", "inline-script", "inline-font", "webrtc",
-        "object-subrequest", "cookie", "network", "app", "jsonprune", "extension", "content", "sitekey", "redirect-rule",
+        "object-subrequest", "cookie", "network", "app", "jsonprune", "extension", "content", "sitekey",
         "requestheader", "responseheader", "hls", "jsinject", "urlblock", "elemhide-generic", "all-generic",
         // AdGuard/ABP exception modifiers that change behavior on matching pages; as plain exceptions they
         // would unblock every request to the page's host.
@@ -437,11 +490,31 @@ public enum ShieldFilterCompiler {
         "popads-dummy": "popads-dummy", "popads.net": "popads-dummy", "refresh-defuser": "refresh-defuser", "refresh-blocker": "refresh-defuser",
         // AdGuard names for the same behaviors (`#%#//scriptlet('…')`).
         "abort-current-script-if": "abort-current-script", "adjust-settimeout": "nano-setTimeout-booster",
-        "adjust-setinterval": "nano-setInterval-booster", "prevent-eval": "noeval", "prevent-requestanimationframe": "prevent-setTimeout"
+        "adjust-setinterval": "nano-setInterval-booster", "prevent-eval": "noeval",
+        "prevent-requestanimationframe": "prevent-requestAnimationFrame", "norafif": "prevent-requestAnimationFrame", "no-requestanimationframe-if": "prevent-requestAnimationFrame",
+        "replace-node-text": "replace-node-text", "rpnt": "replace-node-text", "trusted-rpnt": "replace-node-text", "trusted-replace-node-text": "replace-node-text",
+        "trusted-replace-argument": "replace-argument", "trusted-replace-outbound-text": "replace-outbound-text", "trusted-prevent-dom-bypass": "prevent-dom-bypass",
+        "trusted-suppress-native-method": "suppress-native-method", "trusted-set": "set-value", "trusted-set-constant": "set-value",
+        "trusted-rpfr": "replace-fetch-response", "trusted-replace-fetch-response": "replace-fetch-response", "trusted-replace-xhr-response": "replace-xhr-response",
+        "trusted-prevent-fetch": "prevent-fetch", "trusted-prevent-xhr": "prevent-xhr",
+        "json-edit": "json-edit", "trusted-json-edit": "json-edit", "json-edit-fetch-response": "json-edit-fetch-response", "trusted-json-edit-fetch-response": "json-edit-fetch-response",
+        "json-edit-xhr-response": "json-edit-xhr-response", "trusted-json-edit-xhr-response": "json-edit-xhr-response",
+        "jsonl-edit-xhr-response": "jsonl-edit-xhr-response", "trusted-jsonl-edit-xhr-response": "jsonl-edit-xhr-response",
+        "jsonl-edit-fetch-response": "jsonl-edit-fetch-response", "trusted-jsonl-edit-fetch-response": "jsonl-edit-fetch-response",
+        "edit-inbound-object": "edit-inbound-object", "trusted-edit-inbound-object": "edit-inbound-object", "edit-object-on-setter": "edit-object-on-setter",
+        "xml-prune": "xml-prune", "m3u-prune": "m3u-prune", "prevent-innerhtml": "prevent-innerHTML", "prevent-canvas": "prevent-canvas",
+        "set-attr": "set-attr", "trusted-set-attr": "set-attr", "spoof-css": "spoof-css", "set-cookie-reload": "set-cookie-reload", "trusted-set-cookie-reload": "set-cookie-reload",
+        "trusted-set-session-storage-item": "set-session-value", "trusted-click-element": "click-element", "trusted-override-element-method": "override-element-method",
+        "alert-buster": "alert-buster", "window-close-if": "window-close-if", "close-window": "window-close-if"
     ]
 
+    /// Names that take free text into the page: only trusted lists and the person may use them.
+    static func needsTrust(_ name: String) -> Bool {
+        name == "rpnt" || name == "replace-node-text" || name.hasPrefix("trusted-") && !["trusted-set-cookie", "trusted-set-local-storage-item"].contains(name)
+    }
+
     /// Splits `name, arg, "quoted, arg"` with `\,` escapes, as uBlock Origin does (AdGuard quotes every part).
-    public static func scriptletCall(_ body: Substring) -> ShieldScriptletCall? {
+    public static func scriptletCall(_ body: Substring, trusted: Bool = true) -> ShieldScriptletCall? {
         guard body.utf8.count <= 4_096 else { return nil }
         var parts: [String] = [], current = "", quote: Character?, escaped = false, atStart = true
         for character in body {
@@ -461,8 +534,11 @@ public enum ShieldFilterCompiler {
         var name = parts.removeFirst().lowercased()
         if name.hasSuffix(".js") { name.removeLast(3) }
         if name.hasPrefix("ubo-") { name.removeFirst(4) }
-        guard let canonical = scriptletAliases[name], parts.count <= 10, parts.allSatisfy({ $0.utf8.count <= 1_024 }) else { return nil }
+        guard let canonical = scriptletAliases[name], trusted || !needsTrust(name), parts.count <= 12, parts.allSatisfy({ $0.utf8.count <= 2_048 }) else { return nil }
         while parts.last == "" { parts.removeLast() }
+        // Other lists choose the answer of a stopped request from a few harmless ones.
+        if !trusted, canonical == "prevent-fetch" || canonical == "prevent-xhr", parts.count > 1,
+           !["emptyObj", "emptyArr", "emptyStr", "true", "false"].contains(parts[1]), !parts[1].hasPrefix("length:"), !parts[1].hasPrefix("war:") { parts.removeSubrange(1...) }
         return ShieldScriptletCall(name: canonical, arguments: parts)
     }
 
@@ -475,7 +551,10 @@ public enum ShieldFilterCompiler {
         "target", "lang", "dir", "focus", "focus-within", "focus-visible", "hover", "active", "scope", "defined", "valid", "invalid",
         "in-range", "out-of-range", "before", "after", "first-line", "first-letter", "marker", "placeholder", "selection", "backdrop"
     ]
-    static let proceduralOperators: Set<String> = ["has-text", "upward", "remove", "min-text-length", "matches-css", "matches-attr"]
+    static let proceduralOperators: Set<String> = [
+        "has-text", "upward", "remove", "min-text-length", "matches-css", "matches-css-before", "matches-css-after", "matches-attr", "matches-path", "matches-media",
+        "others", "xpath", "watch-attr", "style", "remove-attr", "remove-class"
+    ]
     static let proceduralAliases: [String: String] = ["-abp-contains": "has-text", "contains": "has-text"]
 
     enum SelectorKind { case css, procedural, unsupported }
@@ -609,6 +688,24 @@ public enum ShieldFilterCompiler {
         return nil
     }
 
+    /// `selector:style(declarations)` on plain CSS, as one style rule; nil for anything else. Declarations never
+    /// load an address or leave their rule.
+    static func styleRule(_ text: String) -> ShieldStyleRule? {
+        guard text.hasSuffix(")"), let start = text.range(of: ":style(") else { return nil }
+        let selector = String(text[..<start.lowerBound]), declarations = String(text[start.upperBound...].dropLast()).trimmingCharacters(in: .whitespaces)
+        guard !declarations.isEmpty, declarations.utf8.count <= 1_024, declarations.contains(":"), !declarations.contains(where: { "{}@\\<".contains($0) }),
+              declarations.range(of: "url(", options: .caseInsensitive) == nil, declarations.range(of: "expression", options: .caseInsensitive) == nil,
+              isPlainSelector(selector) else { return nil }
+        return ShieldStyleRule(selector: selector, declarations: declarations)
+    }
+
+    /// A site's own file named like an ad exists to be blocked: letting it load answers the question it asks,
+    /// and whatever it loads from ad servers is still blocked. (WebKit's patterns have no alternatives.)
+    static let baitExceptions: [String] = ["ads", "ad", "advert", "adverts", "advertisement", "advertisements", "advertising", "adframe", "adsense", "show_ads", "dfp", "banner", "banners",
+                                           "sponsor", "sponsors", "prebid-ads", "ads-prebid", "pub", "ads-min", "ad-loader"].map { name in
+        "{\"trigger\":{\"url-filter\":" + json("^https?://[^?]*/" + name + "(\\.min)?\\.js") + ",\"load-type\":[\"first-party\"],\"resource-type\":[\"fetch\",\"script\"]},\"action\":{\"type\":\"ignore-previous-rules\"}}"
+    }
+
     // MARK: Helpers
 
     /// A JSON string literal (byte-level: filters and selectors are mostly ASCII with backslashes).
@@ -635,7 +732,8 @@ public enum ShieldFilterCompiler {
 
     /// Splits `a.com,~b.com` (or `a.com|~b.com`) into a scope; nil when every included domain is unusable
     /// (for example `google.*` entities, which WebKit cannot express).
-    static func scope(_ text: Substring, separator: Character) -> ShieldDomainScope? {
+    /// `entities` keeps names like `google.*`, for rules that run in the page.
+    static func scope(_ text: Substring, separator: Character, entities: Bool = false) -> ShieldDomainScope? {
         var include: [String] = [], exclude: [String] = []
         var droppedInclude = false
         let divider = separator.asciiValue ?? 44
@@ -644,7 +742,10 @@ public enum ShieldFilterCompiler {
             if item.utf8.contains(where: { $0 >= 65 && $0 <= 90 }) { item = item.lowercased()[...] }
             let negated = item.utf8.first == 126
             if negated { item = item.dropFirst() }
-            guard ShieldDomain.isValidName(item) else { if !negated { droppedInclude = true }; continue }
+            // `site>>` also means the frames under it: the page itself is what the browser can tell.
+            if item.hasSuffix(">>") { item = item.dropLast(2) }
+            let name = entities && item.hasSuffix(".*") ? item.dropLast(2) : item
+            guard ShieldDomain.isValidName(name) else { if !negated { droppedInclude = true }; continue }
             if negated { exclude.append(String(item)) } else { include.append(String(item)) }
         }
         if droppedInclude && include.isEmpty { return nil }
@@ -656,6 +757,7 @@ public enum ShieldFilterCompiler {
     struct State {
         let options: Options
         var group = ShieldListGroup.ads
+        var trusted = true
         var result = ShieldRuleSet()
         var badfilters = Set<String>()
         var emittedBlock = Set<String>(), emittedException = Set<String>(), emittedImportant = Set<String>()
@@ -777,7 +879,7 @@ public enum ShieldFilterCompiler {
             // `/`, `$`, `|` or `^` before the marker means a network filter with a `#` in its pattern.
             if domains.utf8.contains(where: { $0 == 47 || $0 == 36 || $0 == 124 || $0 == 94 }) { return false }
             let body = marker.dropFirst(separator.count)
-            guard let scope = domains.isEmpty ? ShieldDomainScope() : scope(domains, separator: ",") else {
+            guard let scope = domains.isEmpty ? ShieldDomainScope() : scope(domains, separator: ",", entities: true) else {
                 result.statistics.unsupported += 1; return true
             }
             let exception = separator.utf8.contains(64)
@@ -805,8 +907,8 @@ public enum ShieldFilterCompiler {
         static func isAdGuardScriptlet(_ body: Substring) -> Bool { body.utf8.starts(with: "//scriptlet(".utf8) && body.utf8.last == 41 }
 
         mutating func addScriptlet(_ scope: ShieldDomainScope, _ body: Substring) {
-            guard let call = ShieldFilterCompiler.scriptletCall(body) else { result.statistics.unsupported += 1; return }
-            result.pageRules.add(scope, scriptlet: call)
+            guard let call = ShieldFilterCompiler.scriptletCall(body, trusted: trusted) else { result.statistics.unsupported += 1; return }
+            result.pageRules.add(scope, .scriptlet(call))
             result.statistics.scriptlets += 1
         }
 
@@ -830,7 +932,7 @@ public enum ShieldFilterCompiler {
                     // Generic procedural filters would run on every page; skip them.
                     result.statistics.unsupported += 1
                 } else {
-                    result.pageRules.add(scope, procedural: selector)
+                    result.pageRules.add(scope, ShieldFilterCompiler.styleRule(selector).map { .style($0) } ?? .procedural(selector))
                     result.statistics.procedural += 1
                 }
             case .css:
@@ -838,6 +940,9 @@ public enum ShieldFilterCompiler {
                 if exception {
                     if scope.isGeneric { genericExcluded[selector, default: []].insert("") }
                     for domain in scope.include {
+                        // Hiding on `site.*` is looked up by page, where these exceptions belong too.
+                        result.pageRules.proceduralExceptions[domain, default: []].insert(selector)
+                        guard domain.utf8.last != 42 else { continue }
                         genericExcluded[selector, default: []].insert(domain)
                         specificExceptions[selector, default: []].insert(domain)
                     }
@@ -846,8 +951,13 @@ public enum ShieldFilterCompiler {
                 result.statistics.cosmeticSelectors += 1
                 if scope.isGeneric {
                     if genericSelectorSet.insert(selector).inserted { genericSelectors.append(selector) }
-                    if !scope.exclude.isEmpty { genericExcluded[selector, default: []].formUnion(scope.exclude) }
+                    let excluded = scope.exclude.filter { $0.utf8.last != 42 }
+                    if !excluded.isEmpty { genericExcluded[selector, default: []].formUnion(excluded) }
                 } else {
+                    if scope.include.contains(where: { $0.utf8.last == 42 }) {
+                        result.pageRules.add(ShieldDomainScope(include: scope.include.filter { $0.utf8.last == 42 }, exclude: scope.exclude), .hide(selector))
+                    }
+                    guard let scope = scope.withoutEntities else { return }
                     // WebKit cannot combine if-domain with unless-domain: skip when an exclusion narrows an inclusion.
                     if scope.exclude.contains(where: { excluded in scope.include.contains { ShieldDomain.host(excluded, isWithin: $0) } }) {
                         result.statistics.unsupported += 1; return
@@ -905,8 +1015,11 @@ public enum ShieldFilterCompiler {
                 case "third-party", "3p", "strict3p": settings.party = negated ? "first-party" : "third-party"
                 case "first-party", "1p", "strict1p": settings.party = negated ? "third-party" : "first-party"
                 case "domain", "from":
-                    guard let value, let scope = scope(value, separator: "|") else { return nil }
+                    guard let value, let scope = scope(value, separator: "|", entities: true) else { return nil }
                     settings.scope = scope
+                case "redirect", "redirect-rule", "rewrite":
+                    settings.redirect = value.map { String($0.split(separator: ":").first ?? "") }
+                    if key == "redirect-rule" { settings.redirectOnly = true }
                 case "match-case": settings.matchCase = true
                 case "important": settings.important = true
                 case "popup", "popunder": sawPopup = true
@@ -986,6 +1099,11 @@ public enum ShieldFilterCompiler {
         }
 
         mutating func addBlock(_ body: Substring, _ settings: NetworkOptions) {
+            if let resource = settings.redirect, resource != "none", resource != "empty" { addRedirect(body, settings, resource: resource) }
+            if settings.redirectOnly { return }
+            guard let named = settings.scope.withoutEntities else { result.statistics.unsupported += 1; return }
+            var settings = settings
+            settings.scope = named
             guard let (pattern, filters) = pattern(body, matchCase: settings.matchCase) else { result.statistics.unsupported += 1; return }
             let restricted = !settings.scope.include.isEmpty || settings.types != nil || settings.party != nil
             if pattern?.isBroad ?? (filters == [".*"]), !restricted { result.statistics.unsupported += 1; return }
@@ -1012,7 +1130,20 @@ public enum ShieldFilterCompiler {
             }
         }
 
-        mutating func addException(_ body: Substring, _ settings: NetworkOptions) {
+        /// What pages are told when this address is blocked. Rules without a pattern of their own say nothing.
+        mutating func addRedirect(_ body: Substring, _ settings: NetworkOptions, resource: String) {
+            guard let filters = body.utf8.first == 47 && body.utf8.last == 47 ? WebKitRegex.convert(String(body.dropFirst().dropLast())) : ABPPattern(body)?.webKitFilters() else { return }
+            var kinds = ""
+            for (type, code) in [("script", "s"), ("image", "i"), ("fetch", "x"), ("style-sheet", "c")] where settings.types?.contains(type) == true { kinds += code }
+            guard settings.types == nil || !kinds.isEmpty else { return }
+            for filter in filters { result.pageRules.add(settings.scope, .redirect(ShieldRedirect(pattern: filter, resource: resource, kinds: kinds))) }
+            result.statistics.redirects += 1
+        }
+
+        mutating func addException(_ body: Substring, _ original: NetworkOptions) {
+            var settings = original
+            guard settings.redirect == nil, let named = settings.scope.withoutEntities else { result.statistics.unsupported += 1; return }
+            settings.scope = named
             let host = ABPPattern(body)?.plainHost
             if settings.genericHide || settings.elementHide || settings.specificHide {
                 guard let host else { result.statistics.unsupported += 1; return }
