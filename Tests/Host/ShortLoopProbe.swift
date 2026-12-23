@@ -1,7 +1,8 @@
 // Used by Tests/Host/check-short-loops.py: turns every clip of a folder into its repeated file.
 #if SHORT_LOOP_PROBE
 import Foundation
-enum FMError: Error { case invalidData }
+enum FMError: Error { case invalidData, tooLarge, unsupported(String) }
+enum DownloadPolicy { static let maximum: Int64 = 1 << 40 }
 /// probe <clips folder> <lengths> <pcm folder> <output folder> <passes>: what each clip becomes.
 @main struct Main {
  /// Damaged clips give a refusal or a file that can be read to its end, never a crash.
@@ -17,7 +18,8 @@ enum FMError: Error { case invalidData }
     var d = clean
     if n % 5 == 0 { d = Data(d.prefix(random(d.count))) }
     else { for _ in 0...random(4) { let at = random(3) == 0 ? random(d.count) : min(d.count - 1, index + random(max(1, min(12_000, d.count - index)))); d[at] = random(2) == 0 ? UInt8(random(256)) : [0, 1, 0x7F, 0x80, 0xFF][random(5)] } }
-    guard let m = try? RepeatMovie.make(d, expectedDuration: 1.7, maximumRepeats: 3, omitAudio: n % 2 == 0) else { continue }
+    // (Damaged streams and fragments go through the muxer first.)
+    guard let m = try? RepeatMovie.make(RepeatMovie.plainMovie(d)?.data ?? d, expectedDuration: 1.7, maximumRepeats: 3, omitAudio: n % 2 == 0) else { continue }
     built += 1
     precondition(m.duration > 0 && m.repeats >= 2)
     var b = Data(count: 4096)
@@ -39,8 +41,9 @@ enum FMError: Error { case invalidData }
  if CommandLine.arguments[1] == "--fuzz" { return try fuzz(CommandLine.arguments[2], cases: Int(CommandLine.arguments[3])!) }
  let a = CommandLine.arguments, dir = URL(fileURLWithPath: a[1]), out = URL(fileURLWithPath: a[4]), passes = Int(a[5])!
  for f in try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() {
-  let d = try Data(contentsOf: dir.appendingPathComponent(f))
-  guard let secs = (try? String(contentsOf: URL(fileURLWithPath: a[2]).appendingPathComponent(f + ".txt"), encoding: .utf8)).flatMap({ Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else { continue }
+  let raw = try Data(contentsOf: dir.appendingPathComponent(f)), plain = RepeatMovie.plainMovie(raw), d = plain?.data ?? raw
+  guard var secs = (try? String(contentsOf: URL(fileURLWithPath: a[2]).appendingPathComponent(f + ".txt"), encoding: .utf8)).flatMap({ Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else { continue }
+  if let plain { secs = plain.duration }
   var pcm: RepeatMovie.PCM?
   if let raw = try? Data(contentsOf: URL(fileURLWithPath: a[3]).appendingPathComponent(f + ".pcm")), !raw.isEmpty {
    // As ShortLoopAudio: the whole file's length, silence where there is no sound.

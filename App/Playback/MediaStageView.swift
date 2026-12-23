@@ -351,21 +351,7 @@ struct MediaCanvas: View {
 private struct VideoCanvas: View {
     @ObservedObject var playback: PlaybackController
     @ObservedObject var item: MediaItem
-    var body: some View {
-        ZStack {
-            Color.black
-            if playback.vlc != nil {
-                // Both slots always exist (a loop's waiting player draws in the hidden one); the
-                // controller shows the front one, so trading places moves nothing.
-                ZStack {
-                    ForEach(0..<2, id: \.self) { slot in VLCSlotView(playback: playback, slot: slot, fill: item.fill) }
-                }
-                .transaction { $0.animation = nil }
-            }
-            else if let player = playback.player { PlayerSurface(player: player, controller: playback, fill: item.fill) }
-            else if playback.error == nil { ProgressView().tint(.white) }
-        }
-    }
+    var body: some View { PlaybackSurface(playback: playback, fill: item.fill) }
 }
 
 /// Audio: the cover from the file's tags (blurred behind it too), and the waveform with the

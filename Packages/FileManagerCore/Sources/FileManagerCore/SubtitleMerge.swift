@@ -145,10 +145,6 @@ public enum SubtitleMerge {
     }
 
     /// Cues of `wvtt` samples (ISO/IEC 14496-30): `vttc` boxes with `payl` text and `sttg` settings.
-    public static func wvttSample(_ data: Data, start: Double, end: Double) -> [Cue] {
-        (try? checkedWVTT(data, start: start, end: end)) ?? []
-    }
-
     static func checkedWVTT(_ data: Data, start: Double, end: Double) throws -> [Cue] {
         var scan = MP4ByteReader(data), recognized = false, count = 0
         var cues: [Cue] = []

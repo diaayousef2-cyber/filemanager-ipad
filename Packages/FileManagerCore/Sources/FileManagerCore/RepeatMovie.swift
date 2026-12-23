@@ -12,8 +12,9 @@ import Foundation
 /// other than the clip (a trimmed recording, a first picture that is not a clean start) is refused.
 public struct RepeatMovie: Sendable {
     /// Clips up to this long play as one timeline.
-    public static let longest = 12.0
-    public static let byteLimit = 96 * 1_048_576
+    public static let longest = 30.0
+    /// The whole clip stays in memory while it plays.
+    public static let byteLimit = 64 * 1_048_576
     /// Sound may end this much before or after the picture without changing the length of a pass.
     static let slack = 0.15
     static let maxSamples = 1_000_000
@@ -76,7 +77,8 @@ public struct RepeatMovie: Sendable {
             // The same samples again only when they are exactly as long as the picture.
             for track in source.sound {
                 let ticks = track.samples.reduce(Int64(0)) { $0 + $1.duration }
-                guard track.plainStart, abs(Double(ticks) / Double(track.scale) - period) < 1e-8 else { throw invalid() }
+                // (A last packet cut short in the index still holds a whole packet of sound.)
+                guard track.plainStart, track.samples.allSatisfy({ $0.duration == track.samples[0].duration }), abs(Double(ticks) / Double(track.scale) - period) < 1e-8 else { throw invalid() }
                 kept.append(track)
             }
             sound = nil
@@ -373,12 +375,20 @@ private struct MP4Source {
         let scale = Double(track.scale)
         // Shown order; two pictures for the same moment are not a clip to repeat.
         let shown = track.samples.map(\.shown).sorted()
-        guard let first = shown.first, let last = shown.last, zip(shown, shown.dropFirst()).allSatisfy({ $0 < $1 }) else { throw RepeatMovie.invalid() }
+        guard var first = shown.first, let last = shown.last, zip(shown, shown.dropFirst()).allSatisfy({ $0 < $1 }) else { throw RepeatMovie.invalid() }
+        // Pictures at one steady pace, but for the first: it was put early, to begin with the sound or
+        // for want of an edit list. A pass begins where it belongs, so the turn is a step like all others.
+        let steps = zip(shown, shown.dropFirst()).map { $1 - $0 }, pace = Self.pace(steps.dropFirst())
+        var early: Int64 = 0
+        if let pace, let step = steps.first, step > pace + max(1, pace / 25), step <= pace * 5, let index = track.samples.firstIndex(where: { $0.shown == first }) {
+            early = step - pace; first += early; track.samples[index].delay += early
+        }
         let whole = track.samples.reduce(Int64(0)) { $0 + $1.duration }
         let longest = track.samples.map(\.duration).max() ?? 0, frame = max(1, longest)
         // How long the last picture stays: what the decode clock leaves for it, else its own length.
         var tail = whole - (last - first)
-        if tail <= 0 || tail > longest * 2 { tail = track.samples.first { $0.shown == last }.map { max(1, $0.duration) } ?? frame }
+        if let pace, tail > pace, tail <= early + pace * 3 { tail = pace }
+        else if tail <= 0 || tail > longest * 2 { tail = track.samples.first { $0.shown == last }.map { max(1, $0.duration) } ?? frame }
         // Pictures hidden by an edit would show up in a plain repeat.
         guard first + frame / 2 >= track.editStart, track.delayed <= RepeatMovie.slack else { throw RepeatMovie.invalid() }
         if let length = track.editLength, Double(last - track.editStart) / scale >= length + 0.5 * Double(frame) / scale { throw RepeatMovie.invalid() }
@@ -394,6 +404,13 @@ private struct MP4Source {
         guard track.samples.allSatisfy({ $0.duration > 0 }) else { throw RepeatMovie.invalid() }
         track.editStart = first
         return (track, ticks, lead)
+    }
+
+    /// The one distance between pictures, when (nearly) all of them keep it.
+    private static func pace(_ steps: ArraySlice<Int64>) -> Int64? {
+        guard steps.count >= 6 else { return nil }
+        let usual = steps.sorted()[steps.count / 2]
+        return steps.allSatisfy { abs($0 - usual) <= max(1, usual / 25) } ? usual : nil
     }
 
     /// Every pass starts with this picture: it must reset the decoder, not lean on pictures before it.

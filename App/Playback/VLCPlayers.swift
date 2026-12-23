@@ -18,11 +18,24 @@ struct VLCInput {
     func retire() { stream?.retire(); repeated?.retire() }
 }
 
-/// The player opened at a loop's start (`cue`), silent and paused. `ready`: it has that picture to show.
+/// A player opened at a loop's start (`cue`), silent and paused. `ready`: it has that picture to show.
 struct VLCStandby {
     let player: VLCMediaPlayer
     let cue: Double
+    let opened: CFTimeInterval
     var ready = false
+}
+
+/// The file opened again to take the front player's place at `target`.
+struct VLCSuccessor {
+    let player: VLCMediaPlayer
+    var target: Double
+    /// Playback goes on meanwhile and is to reach `target` as this one takes over.
+    let inStep: Bool
+    /// It has a picture; which place that is after a seek.
+    var open = false
+    var sought: Double?
+    var waited = false
 }
 
 /// The source of a short clip's continuous repeat, built once per item.
@@ -131,24 +144,5 @@ final class VLCRetirement: NSObject, VLCMediaPlayerDelegate, @unchecked Sendable
                 VLCRetirement.retiring[id] = nil
             }
         }
-    }
-}
-
-/// One VLC thumbnail (the editor's preview of media only VLC decodes).
-final class ThumbnailRelay: NSObject, VLCMediaThumbnailerDelegate, @unchecked Sendable {
-    private let done: @MainActor @Sendable (CGImage?) -> Void
-    private let once = OnceFlag()
-    init(done: @escaping @MainActor @Sendable (CGImage?) -> Void) { self.done = done }
-    /// A cancelled thumbnailer never calls back: finish with no image so no waiter hangs.
-    deinit { if once.claim() { let done = self.done; DispatchQueue.main.async { MainActor.assumeIsolated { done(nil) } } } }
-    func cancel() { finish(nil) }
-    func mediaThumbnailerDidTimeOut(_ mediaThumbnailer: VLCMediaThumbnailer) {
-        finish(nil)
-    }
-    func mediaThumbnailer(_ mediaThumbnailer: VLCMediaThumbnailer, didFinishThumbnail thumbnail: CGImage) {
-        finish(thumbnail)
-    }
-    private func finish(_ image: CGImage?) {
-        guard once.claim() else { return }; let done = self.done; DispatchQueue.main.async { MainActor.assumeIsolated { done(image) } }
     }
 }

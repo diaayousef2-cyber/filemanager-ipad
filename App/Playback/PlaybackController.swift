@@ -33,17 +33,19 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 ///
 /// - `+Lifecycle`: opening, switching decoders, recovering, covers and the background, closing
 /// - `+Transport`: play, pause, edits; `+Speed`; `+Seeking`: seeks, scrubbing, frames, the clock
-/// - `+Apple`, `+AppleLoops`: Apple's decoder; `+VLC`, `+VLCLoops`, `+VLCRepeat`: VLC
+/// - `+Apple`, `+AppleLoops`, `+AppleStandby`: Apple's decoder
+/// - `+VLC`, `+VLCEvents`, `+VLCLoops`, `+VLCReplace`, `+VLCRepeat`: VLC
 /// - `+Loops`: A–B and repeat; `+Tracks`: subtitles, audio tracks, chapters; `+Choices`: what is
-///   remembered for a file; `+Sound`: profiles, volume boost, levels
+///   remembered for a file; `+Sound`: profiles, volume boost
 ///
-/// Loops (A–B, and an item that repeats itself) never pause at the loop point. Apple's decoder
-/// plays a loop as one long timeline — the media up to the loop's end, then the loop again and
-/// again — so a turn is neither a seek nor a switch. VLC plays a short clip the same way, from a
-/// repeated file in memory (`RepeatMovie`); for anything else it keeps a second player paused at
-/// the loop's start with its picture shown, and the one that reached the end stays in sight until
-/// that one plays. VLC's own A–B loop stands behind it, so a looping VLC player never stops at the
-/// file's end (a stop drops its picture).
+/// Loops (A–B, and an item that repeats itself) never pause at the loop point:
+///
+/// - Apple's decoder plays a loop as one long timeline (the media up to the loop's end, then the
+///   loop again and again), so a turn is neither a seek nor a switch.
+/// - VLC plays a short clip the same way, from a repeated file in memory (`RepeatMovie`).
+/// - Everything else (longer files and A–B on VLC, edited recordings and saved streams on Apple's
+///   decoder) has a second player waiting at the loop's start with that picture ready. It starts at
+///   the turn, and the one that reached the end stays in sight until then.
 ///
 /// The clock follows the player at all times: a seek or a scrub shows the place asked for until
 /// the player is there, for a second at most, so no state can leave the timeline behind.
@@ -55,6 +57,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     static let rates: [Float] = PlaybackSpeed.presets.map(Float.init)
     let file: OpenFile
     let vault: VaultStore
+    /// A picture to choose from (`LiveVideo`), not something being watched: silent, unknown to the Lock
+    /// Screen, and nothing about it is remembered.
+    let preview: Bool
     let clock = PlaybackClock()
     var seconds: Double { clock.seconds }
 
@@ -72,9 +77,6 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published var player: AVPlayer?
     /// The VLC player shown and heard.
     @Published var vlc: VLCMediaPlayer?
-    /// VLC's two picture slots: the player shown, and while a loop runs a second player of the same
-    /// file waiting at the loop's start.
-    @Published var vlcSlots: [VLCMediaPlayer?] = [nil, nil]
     @Published var usingVLC = false
     @Published var duration = 0.0 { didSet { if (duration > 0) != (oldValue > 0) { refreshActivity() } } }
     @Published var scrubRate = 1.0
@@ -114,6 +116,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     @Published var frameRate = 0.0
     /// Frame-by-frame mode: every seek lands exactly, also while dragging.
     var exactSeeking = false
+    /// While a finger drags: the picture is more than a moment behind it.
+    @Published var pictureBehind = false
     /// The item ends within a few seconds and will not start over: time to show what comes next.
     @Published var endsSoon = false
     // Tracks.
@@ -183,6 +187,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// A place asked for (a seek, the end of a scrub), shown until the player reports being there.
     var clockHold: (seconds: Double, until: CFTimeInterval)?
     var speedWork: DispatchWorkItem?
+    var behindWork: DispatchWorkItem?
     private var waitWork: DispatchWorkItem?
     private var slowSeekWork: DispatchWorkItem?
     private var slowSeek = false { didSet { if slowSeek != oldValue { refreshActivity() } } }
@@ -225,9 +230,18 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var buildCost = 0.3
     /// A loop whose timeline could not be built: it turns by a seek instead of being built again.
     var unbuildable: LoopRange?
-    /// A recording edited after it was made (trimmed in Photos, slow motion): its loops turn by a
-    /// seek on the file itself, never on a timeline.
-    var edited = false
+    /// The file is played as it is, never as pieces of a timeline, and a second player takes a loop's
+    /// turns: a recording edited after it was made (in pieces its picture stalls at every cut), and a
+    /// preview, whose picture can then be moved anywhere, outside its loop too.
+    var playsWhole = false
+    /// The second player of a loop no timeline can hold (`+AppleStandby`).
+    var nativeStandby: NativeStandby?
+    var nativeStandbyFailures = 0
+    var nativeTurn: DispatchWorkItem?
+    /// How long before a turn that player is started, learnt from the last ones.
+    var nativeLead = LoopTiming.lead
+    /// Where Apple's players draw.
+    weak var surface: PlayerLayerView?
     /// The edits' look for copies of the file itself (a loop's timeline gets its own).
     var composition: AVVideoComposition?
     var filterTask: Task<Void, Never>?
@@ -242,9 +256,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     // MARK: VLC
 
     var inputs: [ObjectIdentifier: VLCInput] = [:]
-    var slotViews: [Int: WeakView] = [:]
-    var frontSlot = 0
-    struct WeakView { weak var view: UIView? }
+    /// Where VLC's players draw, each on its own canvas, and whether they fill it.
+    weak var vlcHost: UIView?
+    var vlcFill = false
     /// The seekability of a local file does not change when a VLC input drains.
     var confirmedLocalIndex = false
     /// When the player in front first played (a waiting player is opened only after a moment).
@@ -258,6 +272,8 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var lastReport: (seconds: Double, at: CFTimeInterval)?
     var frontSince = 0.0
     var seekSince = 0.0
+    /// The player in front has said where it is (before that, setting its own loop would move it).
+    var frontReported = false
     var vlcChoicesToRestore: (audio: String, subtitle: String)?
     var retrack: Task<Void, Never>?
     /// A frame step is drawing the picture of a paused VLC seek (a paused seek alone does not
@@ -273,29 +289,30 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// (after frame steps VLC itself would resume a little later).
     var heldAt: Double?
 
-    // VLC's loops: the waiting player and the timed turn.
-    var standby: VLCStandby?
-    var standbyWatch: DispatchWorkItem?
-    /// Waiting players that failed for this item: after two, its loops are VLC's own.
+    // VLC's loops: the waiting players and the timed turn.
+    /// The next one first. More than one only when a loop comes round faster than a player opens.
+    var standbys: [VLCStandby] = []
+    /// Waiting players that failed for this item since a turn worked: after two, VLC turns by itself.
     var standbyFailures = 0
-    /// Waiting players alive in the whole app. Far more than a screen of looping panes needs; past
-    /// that, loops are VLC's own.
-    static let standbyLimit = 12
-    static var standbys = 0
+    /// How long opening one takes with this file.
+    var openCost = 0.35
+    /// Waiting players alive in the whole app. Far more than a screen of looping panes needs.
+    static let standbyLimit = 24
+    static var standbyCount = 0
     /// The player that just handed over: its last picture stays behind the new one for a moment.
     var leaving: (player: VLCMediaPlayer, work: DispatchWorkItem)?
+    /// The file opened again behind the picture shown, about to take its place.
+    var successor: VLCSuccessor?
     var turnWork: DispatchWorkItem?
     var turnDeadline: CFTimeInterval?
-    /// The muted standby is decoding ahead of the handoff.
-    var prerollStart: (seconds: Double, at: CFTimeInterval)?
-    var rolling: Bool { prerollStart != nil }
-    /// Time spent restarting a stepped decoder before its media clock advances.
+    /// The end came before the next player was ready: the last picture is held until it is.
+    var holdingTurn = false
+    /// When the waiting player was started, silent and hidden, ahead of its turn.
+    var prerolledAt: CFTimeInterval?
+    var rolling: Bool { prerolledAt != nil }
+    /// Time spent restarting a paused decoder before its media clock advances.
     var resumeMeasurement: CFTimeInterval?
     var resumeLatency = 0.045
-    /// No longer read: VLC loops are always seamless. (The settings row still names it.)
-    static let seamlessVLCKey = "seamlessVLCLoops"
-    /// Settings → Media → Seamless Loops for Edited Videos (off: they loop by a seek).
-    static let seamlessEditedKey = "seamlessEditedLoops"
 
     // VLC's short clips: one repeated file in memory.
     var repeated = RepeatSource()
@@ -315,15 +332,12 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     var subtitleTask: Task<Void, Never>?
     var externalTask: Task<Void, Never>?
     var soundTask: Task<Void, Never>?
-    /// Sound levels for whoever draws them (`soundLevel`); measured only while someone does.
-    let meter = SoundMeter()
-    var meterUsers = 0
     var pictureInPicture: AVPictureInPictureController?
     var pictureInPictureRelay: PictureInPictureRelay?
     weak var pictureInPictureLayer: AVPlayerLayer?
 
-    init(file: OpenFile, state: PreviewWorkspace, vault: VaultStore) {
-        self.file = file; self.vault = vault
+    init(file: OpenFile, state: PreviewWorkspace, vault: VaultStore, preview: Bool = false) {
+        self.file = file; self.vault = vault; self.preview = preview; playsWhole = preview
         transport = PlaybackTransport(playing: state.wasPlaying)
         rate = Float(PlaybackSpeed.bounded(Double(state.rate)))
         edits = state.edits; repeatMode = state.repeatMode; shuffle = state.shuffle; playNext = state.playNext; usingVLC = state.usingVLC
@@ -332,6 +346,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         clock.seconds = start; restoreSeconds = start
         seeks.tolerance = { [weak self] in self?.previewTolerance(at: $0) ?? (0, 0) }
         seeks.settled = { [weak self] in self?.seekSettled(finished: $0) }
+        seeks.arrived = { [weak self] in self?.setBehind(false); if self?.seeks.queue.pending != nil { self?.setBehind(true) } }
     }
 
     // MARK: Published state follows the machine
@@ -370,6 +385,11 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         slowSeekWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
+
+    /// The Lock Screen, the remote controls and the audio session follow this player.
+    func announce() { if !preview { MediaSession.shared.changed(self) } }
+    /// Only the time jumped (a seek, a loop's turn).
+    func announceTime() { if !preview { MediaSession.shared.timeChanged(self) } }
 
     /// Publishes only a real change: an equal value would still redraw every control.
     func assign<Value: Equatable>(_ path: ReferenceWritableKeyPath<PlaybackController, Value>, _ value: Value) {

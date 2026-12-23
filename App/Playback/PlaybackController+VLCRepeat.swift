@@ -11,17 +11,18 @@ extension PlaybackController {
     var confirmedContinuousTime: Double? { continuousRepeat ? continuousReport?.seconds : nil }
 
     /// Containers this can repeat; what the file really is decides once it is read.
-    private static let repeatable: Set<String> = ["mp4", "m4v", "mov", "qt", "3gp", "webm", "mkv"]
+    private static let repeatable: Set<String> = ["mp4", "m4v", "mov", "qt", "3gp", "webm", "mkv", "ts"]
     private var canRepeatInMemory: Bool {
-        !streamed && file.entry.kind == .video && file.entry.size <= Int64(RepeatMovie.byteLimit) && seamlessWanted &&
+        !streamed && file.entry.kind == .video && file.entry.size <= Int64(RepeatMovie.byteLimit) && Self.repeatsInMemory &&
             Self.repeatable.contains((file.entry.name as NSString).pathExtension.lowercased())
     }
 
-    /// A clip short enough for one timeline that will repeat itself as a whole.
-    func repeatsShort(_ asset: AVURLAsset) async -> Bool {
-        guard file.entry.kind == .video, !streamed, loop?.complete != true, loopsItself(),
-              let length = try? await asset.load(.duration).seconds else { return false }
-        return length.isFinite && length > 0 && length <= RepeatMovie.longest
+    /// The item opens looping, and comes round at least once a minute.
+    func turnsOften(_ asset: AVURLAsset) async -> Bool {
+        guard !streamed else { return false }
+        if let loop, let end = loop.end { return end - loop.start <= 60 }
+        guard loopsItself(), let length = try? await asset.load(.duration).seconds else { return false }
+        return length.isFinite && length > 0 && length <= 60
     }
 
     func clearRepeatMovie() {
@@ -38,8 +39,13 @@ extension PlaybackController {
     }
 
     nonisolated private static func buildRepeatMovie(_ source: OpenFile, asset: AVURLAsset?, length: Double, silent: Bool) async -> RepeatMovie? {
-        guard !Task.isCancelled, let bytes = try? source.data(limit: RepeatMovie.byteLimit), !Task.isCancelled else { return nil }
-        // No sound, sound exactly as long as the picture, or WebM/MKV.
+        guard !Task.isCancelled, let raw = try? source.data(limit: RepeatMovie.byteLimit), !Task.isCancelled else { return nil }
+        // A transport stream or a fragmented file is put into a plain MP4 first, in memory.
+        let plain = RepeatMovie.plainMovie(raw), bytes = plain?.data ?? raw, length = plain?.duration ?? length
+        let copy = asset == nil ? plain.map { MemoryMovie($0.data) } : nil
+        defer { withExtendedLifetime(copy) {} }
+        let asset = asset ?? copy?.asset
+        // No sound, uncompressed or exactly fitting sound, or WebM/MKV.
         if let exact = try? RepeatMovie.make(bytes, expectedDuration: length) { return exact }
         guard !Task.isCancelled else { return nil }
         // Encoder priming/padding must not replay at every turn. Decode just
@@ -67,14 +73,13 @@ extension PlaybackController {
             repeated.attempted = true; repeated.builtMuted = silent
         }
         guard let movie, !stopped, !Task.isCancelled, loopsItself(), loop?.complete != true,
-              !movie.omitsAudio || muted, seamlessWanted else { return nil }
+              !movie.omitsAudio || muted else { return nil }
         return movie
     }
 
     /// Repeat was turned on while the clip plays: made beside it and taken over at its next turn.
     func prepareRepeatMovie() {
-        guard !repeated.attempted, isShortVideoRepeat, canRepeatInMemory, playing, !scrubbing,
-              standby != nil || Self.standbys < 4 else { return }
+        guard !repeated.attempted, isShortVideoRepeat, canRepeatInMemory, playing, !scrubbing else { return }
         repeated.attempted = true; repeated.builtMuted = muted
         let source = file, sourceAsset = applePlayable ? asset : nil, length = duration, generation = repeated.generation, silent = muted
         repeated.build = Task.detached(priority: .userInitiated) { [weak self] in
@@ -87,7 +92,7 @@ extension PlaybackController {
     private func repeatMovieBuilt(_ movie: RepeatMovie?, generation: Int, silent: Bool) {
         guard !stopped, repeated.generation == generation else { return }
         repeated.build = nil
-        guard isShortVideoRepeat, seamlessWanted else { return }
+        guard isShortVideoRepeat, !continuousRepeat else { return }
         guard let movie, !movie.omitsAudio || muted else {
             // A mute toggle can race the detached preparation. Do not latch
             // "already tried" for a different audio configuration.
@@ -97,10 +102,10 @@ extension PlaybackController {
             return
         }
         repeated.movie = movie
-        // Do not interrupt the visible pass; prepare this source for
-        // its next boundary. A single-player fallback remains available.
-        if standby != nil { dropStandby(restoreSafetyLoop: false) }
-        standbyFailures = 0
-        if playing, !scrubbing, seamlessAllowed, !continuousRepeat { openStandby(at: 0) }
+        // It takes over at the next turn, unless that is so near that the player already waiting
+        // had better take this one.
+        guard duration - timelinePosition() > (openCost + 0.3) * Double(effectiveRate) || standbys.isEmpty else { return }
+        dropStandbys(restoreOwnLoop: false)
+        prepareStandbys(for: loopApplied, at: 0)
     }
 }

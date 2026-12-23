@@ -28,8 +28,12 @@ extension AppModel {
             var settings = VideoExportSettings()
             settings.codec = .hevc; settings.quality = .high; settings.maxSide = nil; settings.audioKbps = 256
             var work = MediaEncoder.Job(asset: asset, format: .video, video: settings)
+            // It takes the recording's place: its date and place go with it.
+            work.metadata = (try? await asset.load(.metadata)) ?? []
             work.videoComposition = try await VideoRendering.composition(asset: asset, edits: VideoEdits(), maxSide: ExportPlanning.maxVideoSide)
             try await MediaEncoder.export(work, to: output) { fraction in job.report(Int(fraction * 1000), 1000) }
+            try await MediaEncoder.verify(output, against: asset)
+            if !keepOriginal { try? FileManager.default.setAttributes([.modificationDate: source.modified], ofItemAtPath: output.path) }
 
             let result = try await self.publishFullVideo(output, named: name, beside: source, original: original,
                                                         reader: reader, session: token, replace: !keepOriginal)

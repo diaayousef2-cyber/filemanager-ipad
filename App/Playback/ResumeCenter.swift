@@ -9,12 +9,12 @@ import FileManagerCore
 /// Where long videos and audio were left, so they start there next time.
 ///
 /// Positions live in memory while playing. They reach disk only when playback pauses or
-/// closes, the app goes to the background, and at most once a minute during long playback:
+/// closes, the app goes to the background, and every three minutes at most during long playback:
 /// public ones in a small JSON file (`Application Support/Playback Positions.json`), private ones
 /// sealed inside the library (`resume.dat`). Locking writes the private book and forgets it.
 @MainActor final class ResumeCenter: ObservableObject {
     static let shared = ResumeCenter()
-    static let interval: TimeInterval = 60
+    static let interval: TimeInterval = 180
 
     @Published private(set) var revision = 0
     private var publicURL: URL?
@@ -93,7 +93,7 @@ import FileManagerCore
     /// podcasts and audiobooks continue.
     static let audioMinimum = 600.0
 
-    /// Remembers a position in memory; writes at most once a minute while playing.
+    /// Remembers a position in memory; writes at most every three minutes while playing.
     func note(_ entry: ExplorerEntry, position: Double, duration: Double, periodic: Bool = false) {
         guard duration >= ResumeBook.minimumDuration, let key = Self.key(entry), entry.kind != .audio || duration >= Self.audioMinimum else { return }
         let now = Date()
@@ -112,6 +112,28 @@ import FileManagerCore
             flush(publicRealm: !isPrivate, privateRealm: isPrivate)
         }
     }
+
+    // MARK: Choices
+
+    /// What was chosen for the file (speed, sound, tracks) the last time it was open.
+    func choices(for entry: ExplorerEntry) -> MediaChoices? {
+        guard let key = Self.key(entry) else { return nil }
+        return entry.vaultID != nil ? privateBook?.choices[key] : loadedPublic().choices[key]
+    }
+    /// Written with the positions (a pause, closing, leaving the app), never on its own.
+    func choose(_ value: MediaChoices, for entry: ExplorerEntry) {
+        guard let key = Self.key(entry) else { return }
+        if entry.vaultID != nil {
+            guard privateBook?.choose(value, for: key, now: Date()) == true else { return }
+            privateDirty = true; privateChanges.insert(key)
+        } else {
+            _ = loadedPublic()
+            guard !publicReadFailed, publicBook?.choose(value, for: key, now: Date()) == true else { return }
+            publicDirty = true; publicChanges.insert(key)
+        }
+    }
+
+    // MARK: The end
 
     func finished(_ entry: ExplorerEntry) {
         guard let key = Self.key(entry) else { return }

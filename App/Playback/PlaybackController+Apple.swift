@@ -13,8 +13,10 @@ extension PlaybackController {
         guard !stopped, generation == nativeGeneration else { return }
         let length = value.isFinite && value > 0 && value < Double(Int64.max) / Double(LoopTimeline.timescale) ? value : 0
         if file.entry.kind == .video, !streamed {
-            pictureEnd = await LoopComposer.pictureEnd(asset) ?? 0
+            let picture = await LoopComposer.picture(asset)
             try Task.checkCancellation(); guard !stopped, generation == nativeGeneration else { return }
+            pictureEnd = picture?.end ?? 0
+            if let rate = picture?.rate, rate > 0 { assign(\.frameRate, rate) }
         }
         // An item that loops from the start opens as its loop: no switch right away. The length is
         // published with the player (with both, the item counts as ready).
@@ -32,10 +34,10 @@ extension PlaybackController {
         self.player = player
         duration = length
         timeline = built.timeline; playingAsset = built.asset; loopApplied = wanted
-        updateBoundary()
         if built.timeline == nil, wanted != nil { unbuildable = wanted }
         observeNative(player)
         adopt(built.item)
+        updateBoundary()
         if restoreSeconds > 0, duration > 0 {
             let target = targetFor(min(restoreSeconds, duration))
             let token = seeks.queue.token
@@ -49,7 +51,7 @@ extension PlaybackController {
         applyEdits()
         loadTracks()
         syncLoop()
-        if transport.wantsPlay && !suspended { play(user: false) } else { MediaSession.shared.changed(self) }
+        if transport.wantsPlay && !suspended { play(user: false) } else { announce() }
     }
 
     /// A copy to play: the loop's timeline for a loop (not for saved streams, which play as they
@@ -57,7 +59,7 @@ extension PlaybackController {
     /// to the file.
     /// `quick`: someone waits for the picture — a short timeline that opens at once.
     func playable(_ loop: LoopRange?, from asset: AVURLAsset, lead: Double, quick: Bool) async -> (item: AVPlayerItem, asset: AVAsset, timeline: LoopTimeline?) {
-        if let loop, !streamed, !edited, unbuildable != loop, let line = LoopTimeline(start: loop.start, end: loop.end, lead: lead, quick: quick),
+        if let loop, !streamed, !playsWhole, unbuildable != loop, let line = LoopTimeline(start: loop.start, end: loop.end, lead: lead, quick: quick),
            let looped = await composed(asset, line) {
             let item = AVPlayerItem(asset: looped)
             configure(item)
@@ -80,10 +82,9 @@ extension PlaybackController {
                 return LoopComposer.Selection(language: option.extendedLanguageTag ?? option.locale?.identifier,
                                               index: selection.group.options.firstIndex(of: option))
             }
-            return try await LoopComposer.make(asset: asset, timeline: line, audio: choice(.audible), legible: choice(.legible),
-                                               edited: UserDefaults.standard.bool(forKey: Self.seamlessEditedKey))
+            return try await LoopComposer.make(asset: asset, timeline: line, audio: choice(.audible), legible: choice(.legible))
         }
-        catch is LoopComposer.Edited { edited = true; return nil }
+        catch is LoopComposer.Edited { playsWhole = true; return nil }
         catch { return nil }
     }
 
@@ -92,7 +93,7 @@ extension PlaybackController {
         if !streamed { item.preferredForwardBufferDuration = 6 }
     }
 
-    private func observeNative(_ player: AVQueuePlayer) {
+    func observeNative(_ player: AVQueuePlayer) {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self, weak player] _ in
             MainActor.assumeIsolated {
                 guard let self, let player, self.player === player, player.currentItem === self.currentItem else { return }
@@ -134,7 +135,6 @@ extension PlaybackController {
         guard item !== currentItem, !stopped else { return }
         let previous = currentItem
         if previous != nil { invalidateSeek() }
-        if clock.buffered != 0 { clock.buffered = 0 }
         itemObservations.forEach { $0.invalidate() }; itemObservations.removeAll()
         if let legible, let previous, previous.outputs.contains(legible) { previous.remove(legible) }
         currentItem = item
@@ -149,7 +149,7 @@ extension PlaybackController {
             if let timeline, !scrubbing {
                 clockHold = nil
                 report(timeline.media(at: item.currentTime().seconds))
-                MediaSession.shared.timeChanged(self)
+                announceTime()
             }
             // Edits changed while the copy was built.
             if file.entry.kind == .video, !edits.visualIdentity, item.videoComposition == nil { applyEdits() }
@@ -164,7 +164,7 @@ extension PlaybackController {
                 if status == .readyToPlay { owner.nativeReady = true; owner.updateSpeedRange() } else if status == .failed { owner.nativeFailed(message) }
             }
         })
-        itemObservations.append(item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
+        itemObservations.append(item.observe(\.loadedTimeRanges, options: [.initial, .new]) { [weak self] item, _ in
             let end = item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.filter(\.isFinite).max() ?? 0
             let owner = self; onMain {
                 guard let owner, item === owner.currentItem else { return }
@@ -188,19 +188,21 @@ extension PlaybackController {
         // Paused by the system (the app left without Picture in Picture, a route change):
         // the controls and the Lock Screen follow instead of claiming to play.
         let now = player?.currentTime().seconds ?? 0
-        let end = timeline?.total ?? duration
+        // (A copy that plays up to B only stands still there for its turn.)
+        let end = timeline?.total ?? loopApplied?.end ?? duration
         let atEnd = end > 0 && now.isFinite && now >= end - 0.3
         if status == .paused, playing, !seeks.busy, !scrubbing, !transport.ended, !atEnd, player?.rate == 0 {
             systemPauseAt = CACurrentMediaTime()
             transport.pause(keepingResume: true); assign(\.boosted, false)
             notePosition()
-            MediaSession.shared.changed(self)
+            announce()
         }
     }
 
     /// The copy playing reached its end: the item's end, or the end of a long loop's timeline.
     private func itemEnded(_ item: AVPlayerItem) {
         guard !stopped, !transport.ended, !scrubbing, transport.wantsPlay, !replacingForSeek, let queue = player as? AVQueuePlayer else { return }
+        if swapNative() { return }
         // A switch waiting for exactly this moment: the queue moves on into it by itself.
         if pending != nil {
             if queue.actionAtItemEnd != .advance { queue.advanceToNextItem() }
@@ -209,11 +211,11 @@ extension PlaybackController {
         if loopApplied == nil, wantedLoop() != nil { syncLoop() }
         if let loop = loopApplied {
             loopTurned(whole: loop.full)
-            // A saved stream, or a copy without the loop: back to the loop's start by a seek.
+            // Nobody waits: back to the loop's start by a seek.
             seekItem(to: timeline?.time(of: loop.start) ?? loop.start, media: loop.start, resume: true)
             return
         }
-        ResumeCenter.shared.finished(file.entry)
+        forgetPosition()
         pause(user: false); transport.reachEnd(); assign(\.endsSoon, false); ended?()
     }
 
@@ -223,16 +225,21 @@ extension PlaybackController {
         filterTask?.cancel(); filterTask = nil
         clockHold = nil; clock.buffered = 0; nativeReady = false
         if pictureInPicture != nil { stopPictureInPicture() }
-        if let timeObserver, let player { player.removeTimeObserver(timeObserver) }; timeObserver = nil
-        if let boundaryObserver, let player { player.removeTimeObserver(boundaryObserver) }; boundaryObserver = nil
-        observations.forEach { $0.invalidate() }; observations.removeAll()
+        dropNativeStandby(); nativeStandbyFailures = 0; nativeLead = LoopTiming.lead
+        if let player { unobserveNative(player) }
         itemObservations.forEach { $0.invalidate() }; itemObservations.removeAll()
         pending = nil
-        notificationTokens.forEach { NotificationCenter.default.removeObserver($0) }; notificationTokens.removeAll()
         teardownTracks()
         currentItem = nil; timeline = nil; playingAsset = nil; loopApplied = nil
         if let queue = player as? AVQueuePlayer { queue.pause(); queue.removeAllItems() } else { player?.pause(); player?.replaceCurrentItem(with: nil) }
         player = nil
+    }
+
+    func unobserveNative(_ player: AVPlayer) {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }; timeObserver = nil
+        if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }; boundaryObserver = nil
+        observations.forEach { $0.invalidate() }; observations.removeAll()
+        notificationTokens.forEach { NotificationCenter.default.removeObserver($0) }; notificationTokens.removeAll()
     }
 
     // MARK: Time
@@ -254,7 +261,7 @@ extension PlaybackController {
             let pass = line.pass(at: value)
             if pass > lastPass {
                 loopTurned(whole: loopApplied?.full == true)
-                MediaSession.shared.timeChanged(self)
+                announceTime()
             }
             lastPass = pass
             // Queue a longer composition before this one's final pass ends.
@@ -262,10 +269,11 @@ extension PlaybackController {
                 rebuildEnd(line)
             }
         }
-        // No timeline holding this loop (a saved stream, one that could not be built, one on its
-        // way): back to A by a seek.
-        if let loop = loopApplied, !loop.full, timeline == nil, pending == nil, buildTask == nil, playing, !scrubbing, !seeks.busy, media >= loop.end {
-            seekItem(to: loop.start, media: loop.start, resume: true)
+        if let loop = loopApplied, timeline == nil, pending == nil, buildTask == nil, playing, !scrubbing, !seeks.busy {
+            // B set behind playback on a copy that does not hold the loop.
+            if !loop.full, media >= loop.end, nativeTurn == nil {
+                if !swapNative() { seekItem(to: loop.start, media: loop.start, resume: true) }
+            } else { prepareNativeStandby() }
         }
         if playing { notePosition(periodic: true) }
     }

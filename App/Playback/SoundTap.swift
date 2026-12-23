@@ -1,34 +1,19 @@
 import AVFoundation
 import MediaToolbox
-import Synchronization
 import FileManagerCore
 
-/// The loudest sample of the last moments, written by the audio thread and read by whoever draws
-/// it. No lock: a reader may miss a buffer, never wait for one.
-final class SoundMeter: Sendable {
-    private let peak = Atomic<UInt32>(0)
-    /// Audio thread: keeps the loudest sample until it is read.
-    func add(_ value: Float) {
-        let known = Float(bitPattern: peak.load(ordering: .relaxed))
-        if value > known { peak.store(value.bitPattern, ordering: .relaxed) }
-    }
-    /// The loudest sample (0…1) since the last call.
-    func take() -> Float { Float(bitPattern: peak.exchange(0, ordering: .relaxed)) }
-}
-
 /// Sound shaping for Apple's decoder: a tap in the item's audio mix that runs `SoundShaper` on each
-/// buffer and measures its level. Items without either play without a tap at all.
+/// buffer. Items nothing is changed on play without a tap at all.
 enum SoundTap {
     /// One running tap, owned by the media system until it finalizes it. The audio thread alone
     /// touches `shaper` between prepare and unprepare.
     private final class Processor: @unchecked Sendable {
         let settings: SoundSettings
-        let meter: SoundMeter
         var shaper: SoundShaper?
         var format = AudioStreamBasicDescription()
         let pointers: UnsafeMutableBufferPointer<UnsafeMutablePointer<Float>>
-        init(_ settings: SoundSettings, meter: SoundMeter) {
-            self.settings = settings; self.meter = meter
+        init(_ settings: SoundSettings) {
+            self.settings = settings
             pointers = .allocate(capacity: SoundShaper.channelLimit)
         }
         deinit { pointers.deallocate() }
@@ -54,17 +39,17 @@ enum SoundTap {
                 for channel in 0..<count { pointers.initializeElement(at: channel, to: data.assumingMemoryBound(to: Float.self) + channel) }
             }
             guard count > 0 else { return }
-            meter.add(shaper?.process(UnsafeBufferPointer(rebasing: pointers[..<count]), frames: frames, stride: stride) ?? 0)
+            _ = shaper?.process(UnsafeBufferPointer(rebasing: pointers[..<count]), frames: frames, stride: stride)
         }
     }
 
     /// The mix for every sound track of `asset`, or nil when it has none (or a saved stream, whose
     /// tracks are not known to AVFoundation beforehand).
-    static func mix(for asset: AVAsset, settings: SoundSettings, meter: SoundMeter) async -> AVAudioMix? {
+    static func mix(for asset: AVAsset, settings: SoundSettings) async -> AVAudioMix? {
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else { return nil }
         let mix = AVMutableAudioMix()
         mix.inputParameters = tracks.prefix(16).compactMap { track in
-            guard let tap = tap(Processor(settings, meter: meter)) else { return nil }
+            guard let tap = tap(Processor(settings)) else { return nil }
             let parameters = AVMutableAudioMixInputParameters(track: track)
             parameters.audioTapProcessor = tap
             return parameters

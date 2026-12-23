@@ -20,6 +20,7 @@ import shutil
 import stat
 import struct
 import tempfile
+import time
 import unicodedata
 import uuid
 
@@ -904,6 +905,20 @@ def _orphans(directory, items, master, removed=frozenset(), uncertain=False):
     return found
 
 
+def rename_patiently(path, target, patience=15.0):
+    """Rename, waiting out programs such as virus scanners and the search index that briefly
+    hold new files open: Windows refuses the rename meanwhile. Never replaces anything."""
+    deadline, pause = time.monotonic() + patience, 0.02
+    while True:
+        try:
+            return path.rename(target)
+        except PermissionError:
+            if time.monotonic() >= deadline or target.exists():
+                raise
+        time.sleep(pause)
+        pause = min(pause * 2, 0.5)
+
+
 def recover(source, output, secret, progress=lambda _text, _done, _total: None, cancelled=lambda: False):
     """Publish a new complete output tree. Nothing is ever skipped silently: a file that
     cannot be read is listed in recovery-map.json, a damaged one is saved with its intact
@@ -987,7 +1002,7 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
                     stem, dot, ext = destination.name.rpartition(".")
                     marked = (stem + " (damaged)." + ext) if dot and stem else destination.name + " (damaged)"
                     marked = free_name(rel.parent, marked, item["id"])
-                    destination.rename(destination.with_name(marked))
+                    rename_patiently(destination, destination.with_name(marked))
                     entry["recoveredPath"] = (rel.parent / marked).as_posix()
                     entry["damagedChunks"] = damaged
                     problems.append(entry["recoveredPath"])
@@ -1029,7 +1044,7 @@ def recover(source, output, secret, progress=lambda _text, _done, _total: None, 
         if cancelled() or output.exists() or output.is_symlink():
             raise RecoveryError("Cancelled or output folder appeared; nothing was replaced.")
         # Windows rename refuses to replace an existing directory. No merge/overwrite.
-        staging.rename(output)
+        rename_patiently(staging, output)
         progress("Recovery complete. " + " ".join(warnings) if warnings else "Recovery complete", total, total)
         return chosen_output
     except InvalidTag as error:

@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 CORE = ROOT / "Packages/FileManagerCore/Sources/FileManagerCore"
 PASSES = 6
+SOURCES = ["RepeatMovie.swift", "RepeatMovie+Matroska.swift", "RepeatMovie+Remux.swift", "MP4Muxer.swift", "TSDemuxer.swift", "FragmentedMP4.swift", "MediaBytes.swift", "CodecConfig.swift"]
 H264 = "-c:v libx264 -pix_fmt yuv420p -preset veryfast".split()
 
 def lavfi(video, sound=None, tone=44100):
@@ -41,6 +42,8 @@ CLIPS = {
     "hevc.mov": lavfi(test(), 1.7) + "-c:v libx265 -tag:v hvc1 -pix_fmt yuv420p -x265-params log-level=none:bframes=3 -c:a aac".split(),
     "vp9.webm": lavfi(test(), 1.7) + "-c:v libvpx-vp9 -deadline realtime -b:v 300k -c:a libopus".split(),
     "vp9-silent.webm": lavfi(test()) + "-c:v libvpx-vp9 -deadline realtime -b:v 300k".split(),
+    "transport.ts": lavfi(test(), 1.7) + H264 + ["-bf", "2", "-c:a", "aac"],
+    "fragmented.mp4": lavfi(test(length=3), 3) + H264 + ["-g", "30", "-bf", "2", "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov+default_base_moof"],
     "matroska.mkv": lavfi(test(), 1.7) + H264 + ["-bf", "3", "-c:a", "aac"],
 }
 
@@ -64,6 +67,8 @@ def verify(name, clips, repeated, period):
         assert abs(at - expected) < tolerance, f"{name}: picture {index} at {at}, expected {expected}"
     steps = [b - a for a, b in zip(shown, shown[1:])]
     turns = [steps[len(source) * n - 1] for n in range(1, PASSES)]
+    # Only where the sound goes on much longer does the last picture stay for it.
+    assert name == "sound-much-longer.mp4" or max(turns) <= max(steps[:len(source) - 1]) + 0.0015, f"{name}: {max(turns)} s at a turn"
     note = ""
     if not name.endswith(("webm", "mkv")) and "silent" not in name:
         pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(repeated / name), "-map", "0:a:0", "-f", "s16le", "-"], check=True, capture_output=True).stdout
@@ -117,7 +122,7 @@ def main():
             subprocess.run(["ffmpeg", "-y", "-v", "quiet", "-i", str(clips / name), "-map", "0:a:0", "-ac", "1", "-ar", "48000",
                             "-af", "aresample=async=1:first_pts=0", "-f", "s16le", str(sound / (name + ".pcm"))])
         with ThreadPoolExecutor(6) as pool:
-            build = pool.submit(run, "swiftc", "-parse-as-library", "-O", "-D", "SHORT_LOOP_PROBE", CORE / "RepeatMovie.swift", CORE / "RepeatMovie+Matroska.swift",
+            build = pool.submit(run, "swiftc", "-parse-as-library", "-O", "-D", "SHORT_LOOP_PROBE", *(CORE / name for name in SOURCES),
                                 ROOT / "Tests/Host/ShortLoopProbe.swift", "-o", probe)
             list(pool.map(make, CLIPS.items())); build.result()
             report = run(probe, clips, lengths, sound, repeated, PASSES)

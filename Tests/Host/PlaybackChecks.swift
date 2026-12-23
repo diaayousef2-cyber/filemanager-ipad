@@ -12,6 +12,7 @@ enum PlaybackChecks {
         check(native.accept(0.15, at: 10.22, rate: 1, end: 2, mayWrap: true) == 0.15, "native repeat accepts delayed first report")
         check(native.accept(0.25, at: 10.32, rate: 1, end: 2, mayWrap: true) == 0.25, "new native pass advances")
         clockAndTurnFuzz(seed: seed, cases: cases)
+        PlayerEngineChecks.run(seed: seed, cases: cases)
         loopbackExamples()
         loopbackFuzz(seed: seed, cases: cases)
         rangeDifferential(seed: seed &+ 1, cases: cases)
@@ -28,40 +29,27 @@ enum PlaybackChecks {
         for _ in 0..<cases {
             let a = Double(random.int(0...900_000)) / 600
             let duration = Double(random.int(120...2400)) / 600
-            let rate = [0.25, 0.5, 1, 1.5, 2, 3][random.int(0...5)]
+            let rate = [0.1, 0.25, 0.5, 1, 1.5, 2, 4][random.int(0...6)]
             let fps = [12.0, 23.976, 30.0, 60.0, 120.0][random.int(0...4)]
-            let window = LoopTiming.lastPictureWindow(duration: duration, fps: fps, rate: rate)
-            if duration <= 3 {
-                check(window > 0 && window * rate * fps < 1 && window * rate <= duration * 0.05 + 1e-9,
-                      "only the last picture of a short clip may be held")
-            } else { check(window == 0, "longer clips keep their ordinary handoff") }
+            let margin = LoopTiming.endMargin(length: duration, fps: fps, rate: rate)
+            check(margin > 0 && margin <= 0.025 && margin * rate * fps <= 0.5001 && margin * rate <= duration * 0.05 + 1e-9,
+                  "a file's last picture keeps at least half its time")
+            let cost = Double(random.int(20...1500)) / 1000, waiting = LoopTiming.waiting(length: duration, rate: rate, cost: cost)
+            check((1...4).contains(waiting) && (waiting == 4 || Double(waiting) * duration / rate >= cost), "enough players wait for the next turn \(waiting)")
             let advance = LoopTiming.preroll(length: duration, rate: rate, fps: fps) * rate
             check(advance * fps <= 0.751, "a prepared video keeps its first frame")
             let wake = Double(random.int(0...200)) / 1000
             let warm = LoopTiming.preroll(length: duration, rate: rate, fps: fps, restart: wake)
             check(warm <= duration / rate * 0.25 && warm >= min(wake, duration / rate * 0.25)
                   && (warm - wake) * rate * fps <= 0.5001, "restart compensation is bounded")
+            let slow = LoopTiming.preroll(length: duration, rate: rate, fps: fps, restart: 0.7)
+            check(slow <= duration / rate * 0.8 + 1e-9 && slow >= min(0.7, duration / rate * 0.8) - 1e-9, "a slow start is allowed for")
             let b = a + duration
-            let cue = LoopTiming.videoCue(start: a, end: b, fps: fps)
-            check(cue >= a && cue < b && LoopTiming.cued(at: cue, start: a, end: b, fps: fps),
-                  "the prepared frame stays inside the selected segment")
-            if a > 0 {
-                check(cue >= a + 1 / fps - 1e-9 && cue < a + 1 / fps + 0.00101,
-                      "stage one frame ahead of the transport seek")
-            } else { check(cue == 0, "no step at the beginning of the file") }
             let tail = min(duration / rate, 0.45)
             let due = LoopTiming.turnDelay(end: b, reported: b - tail * rate, age: 0,
                                            rate: rate, length: duration, fps: fps) ?? -1
             check(due >= 0 && due <= tail && (tail - due + advance / rate) * fps * rate <= 1.0001,
                   "video handoff stays within one frame at every speed")
-            check(!LoopTiming.cued(at: a - 1 / fps, start: a, end: b, fps: fps, advance: advance),
-                  "never show the frame before A")
-            check(!LoopTiming.cued(at: b, start: a, end: b, fps: fps, advance: advance),
-                  "B is exclusive even after preroll")
-            check(LoopTiming.cued(at: a + 1 / fps + advance, start: a, end: b, fps: fps, advance: advance),
-                  "one step plus silent playback is ready")
-            check(!LoopTiming.cued(at: a + 3 / fps, start: a, end: b, fps: fps),
-                  "a stale paused picture must be re-cued")
             guard let line = LoopTimeline(start: a, end: a + duration, lead: a) else {
                 check(false, "valid tick span"); continue
             }
@@ -70,9 +58,8 @@ enum PlaybackChecks {
             check(abs(line.media(at: cut) - a) < 1e-8 && line.pass(at: cut) == pass, "exact CMTime cut returns to A")
             check(abs(line.media(at: cut - 1.0 / 600) - (line.end - 1.0 / 600)) < 1e-8, "last tick stays before B")
             let left = duration / rate
-            if let delay = LoopTiming.turnDelay(end: a + duration, reported: a, age: 0, rate: rate, length: duration) {
-                check(delay >= left * 0.95 - 1e-9 && delay <= left, "short loop keeps its playing time")
-            } else { check(left >= LoopTiming.horizon, "only distant turns wait") }
+            let delay = LoopTiming.turnDelay(end: a + duration, reported: a, age: 0, rate: rate, length: duration) ?? -1
+            check(delay >= left * 0.95 - 1e-9 && delay <= left, "a loop keeps its playing time, however far its end is")
         }
         if let fractional = LoopTimeline(start: 1.2, end: 3.1, lead: 2.8) {
             check(fractional.leadIn == 0.3 && fractional.media(at: 0.3) == 1.2 && fractional.pass(at: 0.3) == 1,
@@ -86,6 +73,9 @@ enum PlaybackChecks {
             check(line.media(at: line.total) == a && abs(line.media(at: line.total - tick) - (b - tick)) < 1e-10, "last tick and wrap")
         }
         check(LoopTiming.projected(seconds: 3, age: .infinity, rate: 1, end: 10) == 3, "invalid report age")
+        // How long a player takes to get going: a big miss counts at once, a small one slowly, nonsense never.
+        check(LoopTiming.restart(0.045, measured: 0.7) == 0.7 && LoopTiming.restart(0.045, measured: 3) == 0.045 && LoopTiming.restart(0.045, measured: .nan) == 0.045
+              && abs(LoopTiming.restart(0.04, measured: 0.08) - 0.05) < 1e-9 && LoopTiming.restart(0.04, measured: -0.1) == 0.03, "learnt restart delay")
         check(LoopTimeline(start: 0, end: .greatestFiniteMagnitude) == nil, "unsafe CMTime")
         print("Playback clock and loop boundaries: \(cases) seeded cases")
     }
@@ -431,24 +421,17 @@ enum PlaybackChecks {
             } else { check(place >= line.end || place < min(line.lead, line.start), "only places the copy cannot show have no time") }
         }
         check(LoopTiming.target(.nan, start: start, end: end, full: full) == start, "a bad seek lands at A")
-        // The turn: never negative, only within the horizon, sooner for later reports and faster rates.
+        // The turn: never negative, sooner for later reports and faster rates.
         let reported = Double(random.int(0...Int(end * 100))) / 100
         let age = Double(random.int(0...40)) / 100
         let rate = [0.25, 0.5, 1, 1.5, 2, 3][random.int(0...5)]
         if let delay = LoopTiming.turnDelay(end: end, reported: reported, age: age, rate: rate) {
-            check(delay >= 0 && delay < LoopTiming.horizon, "turn within the horizon")
             check(abs(delay - max(0, (end - reported) / rate - age - LoopTiming.lead)) < 1e-9, "turn timed from the report")
             if let later = LoopTiming.turnDelay(end: end, reported: min(end, reported + 0.05), age: age, rate: rate) { check(later <= delay, "a later report turns sooner") }
             if let faster = LoopTiming.turnDelay(end: end, reported: reported, age: age, rate: rate * 2) { check(faster <= delay, "faster playback turns sooner") }
-        } else {
-            check((end - reported) / rate - age - LoopTiming.lead >= LoopTiming.horizon, "only a far end waits for a later report")
-        }
+        } else { check(false, "a sound report always gives a turn") }
         check(LoopTiming.turnDelay(end: end, reported: reported, age: 0, rate: 0) == nil && LoopTiming.turnDelay(end: end, reported: .nan, age: 0, rate: 1) == nil
-              && LoopTiming.turnDelay(end: end, reported: reported, age: 9, rate: 1) == nil, "no turn from a paused, stale or broken report")
-        // The waiting copy is at A after its seek and a frame step, not anywhere else.
-        check(LoopTiming.cued(at: start, start: start) && LoopTiming.cued(at: start + 0.04, start: start), "a cued copy is ready")
-        check(!LoopTiming.cued(at: start + 1, start: start) && !LoopTiming.cued(at: .nan, start: start), "a copy elsewhere is not")
-        if start >= 1 { check(!LoopTiming.cued(at: 0, start: start), "the file's first frame is not the loop's start") }
+              && LoopTiming.turnDelay(end: end, reported: reported, age: -1, rate: 1) == nil, "no turn from a paused or broken report")
         let glide = LoopTiming.projected(seconds: reported, age: age, rate: rate, end: end)
         check(glide >= reported - 1e-8 && glide <= end && glide <= reported + 0.35 * rate + 1e-8, "clock stays bounded")
         check(LoopTiming.projected(seconds: reported, age: 1000, rate: rate, end: end) ==

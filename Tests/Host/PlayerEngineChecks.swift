@@ -11,6 +11,8 @@ enum PlayerEngineChecks {
         choices(seed: seed &+ 3, cases: max(2_000, cases / 10))
         markup()
         lyrics(seed: seed &+ 4, cases: max(500, cases / 100))
+        speeds()
+        names()
         print("PLAYER_ENGINE cases=\(cases)")
     }
 
@@ -242,5 +244,41 @@ enum PlayerEngineChecks {
             let track = try? SubtitleTrack.parse((0..<random.int(0...60)).map { _ in random.pick(pieces) }.joined(), format: .lrc)
             check(track != nil && track!.cues.allSatisfy { $0.end > $0.start && $0.start >= 0 && !$0.text.isEmpty }, "lyrics never fail")
         }
+    }
+
+    // MARK: Speed
+
+    static func speeds() {
+        check(PlaybackSpeed.presets == PlaybackSpeed.presets.sorted() && PlaybackSpeed.presets.allSatisfy(PlaybackSpeed.range.contains) && PlaybackSpeed.presets.contains(1), "presets")
+        // Fine steps go through every speed and end at the limits, on round numbers, there and back.
+        var value = PlaybackSpeed.range.lowerBound, seen = [value]
+        while value < PlaybackSpeed.range.upperBound, seen.count < 200 { value = PlaybackSpeed.stepped(value, by: 1); seen.append(value) }
+        check(value == 4 && seen.count == 1 + 38 + 20 && zip(seen, seen.dropFirst()).allSatisfy { $0 < $1 } && seen.contains(1) && seen.contains(2), "steps up: \(seen)")
+        var back = [value]
+        while value > PlaybackSpeed.range.lowerBound, back.count < 200 { value = PlaybackSpeed.stepped(value, by: -1); back.append(value) }
+        check(back.reversed() == seen, "steps down are the same")
+        check(PlaybackSpeed.stepped(1.03, by: 1) == 1.05 && PlaybackSpeed.stepped(1.03, by: -1) == 1 && PlaybackSpeed.stepped(4, by: 1) == 4 && PlaybackSpeed.stepped(0.1, by: -1) == 0.1, "from between two steps, and at the limits")
+        for step in 0...1000 {
+            let place = Double(step) / 1000, speed = PlaybackSpeed.speed(at: place)
+            check(PlaybackSpeed.range.contains(speed) && abs(PlaybackSpeed.fraction(of: speed) - place) < 0.13, "slider at \(place): \(speed)")
+        }
+        check(PlaybackSpeed.speed(at: PlaybackSpeed.fraction(of: 1)) == 1 && PlaybackSpeed.speed(at: 0) == 0.1 && PlaybackSpeed.speed(at: 1) == 4 && PlaybackSpeed.speed(at: .nan) == 1, "slider marks")
+        for bad in [Double.nan, .infinity, -.infinity] { check(PlaybackSpeed.bounded(bad) == 1, "nonsense is the usual speed") }
+        check(PlaybackSpeed.bounded(9) == 4 && PlaybackSpeed.bounded(0) == 0.1 && PlaybackSpeed.label(1) == "1×", "bounds and label")
+    }
+
+    // MARK: Files beside a video
+
+    static func names() {
+        func found(_ names: [String], _ media: String, lyrics: Bool = false, whole: Bool = false) -> [String] { SubtitleNames.matching(names, media: media, lyrics: lyrics, whole: whole) }
+        let folder = ["Film 2.srt", "Film.en.srt", "film.SRT", "Film (Arabic).ass", "Film.mp4", "Film Noir.srt", "Film English.vtt", "Filmed.srt", "Film.2.srt", "Film.lrc", "Film-forced.srt", "Film.txt", ".srt"]
+        let match = found(folder, "Film.mp4")
+        check(match.first == "film.SRT" && Set(match) == ["film.SRT", "Film.en.srt", "Film (Arabic).ass", "Film English.vtt", "Film-forced.srt"], "a film's own subtitles: \(match)")
+        check(found(["Song.lrc", "Song.srt"], "Song.m4a", lyrics: true) == ["Song.lrc", "Song.srt"], "lyrics belong to a song")
+        check(found(["English.vtt", "Play.m3u8"], "Play.m3u8", whole: true) == ["English.vtt"], "a saved stream's folder is all its own")
+        check(found((0..<100).map { "Film.\(["en", "ar", "fr"][$0 % 3]).\($0)x.srt" }, "Film.mp4").count == 32, "bounded")
+        let english = Locale(identifier: "en_US")
+        check(SubtitleNames.title("Film.en.srt", media: "Film.mp4", locale: english) == "English · SRT", "language: \(SubtitleNames.title("Film.en.srt", media: "Film.mp4", locale: english))")
+        check(SubtitleNames.title("Film.en.sdh.srt", media: "Film.mp4", locale: english) == "English SDH · SRT" && SubtitleNames.title("Film.srt", media: "Film.mp4", locale: english) == "Film · SRT", "notes and plain names")
     }
 }

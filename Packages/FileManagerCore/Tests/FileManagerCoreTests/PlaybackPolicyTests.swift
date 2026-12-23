@@ -174,7 +174,7 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(LoopTiming.target(4, start: 3, end: 5, full: false), 4)
         XCTAssertEqual(loop?.placing(end: 3.05, duration: 60), ABLoop(start: 3, end: 3 + ABLoop.minimumLength), "B stops short of A")
         XCTAssertEqual(LoopTiming.turnDelay(end: 5, reported: 4.8, age: 0.05, rate: 1) ?? -1, 0.12, accuracy: 1e-9)
-        XCTAssertNil(LoopTiming.turnDelay(end: 5, reported: 3, age: 0, rate: 1), "a far end waits for a later report")
+        XCTAssertEqual(LoopTiming.turnDelay(end: 5, reported: 3, age: 0, rate: 1) ?? -1, 1.97, accuracy: 0.0001, "a far end is timed from the report at hand")
         XCTAssertEqual(LoopTiming.target(59.99, start: 0, end: 60, full: true), 0, "the very end of a repeating item is its start")
         let line = try XCTUnwrap(LoopTimeline(start: 3, end: 5))
         XCTAssertEqual(line.media(at: 4), 4); XCTAssertEqual(line.media(at: 5), 3); XCTAssertEqual(line.media(at: 8.5), 4.5, accuracy: 1e-9)

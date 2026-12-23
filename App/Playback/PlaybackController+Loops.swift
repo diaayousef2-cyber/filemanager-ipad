@@ -86,17 +86,7 @@ extension PlaybackController {
     /// The loop started over.
     func loopTurned(whole: Bool) {
         clock.turns &+= 1
-        if whole { ResumeCenter.shared.finished(file.entry) }
-    }
-
-    /// Settings → Media changed how loops are played.
-    func loopPreferenceChanged() {
-        guard !stopped else { return }
-        if usingVLC { syncLoop(); return }
-        guard editedRecording || edited else { return }
-        edited = !UserDefaults.standard.bool(forKey: Self.seamlessEditedKey)
-        unbuildable = nil
-        if loopApplied != nil, !scrubbing { rebuildNative(at: seconds) }
+        if whole { forgetPosition() }
     }
 
     /// Puts the wanted loop in place when it changed. On VLC a player waits at A already while
@@ -111,9 +101,13 @@ extension PlaybackController {
             loopApplied = wanted
             if clock.turns != 0 { clock.turns = 0 }
             updateBoundary()
-            // A saved stream or an edited recording playing as it is loops by a seek at the loop's
-            // end (no timeline to build).
-            if streamed || (edited && timeline == nil) { unbuildable = wanted; return }
+            // A saved stream or an edited recording plays as it is: a second player takes its turns.
+            if streamed || (playsWhole && timeline == nil) {
+                unbuildable = wanted
+                if nativeStandby != nil, nativeStandby?.cue != wanted?.start { dropNativeStandby() }
+                prepareNativeStandby()
+                return
+            }
             if !scrubbing { rebuildNative(at: seeks.queue.inFlight != nil || replacingForSeek ? targetFor(seconds) : nil) }
         }
     }

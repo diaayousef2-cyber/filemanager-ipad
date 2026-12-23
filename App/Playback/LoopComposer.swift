@@ -6,7 +6,7 @@ import FileManagerCore
 /// track ends before another at a turn (sound that is shorter leaves silence, never a wait; a
 /// picture that is shorter stays, never a black gap).
 enum LoopComposer {
-    /// A recording edited after it was made: it loops by a seek.
+    /// A recording edited after it was made: two players take turns instead.
     struct Edited: Error {}
 
     /// Snapshot the choice before leaving the main actor. Several tracks can
@@ -16,16 +16,14 @@ enum LoopComposer {
         let index: Int?
     }
 
-    /// `edited`: edited recordings are built too (Settings → Media).
-    static func make(asset: AVURLAsset, timeline: LoopTimeline, audio: Selection?, legible: Selection?, edited: Bool = false) async throws -> AVComposition {
+    static func make(asset: AVURLAsset, timeline: LoopTimeline, audio: Selection?, legible: Selection?) async throws -> AVComposition {
         var sources: [AVAssetTrack] = []
         if let video = try await asset.loadTracks(withMediaType: .video).first {
             // A trimmed or retimed recording (Photos keeps what was cut away and plays a window of it;
             // slow motion stretches parts of it) does not repeat as pieces: its picture stalls while
-            // the clock runs. It plays as it is and loops by a seek. (A short offset at the start is
-            // only the encoder's own delay.)
-            let plain = EditedRecording.plain(try await video.load(.segments).map(times))
-            if !plain && !edited { throw Edited() }
+            // the clock runs. It plays as it is, and a second player takes the loop's turns. (A short
+            // offset at the start is only the encoder's own delay.)
+            guard EditedRecording.plain(try await video.load(.segments).map(times)) else { throw Edited() }
             sources.append(video)
         }
         if let sound = try await pick(try await asset.loadTracks(withMediaType: .audio), matching: audio) { sources.append(sound) }
@@ -88,10 +86,12 @@ enum LoopComposer {
         return !EditedRecording.plain(segments.map(times))
     }
 
-    /// Where the picture ends: sound often goes on for a few hundredths of a second.
-    static func pictureEnd(_ asset: AVAsset) async -> Double? {
-        guard let video = try? await asset.loadTracks(withMediaType: .video).first, let range = try? await video.load(.timeRange) else { return nil }
-        return range.end.seconds.isFinite ? range.end.seconds : nil
+    /// Where the picture ends (sound often goes on for a few hundredths of a second), and its frames
+    /// per second.
+    static func picture(_ asset: AVAsset) async -> (end: Double, rate: Double)? {
+        guard let video = try? await asset.loadTracks(withMediaType: .video).first,
+              let (range, rate) = try? await video.load(.timeRange, .nominalFrameRate) else { return nil }
+        return (range.end.seconds.isFinite ? range.end.seconds : 0, rate.isFinite && rate > 0 ? Double(rate) : 0)
     }
 
     private static func times(_ segment: AVAssetTrackSegment) -> TrackSegmentTimes {

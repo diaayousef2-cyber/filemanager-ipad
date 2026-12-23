@@ -7,8 +7,13 @@ public enum PlaybackSpeed {
     public static let presets = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
     /// UserDefaults: the speed media open at (1 when missing).
     public static let defaultKey = "defaultPlaybackSpeed"
+    /// Settings → Playback: the speed media open at.
+    public static var usual: Double { bounded(UserDefaults.standard.object(forKey: defaultKey) as? Double ?? 1) }
 
     public static func bounded(_ value: Double) -> Double { value.isFinite ? rounded(min(range.upperBound, max(range.lowerBound, value))) : 1 }
+    /// "1×", "1.5×", "0.25×".
+    public static func label(_ value: Double) -> String { rounded(value).formatted(.number.precision(.fractionLength(0...2))) + "×" }
+
     public static func rounded(_ value: Double) -> Double { value.isFinite ? (value * 100).rounded() / 100 : 1 }
 
     /// The next fine step: 0.05 up to 2×, 0.1 above, always on round numbers.

@@ -20,6 +20,8 @@ enum MediaEncoder {
         var gif = GIFExportSettings()
         /// Without sound (muted clips, Remove Sound).
         var silent = false
+        /// Written into the file (capture date, place): only where the copy stands in for its original.
+        var metadata: [AVMetadataItem] = []
         /// Private Clip Studio input loaders, shared with any live preview.
         var sourceLeases: [ClipSourceLease] = []
     }
@@ -43,7 +45,7 @@ enum MediaEncoder {
         let reader = try AVAssetReader(asset: asset)
         let writer = try AVAssetWriter(outputURL: url, fileType: job.format == .audio ? .m4a : .mp4)
         writer.shouldOptimizeForNetworkUse = true
-        writer.metadata = []
+        writer.metadata = job.metadata
         var pumps: [Pump] = []
 
         if job.format == .video {
@@ -51,9 +53,11 @@ enum MediaEncoder {
             guard !tracks.isEmpty, let composition = job.videoComposition else { throw FMError.unsupported("This file has no video Apple's encoder can read.") }
             let sourceRate = 1 / max(0.001, composition.frameDuration.seconds)
             let fps = ExportPlanning.frameRate(source: sourceRate, chosen: job.video.frameRate)
-            let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+            let color = try await ColorPlan(tracks: tracks, codec: job.video.codec)
+            let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: color.keepsHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
             let fixedCadence = job.video.frameRate != nil || sourceRate > 60
-            let rendered = fixedCadence ? VideoRendering.retimed(composition, fps: fps) : composition
+            let rendered = color.applied(to: fixedCadence ? VideoRendering.retimed(composition, fps: fps) : composition)
             output.videoComposition = rendered
             guard reader.canAdd(output) else { throw FMError.unsupported("This video cannot be read for export.") }
             let width = Int(composition.renderSize.width), height = Int(composition.renderSize.height)
@@ -64,9 +68,10 @@ enum MediaEncoder {
                 AVVideoAllowFrameReorderingKey: true,
             ]
             if job.video.codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel; compression[AVVideoH264EntropyModeKey] = AVVideoH264EntropyModeCABAC }
-            else { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main_AutoLevel as String }
-            let settings: [String: Any] = [AVVideoCodecKey: job.video.codec == .h264 ? AVVideoCodecType.h264 : AVVideoCodecType.hevc,
+            else { compression[AVVideoProfileLevelKey] = (color.keepsHDR ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel) as String }
+            var settings: [String: Any] = [AVVideoCodecKey: job.video.codec == .h264 ? AVVideoCodecType.h264 : AVVideoCodecType.hevc,
                                            AVVideoWidthKey: width, AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: compression]
+            if let properties = color.properties { settings[AVVideoColorPropertiesKey] = properties }
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             if fixedCadence {
                 // Give MP4 an integer number of ticks per frame, but retain sub-frame
@@ -135,6 +140,47 @@ enum MediaEncoder {
             throw error
         }
         progress(1)
+    }
+
+    /// An HDR recording (HLG or PQ) stays HDR in HEVC and becomes ordinary Rec. 709 in H.264. Left to
+    /// itself its picture would be written with the values of one and the look of the other: washed out.
+    private struct ColorPlan {
+        private(set) var keepsHDR = false
+        private(set) var properties: [String: String]?
+
+        init(tracks: [AVAssetTrack], codec: VideoCodecChoice) async throws {
+            var transfers: Set<String> = []
+            for track in tracks {
+                let description = try await track.load(.formatDescriptions).first
+                transfers.insert(description.flatMap { CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String } ?? "")
+            }
+            let hlg = kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String, pq = kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String
+            guard transfers.contains(hlg) || transfers.contains(pq) else { return }
+            if codec == .hevc, transfers.count == 1 {
+                keepsHDR = true
+                properties = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+                              AVVideoTransferFunctionKey: transfers.contains(hlg) ? AVVideoTransferFunction_ITU_R_2100_HLG : AVVideoTransferFunction_SMPTE_ST_2084_PQ]
+            } else {
+                properties = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+                              AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2]
+            }
+        }
+        func applied(to base: AVVideoComposition) -> AVVideoComposition {
+            guard let properties else { return base }
+            return VideoRendering.colored(base, primaries: properties[AVVideoColorPrimariesKey], transfer: properties[AVVideoTransferFunctionKey], matrix: properties[AVVideoYCbCrMatrixKey])
+        }
+    }
+
+    /// Whether `url` holds what `source` does, so that it may stand in for it: the same length, a
+    /// picture, and sound where there was some.
+    static func verify(_ url: URL, against source: AVAsset) async throws {
+        let made = AVURLAsset(url: url)
+        let length = try await made.load(.duration).seconds, wanted = try await source.load(.duration).seconds
+        let video = try await made.loadTracks(withMediaType: .video), audio = try await made.loadTracks(withMediaType: .audio)
+        let silent = try await source.loadTracks(withMediaType: .audio).isEmpty
+        guard length.isFinite, abs(length - wanted) <= max(0.5, wanted * 0.01), !video.isEmpty, silent || !audio.isEmpty else {
+            throw FMError.unsupported("The new video did not come out complete, so the original was left alone. Try again.")
+        }
     }
 
     /// Reader, writer and progress shared by the pumps of one export.

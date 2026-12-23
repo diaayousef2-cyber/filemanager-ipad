@@ -28,6 +28,7 @@ struct PreviewWorkspace: Codable {
         state.repeatMode = PlaybackRepeat(rawValue: defaults.string(forKey: defaultRepeatKey) ?? "") ?? .off
         state.playNext = defaults.object(forKey: defaultPlayNextKey) as? Bool ?? true
         state.shuffle = state.playNext && defaults.bool(forKey: defaultShuffleKey)
+        state.rate = Float(PlaybackSpeed.usual)
         return state
     }
 }

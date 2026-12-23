@@ -3,14 +3,12 @@ import AVFoundation
 import VLCKit
 import FileManagerCore
 
-/// Subtitles (embedded and external files beside the video), audio tracks, chapters and the
-/// file information panel. External subtitles are read into memory and rendered by the app
-/// with one style for both decoders; nothing is written to disk.
+/// Subtitles (embedded, and files beside the video), lyrics beside a song, audio tracks and chapters.
+/// External files are read into memory and rendered by the app with one style for both decoders;
+/// nothing is written to disk.
 extension PlaybackController {
-    static let subtitleExtensions: Set<String> = ["srt", "vtt", "webvtt", "ass", "ssa"]
-
     func loadTracks() {
-        guard player != nil, let item = currentItem, let asset else { return }
+        guard !preview, player != nil, let item = currentItem, let asset else { return }
         // What the copy playing selected, when it is the file itself (a loop's timeline is not).
         let selection = item.asset === asset ? item.currentMediaSelection : nil
         let legible = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
@@ -37,11 +35,12 @@ extension PlaybackController {
             }
             let external = await self.externalSubtitleFiles()
             guard !Task.isCancelled, !self.stopped else { return }
-            self.subtitleChoices = subtitles + external
-            self.audioChoices = audio.count > 1 ? audio : []
+            self.assign(\.subtitleChoices, subtitles + external)
+            self.assign(\.audioChoices, audio.count > 1 ? audio : [])
+            self.applyRememberedTracks()
             let chapters = await self.nativeChapters(asset)
             guard !Task.isCancelled, !self.stopped, !self.usingVLC else { return }
-            self.chapters = chapters
+            self.assign(\.chapters, chapters); self.updateChapter()
             let info = await self.nativeInfo(asset)
             guard !Task.isCancelled, !self.stopped, !self.usingVLC else { return }
             self.info = info
@@ -50,49 +49,63 @@ extension PlaybackController {
 
     func loadVLCTracks() {
         guard let vlc, !stopped else { return }
+        if let video = vlc.media?.tracksInformation.lazy.compactMap(\.video).first, video.frameRateDenominator > 0, video.frameRate > 0 {
+            assign(\.frameRate, Double(video.frameRate) / Double(video.frameRateDenominator))
+        }
+        guard !preview else { return }
         var subtitles = [TrackChoice(id: "off", title: "Off")]
         for (index, track) in vlc.textTracks.enumerated() {
             subtitles.append(TrackChoice(id: "vlc:\(index)", title: track.trackName.isEmpty ? "Track \(index + 1)" : track.trackName))
-            if track.isSelected, !subtitleChoice.hasPrefix("external:") { subtitleChoice = "vlc:\(index)" }
+            if track.isSelected, !subtitleChoice.hasPrefix("external:") { assign(\.subtitleChoice, "vlc:\(index)") }
         }
         var audio: [TrackChoice] = []
         for (index, track) in vlc.audioTracks.enumerated() {
             audio.append(TrackChoice(id: "audio:\(index)", title: track.trackName.isEmpty ? "Track \(index + 1)" : track.trackName))
-            if track.isSelected { audioChoice = "audio:\(index)" }
+            if track.isSelected { assign(\.audioChoice, "audio:\(index)") }
         }
-        audioChoices = audio.count > 1 ? audio : []
-        chapters = vlc.chapterDescriptions(ofTitle: vlc.currentTitleIndex).compactMap { chapter in
+        assign(\.audioChoices, audio.count > 1 ? audio : [])
+        assign(\.chapters, vlc.chapterDescriptions(ofTitle: vlc.currentTitleIndex).compactMap { chapter in
             guard let start = chapter.timeOffset.value?.doubleValue else { return nil }
             return MediaChapter(start: start / 1000, title: chapter.name ?? "")
-        }
+        })
+        updateChapter()
         var rows = baseInfo(decoder: "VLC")
         for track in vlc.media?.tracksInformation ?? [] {
             if let video = track.video {
-                if video.frameRateDenominator > 0, video.frameRate > 0 { frameRate = Double(video.frameRate) / Double(video.frameRateDenominator) }
                 rows.append(MediaInfoRow(label: "Video", value: "\(Self.fourCC(track.fourcc)) · \(video.width)×\(video.height)" + (video.frameRateDenominator > 0 ? String(format: " · %.3g fps", Double(video.frameRate) / Double(video.frameRateDenominator)) : "")))
             } else if let audioTrack = track.audio {
                 rows.append(MediaInfoRow(label: "Audio", value: "\(Self.fourCC(track.fourcc)) · \(audioTrack.channelsNumber) ch · \(audioTrack.rate / 1000) kHz"))
             }
             if track.bitrate > 0 { rows.append(MediaInfoRow(label: "Bit rate", value: Self.bitrate(Double(track.bitrate)))) }
         }
-        info = rows
-        let base = subtitleChoices.filter { $0.id.hasPrefix("external:") }
-        subtitleChoices = subtitles + base
-        if subtitleTask == nil {
+        assign(\.info, rows)
+        assign(\.subtitleChoices, subtitles + subtitleChoices.filter { $0.id.hasPrefix("external:") })
+        if subtitleTask != nil { applyRememberedTracks() } else {
             subtitleTask = Task { [weak self] in
                 guard let self else { return }
                 let external = await self.externalSubtitleFiles()
                 guard !Task.isCancelled, !self.stopped else { return }
-                self.subtitleChoices = self.subtitleChoices.filter { !$0.id.hasPrefix("external:") } + external
+                self.assign(\.subtitleChoices, self.subtitleChoices.filter { !$0.id.hasPrefix("external:") } + external)
+                self.applyRememberedTracks()
             }
         }
     }
 
+    /// Some tracks show up only once VLC has read a little of the file: looked at once more.
+    func rescanVLCTracks() {
+        retrack?.cancel()
+        retrack = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, !Task.isCancelled, !self.stopped, self.vlc != nil else { return }
+            self.loadVLCTracks()
+        }
+    }
+
     /// VLC's track lists go when VLC does; Apple's decoder reads its own.
-    func loadVLCTracksReset() {
+    func forgetVLCTracks() {
         subtitleChoices = subtitleChoices.filter { $0.id == "off" || $0.id.hasPrefix("external:") }
         if subtitleChoice.hasPrefix("vlc:") { subtitleChoice = "off"; subtitleText = nil }
-        audioChoices = []; chapters = []
+        assign(\.audioChoices, []); assign(\.chapters, []); assign(\.chapter, nil)
     }
 
     func teardownTracks() {
@@ -102,8 +115,9 @@ extension PlaybackController {
 
     // MARK: Choosing
 
-    func selectSubtitle(_ id: String) {
+    func selectSubtitle(_ id: String, user: Bool = true) {
         guard !stopped else { return }
+        if user { rememberChoices(subtitle: id) }
         subtitleChoice = id; subtitleText = nil
         externalSubtitles = nil
         externalTask?.cancel(); externalTask = nil
@@ -123,8 +137,9 @@ extension PlaybackController {
         if id.hasPrefix("external:") { loadExternal(String(id.dropFirst(9))) }
     }
 
-    func selectAudio(_ id: String) {
+    func selectAudio(_ id: String, user: Bool = true) {
         guard !stopped, id.hasPrefix("audio:"), let index = Int(id.dropFirst(6)) else { return }
+        if user { rememberChoices(audio: id) }
         audioChoice = id
         if vlc != nil { for player in vlcPlayers where player.audioTracks.indices.contains(index) { player.audioTracks[index].isSelectedExclusively = true } }
         else if currentItem != nil, let asset {
@@ -137,15 +152,18 @@ extension PlaybackController {
 
     /// A loop's waiting VLC player takes the tracks and subtitle timing chosen on the one in front.
     func applyVLCChoices(_ player: VLCMediaPlayer) {
-        if audioChoice.hasPrefix("audio:"), let index = Int(audioChoice.dropFirst(6)), player.audioTracks.indices.contains(index) { player.audioTracks[index].isSelectedExclusively = true }
-        if subtitleChoice.hasPrefix("vlc:"), let index = Int(subtitleChoice.dropFirst(4)), player.textTracks.indices.contains(index) { player.textTracks[index].isSelectedExclusively = true }
-        else if subtitleChoice == "off" || subtitleChoice.hasPrefix("external:") { player.deselectAllTextTracks() }
+        // Only what differs: choosing a track again interrupts the picture that is ready.
+        let audio = player.audioTracks, text = player.textTracks
+        if audioChoice.hasPrefix("audio:"), let index = Int(audioChoice.dropFirst(6)), audio.indices.contains(index), !audio[index].isSelected { audio[index].isSelectedExclusively = true }
+        if subtitleChoice.hasPrefix("vlc:"), let index = Int(subtitleChoice.dropFirst(4)), text.indices.contains(index) { if !text[index].isSelected { text[index].isSelectedExclusively = true } }
+        else if text.contains(where: \.isSelected) { player.deselectAllTextTracks() }
         if subtitleDelay != 0 { player.currentVideoSubTitleDelay = Int(subtitleDelay * 1_000_000) }
     }
 
     /// External subtitles shift with the delay; VLC applies it to its own tracks too.
     func setSubtitleDelay(_ value: Double) {
         subtitleDelay = min(30, max(-30, value.isFinite ? value : 0))
+        rememberChoices()
         for player in vlcPlayers { player.currentVideoSubTitleDelay = Int(subtitleDelay * 1_000_000) }
         updateSubtitle()
     }
@@ -166,31 +184,21 @@ extension PlaybackController {
 
     // MARK: External files
 
-    /// Subtitle files beside the media whose name starts with the media's name:
-    /// `Film.srt`, `Film.en.srt`, `Film (Arabic).ass`.
+    /// Subtitle files beside the media that belong to it (`SubtitleNames`), the likeliest first.
     func externalSubtitleFiles() async -> [TrackChoice] {
-        let stem = (file.entry.name as NSString).deletingPathExtension.lowercased()
-        let stream = streamed
-        func matches(_ name: String) -> Bool {
-            let ext = (name as NSString).pathExtension.lowercased()
-            guard Self.subtitleExtensions.contains(ext) else { return false }
-            // A saved stream's playlist is named Play.m3u8: any subtitle in its folder belongs to it.
-            return stream || (name as NSString).deletingPathExtension.lowercased().hasPrefix(stem)
+        let media = file.entry.name, stream = streamed, lyrics = file.entry.kind == .audio
+        var folder: URL?, siblings: [String] = []
+        if let url = file.url, url.isFileURL { folder = url.deletingLastPathComponent() }
+        else if let id = file.entry.vaultID, let item = try? await vault.item(id), let items = try? await vault.list(parent: item.parent) {
+            siblings = items.filter { !$0.folder }.map(\.name)
+        } else { return [] }
+        let place = folder, listed = siblings
+        // A folder can hold a hundred thousand files: listed and compared away from the main thread.
+        let found = try? await BackgroundWork.run {
+            let names = try place.map { try FileManager.default.contentsOfDirectory(atPath: $0.path) } ?? listed
+            return SubtitleNames.matching(names, media: media, lyrics: lyrics, whole: stream)
         }
-        func title(_ name: String) -> String {
-            let base = (name as NSString).deletingPathExtension
-            let extra = base.count > stem.count && base.lowercased().hasPrefix(stem) ? String(base.dropFirst(stem.count)).trimmingCharacters(in: CharacterSet(charactersIn: " ._-()[]")) : ""
-            let language = Locale.current.localizedString(forLanguageCode: extra).map { $0.capitalized }
-            return (language ?? (extra.isEmpty ? base : extra)) + " · " + (name as NSString).pathExtension.uppercased()
-        }
-        var names: [String] = []
-        if let url = file.url, url.isFileURL {
-            let folder = url.deletingLastPathComponent()
-            names = (try? await BackgroundWork.run { try FileManager.default.contentsOfDirectory(atPath: folder.path) }) ?? []
-        } else if let id = file.entry.vaultID, let item = try? await vault.item(id), let siblings = try? await vault.list(parent: item.parent) {
-            names = siblings.filter { !$0.folder }.map(\.name)
-        }
-        return names.filter(matches).sorted { $0.localizedStandardCompare($1) == .orderedAscending }.prefix(32).map { TrackChoice(id: "external:" + $0, title: title($0)) }
+        return (found ?? []).map { TrackChoice(id: "external:" + $0, title: SubtitleNames.title($0, media: media)) }
     }
 
     private func loadExternal(_ name: String) {
@@ -221,69 +229,6 @@ extension PlaybackController {
                 self.error = error.localizedDescription; subtitleChoice = "off"
             }
         }
-    }
-
-    // MARK: Chapters and information
-
-    private func nativeChapters(_ asset: AVAsset) async -> [MediaChapter] {
-        guard let groups = try? await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages) else { return [] }
-        var result: [MediaChapter] = []
-        for group in groups.prefix(500) {
-            let start = group.timeRange.start.seconds
-            guard start.isFinite else { continue }
-            let item = AVMetadataItem.metadataItems(from: group.items, filteredByIdentifier: .commonIdentifierTitle).first
-            let title = (try? await item?.load(.stringValue)) ?? nil
-            result.append(MediaChapter(start: start, title: title ?? ""))
-        }
-        return result
-    }
-
-    private func baseInfo(decoder: String) -> [MediaInfoRow] {
-        var rows = [MediaInfoRow(label: "Name", value: file.entry.name), MediaInfoRow(label: "Decoder", value: decoder + (streamed ? " · saved stream" : ""))]
-        if file.entry.size > 0 { rows.append(MediaInfoRow(label: "Size", value: ByteCountFormatter.string(fromByteCount: file.entry.size, countStyle: .file))) }
-        if duration > 0 { rows.append(MediaInfoRow(label: "Duration", value: Duration.seconds(duration).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond)))) }
-        return rows
-    }
-
-    private func nativeInfo(_ asset: AVAsset) async -> [MediaInfoRow] {
-        var rows = baseInfo(decoder: "Apple")
-        if let video = try? await asset.loadTracks(withMediaType: .video).first {
-            let size = (try? await video.load(.naturalSize)) ?? .zero
-            let fps = (try? await video.load(.nominalFrameRate)) ?? 0
-            let codec = (try? await video.load(.formatDescriptions))?.first.map { Self.fourCC(CMFormatDescriptionGetMediaSubType($0)) } ?? "?"
-            let hdr = (try? await video.load(.mediaCharacteristics))?.contains(.containsHDRVideo) == true
-            var text = "\(codec) · \(Int(size.width))×\(Int(size.height))"
-            if fps > 0, !Task.isCancelled { text += String(format: " · %.3g fps", fps); frameRate = Double(fps) }
-            if hdr { text += " · HDR" }
-            rows.append(MediaInfoRow(label: "Video", value: text))
-            if let rate = try? await video.load(.estimatedDataRate), rate > 0 { rows.append(MediaInfoRow(label: "Video bit rate", value: Self.bitrate(Double(rate)))) }
-        }
-        for audio in ((try? await asset.loadTracks(withMediaType: .audio)) ?? []).prefix(4) {
-            guard let description = (try? await audio.load(.formatDescriptions))?.first else { continue }
-            var text = Self.fourCC(CMFormatDescriptionGetMediaSubType(description))
-            if let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee {
-                text += " · \(basic.mChannelsPerFrame) ch · " + String(format: "%.1f kHz", basic.mSampleRate / 1000)
-            }
-            rows.append(MediaInfoRow(label: "Audio", value: text))
-        }
-        return rows
-    }
-
-    static func fourCC(_ code: UInt32) -> String {
-        let bytes = [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }
-        guard bytes.allSatisfy({ (32...126).contains($0) }) else { return "0x" + String(code, radix: 16) }
-        return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
-    }
-
-    static func bitrate(_ bitsPerSecond: Double) -> String {
-        bitsPerSecond >= 1_000_000 ? String(format: "%.1f Mb/s", bitsPerSecond / 1_000_000) : String(format: "%.0f kb/s", bitsPerSecond / 1000)
-    }
-
-    static func title(_ option: AVMediaSelectionOption, index: Int) -> String {
-        var title = option.displayName
-        if title.isEmpty { title = option.locale.flatMap { Locale.current.localizedString(forIdentifier: $0.identifier) } ?? "Track \(index + 1)" }
-        if option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) { title += " (SDH)" }
-        return title
     }
 }
 

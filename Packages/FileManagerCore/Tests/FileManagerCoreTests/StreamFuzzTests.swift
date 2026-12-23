@@ -202,7 +202,7 @@ final class StreamFuzzTests: XCTestCase {
             let text = (0..<random.below(80)).map { _ in words[random.below(words.count)] }.joined(separator: random.chance(50) ? " " : "")
             let cues = SubtitleMerge.webVTT([(text, random.below(3)), (text, 0)], shifts: [0: 0, 1: Double(random.below(1000)), 2: 1e9], mapped: random.chance(50))
                 + SubtitleMerge.ttml(Data(text.utf8), offset: Double(random.below(100)))
-                + SubtitleMerge.wvttSample(Data(text.utf8), start: Double(random.below(100)), end: Double(random.below(200)))
+                + ((try? SubtitleMerge.checkedWVTT(Data(text.utf8), start: Double(random.below(100)), end: Double(random.below(200)))) ?? [])
             // Parsers may return odd cues (end before start); the document drops them. It must never trap.
             for cue in cues where cue.start.isFinite && cue.end.isFinite { XCTAssertLessThanOrEqual(abs(cue.start), 1e15, "round \(round)") }
             let document = SubtitleMerge.document(cues)

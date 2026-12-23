@@ -6,9 +6,8 @@ import FileManagerCore
 extension PlaybackController {
     func start() async {
         guard !stopped, !Task.isCancelled, transport.open() else { return }
-        MediaSession.shared.register(self)
-        restoreChoices()
-        if !hasDeferredStageSeek, persistentLoop == nil, restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
+        if !preview { MediaSession.shared.register(self); restoreChoices() }
+        if !preview, !hasDeferredStageSeek, persistentLoop == nil, restoreSeconds == 0, let saved = ResumeCenter.shared.startPosition(for: file.entry) { restoreSeconds = saved; clock.seconds = saved; resumedFrom = saved }
         do {
             if let (files, path) = try await SavedStream.source(for: file, vault: vault) {
                 try Task.checkCancellation(); guard !stopped else { await files.close(); return }
@@ -22,10 +21,11 @@ extension PlaybackController {
             if !(streamed && usingVLC) { asset = makeAsset() }
             guard asset != nil || usingVLC else { throw FMError.invalidData }
             // A host that refuses the playback session still plays (with the default session).
-            if transport.wantsPlay, !suspended { await MediaSession.shared.prepareAudio(for: self) }
+            if preview { await MediaSession.shared.prepareSilence() }
+            else if transport.wantsPlay, !suspended { await MediaSession.shared.prepareAudio(for: self) }
             try Task.checkCancellation(); guard !stopped else { return }
             // Settings → Media → Always Use VLC: Apple's decoder stays one tap away when it can play the file.
-            if !usingVLC, UserDefaults.standard.bool(forKey: Self.preferVLCKey) { usingVLC = true; vlcBySetting = true }
+            if !usingVLC, !preview, UserDefaults.standard.bool(forKey: Self.preferVLCKey) { usingVLC = true; vlcBySetting = true }
             // Only QuickTime and MPEG-4 files can be edited recordings: anything else VLC opens at once.
             let ext = (file.entry.name as NSString).pathExtension.lowercased()
             let mayBeEdited = file.entry.kind == .video && !streamed && ["mov", "mp4", "m4v", "qt"].contains(ext)
@@ -39,15 +39,16 @@ extension PlaybackController {
             try Task.checkCancellation(); guard !stopped else { return }
             applePlayable = playable
             if playable, mayBeEdited {
-                editedRecording = await LoopComposer.isEdited(asset)
+                editedRecording = await LoopComposer.isEdited(asset); playsWhole = editedRecording || preview
                 try Task.checkCancellation(); guard !stopped else { return }
             }
             // VLC plays an edited recording's whole file (what was trimmed away too, then stops):
             // Apple's decoder plays exactly its edit.
             if editedRecording { usingVLC = false }
-            // A short clip that repeats never shows its turn on Apple's one long timeline. VLC as a
-            // general preference gives way to that; VLC chosen for this very file does not.
-            if usingVLC, vlcBySetting, playable, await repeatsShort(asset) { usingVLC = false }
+            // A loop is one long timeline on Apple's decoder: one decoder, no turn at all. VLC as a
+            // general preference gives way to that where turns come often; VLC chosen for this very
+            // file does not.
+            if usingVLC, vlcBySetting, playable, await turnsOften(asset) { usingVLC = false }
             try Task.checkCancellation(); guard !stopped else { return }
             if usingVLC || !playable {
                 usingVLC = true
@@ -149,7 +150,7 @@ extension PlaybackController {
 
     func setCovered(_ covered: Bool) {
         if covered {
-            if transport.cover() { pause(user: false, preservingSuspension: true); dropStandby() }
+            if transport.cover() { pause(user: false, preservingSuspension: true); dropWaiting() }
         } else if transport.uncover() { play(user: false) }
         refreshActivity()
     }
@@ -159,7 +160,7 @@ extension PlaybackController {
         // AVPlayer can send its system-pause KVO just before the audio session
         // posts the interruption. An intervening explicit pause clears this.
         let wasSystemPaused = systemPauseAt.map { CACurrentMediaTime() - $0 < 1 } ?? false
-        if transport.interrupt(pausedMomentsAgo: wasSystemPaused) { pause(user: false, preservingSuspension: true); dropStandby() }
+        if transport.interrupt(pausedMomentsAgo: wasSystemPaused) { pause(user: false, preservingSuspension: true); dropWaiting() }
     }
     func interruptionEnded(shouldResume: Bool) {
         guard !stopped else { return }
@@ -172,9 +173,12 @@ extension PlaybackController {
         guard !pictureInPictureActive else { return }
         if usingVLC && file.entry.kind == .video {
             if playing || transport.resumesAfterSeek { pause(user: false) }
-            dropStandby()
+            dropWaiting()
         }
     }
+
+    /// A paused player needs nobody waiting for its next turn: decoders go back to the panes that play.
+    func dropWaiting() { dropStandbys(); dropNativeStandby() }
 
     func stateSnapshot() -> PreviewWorkspace {
         var state = PreviewWorkspace(); state.seconds = seconds; state.rate = rate; state.edits = edits
@@ -186,10 +190,10 @@ extension PlaybackController {
     func stop() {
         guard !stopped else { return }
         notePosition()
-        ResumeCenter.shared.flush(for: file.entry)
+        if !preview { ResumeCenter.shared.flush(for: file.entry) }
         transport.close()
         stopPictureInPicture()
-        MediaSession.shared.unregister(self)
+        if !preview { MediaSession.shared.unregister(self) }
         externalTask?.cancel(); soundTask?.cancel(); speedWork?.cancel()
         teardownNative()
         teardownVLC()
@@ -198,7 +202,10 @@ extension PlaybackController {
         server?.stop(); server = nil
     }
 
+    /// Played to its end (or round its loop): next time it starts from the beginning.
+    func forgetPosition() { if !preview { ResumeCenter.shared.finished(file.entry) } }
+
     func notePosition(periodic: Bool = false) {
-        if positionTrusted { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration, periodic: periodic) }
+        if positionTrusted, !preview { ResumeCenter.shared.note(file.entry, position: seconds, duration: duration, periodic: periodic) }
     }
 }

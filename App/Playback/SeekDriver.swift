@@ -11,6 +11,8 @@ import FileManagerCore
     var tolerance: (_ time: Double) -> (before: Double, after: Double) = { _ in (0, 0) }
     /// The last seek asked for is over (nothing waits behind it).
     var settled: (_ finished: Bool) -> Void = { _ in }
+    /// A picture asked for is on screen (a newer place may already wait).
+    var arrived: () -> Void = {}
     private weak var player: AVPlayer?
     /// One dormant watchdog instead of one delayed closure per decoded preview picture.
     private var watch: DispatchSourceTimer?
@@ -29,19 +31,22 @@ import FileManagerCore
         queue.cancel()
         if decoder { player?.currentItem?.cancelPendingSeeks() }
     }
-    func stop() { cancel(); watch?.cancel(); watch = nil; settled = { _ in }; player = nil }
+    func stop() { cancel(); watch?.cancel(); watch = nil; settled = { _ in }; arrived = {}; player = nil }
 
     private func drain() {
         guard let player, let order = queue.start() else { return }
         let slack = tolerance(order.target), begun = CACurrentMediaTime(), preview = dragging, token = order.token
         watch(token)
         player.seek(to: Self.time(order.target), toleranceBefore: Self.time(slack.before), toleranceAfter: Self.time(slack.after)) { [weak self] finished in
-            onMain { self?.landed(token, finished: finished, seconds: preview ? CACurrentMediaTime() - begun : nil) }
+            let owner = self
+            onMain { owner?.landed(token, finished: finished, seconds: preview ? CACurrentMediaTime() - begun : nil) }
         }
     }
 
     private func landed(_ token: Int, finished: Bool, seconds: Double?) {
-        switch queue.land(token, finished: finished, seconds: seconds) {
+        let landing = queue.land(token, finished: finished, seconds: seconds)
+        if finished, landing != .stale { arrived() }
+        switch landing {
         case .stale: break
         case .next: drain()
         case let .settled(finished): watch?.schedule(deadline: .distantFuture); settled(finished)

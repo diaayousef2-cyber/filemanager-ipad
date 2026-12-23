@@ -73,7 +73,9 @@ extension PlaybackController {
         transport.beginScrub(); scrubRate = 1
         player?.pause()
         cancelTurn()
-        MediaSession.shared.changed(self)
+        // The finger may go past B.
+        if timeline == nil, loopApplied != nil { currentItem?.forwardPlaybackEndTime = .invalid }
+        announce()
         // VLC stays paused while dragging: each new picture under the finger is sought and drawn
         // with a frame step, one at a time (the newest place next), so it never plays on by
         // itself. Its own loop is off meanwhile (it would pull the picture back to A).
@@ -101,7 +103,7 @@ extension PlaybackController {
 
     func endScrub() {
         guard scrubbing else { return }
-        transport.endScrub(); assign(\.scrubRate, 1)
+        transport.endScrub(); assign(\.scrubRate, 1); setBehind(false)
         // The final exact seek supersedes an expensive approximate preview now,
         // without blocking behind its watchdog.
         if seeks.queue.inFlight != nil { seeks.cancel(decoder: true) }
@@ -110,6 +112,8 @@ extension PlaybackController {
         scrubTarget = nil; scrubInFlight = nil
         if let vlc { leaveVLCScrub(vlc) }
         seek(seconds)
+        // The file took the loop's place under the finger: the loop comes back where it lifted.
+        if vlc == nil, loopApplied == nil { syncLoop() }
         if !seeks.busy && !replacingForSeek { finishSeek() }
         intent?(.seek(seconds))
         notePosition()
@@ -138,6 +142,8 @@ extension PlaybackController {
     func targetFor(_ time: Double) -> Double {
         let target = min(duration, max(0, time))
         guard !scrubbing, let loop = loopApplied ?? wantedLoop() else { return target }
+        // In a preview the place chosen counts, not the loop.
+        if preview, transport.intent == .paused { return target }
         // Paused, a repeating item stays exactly where it was put, its very end included (its
         // last picture): it starts over only when it plays. VLC does not turn its own loop while
         // paused; a loop's timeline (Apple's decoder) holds its end a millisecond inside.
@@ -165,8 +171,25 @@ extension PlaybackController {
             }
             cancelBuild(); cancelSwitch()
         }
+        if scrubbing, time == nil, loopApplied != nil {
+            // The loop's timeline has no picture of this place (past B): while the finger moves, the
+            // file itself is shown instead.
+            loopApplied = nil; setBehind(true)
+            rebuildNative(at: target)
+            return
+        }
         guard let time, let player else { return }
         seeks.seek(player, to: time); setSeeking(true)
+        if scrubbing, seeks.queue.inFlight != nil { setBehind(true) }
+    }
+
+    /// While a finger drags: whether its picture takes noticeably long (a stand-in may be shown).
+    func setBehind(_ value: Bool) {
+        guard value else { behindWork?.cancel(); behindWork = nil; assign(\.pictureBehind, false); return }
+        guard !pictureBehind, behindWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { if let self, self.scrubbing { self.pictureBehind = true } } }
+        behindWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     private func moveClock(to target: Double) {
@@ -187,7 +210,7 @@ extension PlaybackController {
 
     /// The last seek asked for is over. While a finger drags, the next one comes from the finger.
     func seekSettled(finished: Bool) {
-        guard !stopped, !scrubbing else { setSeeking(false); return }
+        guard !stopped, !scrubbing else { setSeeking(false); setBehind(false); return }
         // Success or a genuine cancellation: show the verified decoder
         // time. A cancelled final scrub stays paused, never plays old audio.
         if !finished { transport.seekFailed() }
@@ -195,10 +218,19 @@ extension PlaybackController {
         if let time = playerSeconds { report(time) }
         setSeeking(false)
         finishSeek()
-        MediaSession.shared.timeChanged(self)
+        announceTime()
     }
 
     func invalidateSeek() { seeks.cancel(); setSeeking(false) }
+
+    /// Returns once the picture asked for last is on screen (two and a half seconds at most).
+    func settle() async {
+        let end = CACurrentMediaTime() + 2.5
+        while !stopped, CACurrentMediaTime() < end, !Task.isCancelled,
+              seeks.busy || replacingForSeek || successor != nil || frameBusy || (clockHold.map { $0.until > CACurrentMediaTime() } ?? false) {
+            try? await Task.sleep(for: .milliseconds(12))
+        }
+    }
 
     /// A seek to a time of the copy playing (a loop's timeline), showing `media`.
     func seekItem(to time: Double, media: Double, resume: Bool) {
@@ -209,7 +241,9 @@ extension PlaybackController {
         if resume, transport.wantsPlay, !suspended, player.rate == 0 { player.playImmediately(atRate: effectiveRate) }
     }
 
-    func finishSeek() { if transport.resumesAfterSeek, !replacingForSeek, !scrubbing, seeks.queue.inFlight == nil { play(user: false) } }
+    func finishSeek() {
+        if transport.resumesAfterSeek, !replacingForSeek, !scrubbing, seeks.queue.inFlight == nil, successor?.inStep != false { play(user: false) }
+    }
 
     static func time(_ seconds: Double) -> CMTime { SeekDriver.time(seconds) }
 
@@ -254,14 +288,14 @@ extension PlaybackController {
     }
 
     private func seekFront(_ vlc: VLCMediaPlayer, to target: Double) {
+        if let waiting = successor, waiting.inStep || (!scrubbing && target + 0.0005 >= input(of: vlc).origin) {
+            dropSuccessor()
+            // It was to go on from another place: opened again for this one.
+            if waiting.inStep { DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.syncLoop() } } }
+        }
         if target + 0.0005 < input(of: vlc).origin {
-            // A prepared segment cannot seek before its physical start. Switch
-            // back to the original input once, retaining the latest user intent.
-            restoreSeconds = target; clock.seconds = target; timeMoved()
-            let choices = (audio: audioChoice, subtitle: subtitleChoice)
-            teardownVLC()
-            vlcChoicesToRestore = choices
-            startVLC(absoluteRestore: true)
+            // A pass opened at A cannot seek before it.
+            replaceFront(at: target)
             return
         }
         if !vlc.isSeekable {
@@ -279,8 +313,7 @@ extension PlaybackController {
             return
         }
         moveClock(to: target)
-        if playing, !scrubbing, let loop = loopApplied, loop.full,
-           standby == nil, standbyWanted(loop), seamlessAllowed { cueStandby(at: loop.start) }
+        if let loop = loopApplied, loop.full { prepareStandbys(for: loop, at: loop.start) }
         let still = transport.intent == .paused
         if !scrubbing, still {
             heldAt = target
@@ -302,7 +335,7 @@ extension PlaybackController {
             verifyPausedFrame(vlc, target: target)
         } else { heldAt = landed ? target : nil }
         finishSeek()
-        MediaSession.shared.timeChanged(self)
+        announceTime()
     }
 
     func seekVLC(_ player: VLCMediaPlayer, to target: Double) {
@@ -329,7 +362,7 @@ extension PlaybackController {
         guard let target = scrubTarget, !frameBusy else { return }
         scrubTarget = nil
         if let landed = scrubLanded, sameFrame(landed, target) { return }
-        scrubInFlight = target; heldAt = target
+        scrubInFlight = target; heldAt = target; setBehind(true)
         if vlc.isPlaying { vlc.pause() }
         seekVLC(vlc, to: target)
         showFrame(vlc)
@@ -359,7 +392,7 @@ extension PlaybackController {
                     let media = self.mediaTime(ms / 1000, player: player)
                     self.heldAt = media
                     self.report(media)
-                    MediaSession.shared.timeChanged(self)
+                    self.announceTime()
                 }
             }
         }
@@ -384,12 +417,14 @@ extension PlaybackController {
             return
         }
         if result == .pending, let vlc { vlc.gotoNextFrame(); return }
-        frameBusy = false
+        frameBusy = false; setBehind(false)
         if let target = scrubInFlight {
             scrubInFlight = nil
             if result == .success, let vlc, closeToFrame(vlc, target) { scrubLanded = target }
             else { scrubLanded = nil }
         }
+        // A place gone to at rest is there: nothing more to wait for.
+        if !scrubbing, result == .success, let held = heldAt, let vlc, closeToFrame(vlc, held) { clockHold = nil; setSeeking(false) }
         // A drag's newest place waited for this picture.
         if scrubbing, scrubTarget != nil, let vlc { seekScrub(vlc) }
     }

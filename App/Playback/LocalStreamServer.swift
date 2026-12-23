@@ -2,116 +2,6 @@ import Foundation
 import Network
 import FileManagerCore
 
-/// One readable file of a saved stream folder, opened for one response; `close()` ends that use.
-protocol StreamFile: AnyObject, Sendable {
-    var size: UInt64 { get }
-    func read(offset: UInt64, count: Int) throws -> Data
-    func close()
-}
-
-/// The files of one saved stream folder, addressed by decoded path components.
-protocol StreamFiles: Sendable {
-    func open(_ path: [String]) async throws -> StreamFile
-    func close() async
-}
-
-/// A public stream folder on disk. Paths are resolved with `PathPolicy.child`, which refuses
-/// symbolic links in every component, and only regular files are served.
-final class FolderStreamFiles: StreamFiles {
-    let root: URL
-    init(root: URL) { self.root = root }
-    func open(_ path: [String]) async throws -> StreamFile {
-        let url = try PathPolicy.child(path.joined(separator: "/"), of: root)
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw FMError.invalidPath }
-        return try HandleStreamFile(url: url)
-    }
-    func close() async {}
-}
-
-final class HandleStreamFile: StreamFile, @unchecked Sendable {
-    let size: UInt64
-    private let handle: FileHandle
-    private let lock = NSLock()
-    init(url: URL) throws {
-        handle = try FileHandle(forReadingFrom: url)
-        size = try handle.seekToEnd()
-    }
-    func read(offset: UInt64, count: Int) throws -> Data {
-        lock.lock(); defer { lock.unlock() }
-        guard offset <= size else { throw FMError.invalidData }
-        try handle.seek(toOffset: offset)
-        return try handle.read(upToCount: count) ?? Data()
-    }
-    func close() { lock.lock(); defer { lock.unlock() }; try? handle.close() }
-}
-
-/// A stream folder inside the private library: names are looked up in the inventory and
-/// file contents are decrypted chunk by chunk in memory. Readers are leased from the vault,
-/// kept for a few reuses and released when the server stops or the library locks.
-actor VaultStreamFiles: StreamFiles {
-    private let vault: VaultStore
-    private let folder: UUID?
-    private var listings: [UUID?: [String: LibraryItem]] = [:]
-    private var open: [(path: String, file: ReaderStreamFile)] = []
-    private var closed = false
-    init(vault: VaultStore, folder: UUID?) { self.vault = vault; self.folder = folder }
-    func open(_ path: [String]) async throws -> StreamFile {
-        guard !closed, !path.isEmpty else { throw FMError.locked }
-        let key = path.joined(separator: "/")
-        if let index = open.firstIndex(where: { $0.path == key }) {
-            let entry = open.remove(at: index); open.append(entry); entry.file.retain(); return entry.file
-        }
-        var parent = folder
-        for (index, name) in path.enumerated() {
-            let children = try await children(of: parent)
-            guard let item = children[name] else { throw FMError.invalidPath }
-            if index == path.count - 1 {
-                guard !item.folder else { throw FMError.invalidPath }
-                let reader = try await vault.reader(for: item.id)
-                guard !closed else { await vault.release(reader); throw FMError.locked }
-                let file = ReaderStreamFile(reader: reader)
-                file.retain()
-                open.append((key, file))
-                // Keep at most eight readers, never releasing one a response is still reading.
-                while open.count > 8, let index = open.firstIndex(where: { !$0.file.inUse }) {
-                    let old = open.remove(at: index); await vault.release(old.file.reader)
-                }
-                return file
-            }
-            guard item.folder else { throw FMError.invalidPath }
-            parent = item.id
-        }
-        throw FMError.invalidPath
-    }
-    private func children(of parent: UUID?) async throws -> [String: LibraryItem] {
-        if let cached = listings[parent] { return cached }
-        let items = try await vault.list(parent: parent)
-        var map: [String: LibraryItem] = [:]
-        for item in items where map[item.name] == nil { map[item.name] = item }
-        if listings.count > 64 { listings.removeAll() }
-        listings[parent] = map
-        return map
-    }
-    func close() async {
-        closed = true
-        for entry in open { await vault.release(entry.file.reader) }
-        open.removeAll(); listings.removeAll()
-    }
-}
-
-final class ReaderStreamFile: StreamFile, @unchecked Sendable {
-    let reader: CryptoReader
-    var size: UInt64 { reader.size }
-    private let lock = NSLock()
-    private var users = 0
-    init(reader: CryptoReader) { self.reader = reader }
-    func retain() { lock.lock(); users += 1; lock.unlock() }
-    var inUse: Bool { lock.lock(); defer { lock.unlock() }; return users > 0 }
-    func read(offset: UInt64, count: Int) throws -> Data { try reader.read(offset: offset, count: count) }
-    func close() { lock.lock(); users = max(0, users - 1); lock.unlock() }
-}
-
 /// Serves one saved HLS folder to AVPlayer (or VLC) over HTTP on 127.0.0.1, so a downloaded
 /// stream seeks natively, by keyframe, with scrub previews — AVFoundation cannot play an HLS
 /// playlist from a file URL. Nothing is written to disk; private streams are decrypted in
@@ -131,6 +21,9 @@ final class LocalStreamServer: @unchecked Sendable {
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var stopped = false
+    /// The port in use, and how often it had to be opened again.
+    private var port: UInt16?
+    private var reopenings = 0
     private let lock = NSLock()
 
     init(files: StreamFiles) {
@@ -142,31 +35,51 @@ final class LocalStreamServer: @unchecked Sendable {
 
     /// Starts listening and returns the URL of `path` (components relative to the folder).
     func start(path: [String]) async throws -> URL {
-        let parameters = NWParameters.tcp
-        // Only the loopback interface: nothing outside the iPad can reach the server.
-        parameters.requiredInterfaceType = .loopback
-        parameters.allowLocalEndpointReuse = true
-        let listener = try NWListener(using: parameters, on: .any)
-        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
             let once = OnceFlag()
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    guard once.claim() else { return }
-                    if let port = listener.port?.rawValue { continuation.resume(returning: port) } else { continuation.resume(throwing: FMError.unsupported("The local stream player could not start.")) }
-                case let .failed(error): if once.claim() { continuation.resume(throwing: error) }
-                case .cancelled: if once.claim() { continuation.resume(throwing: CancellationError()) }
-                default: break
-                }
-            }
-            lock.lock(); let alreadyStopped = stopped; if !alreadyStopped { self.listener = listener }; lock.unlock()
-            if alreadyStopped { if once.claim() { continuation.resume(throwing: CancellationError()) }; return }
-            listener.start(queue: queue)
+            listen(on: .any) { result in if once.claim() { continuation.resume(with: result) } }
         }
         let encoded = path.map { $0.addingPercentEncoding(withAllowedCharacters: Self.componentCharacters) ?? $0 }.joined(separator: "/")
         guard let url = URL(string: "http://127.0.0.1:\(port)/\(token)/\(encoded)") else { throw FMError.invalidPath }
         return url
+    }
+
+    private func listen(on place: NWEndpoint.Port, answered: @escaping @Sendable (Result<UInt16, Error>) -> Void) {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let parameters = NWParameters(tls: nil, tcp: tcp)
+        // Only the loopback interface: nothing outside the iPad can reach the server.
+        parameters.requiredInterfaceType = .loopback
+        parameters.allowLocalEndpointReuse = true
+        let listener: NWListener
+        do { listener = try NWListener(using: parameters, on: place) } catch { answered(.failure(error)); return }
+        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            switch state {
+            case .ready:
+                guard let port = listener?.port?.rawValue else { answered(.failure(FMError.unsupported("The local stream player could not start."))); return }
+                self?.opened(port); answered(.success(port))
+            case let .failed(error):
+                answered(.failure(error)); listener?.cancel(); self?.reopen()
+            case .cancelled: answered(.failure(CancellationError()))
+            default: break
+            }
+        }
+        lock.lock(); let late = stopped; if !late { self.listener = listener }; lock.unlock()
+        guard !late else { answered(.failure(CancellationError())); return }
+        listener.start(queue: queue)
+    }
+    private func opened(_ port: UInt16) { lock.lock(); self.port = port; lock.unlock() }
+
+    /// iPadOS can take an app's sockets away while it sleeps. The same port is opened again, so the
+    /// address the player already has goes on working.
+    private func reopen() {
+        lock.lock()
+        let place = stopped || reopenings >= 5 ? nil : port.flatMap { NWEndpoint.Port(rawValue: $0) }
+        reopenings += 1
+        lock.unlock()
+        guard let place else { return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in self?.listen(on: place) { _ in } }
     }
 
     static let componentCharacters: CharacterSet = {
@@ -220,7 +133,8 @@ final class LocalStreamServer: @unchecked Sendable {
         }
         lock.lock()
         if stopped { lock.unlock(); task.cancel(); connection.cancel(); return }
-        tasks[id] = task
+        // Over already (its task forgot it): nothing to keep.
+        if connections[id] != nil { tasks[id] = task }
         lock.unlock()
     }
 
@@ -271,15 +185,18 @@ final class LocalStreamServer: @unchecked Sendable {
         case let .partial(first, last): start = first; end = last + 1; status = 206
         }
         let header = LoopbackHTTP.responseHeader(status: status, contentType: type, length: end - start, slice: slice, total: size, keepAlive: request.keepAlive)
-        guard await send(connection, header) else { return false }
-        guard request.method == .get else { return true }
+        guard request.method == .get, end > start else { return await send(connection, header) }
         var offset = start
+        // The header travels with the first bytes: one packet less to wait for.
+        var ahead = Data(header)
         while offset < end {
             guard !Task.isCancelled else { return false }
             let data: Data
             do { data = try file.read(offset: offset, count: Int(min(UInt64(Self.chunk), end - offset))) } catch { return false }
-            guard !data.isEmpty, await send(connection, data) else { return false }
-            offset += UInt64(data.count)
+            guard !data.isEmpty else { return false }
+            ahead.append(data)
+            guard await send(connection, ahead) else { return false }
+            ahead = Data(); offset += UInt64(data.count)
         }
         return true
     }
@@ -288,10 +205,10 @@ final class LocalStreamServer: @unchecked Sendable {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
                 // An idle connection is closed after 30 s; whichever comes first wins.
-                let settled = OnceFlag()
-                queue.asyncAfter(deadline: .now() + .seconds(30)) { if settled.claim() { connection.cancel() } }
+                let idle = DispatchWorkItem { connection.cancel() }
+                queue.asyncAfter(deadline: .now() + .seconds(30), execute: idle)
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { data, _, complete, error in
-                    _ = settled.claim()
+                    idle.cancel()
                     if let data, !data.isEmpty { continuation.resume(returning: data) }
                     else { continuation.resume(returning: complete || error != nil ? nil : Data()) }
                 }
@@ -314,25 +231,4 @@ final class OnceFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
     func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
-}
-
-/// Saved adaptive streams: `Name-offline/Play.m3u8` with relative segment and key paths.
-enum SavedStream {
-    /// True for an HLS playlist or DASH manifest the app serves over loopback instead of a
-    /// file URL (AVFoundation plays HLS only over HTTP; VLC reads private DASH folders this way).
-    static func isPlaylist(_ name: String) -> Bool {
-        ["m3u8", "m3u", "mpd"].contains((name as NSString).pathExtension.lowercased())
-    }
-    /// The files and entry path for a playlist being opened, public or private.
-    static func source(for file: OpenFile, vault: VaultStore) async throws -> (StreamFiles, [String])? {
-        guard isPlaylist(file.entry.name) else { return nil }
-        if let url = file.url, url.isFileURL {
-            return (FolderStreamFiles(root: url.deletingLastPathComponent()), [url.lastPathComponent])
-        }
-        if let id = file.entry.vaultID {
-            let item = try await vault.item(id)
-            return (VaultStreamFiles(vault: vault, folder: item.parent), [item.name])
-        }
-        return nil
-    }
 }

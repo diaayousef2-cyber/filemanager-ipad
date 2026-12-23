@@ -35,6 +35,14 @@ enum VideoRendering {
             .transformed(by: CGAffineTransform(scaleX: output.width / max(1, crop.width), y: output.height / max(1, crop.height)))
     }
 
+    /// One decoded picture with the edits' look (files Apple's compositions cannot open).
+    static func edited(_ image: CGImage, edits: VideoEdits, maxSide: Double = 7680) throws -> CGImage {
+        let source = CIImage(cgImage: image), output = outputSize(upright: source.extent.size, edits: edits, maxSide: maxSide)
+        let look = render(source, edits: edits, output: output)
+        guard let made = context.createCGImage(look, from: CGRect(origin: .zero, size: output)) else { throw FMError.invalidData }
+        return made
+    }
+
     static func composition(asset: AVAsset, edits: VideoEdits, maxSide: Double = 3840) async throws -> AVVideoComposition {
         let output = try await sizes(asset: asset, edits: edits, maxSide: maxSide).output
         let base = try await AVVideoComposition(applyingFiltersTo: asset) { parameters in
@@ -101,6 +109,14 @@ enum VideoRendering {
             colorPrimaries: base.colorPrimaries, colorTransferFunction: base.colorTransferFunction, colorYCbCrMatrix: base.colorYCbCrMatrix,
             customVideoCompositorClass: base.customVideoCompositorClass, frameDuration: duration, instructions: base.instructions,
             renderScale: base.renderScale, renderSize: base.renderSize, sourceTrackIDForFrameTiming: kCMPersistentTrackID_Invalid))
+    }
+
+    /// The same composition rendered in other colors.
+    static func colored(_ base: AVVideoComposition, primaries: String?, transfer: String?, matrix: String?) -> AVVideoComposition {
+        AVVideoComposition(configuration: AVVideoComposition.Configuration(
+            colorPrimaries: primaries, colorTransferFunction: transfer, colorYCbCrMatrix: matrix,
+            customVideoCompositorClass: base.customVideoCompositorClass, frameDuration: base.frameDuration, instructions: base.instructions,
+            renderScale: base.renderScale, renderSize: base.renderSize, sourceTrackIDForFrameTiming: base.sourceTrackIDForFrameTiming))
     }
 
     /// Use an exact period for decimal and NTSC rates. Rounding a frame's *period*

@@ -2,7 +2,7 @@ import AVFoundation
 import VLCKit
 import FileManagerCore
 
-/// Sound on and off, profiles and extra volume, and levels to draw.
+/// Sound on and off, profiles and extra volume.
 extension PlaybackController {
     // MARK: On and off
 
@@ -30,7 +30,7 @@ extension PlaybackController {
     private func updateSound() {
         player?.isMuted = muted; vlc?.audio?.isMuted = scrubbing || muted
         if isShortVideoRepeat { syncLoop() }
-        MediaSession.shared.changed(self)
+        announce()
     }
 
     // MARK: Profile and volume boost
@@ -62,8 +62,8 @@ extension PlaybackController {
 
     /// Nil when nothing is to be done to the sound: the item then plays without a tap.
     func soundMix(for asset: AVAsset) async -> AVAudioMix? {
-        guard !streamed, !sound.neutral || meterUsers > 0 else { return nil }
-        return await SoundTap.mix(for: asset, settings: sound, meter: meter)
+        guard !streamed, !sound.neutral else { return nil }
+        return await SoundTap.mix(for: asset, settings: sound)
     }
 
     /// VLC has an equalizer but no compressor: Night there is less bass and clearer speech, without
@@ -78,18 +78,4 @@ extension PlaybackController {
         for band in equalizer.bands { band.amplification = Float(min(20, max(-20, sound.gain(at: Double(band.frequency))))) }
         player.equalizer = equalizer
     }
-
-    // MARK: Levels
-
-    /// Between these two calls levels are measured (Apple's decoder only). Only for a view that
-    /// shows them: it costs a tap on the audio.
-    func beginMetering() { meterUsers += 1; if meterUsers == 1, sound.neutral { applySound() } }
-    func endMetering() {
-        guard meterUsers > 0 else { return }
-        meterUsers -= 1
-        if meterUsers == 0, sound.neutral, !stopped { applySound() }
-    }
-    /// The loudest sample since the last call, 0…1, for a display that asks at its own pace; nil
-    /// where levels cannot be measured (VLC, saved streams): the waveform is all there is then.
-    func soundLevel() -> Float? { usingVLC || streamed || meterUsers == 0 ? nil : (playing ? meter.take() : 0) }
 }

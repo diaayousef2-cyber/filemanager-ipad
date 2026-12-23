@@ -419,71 +419,11 @@ import FileManagerCore
         XCTAssertEqual(p.duration, originalLength, accuracy: 0.01)
     }
 
-    func testVLCTwoSecondRepeatFallback() async throws {
-        // An explicit opt-out still uses ordinary VLC. AAC priming alone is no longer
-        // sufficient to force this path when seamless repeats are enabled.
-        let key = PlaybackController.seamlessVLCKey, prior = UserDefaults.standard.object(forKey: key)
-        UserDefaults.standard.set(false, forKey: key)
-        defer { if let prior { UserDefaults.standard.set(prior, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let model = AppModel.testing(root); await model.start()
-        let stage = model.stage
-        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
-        model.muteAllMedia = false
-        let url = try model.publicStore.fileURL("Projects/audible.mp4")
-        try WorkspaceDebugFixture.copyLoopVideo(url, name: "fallback")
-        let entry = ExplorerEntry(id: "Projects/audible.mp4", name: "audible.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/audible.mp4")
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
-        window.windowLevel = .alert + 1; window.isHidden = false
-        defer { window.isHidden = true; window.rootViewController = nil }
-        var state = PreviewWorkspace.fresh; state.usingVLC = true; state.repeatMode = .one; state.wasPlaying = true
-        let opened = try await model.open(entry)
-        XCTAssertTrue(stage.open(opened, queue: [entry], state: state))
-        let p = try XCTUnwrap(stage.mainItem?.playback)
-        try await waitUntil("audible VLC is playing") { p.duration > 0 && p.vlc?.hasVideoOut == true && !(p.vlc?.audioTracks.isEmpty ?? true) }
-        let decoder = try XCTUnwrap(p.vlc)
-        var previous = p.seconds, highest = p.seconds, turns = 0
-        var lastCut: CFTimeInterval?
-        var rawPrevious = decoder.time.value?.doubleValue ?? -1, rawTurns = 0
-        var measuredOutput = false
-        let deadline = CACurrentMediaTime() + 14
-        while turns < 3, CACurrentMediaTime() < deadline {
-            let current = p.seconds
-            let raw = decoder.time.value?.doubleValue ?? -1
-            if raw >= 0 { if rawPrevious > 1500, raw < 500 { rawTurns += 1 }; rawPrevious = raw }
-            highest = max(highest, current)
-            if previous > 1.5 && current < 0.5 {
-                turns += 1
-                let now = CACurrentMediaTime()
-                if let lastCut { XCTAssertGreaterThan(now - lastCut, 1.75, "native fallback must not skip half a clip") }
-                lastCut = now
-                XCTAssertGreaterThan(highest, 1.5)
-                if !measuredOutput {
-                    measuredOutput = true
-                    // Give the new output one natural display frame; a seek
-                    // notification may precede the first vout presentation.
-                    try await Task.sleep(for: .milliseconds(84))
-                    let first = root.appendingPathComponent("native-first.png")
-                    decoder.saveVideoSnapshot(at: first.path, withWidth: 48, andHeight: 32)
-                    let green = try await checkPicture(first, first: true)
-                    try await Task.sleep(for: .milliseconds(350))
-                    let next = root.appendingPathComponent("native-motion.png")
-                    decoder.saveVideoSnapshot(at: next.path, withWidth: 48, andHeight: 32)
-                    let moved = try await checkPicture(next, first: nil)
-                    XCTAssertGreaterThan(moved, green + 8, "the native picture moves after the actual seek")
-                }
-                highest = current
-            }
-            previous = current
-            XCTAssertTrue(p.vlc === decoder)
-            XCTAssertEqual(p.vlcPlayers.count, 1)
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        print("VLC_FALLBACK visibleTurns=\(turns) decoderTurns=\(rawTurns) raw=\(rawPrevious) visible=\(p.seconds) playing=\(p.playing)")
-        XCTAssertEqual(turns, 3, "native fallback repeats complete passes, without claiming seamless audio")
-        XCTAssertFalse(p.continuousRepeat)
+    /// Clips no endless file can be made of (and everything longer) take turns between two players.
+    func testVLCTwoSecondRepeatWithWaitingPlayer() async throws {
+        PlaybackController.repeatsInMemory = false
+        defer { PlaybackController.repeatsInMemory = true }
+        try await runLoopFixture(frames: 24, segment: 0..<24)
     }
 
     private func runLoopFixture(frames: Int, segment: Range<Int>) async throws {
@@ -627,8 +567,10 @@ import FileManagerCore
             guard incoming !== outgoing else { XCTFail("No prepared handoff on \(label) pass \(pass)"); return }
             XCTAssertFalse(waitingAtCut, "playback stalled at the handoff on pass \(pass)")
             XCTAssertTrue(nearEnd, "pass \(pass) played through the last second")
-            XCTAssertEqual((outgoing.drawable as? UIView)?.alpha, 0)
-            XCTAssertEqual((incoming.drawable as? UIView)?.alpha, 1)
+            // The old picture stays a moment behind the new one: nothing black between them.
+            let canvas = try XCTUnwrap(incoming.drawable as? UIView)
+            XCTAssertEqual(canvas.alpha, 1)
+            XCTAssertTrue(canvas.superview?.subviews.last === canvas, "the player that took over is on top")
             XCTAssertTrue(incoming.hasVideoOut, "the visible player needs a live video output")
             XCTAssertTrue((incoming.drawable as? UIView)?.window != nil)
             XCTAssertGreaterThanOrEqual(p.seconds, start - 0.001)

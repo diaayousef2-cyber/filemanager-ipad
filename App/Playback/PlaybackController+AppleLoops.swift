@@ -17,22 +17,6 @@ extension PlaybackController {
         return abs(timeline.start - loop.start) < 0.01 && abs(timeline.end - loop.end) < 0.01
     }
 
-    /// A copy without a timeline for its A–B loop (a saved stream, an edited recording) turns by
-    /// a seek exactly when it reaches B.
-    func updateBoundary() {
-        if let boundaryObserver, let player { player.removeTimeObserver(boundaryObserver) }
-        boundaryObserver = nil
-        guard let player, timeline == nil, let loop = loopApplied, !loop.full else { return }
-        boundaryObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: Self.time(loop.end))], queue: .main) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, let loop = self.loopApplied, !loop.full, self.timeline == nil, self.playing, !self.scrubbing,
-                      self.pending == nil, self.buildTask == nil, !self.seeks.busy else { return }
-                self.loopTurned(whole: false)
-                self.seekItem(to: loop.start, media: loop.start, resume: true)
-            }
-        }
-    }
-
     func cancelBuild() {
         buildTask?.cancel(); buildTask = nil
         buildToken &+= 1; replacingForSeek = false
@@ -88,11 +72,14 @@ extension PlaybackController {
         cancelSwitch()
         let requested = replacingForSeek
         replacingForSeek = false
+        // The finger went on while the copy was built.
+        let place = requested && scrubbing ? seconds : place
         // A plain item cannot join the queue at a nonzero source time. Keep
         // the current plain decoder when a composition couldn't be built.
         if built.timeline == nil, let loop = loopApplied {
             unbuildable = loop
             if timeline == nil {
+                updateBoundary(); prepareNativeStandby()
                 let now = playerSeconds ?? seconds
                 if requested || now >= loop.end {
                     let target = requested ? place : loop.start
@@ -137,7 +124,7 @@ extension PlaybackController {
             finishSeek()
         }
         if transport.wantsPlay, !suspended, queue.rate == 0 { queue.playImmediately(atRate: effectiveRate) }
-        MediaSession.shared.timeChanged(self)
+        announceTime()
     }
 
     func cancelSwitch() {
@@ -152,6 +139,7 @@ extension PlaybackController {
             queue.actionAtItemEnd = .none
             if switching.item !== queue.currentItem { queue.remove(switching.item) }
         }
+        updateBoundary()
     }
 
     /// The copy that goes on after a long loop's timeline: all passes, queued for its end.
@@ -183,7 +171,7 @@ extension PlaybackController {
     /// timeline holds the tracks it was built with — a timeline with them takes over where it is.
     func applySelection(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup, for characteristic: AVMediaCharacteristic) {
         selections[characteristic] = (group, option)
-        if timeline == nil, let item = currentItem, item.asset === asset { item.select(option, in: group) }
+        if timeline == nil, let item = currentItem, item.asset === asset { item.select(option, in: group); nativeStandby?.player.currentItem?.select(option, in: group) }
         if timeline != nil || pending != nil || buildTask != nil { rebuildNative(at: seconds) }
     }
 }

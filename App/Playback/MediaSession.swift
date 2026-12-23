@@ -25,6 +25,9 @@ import FileManagerCore
     private var audioObservers: [NSObjectProtocol] = []
     private var artwork: (id: String, art: MPMediaItemArtwork?)?
     private var artworkTask: Task<Void, Never>?
+    /// The system hears of a jump at most once a second: a clip of half a second repeats faster.
+    private var jumpAt: CFTimeInterval = 0
+    private var jumpWork: DispatchWorkItem?
     private var deactivation: Task<Void, Never>?
     private struct Weak { weak var value: PlaybackController? }
     private var volumeObservation: NSKeyValueObservation?
@@ -32,10 +35,6 @@ import FileManagerCore
     static let volumeChanged = Notification.Name("MediaSession.volumeChanged")
 
     private var live: [PlaybackController] { controllers.compactMap(\.value).filter { !$0.stopped } }
-
-    func refreshLoops(vlc: Bool) {
-        for player in live where player.usingVLC == vlc { player.loopPreferenceChanged() }
-    }
 
     func register(_ controller: PlaybackController) {
         controllers.removeAll { $0.value == nil || $0.value === controller }
@@ -53,6 +52,7 @@ import FileManagerCore
         changed(nil)
         if live.isEmpty {
             volumeObservation?.invalidate(); volumeObservation = nil
+            jumpWork?.cancel(); jumpWork = nil
             artworkTask?.cancel(); artworkTask = nil; artwork = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
@@ -86,6 +86,13 @@ import FileManagerCore
         else { await audioUpdate?.value }
     }
 
+    /// A silent preview must not stop another app's music: the session mixes while nothing is heard.
+    func prepareSilence() async {
+        guard !interrupted, live.isEmpty, mixingNow == nil else { return }
+        mixingNow = true
+        await audio(.active(mixing: true)).value
+    }
+
     func systemInterruptionBegan() {
         guard !interrupted else { return }
         interrupted = true; audioEpoch &+= 1; mixingNow = nil
@@ -117,6 +124,14 @@ import FileManagerCore
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
             guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
             MainActor.assumeIsolated { for player in self?.live ?? [] { player.pause(user: false) } }
+        })
+        // The media server died and every player with it: they are made again where they were.
+        audioObservers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.audioEpoch &+= 1; self.mixingNow = nil
+                for player in self.live { player.mediaServicesReset() }
+            }
         })
     }
 
@@ -166,7 +181,17 @@ import FileManagerCore
     /// Updating time shouldn't reselect the primary player, reconfigure audio,
     /// or regenerate lock-screen artwork.
     func timeChanged(_ controller: PlaybackController) {
-        guard primary === controller, !controller.stopped else { return }
+        guard primary === controller, !controller.stopped, jumpWork == nil else { return }
+        let wait = jumpAt + 1 - CACurrentMediaTime()
+        guard wait <= 0 else {
+            let work = DispatchWorkItem { [weak self, weak controller] in
+                MainActor.assumeIsolated { self?.jumpWork = nil; if let self, let controller { self.timeChanged(controller) } }
+            }
+            jumpWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+            return
+        }
+        jumpAt = CACurrentMediaTime()
         let center = MPNowPlayingInfoCenter.default()
         guard var info = center.nowPlayingInfo else { publish(); return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = controller.seconds
@@ -222,10 +247,15 @@ import FileManagerCore
             guard let self, !Task.isCancelled, self.artwork?.id == id else { return }
             self.artworkTask = nil
             if let image {
-                let art = MPMediaItemArtwork(boundsSize: image.size, requestHandler: { _ in image })
+                let art = Self.artwork(image)
                 self.artwork = (id, art); self.publish()
             }
         }
+    }
+
+    /// The system asks for the picture on a thread of its own, so the closure belongs to no actor.
+    nonisolated private static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
     private func installCommands() {

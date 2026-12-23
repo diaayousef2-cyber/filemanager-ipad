@@ -17,7 +17,9 @@ extension PlaybackController {
         if duration > 0, seconds >= duration - 0.05, loop?.complete != true { seek(0) }
         transport.run()
         if user { resumedFrom = nil }
-        if let vlc {
+        if usingVLC, successor?.inStep == false {
+            // The file is being opened again where it should go on: that player starts by itself.
+        } else if let vlc {
             frameToken &+= 1; frameBusy = false
             // Stopped at the end: VLC plays on only by opening the file again.
             if vlcHasPlayed, vlc.state == .stopped { reopenVLC(vlc, at: seconds < duration - 0.05 ? seconds : 0) }
@@ -30,8 +32,11 @@ extension PlaybackController {
             // Resume can be followed by a jump straight to the last seconds.
             // Start warming now, without first arming a competing rewind.
             syncLoop()
-        } else { player?.playImmediately(atRate: effectiveRate) }
-        MediaSession.shared.changed(self)
+        } else {
+            if timeline == nil, loopApplied != nil { updateBoundary() }
+            player?.playImmediately(atRate: effectiveRate); prepareNativeStandby()
+        }
+        announce()
         if user { intent?(.play) }
     }
 
@@ -51,8 +56,8 @@ extension PlaybackController {
         cancelTurn(); lastReport = nil; continuousReport = nil
         notePosition()
         // Quick pauses and plays do not each write the positions; closing and leaving the app do.
-        if was { ResumeCenter.shared.flush(for: file.entry, ifOlderThan: 30) }
-        MediaSession.shared.changed(self)
+        if was, !preview { ResumeCenter.shared.flush(for: file.entry, ifOlderThan: 30) }
+        announce()
         if user { intent?(.pause) }
     }
 
@@ -63,7 +68,7 @@ extension PlaybackController {
         transport.leaveEnd()
         if let vlc, vlcHasPlayed, vlc.state == .stopped {
             guard transport.play() else { return }
-            transport.run(); reopenVLC(vlc, at: 0); MediaSession.shared.changed(self); return
+            transport.run(); reopenVLC(vlc, at: 0); announce(); return
         }
         transport.playAfterSeek(); seek(0); if !scrubbing, !seeks.busy { finishSeek() }
     }
@@ -80,7 +85,7 @@ extension PlaybackController {
         guard !stopped else { return }
         if usingVLC { applyVLCColors(); return }
         player?.isMuted = muted
-        MediaSession.shared.changed(self)
+        announce()
         filterTask?.cancel()
         guard file.entry.kind == .video, let target = playingAsset, duration > 0, !streamed else { return }
         let captured = edits
@@ -89,7 +94,7 @@ extension PlaybackController {
         if target !== asset { composition = nil }
         if captured.visualIdentity {
             composition = nil
-            if currentItem?.videoComposition != nil { currentItem?.videoComposition = nil }
+            for item in [currentItem, nativeStandby?.player.currentItem] where item?.videoComposition != nil { item?.videoComposition = nil }
             return
         }
         filterTask = Task {
@@ -99,7 +104,7 @@ extension PlaybackController {
                 try Task.checkCancellation(); guard !stopped, !usingVLC else { return }
                 // Built for the copy playing; a plain copy of the file keeps it for later ones too.
                 if target === asset { composition = look }
-                if currentItem?.asset === target { currentItem?.videoComposition = look }
+                for item in [currentItem, nativeStandby?.player.currentItem] where item?.asset === target { item?.videoComposition = look }
                 if !playing, !scrubbing, !seeks.busy, !replacingForSeek, let item = currentItem, item.asset === target {
                     await item.seek(to: item.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
                 }
@@ -112,7 +117,7 @@ extension PlaybackController {
         for player in vlcPlayers { applyVLCColors(player) }
         vlc.audio?.isMuted = scrubbing || muted
         if isShortVideoRepeat { syncLoop() }
-        MediaSession.shared.changed(self)
+        announce()
     }
     func applyVLCColors(_ player: VLCMediaPlayer) {
         let enabled = edits.contrast != 1 || edits.brightness != 0 || edits.saturation != 1

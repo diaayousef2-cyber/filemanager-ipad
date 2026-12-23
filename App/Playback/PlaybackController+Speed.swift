@@ -6,9 +6,6 @@ import FileManagerCore
 /// pitch stays natural (Apple's spectral stretching, VLC's time stretching). It is kept across
 /// loops, seeks, a change of decoder and the next item in a queue.
 extension PlaybackController {
-    /// Settings → Media: the speed media open at.
-    static var defaultSpeed: Double { PlaybackSpeed.bounded(UserDefaults.standard.object(forKey: PlaybackSpeed.defaultKey) as? Double ?? 1) }
-
     /// The speed chosen (`boosted` plays at 2× for as long as a finger holds). Published as `rate`.
     var speed: Double { PlaybackSpeed.rounded(Double(rate)) }
     var effectiveRate: Float { boosted ? max(min(2, Float(speedRange.upperBound)), rate) : rate }
@@ -33,7 +30,7 @@ extension PlaybackController {
         }
         speedWork?.cancel(); speedWork = nil
         changeSpeed(at: position)
-        MediaSession.shared.changed(self)
+        announce()
         if user { rememberChoices(); intent?(.rate(rate)) }
     }
     func setRate(_ value: Float, user: Bool = true) { setSpeed(Double(value), user: user) }
@@ -49,7 +46,12 @@ extension PlaybackController {
             if clockFiltered { repeatClock.reset(seconds: continuousRepeat ? repeatClock.seconds : position, at: CACurrentMediaTime()) }
             continuousReport = nil
             if lastReport != nil { lastReport = (position, CACurrentMediaTime()); if !continuousRepeat { scheduleTurn() } }
-        } else if let player, player.rate != effectiveRate { player.rate = effectiveRate }
+            for waiting in standbys where waiting.player.rate != effectiveRate { waiting.player.rate = effectiveRate }
+        } else if let player, player.rate != effectiveRate {
+            cancelNativeTurn()
+            player.rate = effectiveRate
+            if timeline == nil, loopApplied != nil { updateBoundary() }
+        }
     }
 
     /// Holding a finger on the video plays at 2× until it lifts.
@@ -58,7 +60,7 @@ extension PlaybackController {
         let position = timelinePosition()
         boosted = value
         changeSpeed(at: position)
-        MediaSession.shared.timeChanged(self)
+        announceTime()
     }
 
     /// What the item can do, once it is known: some streams play no faster than 2×.
