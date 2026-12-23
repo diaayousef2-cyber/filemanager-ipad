@@ -12,9 +12,6 @@
 #if defined(__linux__)
 #include <sys/sysmacros.h>
 #endif
-#if defined(_WIN32)
-#include "WindowsHost.h"
-#endif
 
 // A persistent download intent refers to an inode. A copying move or a
 // check-then-overwrite rename would silently break that invariant.
@@ -23,8 +20,6 @@ int fm_download_rename_exclusive(const char *from, const char *to) {
     return renamex_np(from, to, RENAME_EXCL) == 0 ? 0 : errno;
 #elif defined(__linux__)
     return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0 ? 0 : errno;
-#elif defined(_WIN32)
-    return fm_windows_rename(from, to);
 #else
     (void)from; (void)to;
     return ENOTSUP;
@@ -50,8 +45,6 @@ int fm_download_object(const char *path, FMDownloadObject *out) {
     out->device = makedev(s.stx_dev_major, s.stx_dev_minor); out->inode = s.stx_ino;
     out->birth_seconds = s.stx_btime.tv_sec; out->birth_nanos = s.stx_btime.tv_nsec;
     out->bytes = (int64_t)s.stx_size; out->directory = S_ISDIR(s.stx_mode);
-#elif defined(_WIN32)
-    return fm_windows_object(path, out);
 #else
     (void)path; (void)out; return ENOTSUP;
 #endif
@@ -91,8 +84,6 @@ int fm_download_publish_in(const char *from, const char *directory, const char *
     }
     (void)close(fd);
     return code;
-#elif defined(_WIN32)
-    return fm_windows_publish_in(from, directory, name, device, inode);
 #else
     (void)from; (void)directory; (void)name; (void)device; (void)inode; return ENOTSUP;
 #endif

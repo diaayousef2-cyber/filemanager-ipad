@@ -62,7 +62,6 @@ final class JournalInput {
                 offset += amount
                 return buffer[start..<(start + amount)]
             }
-            if result.isEmpty { result.reserveCapacity(count) }
             result.append(buffer[start..<(start + amount)])
             cursor += amount
             offset += amount
