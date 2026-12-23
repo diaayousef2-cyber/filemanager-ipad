@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import FileManagerCore
 
 /// Marks drawn on the timeline track, in seconds.
@@ -28,6 +29,7 @@ struct PrecisionTimeline: UIViewRepresentable {
         slider.sample = sample
         slider.marks = marks
         slider.compact = compact
+        slider.tintColor = Design.uiAccent
         slider.setPosition(seconds: seconds, duration: duration, rate: rate)
     }
 }
@@ -50,7 +52,6 @@ final class PrecisionSlider: UIControl {
     /// Between `began` and `ended`: every drag that begins also ends, exactly once.
     private var dragging = false
     private var startY = 0.0, lastX = 0.0, position = 0.0, lastRate = 1.0
-    private let feedback = UISelectionFeedbackGenerator()
     private let trackLayer = CALayer()
     private let bufferLayer = CALayer()
     private let loopLayer = CALayer()
@@ -61,11 +62,12 @@ final class PrecisionSlider: UIControl {
     private var rate = 0.0
     private var link: CADisplayLink?
     private var refreshRate: Float = 0
+    private var described = -1
     override var isHidden: Bool { didSet { if isHidden != oldValue { updateLink() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        tintColor = .systemIndigo
+        tintColor = Design.uiAccent
         isAccessibilityElement = true
         accessibilityTraits = .adjustable
         accessibilityLabel = "Playback position"
@@ -87,7 +89,7 @@ final class PrecisionSlider: UIControl {
         let traits = traitCollection
         trackLayer.backgroundColor = UIColor.label.withAlphaComponent(0.22).resolvedColor(with: traits).cgColor
         bufferLayer.backgroundColor = UIColor.label.withAlphaComponent(0.2).resolvedColor(with: traits).cgColor
-        fillLayer.backgroundColor = (tintColor ?? .systemIndigo).resolvedColor(with: traits).cgColor
+        fillLayer.backgroundColor = tintColor.resolvedColor(with: traits).cgColor
         chapterLayers.forEach { $0.backgroundColor = UIColor.black.withAlphaComponent(0.55).cgColor }
     }
 
@@ -98,13 +100,21 @@ final class PrecisionSlider: UIControl {
         if isEnabled != enabled { isEnabled = enabled; if !enabled { finishDrag() } }
         let value = seconds.isFinite ? max(0, seconds) : 0
         if length != self.duration { self.duration = length; setNeedsLayout() }
-        if !dragging { accessibilityValue = String(format: "%.0f seconds", min(length, value)) }
+        if !dragging { describe(min(length, value)) }
         self.rate = rate.isFinite && rate > 0 && length > 0 ? rate : 0
         // A drag whose finger is gone (its end never came): the thumb follows the player again.
         if dragging, !isTracking { finishDrag() }
         updateLink()
         guard !dragging else { return }
         show(self.rate > 0 ? sample?() ?? value : value)
+    }
+
+    /// Formatted only when a spoken second passed, not with each of the player's reports.
+    private func describe(_ seconds: Double) {
+        let whole = Int(min(1e9, max(0, seconds.isFinite ? seconds : 0)))
+        guard whole != described else { return }
+        described = whole
+        accessibilityValue = PlayerTime.spoken(seconds)
     }
 
     private func show(_ seconds: Double) {
@@ -164,7 +174,11 @@ final class PrecisionSlider: UIControl {
         super.layoutSubviews()
         updateLink()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        place()
+        CATransaction.commit()
+    }
+
+    private func place() {
         let track = self.track, height = track.height
         func x(_ time: Double) -> CGFloat { track.minX + track.width * CGFloat(duration > 0 ? min(1, max(0, time / duration)) : 0) }
         trackLayer.frame = track; trackLayer.cornerRadius = height / 2
@@ -203,7 +217,7 @@ final class PrecisionSlider: UIControl {
         let point = touch.location(in: self)
         startY = point.y; lastX = point.x; lastRate = 1
         position = fraction * duration
-        dragging = true; feedback.prepare(); began?(); updateLink()
+        setDragging(true); began?(); updateLink()
         // Away from the thumb, the thumb goes to the finger first.
         let thumbX = track.minX + track.width * CGFloat(fraction)
         if abs(point.x - thumbX) > 28 {
@@ -220,7 +234,7 @@ final class PrecisionSlider: UIControl {
         let point = touch.location(in: self), rate = PrecisionScrub.rate(verticalDistance: startY - point.y)
         position = PrecisionScrub.advance(position: position, delta: point.x - lastX, width: track.width, duration: duration, rate: rate)
         lastX = point.x
-        if rate != lastRate { feedback.selectionChanged(); lastRate = rate }
+        if rate != lastRate { Haptics.select(); lastRate = rate }
         fraction = duration > 0 ? position / duration : 0
         setNeedsLayout()
         changed?(position, rate)
@@ -237,10 +251,20 @@ final class PrecisionSlider: UIControl {
         updateLink()
     }
 
+    /// The track and thumb grow under the finger and shrink back.
+    private func setDragging(_ value: Bool) {
+        dragging = value
+        guard window != nil, bounds.width > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Design.Motion.fadeDuration); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        place()
+        CATransaction.commit()
+    }
+
     private func finishDrag() {
         guard dragging else { return }
-        dragging = false; ended?(); setNeedsLayout()
-        accessibilityValue = String(format: "%.0f seconds", fraction * duration)
+        setDragging(false); ended?(); setNeedsLayout()
+        describe(fraction * duration)
         updateLink()
     }
 
@@ -251,7 +275,7 @@ final class PrecisionSlider: UIControl {
         began?()
         let target = min(duration, max(0, fraction * duration + delta))
         fraction = target / duration; setNeedsLayout()
-        accessibilityValue = String(format: "%.0f seconds", target)
+        describe(target)
         changed?(target, 1); ended?()
     }
 }

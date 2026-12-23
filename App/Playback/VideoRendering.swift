@@ -44,9 +44,13 @@ enum VideoRendering {
     }
 
     static func composition(asset: AVAsset, edits: VideoEdits, maxSide: Double = 3840) async throws -> AVVideoComposition {
-        let output = try await sizes(asset: asset, edits: edits, maxSide: maxSide).output
+        try await composition(asset: asset, output: sizes(asset: asset, edits: edits, maxSide: maxSide).output) { edits }
+    }
+
+    /// `look` is asked for every picture: an editor's sliders show at once, without a new composition.
+    static func composition(asset: AVAsset, output: CGSize, look: @escaping @Sendable () -> VideoEdits) async throws -> AVVideoComposition {
         let base = try await AVVideoComposition(applyingFiltersTo: asset) { parameters in
-            AVCIImageFilteringResult(resultImage: render(parameters.sourceImage, edits: edits, output: output), ciContext: context)
+            AVCIImageFilteringResult(resultImage: render(parameters.sourceImage, edits: look(), output: output), ciContext: context)
         }
         // The filter composition renders at the source size; the configuration sets ours.
         let configuration = AVVideoComposition.Configuration(
@@ -109,6 +113,11 @@ enum VideoRendering {
             colorPrimaries: base.colorPrimaries, colorTransferFunction: base.colorTransferFunction, colorYCbCrMatrix: base.colorYCbCrMatrix,
             customVideoCompositorClass: base.customVideoCompositorClass, frameDuration: duration, instructions: base.instructions,
             renderScale: base.renderScale, renderSize: base.renderSize, sourceTrackIDForFrameTiming: kCMPersistentTrackID_Invalid))
+    }
+
+    /// The same composition as another object: given to a paused item, it draws its picture again.
+    static func again(_ base: AVVideoComposition) -> AVVideoComposition {
+        colored(base, primaries: base.colorPrimaries, transfer: base.colorTransferFunction, matrix: base.colorYCbCrMatrix)
     }
 
     /// The same composition rendered in other colors.

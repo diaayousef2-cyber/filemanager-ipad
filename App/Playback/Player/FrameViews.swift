@@ -8,13 +8,13 @@ struct FrameReadout: View {
     var body: some View {
         let fps = playback.fps
         HStack(spacing: 10) {
-            Label("Frame " + FrameMath.frame(at: clock.seconds, fps: fps).formatted() + " of " + max(0, playback.frameCount - 1).formatted(), systemImage: "film")
+            Text("Frame " + FrameMath.frame(at: clock.seconds, fps: fps).formatted() + " of " + max(0, playback.frameCount - 1).formatted())
             Text(FrameMath.timecode(clock.seconds, fps: fps)).monospacedDigit()
             Text(fps.formatted(.number.precision(.fractionLength(0...3))) + " fps").foregroundStyle(.white.opacity(0.7))
             if playback.frameRate <= 0 { Image(systemName: "questionmark.circle").foregroundStyle(Design.warning).accessibilityLabel("Frame rate guessed") }
         }
         .font(.subheadline.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
-        .padding(.horizontal, 14).padding(.vertical, 7).background(.black.opacity(0.5), in: Capsule())
+        .lineLimit(1).minimumScaleFactor(0.7).frame(minHeight: 32)
         .accessibilityElement(children: .combine).accessibilityIdentifier("frame.readout")
     }
 }

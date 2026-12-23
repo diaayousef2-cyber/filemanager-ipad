@@ -1,4 +1,4 @@
-// The media stage (MediaStagePolicy.swift): the window state machine under random operation
+// The media stage (core folder Stage/): the window state machine under random operation
 // sequences, layout of docks and floating pictures, throwing, resizing, pinching and arranging.
 import Foundation
 import Core
@@ -9,6 +9,7 @@ enum StageChecks {
         stateFuzz(seed: seed, cases: max(200, cases / 10))
         geometryFuzz(seed: seed &+ 1, cases: cases)
         groupFuzz(seed: seed &+ 2, cases: max(500, cases / 20))
+        StageControlChecks.run(seed: seed &+ 3, cases: cases)
     }
 
     /// Picture groups: random groups opened on random stages (adding or replacing) keep the stage

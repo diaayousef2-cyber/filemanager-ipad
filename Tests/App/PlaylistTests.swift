@@ -87,7 +87,7 @@ import FileManagerCore
         stage.setCovered(false)
         let deadline = Date().addingTimeInterval(8)
         while leftItem.image == nil, leftItem.error == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertNotNil(leftItem.image); XCTAssertFalse(leftItem.imagePaused); XCTAssertTrue(stage.maintenanceClockActive)
+        XCTAssertNotNil(leftItem.image); XCTAssertFalse(leftItem.imagePaused); XCTAssertFalse(stage.maintenanceClockActive, "one photo without an album's slideshow needs no clock")
         XCTAssertFalse(rightItem.displayStarted); XCTAssertNil(rightItem.playback?.asset)
         stage.minimize(leftItem.id)
         XCTAssertFalse(stage.maintenanceClockActive); XCTAssertNil(leftItem.image); XCTAssertNil(leftItem.poster, "A shelf poster must not alias the full bitmap")

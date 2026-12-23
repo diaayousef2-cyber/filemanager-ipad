@@ -19,6 +19,10 @@ enum MediaOutputName {
 /// files in a "<video> Frames" folder beside the video, one at a time so memory stays flat.
 @MainActor enum FrameExport {
     static let limit = 600
+    /// A saved stream is no single file a frame could be read from.
+    static func possible(_ playback: PlaybackController) -> Bool {
+        playback.file.entry.kind == .video && !playback.streamed && (playback.asset != nil || playback.usingVLC)
+    }
 
     static func save(_ frames: [Int], playback: PlaybackController, entry: ExplorerEntry, model: AppModel, failed: @escaping @MainActor (String) -> Void) {
         guard !frames.isEmpty, playback.duration > 0 else { return }

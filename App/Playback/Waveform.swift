@@ -111,7 +111,7 @@ struct WaveformView: View {
                 for index in Int(Double(bar) * step)..<min(peaks.count, Int(Double(bar + 1) * step) + 1) { peak = max(peak, peaks[index]) }
                 let height = max(2, CGFloat(peak) * size.height)
                 let rect = CGRect(x: CGFloat(bar) * width + 0.5, y: (size.height - height) / 2, width: max(1, width - 1), height: height)
-                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(rect.midX <= played ? Color.indigo : Color.white.opacity(0.3)))
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(rect.midX <= played ? Design.accent : Color.white.opacity(0.3)))
             }
         }
         .accessibilityHidden(true)
