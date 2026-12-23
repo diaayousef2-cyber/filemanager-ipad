@@ -253,9 +253,12 @@ extension AppModel {
     /// Connects the download center to the browsers and the explorer.
     func configureDownloads() {
         downloads.cookies = { [weak self] session in
-            guard let self else { return [] }
-            if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) { return await privateBrowser.cookies(for: session) }
-            return await self.browser.cookies(for: session)
+            guard let session else { return [] }
+            guard let self else { throw CancellationError() }
+            if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) {
+                return try await privateBrowser.downloadProfileCookies(for: session)
+            }
+            return try await self.browser.downloadProfileCookies(for: session)
         }
         downloads.webFallback = { [weak self] request, session, media in
             guard let self else { return false }

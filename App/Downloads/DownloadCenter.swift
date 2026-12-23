@@ -21,7 +21,7 @@ import FileManagerCore
     let vault: VaultStore
     let writer: RecordWriter
     /// Cookies of a browser profile (set by the app).
-    var cookies: @MainActor (UUID?) async -> [HTTPCookie] = { _ in [] }
+    var cookies: @MainActor (UUID?) async throws -> [HTTPCookie] = { _ in [] }
     /// Starts a WebKit download for a request a server refused to the download engine.
     var webFallback: (@MainActor (_ request: URLRequest, _ session: UUID?, _ media: Bool) -> Bool)?
     /// Opens a saved download (set by the app).

@@ -103,10 +103,21 @@ enum VideoRendering {
             renderScale: base.renderScale, renderSize: base.renderSize, sourceTrackIDForFrameTiming: kCMPersistentTrackID_Invalid))
     }
 
-    /// Keep fractional media rates (e.g. 30000/1001 or 30.7) instead of rounding to a
-    /// different integer cadence. 600000 represents NTSC 24/30/60-derived periods exactly.
+    /// Use an exact period for decimal and NTSC rates. Rounding a frame's *period*
+    /// to 600,000 ticks before repeating it loses almost 180 ms/hour at 30.7 fps.
     static func frameDuration(_ fps: Double) -> CMTime {
-        CMTime(seconds: 1 / (fps.isFinite && fps > 0 ? min(240, fps) : 30), preferredTimescale: 600_000)
+        // Even one frame per day fits comfortably in the high-resolution fallback
+        // clock. Subnormal inputs must not overflow when inverted.
+        let rate = fps.isFinite && fps > 0 ? min(240, max(1.0 / 86_400, fps)) : 30
+        for denominator: Int32 in [1, 10, 100, 1_000, 1_001] {
+            let numerator = Int32((rate * Double(denominator)).rounded())
+            // AVAssetTrack reports nominalFrameRate as a Float. Recover that rate's
+            // rational even when the Double input came from its rounded Float value.
+            if numerator > 0, Float(Double(numerator) / Double(denominator)) == Float(rate) {
+                return CMTime(value: Int64(denominator), timescale: numerator)
+            }
+        }
+        return CMTime(seconds: 1 / rate, preferredTimescale: 600_000_000)
     }
 
     /// An export of one file with the editor's changes: cut, re-timed, and (video and GIF) rotated,

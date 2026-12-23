@@ -50,22 +50,58 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// Fixed JPEG, encoded independently of Image I/O: 37 x 14, EXIF orientation 6,
+    /// TIFF Artist, a GPS IFD and a separate XMP dc:creator. Use different author
+    /// strings so retaining either APP1 segment is detectable in the output bytes.
+    private static let privateJPEG = """
+        /9j/4AAQSkZJRgABAQAAAQABAAD/4QCyRXhpZgAATU0AKgAAAAgAAwESAAMAAAABAAYAAAE7AAIAAAASAAAA
+        MoglAAQAAAABAAAARAAAAABGTS1FWElGLUFydGlzdC00MgAABAABAAIAAAACTgAAAAACAAUAAAADAAAAegAD
+        AAIAAAACRQAAAAAEAAUAAAADAAAAkgAAAAAAAAALAAAAAQAAABYAAAABAAAAIQAAAAEAAAAsAAAAAQAAADcA
+        AAABAAAABgAAAAH/4QFEaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wLwA8eDp4bXBtZXRhIHhtbG5zOng9
+        ImFkb2JlOm5zOm1ldGEvIj48cmRmOlJERiB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIv
+        MjItcmRmLXN5bnRheC1ucyMiPjxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiIHhtbG5zOmRjPSJodHRw
+        Oi8vcHVybC5vcmcvZGMvZWxlbWVudHMvMS4xLyI+PGRjOmNyZWF0b3I+PHJkZjpTZXE+PHJkZjpsaT5GTS1Y
+        TVAtQ3JlYXRvci0xNzwvcmRmOmxpPjwvcmRmOlNlcT48L2RjOmNyZWF0b3I+PC9yZGY6RGVzY3JpcHRpb24+
+        PC9yZGY6UkRGPjwveDp4bXBtZXRhPv/bAEMACAYGBwYFCAcHBwkJCAoMFA0MCwsMGRITDxQdGh8eHRocHCAk
+        LicgIiwjHBwoNyksMDE0NDQfJzk9ODI8LjM0Mv/bAEMBCQkJDAsMGA0NGDIhHCEyMjIyMjIyMjIyMjIyMjIy
+        MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMv/AABEIAA4AJQMBIgACEQEDEQH/xAAVAAEBAAAA
+        AAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAABf/EABQR
+        AQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJWArpYAAAD/2Q==
+        """
+
+    func testTIFFArtistAloneIsPrivate() {
+        XCTAssertTrue(ImageTools.hasPrivateMetadata([
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFArtist: "FM-EXIF-Artist-42"]
+        ]))
+    }
+
     func testReencodingRemovesPersonalMetadataAndCancellationProducesNoResult() async throws {
-        let data = NSMutableData(), format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 37, height: 14), format: format)
-        let image = try XCTUnwrap(renderer.image { ctx in UIColor.black.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 37, height: 14)) }.cgImage)
-        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(writer, image, [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFArtist: "Fixture Artist"]] as CFDictionary)
-        XCTAssertTrue(CGImageDestinationFinalize(writer))
-        let original = data as Data
+        let original = try XCTUnwrap(Data(base64Encoded: Self.privateJPEG, options: .ignoreUnknownCharacters))
+        let canaries = ["FM-EXIF-Artist-42", "FM-XMP-Creator-17"].map { Data($0.utf8) }
+        for marker in canaries { XCTAssertNotNil(original.range(of: marker), "Fixture lost a private tag") }
         let before = try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil))
         let beforeProperties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(before, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(beforeProperties[kCGImagePropertyGPSDictionary])
         XCTAssertTrue(ImageTools.hasPrivateMetadata(beforeProperties))
-        let clean = try ImageTools.strippedMetadata(original)
-        let after = try XCTUnwrap(CGImageSourceCreateWithData(clean.data as CFData, nil))
-        let afterProperties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(after, 0, nil) as? [CFString: Any])
-        XCTAssertFalse(ImageTools.hasPrivateMetadata(afterProperties))
+
+        // The public path may take the lossless route; exercise its pixel fallback too.
+        let stripped = try ImageTools.strippedMetadata(original)
+        let rebuilt = try ImageTools.reencode(before, type: UTType.jpeg.identifier as CFString)
+        for (route, result) in [("share", stripped), ("re-encode", rebuilt)] {
+            for marker in canaries { XCTAssertNil(result.data.range(of: marker), "\(route) retained a private tag") }
+            let after = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+            let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(after, 0, nil) as? [CFString: Any])
+            XCTAssertFalse(ImageTools.hasPrivateMetadata(props), route)
+            XCTAssertNil(props[kCGImagePropertyGPSDictionary], route)
+            if let tags = CGImageSourceCopyMetadataAtIndex(after, 0, nil) {
+                XCTAssertNil(CGImageMetadataCopyTagWithPath(tags, nil, "dc:creator" as CFString), route)
+                XCTAssertNil(CGImageMetadataCopyTagMatchingImageProperty(tags, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFArtist), route)
+            }
+            let pixels = try XCTUnwrap(CGImageSourceCreateImageAtIndex(after, 0, nil))
+            XCTAssertEqual(pixels.width, 37, route)
+            XCTAssertEqual(pixels.height, 14, route)
+            XCTAssertEqual((props[kCGImagePropertyOrientation] as? NSNumber)?.intValue, 6, route)
+        }
         let cancelled = await Task {
             withUnsafeCurrentTask { $0?.cancel() }
             do { _ = try ImageTools.strippedMetadata(original); return false }

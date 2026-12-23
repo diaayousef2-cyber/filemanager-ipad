@@ -52,8 +52,9 @@ enum MediaEncoder {
             let sourceRate = 1 / max(0.001, composition.frameDuration.seconds)
             let fps = ExportPlanning.frameRate(source: sourceRate, chosen: job.video.frameRate)
             let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
-            output.videoComposition = (job.video.frameRate != nil || sourceRate > 60)
-                ? VideoRendering.retimed(composition, fps: fps) : composition
+            let fixedCadence = job.video.frameRate != nil || sourceRate > 60
+            let rendered = fixedCadence ? VideoRendering.retimed(composition, fps: fps) : composition
+            output.videoComposition = rendered
             guard reader.canAdd(output) else { throw FMError.unsupported("This video cannot be read for export.") }
             let width = Int(composition.renderSize.width), height = Int(composition.renderSize.height)
             var compression: [String: Any] = [
@@ -67,6 +68,12 @@ enum MediaEncoder {
             let settings: [String: Any] = [AVVideoCodecKey: job.video.codec == .h264 ? AVVideoCodecType.h264 : AVVideoCodecType.hevc,
                                            AVVideoWidthKey: width, AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: compression]
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            if fixedCadence {
+                // Give MP4 an integer number of ticks per frame, but retain sub-frame
+                // precision for a trim ending between frames. Leave source-timed VFR alone.
+                let scale = Int64(rendered.frameDuration.timescale)
+                input.mediaTimeScale = CMTimeScale(scale * max(1, (60_000 + scale - 1) / scale))
+            }
             guard writer.canAdd(input) else { throw FMError.unsupported("This size or codec is not available on this iPad.") }
             pumps.append(Pump(reader: reader, output: output, writer: writer, input: input))
         }
@@ -113,6 +120,8 @@ enum MediaEncoder {
                 }
                 try Task.checkCancellation()
                 guard reader.status == .completed else { throw reader.error ?? FMError.invalidData }
+                // A partial final frame must end at the cut, not at the next frame tick.
+                if job.format == .video { try session.endVideoSession(at: duration) }
                 await writer.finishWriting()
                 try Task.checkCancellation()
                 guard writer.status == .completed else { throw writer.error ?? FMError.unsupported("The export could not be finished.") }
@@ -153,6 +162,14 @@ enum MediaEncoder {
         }
         func drainProgress() async {
             await withCheckedContinuation { continuation in delivery.async { continuation.resume() } }
+        }
+        func endVideoSession(at end: CMTime) throws {
+            lock.lock(); defer { lock.unlock() }
+            // cancel() changes the writer state on another queue. Do not ask a
+            // cancelled writer to end its session (an AVFoundation precondition).
+            guard !cancelling else { throw CancellationError() }
+            guard writer.status == .writing else { throw writer.error ?? FMError.invalidData }
+            writer.endSession(atSourceTime: end)
         }
         func cancel() {
             lock.lock(); defer { lock.unlock() }

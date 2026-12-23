@@ -875,6 +875,8 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         model.downloads.change { $0.connections = 1; $0.activeDownloads = 1 }
         let browser = try XCTUnwrap(model.privateBrowser)
         XCTAssertTrue(browser.privateLibrary)
+        let profile = browser.selectedSession
+        XCTAssertFalse(browser.hasLoadedWebStore(for: profile), "A fresh private profile should remain lazy")
         let size = 24 * 1_048_576
         let url = URL(string: "\(server)/dl/file?key=\(UUID())&size=\(size)&seed=23&slow=2000000&name=secret-video.mp4&ctype=video/mp4")!
         let id = try XCTUnwrap(browser.startDownload(url, page: nil, tab: nil, mediaIntent: true))
@@ -883,7 +885,8 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         while (model.downloads.item(id)?.received ?? 0) < 5 * 1_048_576, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
         let interrupted = try XCTUnwrap(model.downloads.item(id))
         XCTAssertTrue(interrupted.state.active, "The fixture must be in flight before locking")
-        XCTAssertGreaterThanOrEqual(interrupted.received, 5 * 1_048_576)
+        XCTAssertGreaterThanOrEqual(interrupted.received, 5 * 1_048_576, "Download state: \(interrupted.state), detail: \(interrupted.detail ?? "none")")
+        XCTAssertFalse(browser.hasLoadedWebStore(for: profile), "A direct link in a pristine private profile must not spawn WebKit or install a site observer")
         model.lock()
         await model.pendingLock?.value
         XCTAssertNil(model.downloads.item(id))
@@ -898,6 +901,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         let part = try Data(contentsOf: incoming.appendingPathComponent(try XCTUnwrap(names.first { $0.hasSuffix(".dat") })))
         XCTAssertNil(part.range(of: expectedFile(4096, seed: 23)))
         try await model.openTestVault()
+        XCTAssertEqual(model.privateBrowser?.selectedSession, profile, "An unopened browser's resumable download must keep its private profile across a lock")
         try await model.downloads.settle(timeout: 120)
         let item = try XCTUnwrap(model.downloads.item(id))
         XCTAssertEqual(item.state, .completed)
@@ -917,6 +921,32 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         model.downloads.remove(again.id)
         model.lock()
         await model.pendingLock?.value
+    }
+
+    func testPrivateDownloadProfileDoesNotPersistIncognitoOrTreatUnreadableStateAsEmpty() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let browser = try XCTUnwrap(model.privateBrowser)
+        let before = try await model.vault.browserState()[.sessions]
+        browser.enterIncognito()
+        let incognito = browser.selectedSession
+        let values = try await browser.downloadProfileCookies(for: incognito)
+        XCTAssertTrue(values.isEmpty); XCTAssertFalse(browser.hasLoadedWebStore(for: incognito))
+        let after = try await model.vault.browserState()[.sessions]
+        XCTAssertEqual(before, after, "An ephemeral download must never pin its browsing profile")
+
+        let token = try await model.vault.metadataSession()
+        let unreadable = BrowserModel(vault: model.vault, state: [:], unreadable: [.websiteData], session: token)
+        let rawProfile = unreadable.selectedSession
+        do { _ = try await unreadable.downloadProfileCookies(for: rawProfile); XCTFail("An unreadable profile is not a known-empty profile") }
+        catch let error as FMError { guard case .unsupported = error else { return XCTFail("Unexpected error: \(error)") } }
+        XCTAssertFalse(unreadable.hasLoadedWebStore(for: rawProfile))
+        unreadable.tearDown()
+        model.lock(); await model.pendingLock?.value
+        do { _ = try await browser.downloadProfileCookies(for: incognito); XCTFail("A closed browser must not re-create the old profile") }
+        catch { XCTAssertEqual(error as? FMError, .locked) }
+        XCTAssertFalse(browser.hasLoadedWebStore(for: incognito))
     }
 
     func testGlobalMuteDoesNotChangeExportSoundPreference() async throws {

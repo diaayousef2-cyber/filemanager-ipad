@@ -133,24 +133,46 @@ import FileManagerCore
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let input = root.appendingPathComponent("source.mp4"), output = root.appendingPathComponent("five.mp4")
+        let input = root.appendingPathComponent("source.mp4")
         try await makeVideo(input)
-        var choice = ExportChoice(); choice.video.codec = .h264; choice.video.frameRate = 5
-        let work = try await VideoRendering.editedJob(asset: AVURLAsset(url: input), edits: VideoEdits(), choice: choice)
-        try await MediaEncoder.export(work, to: output) { _ in }
-        let encoded = AVURLAsset(url: output)
-        let tracks = try await encoded.loadTracks(withMediaType: .video)
-        let track = try XCTUnwrap(tracks.first)
-        let reader = try AVAssetReader(asset: encoded)
-        let provider = reader.outputProvider(for: AVAssetReaderTrackOutput(track: track, outputSettings: nil))
-        try reader.start()
-        var times: [Double] = []
-        while let sample = try await provider.next() { times.append(sample.presentationTimeStamp.seconds) }
-        times.sort() // A compressed stream may contain reordered frames.
-        XCTAssertEqual(times.count, 10)
-        for (i, time) in times.enumerated() { XCTAssertEqual(time, Double(i) / 5, accuracy: 0.002) }
+        for (fps, expectedFrames) in [(5.0, 10), (7.3, 15)] {
+            let output = root.appendingPathComponent("cadence-\(fps).mp4")
+            var choice = ExportChoice(); choice.video.codec = .h264; choice.video.frameRate = fps
+            let work = try await VideoRendering.editedJob(asset: AVURLAsset(url: input), edits: VideoEdits(), choice: choice)
+            try await MediaEncoder.export(work, to: output) { _ in }
+            let encoded = AVURLAsset(url: output)
+            let tracks = try await encoded.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let range = try await track.load(.timeRange)
+            XCTAssertEqual(range.start.seconds, 0, accuracy: 0.002)
+            XCTAssertEqual(range.end.seconds, 2, accuracy: 0.002)
+            let reader = try AVAssetReader(asset: encoded)
+            // Count actual decoded pictures in presentation order. Compressed pass-through
+            // also returns dependency/marker buffers; sorting their raw PTS is not playback.
+            let decoded = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            ])
+            let provider = reader.outputProvider(for: decoded)
+            try reader.start()
+            var index = 0
+            while let sample = try await provider.next() {
+                if sample.contentType == .markerOnly { continue }
+                XCTAssertEqual(sample.contentType, .pixelBuffer)
+                let time = sample.outputPresentationTimeStamp
+                XCTAssertTrue(time.isNumeric)
+                XCTAssertEqual(time.seconds, Double(index) / fps, accuracy: 0.002, "\(fps) fps, frame \(index)")
+                index += 1
+            }
+            XCTAssertEqual(reader.status, .completed)
+            XCTAssertEqual(index, expectedFrames)
+        }
         XCTAssertEqual(VideoRendering.frameDuration(30_000 / 1001.0).seconds, 1001.0 / 30_000, accuracy: 0.000001)
         XCTAssertEqual(VideoRendering.frameDuration(30.7).seconds, 1 / 30.7, accuracy: 0.000001)
+        for fps in [30.7, Double(Float(30.7))] {
+            XCTAssertEqual(CMTimeMultiply(VideoRendering.frameDuration(fps), multiplier: 110_520), CMTime(value: 3_600, timescale: 1))
+        }
+        let broadcast = Double(Float(30_000 / 1001.0))
+        XCTAssertEqual(CMTimeMultiply(VideoRendering.frameDuration(broadcast), multiplier: 30_000), CMTime(value: 1_001, timescale: 1))
     }
 
     /// Two simultaneous, distinguishable programs. Without a mix, the result should contain only
@@ -245,6 +267,9 @@ import FileManagerCore
             CVPixelBufferUnlockBaseAddress(buffer, [])
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 12)) else { throw writer.error ?? FMError.invalidData }
         }
+        // Pixel-buffer append specifies the start of each frame. Supply the end of
+        // frame 24 explicitly instead of depending on encoder inference in this fixture.
+        writer.endSession(atSourceTime: CMTime(value: 24, timescale: 12))
         input.markAsFinished(); await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? FMError.invalidData }
     }

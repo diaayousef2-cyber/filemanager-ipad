@@ -79,7 +79,7 @@ extension DownloadCenter {
                 running[id] = nil; drain(); return
             }
             let cookies: [HTTPCookie]
-            if let initial = initialCookies[id] { cookies = initial } else { cookies = await self.cookies(record.session) }
+            if let initial = initialCookies[id] { cookies = initial } else { cookies = try await self.cookies(record.session) }
             try Task.checkCancellation()
             let picked: (ExtractedVideo, ExtractedPicks)?
             if publishedFile != nil || record.finalForm != nil { picked = nil }
@@ -387,7 +387,7 @@ extension DownloadCenter {
         } else {
             let base = record, writer = writer
             var identity = MediaExtractor.Identity(cookies: initialCookies[id] ?? [], userAgent: record.userAgent)
-            if record.extraction != nil, identity.cookies.isEmpty { identity.cookies = await cookies(record.session) }
+            if record.extraction != nil, identity.cookies.isEmpty { identity.cookies = try await cookies(record.session) }
             let transfer = StreamTransfer(
                 plan: plan, progress: progress, http: http, spools: spools, connections: settings.connections, recording: running[id]?.recording,
                 refresh: { [weak self, identity] track, plan in

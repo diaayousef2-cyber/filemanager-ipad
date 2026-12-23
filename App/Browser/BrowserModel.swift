@@ -256,6 +256,8 @@ private struct LibraryFile: Codable {
     private var armedDeadline: ContinuousClock.Instant?
     private var retryCount: [BrowserFilePart: Int] = [:]
     private var sessionsSaved = false
+    private var savedPrivateProfiles = Set<UUID>()
+    private var pinningProfiles: (token: UUID, ids: Set<UUID>, write: Task<Void, Never>)?
     private var lastExpiry = Date.distantPast
     private var memoryWarning: AnyCancellable?
     private(set) var globallyMuted = false
@@ -466,7 +468,7 @@ private struct LibraryFile: Codable {
             credentials = [:]; trustExceptions = [:]; visitGrants = [:]
             storageSeeds = [:]; storageScripts = [:]; storageEpochs = [:]; activePurges = [:]; storageFrames = [:]; vaultSiteData = VaultBrowserWebsiteData()
             shieldTabs = [:]; incognitoScopes = [:]; incognitoSites = [:]; siteSettings = [:]
-            interactionStates = [:]; cookieRevision = [:]; dirtyCookies = []
+            interactionStates = [:]; cookieRevision = [:]; dirtyCookies = []; savedPrivateProfiles = []; pinningProfiles = nil
             bookmarks = BookmarkTree(); history = BrowsingHistory(); preferences = BrowserPreferences()
             sessions = [BrowserSession(name: "Everyday")]; selectedSession = sessions[0].id
         }
@@ -514,6 +516,7 @@ private struct LibraryFile: Codable {
                     selectedSession = regular.contains { $0.id == file.selected } ? file.selected : regular[0].id
                     removedStores = Set(file.removedStores ?? []).subtracting(regular.map(\.id))
                     sessionsSaved = true; known = true
+                    if privateLibrary { savedPrivateProfiles = Set(regular.map(\.id)) }
                 }
             }
             if !known { protectedParts.insert(.sessions) }
@@ -805,6 +808,55 @@ private struct LibraryFile: Codable {
         if mutedTabs.contains(tab.id) { Self.setMuted(true, view) }
         Task { [weak self] in self?.evict(keeping: tab.id) }
         return view
+    }
+
+    /// Looking up a pasted file address in a brand-new private library does not require a
+    /// browser process. A public persistent profile can have disk state even before its
+    /// WKWebsiteDataStore is materialized; it must always take the regular snapshot path.
+    func hasLoadedWebStore(for profile: UUID) -> Bool { stores[profile] != nil }
+
+    func downloadProfileCookies(for profile: UUID) async throws -> [HTTPCookie] {
+        try Task.checkCancellation()
+        guard browsingAvailable, let session = sessions.first(where: { $0.id == profile }) else { throw FMError.locked }
+        if privateLibrary {
+            guard !protectedParts.contains(.sessions), !protectedParts.contains(.websiteData) else {
+                throw FMError.unsupported("The saved browser profile could not be read. Its data was kept.")
+            }
+            if session.incognito != true, !savedPrivateProfiles.contains(profile) { try await pinDownloadProfile(profile) }
+            if !hasLoadedWebStore(for: profile), vaultSiteData.cookies[profile]?.isEmpty != false, vaultSiteData.storage[profile]?.isEmpty != false {
+                return []
+            }
+        }
+        guard let store = dataStore(for: profile) else { throw FMError.locked }
+        // Restore is asynchronous too. Bound the whole preflight, not just the final WebKit
+        // callback; a missing callback should neither delay locking nor start a different request.
+        let values = await Self.captureCookies(store.httpCookieStore, after: cookieRestorations[profile], budget: .seconds(10))
+        try Task.checkCancellation()
+        guard browsingAvailable, stores[profile] === store else { throw FMError.locked }
+        guard let values else { throw FMError.unsupported("The browser profile did not respond. Resume the download to try again.") }
+        return values
+    }
+
+    /// A new regular private profile otherwise exists only in RAM. Its first resumable
+    /// download needs the same profile UUID after lock or relaunch, not an anonymous
+    /// request from a different profile. Reuse the normal sealed session snapshot.
+    private func pinDownloadProfile(_ profile: UUID) async throws {
+        let pin: (token: UUID, ids: Set<UUID>, write: Task<Void, Never>)
+        if let existing = pinningProfiles, existing.ids.contains(profile) { pin = existing }
+        else {
+            dirtyParts.insert(.sessions)
+            write([.sessions])
+            guard let pending = vaultWrites else { throw FMError.locked }
+            pin = (UUID(), Set(sessions.filter { $0.incognito != true }.map(\.id)), pending)
+            pinningProfiles = pin
+        }
+        await pin.write.value
+        if pinningProfiles?.token == pin.token { pinningProfiles = nil }
+        try Task.checkCancellation()
+        guard browsingAvailable, sessions.contains(where: { $0.id == profile }) else { throw FMError.locked }
+        guard savedPrivateProfiles.contains(profile) else {
+            throw FMError.unsupported("The private download profile could not be saved. Resume the download to try again.")
+        }
     }
 
     func dataStore(for profile: UUID) -> WKWebsiteDataStore? {
@@ -1959,7 +2011,11 @@ private struct LibraryFile: Codable {
                         }
                         let total = shieldTotal
                         let document = try encoded(part)
+                        // Capture exactly the IDs encoded above, not a potentially newer list
+                        // after the vault actor returns. Incognito profiles are never saved.
+                        let profiles = part == .sessions ? Set(sessions.filter { $0.incognito != true }.map(\.id)) : nil
                         try await vault.saveBrowserState(document, part: part, session: vaultSession)
+                        if let profiles, !tornDown { savedPrivateProfiles = profiles }
                         retryCount[part] = nil
                         if part == .library { savedShieldTotal = total }
                     } catch {
@@ -2021,16 +2077,26 @@ private struct LibraryFile: Codable {
 
     /// WebKit's cookie API has no cancellation callback. Never hold the vault
     /// open indefinitely if its process is gone; nil is not an empty cookie jar.
-    private static func captureCookies(_ store: WKHTTPCookieStore, closing: Bool) async -> [HTTPCookie]? {
+    private static func captureCookies(_ store: WKHTTPCookieStore, after restoration: Task<Void, Never>? = nil,
+                                       budget: Duration) async -> [HTTPCookie]? {
         let read = CookieRead()
-        return await withCheckedContinuation { continuation in
-            read.pending = continuation
-            read.deadline = Task { @MainActor in
-                try? await Task.sleep(for: closing ? .milliseconds(450) : .seconds(2))
-                if !Task.isCancelled { read.finish(nil) }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                read.pending = continuation
+                guard !Task.isCancelled else { read.finish(nil); return }
+                read.deadline = Task { @MainActor in
+                    try? await Task.sleep(for: budget)
+                    if !Task.isCancelled { read.finish(nil) }
+                }
+                let begin: @MainActor () -> Void = { [weak store, weak read] in
+                    guard let read, read.pending != nil else { return }
+                    guard let store else { read.finish(nil); return }
+                    store.getAllCookies { [weak read] values in read?.finish(values) }
+                }
+                if let restoration { Task { @MainActor in await restoration.value; begin() } }
+                else { begin() }
             }
-            store.getAllCookies { values in read.finish(values) }
-        }
+        } onCancel: { Task { @MainActor in read.finish(nil) } }
     }
 
     @discardableResult private func refreshVaultCookieSnapshots(all: Bool = false) async -> Bool {
@@ -2045,7 +2111,7 @@ private struct LibraryFile: Codable {
             if cookieRestorations[id] != nil { if originallyDirty.contains(id) { dirtyCookies.insert(id) }; continue }
             let stamp = cookieRevision[id, default: 0], closing = vaultClosing
             reads.append(Task { @MainActor [weak self] in
-                let cookies = await Self.captureCookies(store.httpCookieStore, closing: closing)
+                let cookies = await Self.captureCookies(store.httpCookieStore, budget: closing ? .milliseconds(450) : .seconds(2))
                 guard let self, self.stores[id] === store else { return }
                 guard let cookies, stamp == self.cookieRevision[id, default: 0] else {
                     if originallyDirty.contains(id) || stamp != self.cookieRevision[id, default: 0] { self.dirtyCookies.insert(id) }

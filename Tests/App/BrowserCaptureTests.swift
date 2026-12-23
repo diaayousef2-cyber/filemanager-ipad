@@ -118,16 +118,37 @@ import FileManagerCore
         try await waitUntil { browser.media.contains { $0.kind == .hls && $0.url.lastPathComponent == "worker-stream" } }
     }
 
-    /// A part the server lost leaves a gap, not a failed download.
+    /// A fixed download must not masquerade as a complete movie. Keep the record for a
+    /// refreshed link and ensure not even a partially published MP4 appears in Documents.
+    func testFixedMovieWithMissingSegmentStaysResumableAndUnpublished() async throws {
+        let (browser, center, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(URL(string: fixture + "gap.m3u8"))
+        let id = try XCTUnwrap(browser.startDownload(url, page: nil, tab: nil, title: "Gap", kind: .stream))
+        try await center.settle(timeout: 40)
+        let item = try XCTUnwrap(center.item(id))
+        XCTAssertEqual(item.state, .expired, "\(item.state)")
+        XCTAssertNil(item.location)
+        XCTAssertTrue(center.hasResumableRecord(id))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Public/Downloads").path), [])
+    }
+
+    /// Live recording, unlike fixed VOD, may salvage segments that outlast its server's window.
     func testALostSegmentDoesNotLoseTheVideo() async throws {
         let (browser, center, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }
-        let id = try XCTUnwrap(browser.startDownload(try XCTUnwrap(URL(string: fixture + "gap.m3u8")), page: nil, tab: nil, title: "Gap", kind: .stream))
-        try await waitUntil { center.item(id)?.state == .completed }
+        let url = try XCTUnwrap(URL(string: fixture + "live-gap.m3u8?run=\(UUID())"))
+        let id = try XCTUnwrap(browser.startDownload(url, page: nil, tab: nil, title: "Gap", kind: .stream, record: true))
+        try await center.settle(timeout: 40)
         let item = try XCTUnwrap(center.item(id))
+        guard item.state == .completed else { return XCTFail("Live recording ended in \(item.state): \(item.detail ?? "no note")") }
         XCTAssertEqual(item.detail?.contains("1 part was missing"), true, item.detail ?? "no note")
-        let duration = try await AVURLAsset(url: root.appendingPathComponent("Public/Downloads").appendingPathComponent(item.name)).load(.duration).seconds
-        XCTAssertGreaterThan(duration, 3.5)
+        guard case .publicPath(let path)? = item.location else { return XCTFail("Recording has no published location") }
+        let asset = AVURLAsset(url: root.appendingPathComponent("Public").appendingPathComponent(path))
+        let duration = try await asset.load(.duration).seconds
+        XCTAssertEqual(duration, 4, accuracy: 0.3, "Exactly the two surviving two-second segments must play")
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertFalse(tracks.isEmpty)
     }
 
     func testRefusedSignedManifestRefreshesFromThePlayerPage() async throws {

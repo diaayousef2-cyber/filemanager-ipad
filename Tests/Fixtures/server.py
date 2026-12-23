@@ -88,11 +88,16 @@ class Handler(SimpleHTTPRequestHandler):
         if name == "worker-stream":
             text = (root / "clear" / "index.m3u8").read_text().replace("seg00", "/Streams/clear/seg00")
             return self.send_fixture(text.encode(), "application/vnd.apple.mpegurl", head)
-        if name == "gap.m3u8":
-            # One segment the server has lost, between two that still play.
-            lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-PLAYLIST-TYPE:VOD"]
+        if name in ("gap.m3u8", "live-gap.m3u8"):
+            # The same 404 has different meanings for an immutable VOD and a live window.
+            # A live event ends after the initial read and the unchanged-manifest refresh;
+            # each test has its own run id, so its clock is independent of other clients.
+            live = name == "live-gap.m3u8"
+            lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-PLAYLIST-TYPE:" + ("EVENT" if live else "VOD")]
             for address in ["/Streams/clear/seg000.ts", "/browser-media/lost.ts", "/Streams/clear/seg001.ts"]: lines += ["#EXTINF:2.0,", address]
-            return self.send_fixture(("\n".join(lines + ["#EXT-X-ENDLIST"]) + "\n").encode(), "application/vnd.apple.mpegurl", head)
+            if not live or self.count("live-gap:" + query.get("run", [""])[0]) >= 3:
+                lines.append("#EXT-X-ENDLIST")
+            return self.send_fixture(("\n".join(lines) + "\n").encode(), "application/vnd.apple.mpegurl", head)
         if name == "page":
             return self.send_fixture(b'<title>Media sandbox</title><iframe src="player"></iframe>', "text/html", head)
         if name == "player":
