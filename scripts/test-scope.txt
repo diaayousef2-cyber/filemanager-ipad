@@ -1,1 +1,2 @@
-# Full in-scope app and UI suites. The matrix prints any release exclusions.
+# App unit tests only: the owner runs the UI tests by hand.
+FileManagerTests
