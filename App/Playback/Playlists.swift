@@ -1492,7 +1492,7 @@ struct ImageThumbnailEditor: View {
             ScrollView {
             VStack(spacing: 20) {
                 if let pictures {
-                    CropStage(pictures: pictures, aspect: aspect, placement: $placement, matte: matte, interactive: true)
+                    ThumbnailCropStage(pictures: pictures, aspect: aspect, placement: $placement, matte: matte, interactive: true)
                         .aspectRatio(1, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel))
                         .frame(maxWidth: 576)
