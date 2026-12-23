@@ -1,0 +1,38 @@
+name: Screen tour
+on:
+  push:
+    branches: ['screens/**']
+permissions:
+  contents: read
+concurrency:
+  group: screens-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # Pictures of every main screen and a recording of the animations, on an iPad simulator with made-up files.
+  tour:
+    runs-on: xcode-27
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - name: Walk through the app
+        run: |
+          device=$(bash scripts/simulator-device.sh)
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          mkdir -p build/tour
+          xcrun simctl io "$device" recordVideo --codec h264 --force build/tour/tour.mp4 & recorder=$!
+          status=0; bash scripts/test-apple.sh FileManagerUITests FileManagerUITests/ScreenTour || status=$?
+          kill -INT "$recorder" || true; wait "$recorder" || true
+          grep 'TOUR' build/xcodebuild.log > build/tour/missing.txt || true
+          xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/tour/pictures || true
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tour
+          path: |
+            build/tour
+            build/xcodebuild.log
+          retention-days: 3
+          if-no-files-found: warn
