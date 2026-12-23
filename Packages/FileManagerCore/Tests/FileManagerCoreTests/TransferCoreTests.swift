@@ -158,14 +158,53 @@ final class TransferCoreTests: XCTestCase {
         try reopened.truncate(to: 1_500_000)
         try reopened.append(Data(repeating: 0x42, count: 5))
         let reader = try reopened.reader()
+        let payload = expected.prefix(1_500_000) + Data(repeating: 0x42, count: 5)
+        let step = 333_333
         var read = Data()
-        while true { let piece = try reader.read(333_333); if piece.isEmpty { break }; read.append(piece) }
-        XCTAssertEqual(read, expected.prefix(1_500_000) + Data(repeating: 0x42, count: 5))
+        // Bound the probe by the known payload, so a replay regression fails
+        // immediately instead of growing a test buffer until the process dies.
+        for offset in stride(from: 0, to: payload.count, by: step) {
+            let piece = try reader.read(step)
+            XCTAssertEqual(piece.count, min(step, payload.count - offset))
+            read.append(piece)
+        }
+        XCTAssertEqual(read, payload)
+        for amount in [1, 0, step, 1] { XCTAssertTrue(try reader.read(amount).isEmpty) }
         reopened.close()
         XCTAssertThrowsError(try SealedSpool(url: url, key: SymmetricKey(size: .bits256), identity: id))
-        let handle = try FileHandle(forUpdating: url); try handle.seek(toOffset: 40); try handle.write(contentsOf: Data([1, 2, 3])); try handle.close()
-        let tampered = try? SealedSpool(url: url, key: key, identity: id)
-        XCTAssertThrowsError(try { let source = try XCTUnwrap(tampered).reader(); _ = try source.read(10) }())
+        try flipSpoolByte(in: url, at: 40)
+        // On reopen, the last committed full slot is checked immediately.
+        XCTAssertThrowsError(try SealedSpool(url: url, key: key, identity: id))
+    }
+
+    private func flipSpoolByte(in url: URL, at offset: UInt64) throws {
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: offset)
+        let byte = try XCTUnwrap(try handle.read(upToCount: 1)?.first)
+        try handle.seek(toOffset: offset)
+        try handle.write(contentsOf: Data([byte ^ 1]))
+    }
+
+    func testSealedSpoolReaderDoesNotReplayConsumedSlotAfterReadErrorOrExactEOF() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: url.appendingPathExtension("tail")) }
+        let spool = try SealedSpool(url: url, key: SymmetricKey(size: .bits256), identity: UUID())
+        defer { spool.close() }
+        let first = Data(repeating: 17, count: SealedSpool.block)
+        let second = Data(repeating: 23, count: SealedSpool.block)
+        try spool.append(first); try spool.append(second)
+
+        let complete = try spool.reader()
+        XCTAssertEqual(try complete.read(first.count), first)
+        XCTAssertEqual(try complete.read(second.count), second)
+        for amount in [0, 1, 1] { XCTAssertTrue(try complete.read(amount).isEmpty) }
+
+        let damaged = try spool.reader()
+        XCTAssertEqual(try damaged.read(first.count), first)
+        try flipSpoolByte(in: url, at: UInt64(SealedSpool.slot + 40))
+        // A retry must encounter the same damaged record, not the first one again.
+        for _ in 0..<2 { XCTAssertThrowsError(try damaged.read(5)) }
     }
 
     /// A private download written in random order becomes a library file with one record.

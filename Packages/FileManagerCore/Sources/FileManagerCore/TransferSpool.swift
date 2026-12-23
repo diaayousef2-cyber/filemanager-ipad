@@ -245,16 +245,21 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
                 var result = Data()
                 while result.count < amount {
                     if cursor == buffer.count {
+                        // A consumed record must stay consumed even at EOF or if the
+                        // next record fails authentication. Never rewind stale bytes.
+                        buffer = Data()
                         cursor = 0
                         if index < count {
-                            buffer = try spool.readSlot(index)
-                            guard buffer.count == SealedSpool.block else { throw FMError.invalidData }
+                            let next = try spool.readSlot(index)
+                            guard next.count == SealedSpool.block else { throw FMError.invalidData }
+                            buffer = next
                             index += 1
                         } else if !lastTail.isEmpty { buffer = lastTail; lastTail = Data() }
                         else { break }
                     }
                     let take = min(amount-result.count, buffer.count-cursor)
-                    result.append(buffer[cursor..<(cursor+take)]); cursor += take
+                    let start = buffer.startIndex + cursor
+                    result.append(buffer[start..<(start+take)]); cursor += take
                 }
                 return result
             }

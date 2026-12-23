@@ -6,13 +6,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
+log=build/xcodebuild.log
+: > "$log"
+stage() { printf '[%s UTC] %s\n' "$(date -u '+%H:%M:%S')" "$*" | tee -a "$log"; }
 # xcodebuild refuses to overwrite a result bundle from an earlier run.
 rm -rf build/SimulatorTests.xcresult
 python3 Tests/Fixtures/server.py --port 8765 --bind 127.0.0.1 --directory Tests/Fixtures > build/web-fixture.log 2>&1 &
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
-device_id=$(bash scripts/simulator-device.sh)
 suite=${1:?target}
+stage "Selecting iPadOS simulator for $suite"
+device_id=$(bash scripts/simulator-device.sh)
 only=${2:-}
 [ -z "$only" ] && [ -f scripts/test-scope.txt ] && only=$(tr -d '\r' < scripts/test-scope.txt | grep -vE '^\s*(#|$)' | paste -sd, - || true)
 filter=()
@@ -27,6 +31,7 @@ else
   filter=(-only-testing "$suite")
 fi
 if [ "${FM_PREBUILT_TESTS:-0}" = "1" ]; then
+  stage "Checking archived test products for $device_id"
   # Check that all shards execute the same exact commit/toolchain.
   xctestrun=$(python3 - <<'PYTHON'
 import json, pathlib, platform, subprocess
@@ -56,8 +61,10 @@ else
        -resultBundlePath build/SimulatorTests.xcresult -parallel-testing-enabled NO
        CODE_SIGNING_ALLOWED=NO "${filter[@]}" test)
 fi
+stage "Starting $suite on $device_id"
 set +e
-"${cmd[@]}" 2>&1 | tee build/xcodebuild.log | awk '/Test Case .* (started|passed|failed)|error:|Testing failed|\*\* / {print; fflush()}'
-status=${PIPESTATUS[0]}
-grep -E 'error:|Test Case .*(passed|failed)|Testing failed|\*\* ' build/xcodebuild.log | sort -u | head -200
-exit $status
+"${cmd[@]}" 2>&1 | tee -a "$log" | awk 'NR==1 || /[Tt]est (Case|Suite|case|suite) |error:|[Tt]esting (failed|started)|\*\* / {print; fflush()}'
+status=$? # pipefail also preserves a lost log/output stream as a failure.
+set -e
+if [ "$status" -ne 0 ]; then tail -n 60 "$log"; fi
+exit "$status"

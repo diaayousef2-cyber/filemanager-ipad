@@ -86,41 +86,72 @@ jobs:
           tar -xzf build/SimulatorProducts.tar.gz -C build/TestDerivedData/Build
           rm -f build/SimulatorProducts.tar.gz
       - name: iPad simulator tests
+        id: tests
+        # Do not let one unresponsive XCTest consume the job's entire 70-minute
+        # allocation: the runner still needs time to send the evidence.
+        timeout-minutes: 55
         env:
           TEST_SCOPE: ${{ matrix.only }}
           FM_PREBUILT_TESTS: '1'
         run: bash scripts/test-apple.sh "${{ matrix.suite }}" "$TEST_SCOPE"
-      - name: Verify all selected tests ran
+      - name: Preserve interrupted test output
+        id: trace
+        if: always() && steps.tests.outcome != 'success' && steps.tests.outcome != 'skipped'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-trace-${{ matrix.suite }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/xcodebuild.log
+            build/web-fixture.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Record and verify all selected tests ran
+        id: summary
+        if: always() && steps.tests.outcome != 'skipped'
+        timeout-minutes: 2
         env:
           EXPECTED: ${{ matrix.expected }}
         run: |
-          xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json
           python3 - <<'PY'
-          import json, os
-          result = json.load(open("build/summary.json"))
+          import json, os, subprocess
+          from pathlib import Path
+          bundle = Path("build/SimulatorTests.xcresult")
+          if not bundle.is_dir():
+              raise SystemExit("No simulator result bundle was produced")
+          raw = subprocess.check_output(
+              ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(bundle)],
+              timeout=75,
+          )
+          result = json.loads(raw)
           count = result.get("totalTestCount")
           if count is None:
+              if not any(key in result for key in ("passedTests", "failedTests", "skippedTests")):
+                  raise SystemExit("Simulator result has no test counts")
               count = sum(result.get(key, 0) for key in ("passedTests", "failedTests", "skippedTests"))
+          Path("build/summary.json").write_bytes(raw)
           expected = int(os.environ["EXPECTED"])
           if count < expected:
               raise SystemExit(f"Only {count} of {expected} selected tests were recorded")
           print(f"{count} tests recorded for {expected} selected methods")
           PY
-      - name: Record test summary
-        if: always()
-        run: xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > build/summary.json || true
       - name: Screenshots on failure
-        if: failure()
+        if: always() && steps.tests.outcome != 'skipped' && (steps.tests.outcome != 'success' || steps.summary.outcome != 'success')
+        timeout-minutes: 2
         run: |
+          [[ -d build/SimulatorTests.xcresult ]] || exit 0
           flags=()
-          if xcrun xcresulttool export attachments --help 2>&1 | grep -q -- --only-failures; then flags=(--only-failures); fi
+          if xcrun xcresulttool export attachments --help 2>&1 | grep -- --only-failures > /dev/null; then flags=(--only-failures); fi
           xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/screenshots "${flags[@]}" || true
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.tests.outcome != 'skipped'
+        timeout-minutes: 3
         with:
-          name: results-${{ matrix.suite }}-shard-${{ matrix.shard }}
+          name: results-${{ matrix.suite }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: |
             build/summary.json
-            build/web-fixture.log
             build/screenshots
-            build/xcodebuild.log
+            ${{ steps.trace.outcome != 'success' && 'build/xcodebuild.log' || '' }}
+            ${{ steps.trace.outcome != 'success' && 'build/web-fixture.log' || '' }}
+          if-no-files-found: ignore
+          retention-days: 7

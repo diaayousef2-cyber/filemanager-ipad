@@ -10,12 +10,15 @@ runs:
     - name: Select and verify Xcode 27
       shell: bash
       run: |
-        if ! xcodebuild -version | grep -q '^Xcode 27'; then
+        # Read the whole response: an early-closing grep pipe can abort Apple's tool.
+        version=$(xcodebuild -version) || version=
+        if ! grep -Eq '^Xcode 27(\.|$)' <<< "$version"; then
           latest=$(find /Applications -maxdepth 1 -name 'Xcode_27*.app' | sort -V | tail -1)
           test -n "$latest"
           sudo xcode-select -s "$latest"
+          version=$(xcodebuild -version)
         fi
-        xcodebuild -version
+        printf '%s\n' "$version"
         xcrun --sdk iphoneos --show-sdk-version | grep -E '^27\.'
         xcrun --sdk iphonesimulator --show-sdk-version | grep -E '^27\.'
     - name: Build tools
