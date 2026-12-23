@@ -25,7 +25,7 @@ extension AppModel {
         let fallback = ExplorerEntry(id: relative, name: canonicalURL.lastPathComponent, kind: FileKind(extension: canonicalURL.pathExtension),
                                      size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
                                      modified: attributes[.modificationDate] as? Date ?? .distantPast, publicPath: relative, publicIdentity: identity)
-        remember()
+        remember(); openedFrom = nil
         if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         let origin = fileInteractionSession, request = UUID(); navigationRequest = request
         settingsShown = false; selecting = false; clearSearch()

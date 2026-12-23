@@ -12,18 +12,23 @@ extension AppModel {
     func toggleSelection(_ entry: ExplorerEntry) {
         if selection.contains(entry.id) { removeSelection(entry.id) } else { addSelection(entry) }
     }
-    func addSelection(_ entry: ExplorerEntry) {
-        selectionWitnesses[entry.id] = ExplorerSelectionWitness(entry)
-        selection.insert(entry.id)
-    }
-    func removeSelection(_ id: String) {
-        selectionWitnesses[id] = nil
-        selection.remove(id)
-    }
+    func addSelection(_ entry: ExplorerEntry) { selection.insert(entry.id) }
+    func removeSelection(_ id: String) { selection.remove(id) }
     func selectAll() {
+        guard !visible.isEmpty else { return }
         selecting = true
-        selectionWitnesses = Dictionary(visible.lazy.map { ($0.id, ExplorerSelectionWitness($0)) }, uniquingKeysWith: { _, last in last })
-        selection = Set(selectionWitnesses.keys)
+        select(visible.startIndex..<visible.endIndex)
+    }
+    /// Adds a run of rows. A long one is gathered off the main actor.
+    func select(_ rows: Range<Int>) {
+        let listing = listing
+        guard listing.context == listingContext, rows.upperBound <= listing.items.count else { return }
+        guard rows.count > 5_000 else { selection.formUnion(listing.items[rows].lazy.map(\.id)); return }
+        Task {
+            let all = try? await BackgroundWork.run { Set(listing.items[rows].lazy.map(\.id)) }
+            guard let all, selecting, self.listing.revision == listing.revision, listing.context == listingContext else { return }
+            selection = selection.isEmpty ? all : selection.union(all)
+        }
     }
     /// The selection when selecting, otherwise the given item.
     func targets(_ entry: ExplorerEntry?) -> [ExplorerEntry] {

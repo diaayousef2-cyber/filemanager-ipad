@@ -43,6 +43,7 @@ struct HostChecks {
         ShieldChecks.run(seed: seed &+ 7, cases: cases)
         PlaybackChecks.run(seed: seed &+ 8, cases: cases)
         ExplorerChecks.run(seed: seed &+ 9, cases: cases)
+        ListingChecks.run(seed: seed &+ 14, cases: cases)
         BrowserChecks.run(seed: seed &+ 10, cases: cases)
         StageChecks.run(seed: seed &+ 11, cases: cases)
         FrameChecks.run(seed: seed &+ 12, cases: cases)

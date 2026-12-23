@@ -47,17 +47,21 @@ import XCTest
         let projects = app.descendants(matching: .any)["item.Projects"].firstMatch
         let viewOptions = app.buttons["explorer.view"]
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
-        viewOptions.tap()
-        app.buttons["Icons"].tap()
+        func choose(_ layout: String) {
+            viewOptions.tap()
+            let choice = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", layout)).firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5)); choice.tap()
+            // The options stay open while the list behind follows them.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        }
+        choose("Icons")
         assertRootFooter(after: projects, trash: trash, settings: settings)
         attach("My Files in Icons view", app)
 
-        viewOptions.tap()
-        app.buttons["List"].tap()
+        choose("List")
         assertRootFooter(after: projects, trash: trash, settings: settings)
         attach("My Files in List view", app)
-        viewOptions.tap()
-        app.buttons["Icons"].tap()
+        choose("Icons")
 
         trash.tap()
         XCTAssertTrue(app.navigationBars["Recently Deleted"].waitForExistence(timeout: 5))

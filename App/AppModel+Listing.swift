@@ -1,143 +1,10 @@
-import SwiftUI
+import Foundation
 import FileManagerCore
 
-/// Reading folders and arranging what they hold. Everything heavy runs off the main actor; only the newest
+/// Reading the open place and arranging what it holds. Everything heavy runs off the main actor; only the newest
 /// request publishes.
 extension AppModel {
-    // MARK: Listing
-
-    /// Arranges the listing again (after a manual reorder, or when lengths arrive).
-    func rearrange() { updateVisible() }
-    /// Re-arranges the listing off the main actor. Only the newest request publishes.
-    func updateVisible(debounce: Bool = false) {
-        visibilityTask?.cancel()
-        let request = UUID(); visibilityID = request
-        let sortKey = effectiveSort
-        let sourceContext = searchResults == nil ? entriesContext : searchResultsContext
-        guard sourceContext == listingContext else {
-            // The new directory/search owns the next arrangement. Ignore even an
-            // empty result for the old folder: it must not clear today's selection.
-            stopReadingLengths(); filtering = false; return
-        }
-        var source = searchResults ?? entries
-        if sortKey == .length { source = withLengths(source) } else { stopReadingLengths() }
-        guard !source.isEmpty else {
-            listingRevision += 1
-            listing = ExplorerListing(context: sourceContext, revision: listingRevision); filtering = false; selection = []; return
-        }
-        filtering = true
-        var filter = itemQuery
-        // Everywhere results already match the text; their tokens still apply.
-        if searchResults != nil { filter.text = "" }
-        let query = filter
-        let options = ExplorerArrangement.Options(sort: sortKey, ascending: ascending, grouping: groupByKind ? .kind : .none, order: kindOrder)
-        let manual = sortKey == .manual ? manualOrder : [:]
-        let input = source
-        let token = epoch
-        visibilityTask = Task {
-            defer { if visibilityID == request { filtering = false } }
-            do {
-                if debounce { try await Task.sleep(for: .milliseconds(150)) }
-                let arranged = try await BackgroundWork.run {
-                    let result = try ExplorerArrangement.arrange(input, query: query, options: options, manual: manual) { try Task.checkCancellation() }
-                    var index: [String: Int] = [:]
-                    index.reserveCapacity(result.items.count)
-                    for (position, item) in result.items.enumerated() {
-                        if position & 4095 == 4095 { try Task.checkCancellation() }
-                        index[item.id] = position
-                    }
-                    return ExplorerListing(context: sourceContext, items: result.items, sections: result.sections, index: index)
-                }
-                try Task.checkCancellation()
-                guard epoch == token, visibilityID == request, sourceContext == listingContext else { return }
-                listingRevision += 1
-                var published = arranged; published.revision = listingRevision
-                listing = published
-                if !selection.isEmpty {
-                    let kept = selection.filter { id in published.entry(id).map { selectionWitnesses[id] == ExplorerSelectionWitness($0) } ?? false }
-                    if kept.count != selection.count {
-                        selection = kept
-                        selectionWitnesses = selectionWitnesses.filter { kept.contains($0.key) }
-                    }
-                }
-            } catch is CancellationError {} catch { if token == epoch { notice = error.localizedDescription } }
-        }
-    }
-    /// Fills in known lengths and starts reading the missing ones (four at a time); the listing
-    /// is arranged again every two seconds while they arrive, and once at the end.
-    private func withLengths(_ source: [ExplorerEntry]) -> [ExplorerEntry] {
-        let session = presentationID
-        var missing: [ExplorerEntry] = []
-        let filled = source.map { entry -> ExplorerEntry in
-            guard DurationStore.measurable(entry) else { return entry }
-            var copy = entry
-            copy.duration = DurationStore.shared.cached(entry, session: session)
-            if copy.duration == nil, !DurationStore.shared.attempted(entry, session: session) { missing.append(entry) }
-            return copy
-        }
-        if !missing.isEmpty, durationTask == nil {
-            let token = epoch
-            durationTask = Task { [weak self] in
-                var cursor = 0, lastPublish = ProcessInfo.processInfo.systemUptime
-                while cursor < missing.count, !Task.isCancelled {
-                    guard let owner = self else { return }
-                    let slice = Array(missing[cursor..<min(missing.count, cursor + 4)])
-                    cursor += slice.count
-                    // Four at a time (the thumbnail gate bounds them further); cancelled with this task.
-                    let readers = slice.map { entry in Task { @MainActor in _ = await DurationStore.shared.duration(for: entry, model: owner) } }
-                    await withTaskCancellationHandler {
-                        for reader in readers { await reader.value }
-                    } onCancel: { readers.forEach { $0.cancel() } }
-                    // Publish progress; the running task stays registered, so no second one starts.
-                    if ProcessInfo.processInfo.systemUptime - lastPublish > 2, !Task.isCancelled, let model = self, token == model.epoch {
-                        lastPublish = ProcessInfo.processInfo.systemUptime
-                        model.updateVisible()
-                    }
-                }
-                guard let model = self, !Task.isCancelled, token == model.epoch else { return }
-                model.durationTask = nil
-                model.updateVisible()
-            }
-        }
-        return filled
-    }
-    /// Another folder, another sort or a lock: lengths for the old listing are no longer wanted.
-    func stopReadingLengths() { durationTask?.cancel(); durationTask = nil }
-    func searchChanged() {
-        searchTask?.cancel()
-        let request = UUID(); searchRequest = request
-        let query = itemQuery
-        guard searchEverywhere, !query.isEmpty, destination.explorer else {
-            searching = false
-            if searchResults != nil { searchResults = nil }
-            updateVisible(debounce: true); return
-        }
-        searching = true
-        let token = epoch, privateMode = listsVault, context = listingContext
-        searchTask = Task {
-            defer { if token == epoch, request == searchRequest { searching = false } }
-            do {
-                try await Task.sleep(for: .milliseconds(250))
-                let results: [ExplorerEntry]
-                // Tokens alone (no text) look through every file.
-                if privateMode {
-                    let items = query.text.isEmpty ? try await vault.allFiles() : try await vault.search(query.text)
-                    let ids = items.map(\.id)
-                    let locations = try await vault.locations(for: ids)
-                    let counts = try await vault.childCounts()
-                    results = items.map { item in var entry = Self.entry(item); entry.location = locations[item.id]; entry.childCount = item.folder ? counts[item.id] ?? 0 : nil; return entry }
-                } else {
-                    let items = query.text.isEmpty ? try await publicStore.allFiles() : try await publicStore.search(query.text)
-                    results = items.map { item in var entry = Self.entry(item); entry.location = PublicStore.parent(of: item.path); return entry }
-                }
-                try Task.checkCancellation()
-                guard token == epoch, request == searchRequest, context == listingContext, privateMode == listsVault else { return }
-                searchResults = results; updateVisible()
-            } catch is CancellationError {} catch {
-                if token == epoch, request == searchRequest, context == listingContext { notice = error.localizedDescription }
-            }
-        }
-    }
+    // MARK: Reading
 
     func refresh() async {
         loadTask?.cancel()
@@ -145,71 +12,37 @@ extension AppModel {
         let requestID = UUID(); refreshID = requestID
         loading = true
         defer { if refreshID == requestID { loading = false } }
-        let origin = folderReadOrigin, privateMode = listsVault, folder = vaultFolder, path = publicFolder, collection = destination
-        var watched: URL?
-        if !privateMode, collection == .files { watched = path.isEmpty ? publicStore.root : try? publicStore.fileURL(path) }
-        folderWatcher.watch(watched)
-        guard collection.explorer else { return }
-        let work = Task<[ExplorerEntry], Error> {
-            if privateMode { return try await self.loadVault(collection: collection, folder: folder) }
-            return try await self.loadPublic(collection: collection, path: path)
-        }
+        let origin = folderReadOrigin, place = place
+        folderWatcher.watch(destination.explorer ? place.watched : nil)
+        guard destination.explorer else { return }
+        let work = Task { try await place.load() }
         loadTask = work
         do {
-            let loaded = try await work.value
+            let rows = try await work.value
             guard folderReadOrigin == origin else { return }
-            // Manual places arrive with the listing, so the folder never shows another order first.
-            if sort == .manual, browsingFolder {
+            // A folder deleted elsewhere can read as an empty one.
+            if rows.entries.isEmpty, await place.lost() { return }
+            guard folderReadOrigin == origin else { return }
+            // Manual places arrive with the listing, so the place never shows another order first.
+            if effectiveSort == .manual {
                 let rankRequest = manualRankRequest
-                let ranks = await loadManualOrder(for: loaded)
+                let ranks = await place.ranks(for: rows.entries)
                 guard folderReadOrigin == origin else { return }
-                if sort == .manual, manualRankRequest == rankRequest { manualOrder = ranks }
+                if effectiveSort == .manual, manualRankRequest == rankRequest { manualOrder = ranks }
             }
-            guard publishDirectoryRows(loaded, from: origin) else { return }
+            entriesArtwork = rows.artwork
+            guard publishDirectoryRows(rows.entries, from: origin) else { return }
+            if listingFailure != nil { listingFailure = nil }
             if searchingEverywhere { searchChanged() }
-            if collection == .trash { trashCount = loaded.count }
-            else if breadcrumbs.isEmpty { await refreshTrashCount() }
-        } catch is CancellationError {} catch { if folderReadOrigin == origin { notice = error.localizedDescription } }
-    }
-    /// Runs off the main actor: listing and mapping large libraries never blocks the UI.
-    private nonisolated func loadPublic(collection: Destination, path: String) async throws -> [ExplorerEntry] {
-        switch collection {
-        case .files: return try await publicStore.list(path).map { Self.entry($0) }
-        case .trash:
-            return try await publicStore.trashedItems().map { item in
-                ExplorerEntry(id: "trash:" + item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.date,
-                              location: PublicStore.parent(of: item.originalPath), trashedID: item.id, deleted: item.date)
-            }
-        case .browser: return []
-        }
-    }
-    private nonisolated func loadVault(collection: Destination, folder: UUID?) async throws -> [ExplorerEntry] {
-        switch collection {
-        case .files:
-            let counts = try await vault.childCounts()
-            let records = try await vault.list(parent: folder)
-            let items = records.map { item in
-                var entry = Self.entry(item)
-                if item.folder { entry.childCount = counts[item.id] ?? 0 }
-                return entry
-            }
-            guard folder == nil else { return items }
-            // The top level also holds the Public folder.
-            var mirror = publicMirror
-            mirror.childCount = try? await publicStore.names(in: "").count
-            return [mirror] + items
-        case .trash:
-            let items = try await vault.trashedItems()
-            let locations = try await vault.locations(for: items.map(\.id))
-            // One call for every deleted folder instead of one inventory walk each.
-            let totals = try await vault.statistics(of: items.filter(\.folder).map(\.id), includingDeleted: true)
-            return items.map { item in
-                var entry = Self.entry(item)
-                entry.trashedID = item.id; entry.deleted = item.trashed; entry.location = locations[item.id] ?? ""
-                if item.folder, let total = totals[item.id] { entry.childCount = total.files + total.folders; entry.size = total.bytes }
-                return entry
-            }
-        case .browser: return []
+            if destination == .trash { trashCount = rows.entries.count }
+            else if breadcrumbs.isEmpty, destination == .files { await refreshTrashCount() }
+        } catch is CancellationError {} catch {
+            guard folderReadOrigin == origin else { return }
+            if await place.lost() { return }
+            guard folderReadOrigin == origin else { return }
+            // Rows already on screen stay, with a word about it; otherwise the place itself says why it is empty.
+            if entriesContext == origin.context { notice = FileJob.message(error) }
+            else { listingFailure = ListingFailure(context: origin.context, message: FileJob.message(error)) }
         }
     }
     /// Counts Recently Deleted for its tile, without listing it.
@@ -217,8 +50,172 @@ extension AppModel {
         let token = epoch, privateMode = inVault
         let count: Int?
         if privateMode { count = try? await vault.trashedCount() } else { count = await publicStore.trashedCount() }
-        guard token == epoch, privateMode == inVault else { return }
+        guard token == epoch, privateMode == inVault, trashCount != count else { return }
         trashCount = count
+    }
+
+    // MARK: Arranging
+
+    /// Arranges the listing again (after a manual reorder, or when lengths arrive).
+    func rearrange() { updateVisible() }
+
+    /// Everything one arrangement needs, as values.
+    private struct Work: Sendable {
+        let context: String?
+        let source: [ExplorerEntry]
+        let artwork: [String: ExplorerEntry]
+        let query: ItemQuery
+        let options: ExplorerArrangement.Options
+        let manual: [String: Int]
+        /// The session whose known lengths are filled in, when sorting by them.
+        let lengths: UUID?
+        let previous: ExplorerListing
+        let selection: Set<String>
+        let folded: Set<String>
+    }
+    private struct Outcome: Sendable {
+        /// Nil when nothing on screen would change.
+        var listing: ExplorerListing?
+        /// The selected rows that are still the same items; nil when all are.
+        var selection: Set<String>?
+        var unknownLengths: [ExplorerEntry] = []
+    }
+    /// Re-arranges the listing off the main actor. Only the newest request publishes.
+    func updateVisible(debounce: Bool = false) {
+        visibilityTask?.cancel()
+        let request = UUID(); visibilityID = request
+        let context = searchResults == nil ? entriesContext : searchResultsContext
+        guard context == listingContext else {
+            // The new directory/search owns the next arrangement. Ignore even an
+            // empty result for the old folder: it must not clear today's selection.
+            stopReadingLengths(); if filtering { filtering = false }; return
+        }
+        let source = searchResults ?? entries, sort = effectiveSort
+        if sort != .length { stopReadingLengths() }
+        guard !source.isEmpty else {
+            if filtering { filtering = false }
+            if !selection.isEmpty { selection = [] }
+            if listing.context != context || !listing.items.isEmpty { publish(ExplorerListing(context: context)) }
+            return
+        }
+        if !filtering { filtering = true }
+        var query = itemQuery
+        // Everywhere results already match the text; their tokens still apply.
+        if searchResults != nil { query.text = "" }
+        let look = display
+        let work = Work(context: context, source: source, artwork: searchResults == nil ? entriesArtwork : [:], query: query,
+                        options: .init(sort: sort, ascending: look.ascending, grouping: look.grouped ? .kind : .none, order: kindOrder),
+                        manual: sort == .manual ? manualOrder : [:], lengths: sort == .length ? presentationID : nil,
+                        previous: listing, selection: selection, folded: collapsedSections)
+        let token = epoch
+        visibilityTask = Task {
+            defer { if visibilityID == request { filtering = false } }
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(120)) }
+                let outcome = try await BackgroundWork.run { try Self.arrange(work) }
+                guard epoch == token, visibilityID == request, context == listingContext else { return }
+                if let next = outcome.listing { publish(next) }
+                // Rows picked while this ran are in neither set and are judged by the next arrangement.
+                if let kept = outcome.selection { selection.subtract(work.selection.subtracting(kept)) }
+                if !outcome.unknownLengths.isEmpty { readLengths(outcome.unknownLengths) }
+            } catch is CancellationError {} catch { if token == epoch { notice = FileJob.message(error) } }
+        }
+    }
+    private func publish(_ next: ExplorerListing) {
+        let old = listing
+        listingRevision += 1
+        var next = next; next.revision = listingRevision
+        listing = next
+        // Letting go of a hundred thousand rows takes a moment too; it need not be the main actor's.
+        if old.items.count > 5_000 { Task.detached(priority: .utility) { withExtendedLifetime(old) {} } }
+    }
+    private nonisolated static func arrange(_ work: Work) throws -> Outcome {
+        var outcome = Outcome()
+        var source = work.source
+        if let session = work.lengths { outcome.unknownLengths = try DurationStore.known.fill(&source, session: session) }
+        let checkpoint = { try Task.checkCancellation() }
+        let arranged = try ExplorerArrangement.arrange(source, query: work.query, options: work.options, manual: work.manual, checkpoint: checkpoint)
+        var next = ExplorerListing(context: work.context, items: arranged.items, sections: arranged.sections, artwork: work.artwork)
+        next.index.reserveCapacity(next.items.count)
+        for (position, item) in next.items.enumerated() {
+            if position & 4095 == 4095 { try checkpoint() }
+            next.index[item.id] = position
+        }
+        let previous = work.previous
+        if previous.context == next.context {
+            // Rows replaced by another file at the same path are not what was selected.
+            let kept = work.selection.filter { id in
+                guard let old = previous.entry(id), let new = next.entry(id) else { return false }
+                return ExplorerSelectionWitness(old) == ExplorerSelectionWitness(new)
+            }
+            if kept.count != work.selection.count { outcome.selection = kept }
+            let change = next.index.count == next.items.count && previous.index.count == previous.items.count
+                ? ListingChange.between(previous.state(folded: work.folded), next.state(folded: work.folded)) : nil
+            try checkpoint()
+            // The same rows once more (a folder event, a refresh without news): nothing to show.
+            if change?.isEmpty == true, previous.sections == next.sections, previous.items == next.items, previous.artwork == next.artwork { return outcome }
+            next.step = change.map { ExplorerListing.Step(from: previous.revision, folded: work.folded, change: $0) }
+        } else if !work.selection.isEmpty { outcome.selection = work.selection.filter { next.index[$0] != nil } }
+        outcome.listing = next
+        return outcome
+    }
+
+    // MARK: Lengths
+
+    /// Reads the missing lengths four at a time; the listing is arranged again every two seconds
+    /// while they arrive, and once at the end.
+    private func readLengths(_ missing: [ExplorerEntry]) {
+        guard durationTask == nil else { return }
+        let token = epoch
+        durationTask = Task { [weak self] in
+            var cursor = 0, lastPublish = ProcessInfo.processInfo.systemUptime
+            while cursor < missing.count, !Task.isCancelled {
+                guard let owner = self else { return }
+                let slice = Array(missing[cursor..<min(missing.count, cursor + 4)])
+                cursor += slice.count
+                // Four at a time (the thumbnail gate bounds them further); cancelled with this task.
+                let readers = slice.map { entry in Task { @MainActor in _ = await DurationStore.shared.duration(for: entry, model: owner) } }
+                await withTaskCancellationHandler {
+                    for reader in readers { await reader.value }
+                } onCancel: { readers.forEach { $0.cancel() } }
+                // Publish progress; the running task stays registered, so no second one starts.
+                if ProcessInfo.processInfo.systemUptime - lastPublish > 2, !Task.isCancelled, let model = self, token == model.epoch {
+                    lastPublish = ProcessInfo.processInfo.systemUptime
+                    model.updateVisible()
+                }
+            }
+            guard let model = self, !Task.isCancelled, token == model.epoch else { return }
+            model.durationTask = nil
+            model.updateVisible()
+        }
+    }
+    /// Another folder, another sort or a lock: lengths for the old listing are no longer wanted.
+    func stopReadingLengths() { durationTask?.cancel(); durationTask = nil }
+
+    // MARK: Searching
+
+    func searchChanged() {
+        searchTask?.cancel()
+        let request = UUID(); searchRequest = request
+        guard searchingEverywhere, destination.explorer else {
+            if searching { searching = false }
+            if searchResults != nil { searchResults = nil }
+            updateVisible(debounce: true); return
+        }
+        searching = true
+        let token = epoch, privately = listsVault, context = listingContext, query = itemQuery
+        searchTask = Task {
+            defer { if token == epoch, request == searchRequest { searching = false } }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let results = try await SearchSource.find(query, privately: privately, vault: vault, store: publicStore)
+                try Task.checkCancellation()
+                guard token == epoch, request == searchRequest, context == listingContext, privately == listsVault else { return }
+                searchResults = results; updateVisible()
+            } catch is CancellationError {} catch {
+                if token == epoch, request == searchRequest, context == listingContext { notice = FileJob.message(error) }
+            }
+        }
     }
 
     // MARK: Entries

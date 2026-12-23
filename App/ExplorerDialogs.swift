@@ -1,26 +1,29 @@
 import SwiftUI
 import FileManagerCore
 
-/// Prompts, confirmations and sheets driven by `AppModel.prompt`, `.confirmation` and `.sheet`.
+/// Prompts, confirmations and sheets driven by `AppModel.prompt`, `.confirmation`, `.question`, `.textQuestion`
+/// and `.sheet`.
 struct ExplorerDialogs: ViewModifier {
     @EnvironmentObject private var model: AppModel
     @State private var destinationAction: (@MainActor () -> Void)?
     func body(content: Content) -> some View {
+        @Bindable var model = model
         content
-            .alert(Text(model.prompt?.title ?? ""), isPresented: promptShown, presenting: model.prompt) { prompt in
-                TextField(prompt.placeholder, text: $model.promptText)
-                    .autocorrectionDisabled()
+            .alert(Text(model.prompt?.title ?? ""), isPresented: .present($model.prompt), presenting: model.prompt) { prompt in
+                TextField(prompt.placeholder, text: $model.promptText).autocorrectionDisabled()
                 Button("Cancel", role: .cancel) {}
                 Button(prompt.confirmTitle) { model.submitPrompt(prompt) }
             } message: { prompt in
                 Text(prompt.message)
             }
-            .alert(Text(model.confirmation?.title ?? ""), isPresented: confirmationShown, presenting: model.confirmation) { confirmation in
+            .alert(Text(model.confirmation?.title ?? ""), isPresented: .present($model.confirmation), presenting: model.confirmation) { confirmation in
                 ConfirmationButtons(model: model, confirmation: confirmation)
                 Button("Cancel", role: .cancel) {}
             } message: { confirmation in
                 Text(confirmation.message)
             }
+            .confirmation($model.question)
+            .modifier(TextQuestionAlert())
             .sheet(item: $model.sheet, onDismiss: {
                 let action = destinationAction; destinationAction = nil; action?()
             }) { sheet in
@@ -36,8 +39,23 @@ struct ExplorerDialogs: ViewModifier {
             .modifier(ConflictAlert(model: model))
             .modifier(OperationsPresenter(center: model.operations))
     }
-    private var promptShown: Binding<Bool> { Binding(get: { model.prompt != nil }, set: { if !$0 { model.prompt = nil } }) }
-    private var confirmationShown: Binding<Bool> { Binding(get: { model.confirmation != nil }, set: { if !$0 { model.confirmation = nil } }) }
+}
+
+private struct TextQuestionAlert: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    @State private var text = ""
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content
+            .onChange(of: model.textQuestion?.id) { _, _ in if let question = model.textQuestion { text = question.initial } }
+            .alert(Text(model.textQuestion?.title ?? ""), isPresented: .present($model.textQuestion), presenting: model.textQuestion) { question in
+                TextField(question.placeholder, text: $text).autocorrectionDisabled()
+                Button("Cancel", role: .cancel) {}
+                Button(question.action) { question.run(text) }
+            } message: { question in
+                Text(question.message)
+            }
+    }
 }
 
 extension AppModel {
@@ -65,32 +83,6 @@ private struct ConfirmationButtons: View {
     }
 }
 
-// MARK: Feedback
-
-/// Toasts (with Undo where possible) and the newest running operation, above the content.
-struct FeedbackOverlay: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        VStack(spacing: 10) {
-            OperationCapsule(center: model.operations)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            if let toast = model.toast {
-                ToastCapsule(toast: toast) { model.toast = nil }
-                    .id(toast.id)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, model.selecting ? 72 : 20)
-        .animation(reduceMotion ? Design.Motion.fade : Design.Motion.move, value: model.toast?.id)
-        .sensoryFeedback(trigger: model.toast?.id) { _, new in new == nil ? nil : .success }
-        .onChange(of: model.toast?.id) { _, _ in
-            if let text = model.toast?.text { UIAccessibility.post(notification: .announcement, argument: text) }
-        }
-    }
-}
-
 /// The operations sheet, shown from the capsule, a toast's Review button or ⌘K.
 struct OperationsPresenter: ViewModifier {
     @ObservedObject var center: OperationCenter
@@ -99,24 +91,8 @@ struct OperationsPresenter: ViewModifier {
     }
 }
 
-private struct ToastCapsule: View {
-    let toast: Toast
-    let dismiss: () -> Void
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: toast.symbol).font(.body.weight(.semibold)).foregroundStyle(Design.accent).accessibilityHidden(true)
-            Text(toast.text).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
-            if let title = toast.actionTitle, let action = toast.action {
-                Button(title) { dismiss(); action() }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
-                    .accessibilityIdentifier("toast.action")
-            }
-        }
-        .padding(.leading, 18).padding(.trailing, toast.actionTitle == nil ? 18 : 10).padding(.vertical, 12)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
-        .gesture(DragGesture(minimumDistance: 10).onEnded { value in if value.translation.height > 16 { dismiss() } })
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Dismiss", dismiss)
-    }
+/// Toasts and running operations over a cover, which hides the window's own.
+struct FeedbackOverlay: View {
+    @EnvironmentObject private var model: AppModel
+    var body: some View { ToastHost(model.toasts) { OperationCapsule(center: model.operations) } }
 }

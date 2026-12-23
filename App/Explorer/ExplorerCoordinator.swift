@@ -1,0 +1,263 @@
+import SwiftUI
+import UIKit
+import FileManagerCore
+
+/// Drives the explorer's collection view. This file: what it holds and how it is set up. Extensions, by topic:
+/// layout, updates, selection, menus and keys, fingers (spread, pinch, hold), prefetching, drag and drop.
+@MainActor final class ExplorerCoordinator: NSObject {
+    let model: AppModel
+    let header: HeaderTracker
+    var state = ExplorerCollectionState()
+    /// What the collection view was told. Its sections and rows are counted from here, so this changes only
+    /// together with a reload or inside a batch update.
+    struct Shown {
+        var listing = ExplorerListing()
+        var map = ListingMap()
+        var context: String?
+        var layout = ExplorerLayout.grid
+        var collapsed: Set<String> = []
+        /// The rows of `context` are in, not only its title.
+        var arrived = false
+    }
+    var shown = Shown()
+    var geometry: ExplorerCollectionState.Geometry?
+    weak var container: ExplorerContainer!
+    var collectionView: ExplorerUICollectionView!
+    var swipe: FolderSwipe?
+    var place: PlaceMotion?
+    /// Listings as they looked when they were left, newest last, for a swipe back to show. Snapshot views
+    /// (no drawing on the CPU), a few at most, and never across a lock or a change of library.
+    var pictures: [(context: String, view: UIView)] = []
+    /// The picture of the folder a tap just opened (in the container), for its rows to grow out of.
+    var opening: (folder: String, rect: CGRect)?
+    /// Going up: the folder left behind, for its picture to shrink into.
+    var leaving: String?
+    var rising = false
+    var scrolledHighlight: String?
+    /// The row the keyboard goes to next.
+    var focusTarget: IndexPath?
+
+    // Section headers on screen, to know which one is held at the top.
+    var supplements = NSHashTable<ExplorerSupplement>.weakObjects()
+    /// Picture sides of the gallery sections (photos, videos) and tile sides, from the last layout pass.
+    var gallerySides: [FileKind: CGFloat] = [:]
+    var tileSide: CGFloat = 0
+
+    // Prefetching. UIKit cancels by original coordinates, not by the item currently there.
+    // Transfer visible leases to actual cell objects so changes cannot detach a neighbor.
+    struct PrefetchLease {
+        let entry: ExplorerEntry
+        let bucket: Int
+        let token: ThumbnailLoader.Token
+    }
+    var prefetchTokens: [IndexPath: PrefetchLease] = [:]
+    var displayedPrefetch: [ObjectIdentifier: PrefetchLease] = [:]
+    var lastScroll: (offset: CGFloat, time: CFTimeInterval)?
+
+    /// True between the start and end of a two-finger paint selection.
+    var painting = false
+    var dropActive = false
+    /// The folder or album under dragged rows.
+    var dropSpot: String?
+    var typed = ""
+    var typedAt = Date.distantPast
+    var typing: Task<Void, Never>?
+
+    // Two fingers: see ExplorerCoordinator+Fingers.swift.
+    var pinchBase: Double?
+    /// Where a pinch holds the list, in it.
+    var pinchPoint: CGPoint?
+    var spreadEntry: (entry: ExplorerEntry, tile: CGSize)?
+    var spreading: (id: UUID, tile: CGSize)?
+    var spreadHold = false
+    var selectionRefused = false
+    var spreadClosing = false
+    weak var watcher: FingerWatcher?
+    let pinchDelegate = SimultaneousGestures()
+    /// A finger is held on empty space at the public top level: taps pick folders.
+    var holding = false
+
+    static let titleKind = "explorer.title", rootFooterKind = "explorer.rootFooter"
+    private let tileCell: UICollectionView.CellRegistration<ExplorerTileCell, ExplorerCellState>
+    private let rowCell: UICollectionView.CellRegistration<ExplorerRowCell, ExplorerCellState>
+
+    init(model: AppModel, header: HeaderTracker? = nil) {
+        self.model = model; self.header = header ?? HeaderTracker()
+        tileCell = .init { [model] cell, _, state in Self.configure(cell, state, model) }
+        rowCell = .init { [model] cell, _, state in Self.configure(cell, state, model) }
+    }
+
+    func makeView() -> ExplorerContainer {
+        let container = ExplorerContainer(frame: .zero)
+        container.backgroundColor = .systemGroupedBackground
+        let view = ExplorerUICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+        view.coordinator = self
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(view)
+        // No shortcut bar either: the explorer has nothing to type.
+        view.inputAssistantItem.leadingBarButtonGroups = []
+        view.inputAssistantItem.trailingBarButtonGroups = []
+        // Opaque (the explorer's canvas), so the enclosing folder stays hidden beneath it until a swipe moves it.
+        view.backgroundColor = .systemGroupedBackground
+        view.backgroundView = UIHostingConfiguration { ExplorerBackdrop().environmentObject(self.model) }.margins(.all, 0).makeContentView()
+        for kind in [UICollectionView.elementKindSectionHeader, Self.titleKind, Self.rootFooterKind] {
+            view.register(ExplorerSupplement.self, forSupplementaryViewOfKind: kind, withReuseIdentifier: kind)
+        }
+        view.alwaysBounceVertical = true
+        view.keyboardDismissMode = .onDrag
+        view.allowsMultipleSelection = true
+        view.allowsSelectionDuringEditing = true
+        view.allowsMultipleSelectionDuringEditing = true
+        view.allowsFocus = true
+        view.selectionFollowsFocus = false
+        view.remembersLastFocusedIndexPath = true
+        view.isSpringLoaded = true
+        view.dragInteractionEnabled = true
+        view.accessibilityIdentifier = "explorer.items"
+        let refresh = UIRefreshControl()
+        refresh.addAction(UIAction { [weak self, weak refresh] _ in
+            guard let self else { return }
+            Task { await self.model.refresh(); refresh?.endRefreshing() }
+        }, for: .valueChanged)
+        view.refreshControl = refresh
+        collectionView = view; self.container = container
+        view.dataSource = self
+        view.delegate = self
+        view.prefetchDataSource = self
+        view.dragDelegate = self
+        view.dropDelegate = self
+        place = PlaceMotion(container: container, list: view)
+        addFingers(to: view)
+        addSwipe(to: container, list: view)
+        return container
+    }
+    private func addSwipe(to container: ExplorerContainer, list: UIView) {
+        let swipe = FolderSwipe(target: { [weak self] in
+            self?.model.swipeBackTarget.map { FolderSwipe.Target(context: $0.context) }
+        }, allowed: { [weak self] in
+            guard let self else { return false }
+            let free = !self.model.obscured && !self.model.unlockPrompt && self.state.style.presentationVisible && !self.model.selecting
+                && !self.holding && !self.painting && self.spreading == nil && !self.spreadHold
+            // The finger takes over from a transition that is still running.
+            if free { self.place?.finish() }
+            return free
+        }, picture: { [weak self] context, size in
+            guard let self else { return nil }
+            if let still = self.pictures.last(where: { $0.context == context })?.view,
+               abs(still.bounds.width - size.width) < 1, abs(still.bounds.height - size.height) < 1 { return still }
+            // A resize, restored workspace, deep link or returning from a movie can
+            // discard the GPU snapshot. Render real, bounded folder contents instead.
+            guard let key = self.model.parentPageKey, key.context == context else { return nil }
+            return UIHostingConfiguration {
+                FolderBackUnderlay(model: self.model, pages: self.model.folderBackPages, key: key,
+                                   style: self.state.style, layout: self.state.layout, top: self.collectionView.adjustedContentInset.top)
+            }.margins(.all, 0).makeContentView()
+        }, go: { [weak self] in self?.model.swipeBack() })
+        swipe.attach(to: container, list: list)
+        self.swipe = swipe
+    }
+    func tearDown() {
+        rememberSpot()
+        pictures = []
+        typing?.cancel()
+        place?.finish(); swipe?.clear()
+        stopPrefetching()
+    }
+
+    // MARK: Rows
+
+    /// SwiftUI may not yet have updated UIKit when a second tap is delivered.
+    var currentRows: Bool { shown.arrived && shown.context == state.context && model.listingContext == state.context }
+    func entry(at indexPath: IndexPath) -> ExplorerEntry? { currentRows ? shownEntry(indexPath) : nil }
+    /// The row on screen, whether or not it may still be used.
+    func shownEntry(_ indexPath: IndexPath) -> ExplorerEntry? {
+        shown.map.position(.init(section: indexPath.section, item: indexPath.item)).map { shown.listing.items[$0] }
+    }
+    func indexPath(for id: String) -> IndexPath? {
+        shown.listing.index[id].flatMap { shown.map.spot(of: $0) }.map { IndexPath(item: $0.item, section: $0.section) }
+    }
+    func cellState(_ entry: ExplorerEntry) -> ExplorerCellState {
+        var style = state.style
+        style.gallery = state.gallery && shown.layout == .grid && (entry.kind == .image || entry.kind == .video)
+        let folders = state.gallery && entry.folder, side = tileSide > 0 ? tileSide : CGFloat(style.tileSize)
+        style.pictureSide = shown.layout == .list ? 44 : style.gallery ? gallerySides[entry.kind] ?? CGFloat(style.tileSize) : side - TileMetrics.padding * 2
+        return ExplorerCellState(entry: entry, style: style, selected: state.selection.contains(entry.id),
+                                 highlighted: state.highlighted == entry.id, cut: state.cut.contains(entry.id), artwork: shown.listing.artwork[entry.id], tint: state.tint,
+                                 targeted: dropSpot == entry.id, pictureHeight: TileMetrics.pictureHeight(side: side, folders: folders),
+                                 columns: shown.layout == .list && columns)
+    }
+    /// Wide enough for date, size and kind beside the name, at ordinary text sizes.
+    private var columns: Bool { collectionView.bounds.width >= 820 && !collectionView.traitCollection.preferredContentSizeCategory.isAccessibilityCategory }
+
+    static func configure(_ cell: ExplorerTileCell, _ state: ExplorerCellState, _ model: AppModel) {
+        cell.shown = state
+        cell.contentConfiguration = UIHostingConfiguration { ExplorerGridCell(state: state, model: model) }.margins(.all, 0)
+        cell.backgroundConfiguration = .clear()
+        // The keyboard's ring follows the tile.
+        cell.focusEffect = UIFocusHaloEffect(roundedRect: cell.bounds, cornerRadius: state.style.gallery ? Design.Radius.small : Design.Radius.tile + 6, curve: .continuous)
+        cell.accessibilityIdentifier = "item." + state.entry.name
+    }
+    static func configure(_ cell: ExplorerRowCell, _ state: ExplorerCellState, _ model: AppModel) {
+        cell.shown = state
+        cell.contentConfiguration = UIHostingConfiguration { ExplorerListRow(state: state, model: model) }
+            .margins(.horizontal, Design.Space.l).margins(.vertical, 6)
+        var background = UIBackgroundConfiguration.listCell()
+        let marked = state.selected || state.highlighted || state.targeted
+        background.backgroundColor = marked ? UIColor((state.tint ?? Design.accent).opacity(state.targeted ? 0.24 : 0.14)) : .secondarySystemGroupedBackground
+        cell.backgroundConfiguration = background
+        cell.accessibilityIdentifier = "item." + state.entry.name
+    }
+    /// Draws the visible rows whose state changed again, in place.
+    func reconfigureVisible() {
+        for indexPath in collectionView.indexPathsForVisibleItems {
+            guard let entry = shownEntry(indexPath) else { continue }
+            let next = cellState(entry)
+            switch collectionView.cellForItem(at: indexPath) {
+            case let cell as ExplorerTileCell: if cell.shown != next { Self.configure(cell, next, model) }
+            case let cell as ExplorerRowCell: if cell.shown != next { Self.configure(cell, next, model) }
+            default: break
+            }
+        }
+    }
+}
+
+extension ExplorerCoordinator: UICollectionViewDataSource {
+    func numberOfSections(in collectionView: UICollectionView) -> Int { shown.map.sections.count }
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        shown.map.sections.indices.contains(section) ? shown.map.sections[section].rows.count : 0
+    }
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let state = shownEntry(indexPath).map(cellState) ?? ExplorerCellState(entry: ExplorerEntry(id: "", name: "", kind: .document, size: 0, modified: .distantPast),
+                                                                              style: self.state.style, selected: false, highlighted: false, cut: false)
+        if shown.layout == .list { return collectionView.dequeueConfiguredReusableCell(using: rowCell, for: indexPath, item: state) }
+        return collectionView.dequeueConfiguredReusableCell(using: tileCell, for: indexPath, item: state)
+    }
+    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
+        let view = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: kind, for: indexPath)
+        guard let view = view as? ExplorerSupplement else { return view }
+        switch kind {
+        case Self.titleKind:
+            view.section = nil
+            view.contentConfiguration = UIHostingConfiguration { ExplorerHeader().environmentObject(self.model) }.margins(.all, 0)
+        case Self.rootFooterKind:
+            view.section = nil
+            view.contentConfiguration = UIHostingConfiguration { LibraryRootFooter().environmentObject(self.model) }.margins(.all, 0)
+        default:
+            view.section = indexPath.section
+            configureHeader(view)
+        }
+        supplements.add(view)
+        return view
+    }
+    func configureHeader(_ view: ExplorerSupplement) {
+        guard let index = view.section, shown.map.sections.indices.contains(index), let info = shown.map.sections[index].info else { view.contentConfiguration = nil; return }
+        let folded = shown.map.sections[index].folded, list = shown.layout == .list, model = model, pin = view.pin
+        let title = info.kind.flatMap { model.source.sectionTitle($0) } ?? info.title ?? ""
+        view.contentConfiguration = UIHostingConfiguration {
+            ExplorerSectionHeader(title: title, symbol: info.symbol, count: info.count, collapsed: folded, list: list, pin: pin, select: {
+                Design.Motion.run { model.selecting = true }
+                model.select(info.range)
+            }) { model.toggleSection(info.id) }
+        }.margins(.horizontal, list ? Design.Space.xs : 0).margins(.vertical, 0)
+    }
+}

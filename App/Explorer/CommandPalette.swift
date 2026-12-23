@@ -1,136 +1,171 @@
 import SwiftUI
 import FileManagerCore
 
-/// ⌘K: type a few letters of any action, place or setting and press Return. Letters match in
-/// order ("nf" finds New Folder); earlier and word-start matches rank first.
+/// ⌘K: type a few letters of an action, place, setting, folder or file and press Return. Letters match in
+/// order ("nf" finds New Folder); beginnings of words rank first. Items of the library follow, found by name.
 struct CommandPalette: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var found: [ExplorerEntry] = []
+    @State private var chosen = 0
     @FocusState private var focused: Bool
-    struct Command: Identifiable {
-        let id: String
-        let title: String
-        let symbol: String
-        var detail: String? = nil
+
+    private struct Row: Identifiable {
+        let id: String, title: String, symbol: String, detail: String?, entry: ExplorerEntry?
         let run: @MainActor () -> Void
-    }
-    var body: some View {
-        NavigationStack {
-            List {
-                let found = matches
-                if found.isEmpty { ContentUnavailableView.search(text: query) }
-                ForEach(found) { command in
-                    Button { perform(command) } label: {
-                        HStack(spacing: Design.Space.m) {
-                            Image(systemName: command.symbol).foregroundStyle(Design.accent).frame(width: 28)
-                            Text(command.title).foregroundStyle(.primary)
-                            Spacer()
-                            if let detail = command.detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                        }
-                        .frame(minHeight: Design.Size.touch)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("palette." + command.id)
-                }
+        @MainActor init(_ command: PaletteCommand) { id = "palette." + command.id; title = command.title; symbol = command.symbol; detail = command.detail; entry = nil; run = command.run }
+        @MainActor init(_ entry: ExplorerEntry, _ model: AppModel) {
+            id = "palette.item." + entry.id; title = entry.name; symbol = entry.kind.symbol; self.entry = entry
+            detail = entry.location.map { $0.isEmpty ? model.rootName : $0 }
+            run = {
+                if model.albumBrowserVisible { model.closeAlbums() }
+                model.openedFrom = nil
+                if entry.folder { model.openFolder(entry) } else { model.openItem(entry) }
             }
-            .listStyle(.plain)
-            .safeAreaInset(edge: .top) {
-                TextField("Actions, folders and settings", text: $query)
-                    .textFieldStyle(.roundedBorder).focused($focused).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    .submitLabel(.go).onSubmit { if let first = matches.first { perform(first) } }
-                    .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s)
-                    .accessibilityIdentifier("palette.query")
-            }
-            .appNavigationTitle("Command Palette").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-            .onAppear { focused = true }
         }
-        .presentationDetents([.medium, .large])
     }
-    private func perform(_ command: Command) {
+
+    var body: some View {
+        let text = query.trimmingCharacters(in: .whitespaces), commands = matches(text), items = found.map { Row($0, model) }, rows = commands + items
+        PanelSheet("Command Palette", size: .small, close: .close) {
+            ScrollViewReader { reader in
+                List {
+                    if rows.isEmpty { NoResults(query: text).listRowBackground(Color.clear) }
+                    if !commands.isEmpty { section(items.isEmpty ? nil : "Actions", commands, rows) }
+                    if !items.isEmpty { section("Files & Folders", items, rows) }
+                }
+                .onChange(of: chosen) { _, index in if rows.indices.contains(index) { reader.scrollTo(rows[index].id) } }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) { field(rows) }
+        }
+        .onAppear { focused = true }
+        .task(id: text) { await search(text) }
+        .onChange(of: text) { _, _ in chosen = 0 }
+    }
+    private func field(_ rows: [Row]) -> some View {
+        HStack(spacing: Design.Space.s) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Actions, folders, files and settings", text: $query)
+                .focused($focused).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.go)
+                .onSubmit { if rows.indices.contains(chosen) { perform(rows[chosen]) } }
+                .onKeyPress(.downArrow) { chosen = min(rows.count - 1, chosen + 1); return .handled }
+                .onKeyPress(.upArrow) { chosen = max(0, chosen - 1); return .handled }
+                .accessibilityIdentifier("palette.query")
+        }
+        .padding(.horizontal, Design.Space.l).frame(minHeight: Design.Size.touch)
+        .floatingGlass()
+        .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s)
+    }
+    private func section(_ title: String?, _ part: [Row], _ all: [Row]) -> some View {
+        Section {
+            ForEach(part) { row in
+                Button { perform(row) } label: { label(row) }
+                    .listRowBackground(all.indices.contains(chosen) && all[chosen].id == row.id ? Design.accent.opacity(0.14) : Design.panel)
+                    .accessibilityIdentifier(row.id)
+            }
+        } header: { if let title { Text(title) } }
+    }
+    private func label(_ row: Row) -> some View {
+        HStack(spacing: Design.Space.m) {
+            if let entry = row.entry {
+                ExplorerArtworkImage(entry: entry, artwork: nil, style: TileStyle(obscured: model.obscured, session: model.presentationID, pictureSide: 36), model: model, symbolSize: 18)
+                    .frame(width: 36, height: 36)
+            } else { SymbolTile(symbol: row.symbol, filled: false) }
+            Text(row.title).foregroundStyle(.primary).lineLimit(1)
+            Spacer(minLength: Design.Space.s)
+            if let detail = row.detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+        }
+        .frame(minHeight: 36).contentShape(Rectangle())
+    }
+
+    private func perform(_ row: Row) {
         let token = model.epoch
         dismiss()
         // Run after the sheet starts closing, but never across a lock or library switch.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, token == model.epoch else { return }
-            command.run()
+            guard token == model.epoch else { return }
+            row.run()
         }
     }
-    private var matches: [Command] {
-        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let all = commands
-        guard !needle.isEmpty else { return all }
-        return all.compactMap { command in Self.score(command.title.lowercased(), needle).map { (command, $0) } }
-            .sorted { $0.1 > $1.1 }.map(\.0)
+    private func matches(_ text: String) -> [Row] {
+        let all = PaletteCommand.all(model)
+        guard !text.isEmpty else { return all.filter(\.suggested).map { Row($0) } }
+        return all.compactMap { command in FuzzyMatch.score(command.title, text).map { (command, $0) } }
+            .sorted { $0.1 > $1.1 }.prefix(12).map { Row($0.0) }
     }
-    /// Subsequence match score, or nil when the letters do not appear in order.
-    static func score(_ text: String, _ needle: String) -> Int? {
-        var score = 0, cursor = text.startIndex, previous: String.Index?
-        for character in needle {
-            guard let found = text[cursor...].firstIndex(of: character) else { return nil }
-            if found == text.startIndex || text[text.index(before: found)] == " " { score += 8 }
-            if let previous, text.index(after: previous) == found { score += 4 }
-            score -= text.distance(from: cursor, to: found)
-            previous = found; cursor = text.index(after: found)
-        }
-        return score
+    /// Folders first, then what begins with the text.
+    private func search(_ text: String) async {
+        guard text.count > 1 else { found = []; return }
+        do {
+            try await Task.sleep(for: .milliseconds(160))
+            let entries = try await SearchSource.find(ItemQuery(text: text), privately: model.listsVault, vault: model.vault, store: model.publicStore)
+            let best = try await BackgroundWork.run {
+                entries.compactMap { entry in FuzzyMatch.score(entry.name, text).map { (entry, $0 + (entry.folder ? 40 : 0)) } }.sorted { $0.1 > $1.1 }.prefix(20).map(\.0)
+            }
+            found = best
+        } catch { if !Task.isCancelled { found = [] } }
     }
-    private var commands: [Command] {
+}
+
+/// What the palette offers besides files and folders.
+@MainActor private struct PaletteCommand {
+    let id: String
+    let title: String
+    let symbol: String
+    var detail: String? = nil
+    /// Shown before anything is typed.
+    var suggested = true
+    let run: @MainActor () -> Void
+
+    static func all(_ model: AppModel) -> [Self] {
         let m = model
-        var list: [Command] = []
-        if m.canCreate {
-            list.append(Command(id: "newFolder", title: "New Folder", symbol: "folder.badge.plus") { m.prompt = .newFolder })
-            list.append(Command(id: "newText", title: "New Text File", symbol: "square.and.pencil") { m.prompt = .newText })
+        var list: [Self] = []
+        if m.destination.explorer, !m.selection.isEmpty {
+            let count = Format.count(m.selection.count, "item")
+            list += ItemActions.forSelection(m).flatMap(\.actions).map { Self(id: $0.id, title: $0.title, symbol: $0.symbol, detail: count, run: $0.run) }
         }
-        if m.canImport {
-            list.append(Command(id: "importFiles", title: "Import from Files", symbol: "folder", detail: m.importTargetName) { m.presentFileImporter() })
-            list.append(Command(id: "importFolder", title: "Import Folder", symbol: "folder.badge.plus", detail: m.importTargetName) { m.presentFolderImporter() })
-            list.append(Command(id: "importPhotos", title: "Import from Photos", symbol: "photo.on.rectangle", detail: m.importTargetName) { m.importingPhotos = true })
+        if m.destination.explorer { list += ItemActions.adding(m).flatMap(\.actions).map { Self(id: $0.id, title: $0.title, symbol: $0.symbol, detail: $0.id.hasPrefix("import") ? m.importTargetName : nil, run: $0.run) } }
+        if let title = m.undoTitle { list.append(Self(id: "undo", title: title, symbol: "arrow.uturn.backward", detail: "⌘Z") { m.undo() }) }
+        if let title = m.redoTitle { list.append(Self(id: "redo", title: title, symbol: "arrow.uturn.forward", detail: "⇧⌘Z") { m.redo() }) }
+        list += places(m)
+        if m.destination.explorer { list += view(m) }
+        list += SettingsEntry.all.filter { m.inVault || !($0.privateOnly || $0.page.privateOnly) }.map { entry in
+            Self(id: "setting." + entry.id, title: entry.title, symbol: entry.page.symbol, detail: "Settings", suggested: false) { m.openSettings() }
         }
-        if m.canPaste { list.append(Command(id: "paste", title: "Paste Items Here", symbol: "doc.on.clipboard") { m.paste() }) }
-        if let title = m.undoTitle { list.append(Command(id: "undo", title: title, symbol: "arrow.uturn.backward", detail: "⌘Z") { m.undo() }) }
-        if let title = m.redoTitle { list.append(Command(id: "redo", title: title, symbol: "arrow.uturn.forward", detail: "⇧⌘Z") { m.redo() }) }
-        list.append(Command(id: "operations", title: "Operations", symbol: "list.bullet.rectangle") { m.operations.shown = true })
-        list += [
-            Command(id: "files", title: m.rootName, symbol: m.inVault ? "lock.shield" : "folder", detail: "⌘1") { m.show(.files) },
-            Command(id: "trash", title: "Recently Deleted", symbol: "trash", detail: "⌘2") { m.show(.trash) },
-            Command(id: "browser", title: "Browser", symbol: "globe", detail: "⌘3") { m.show(.browser) },
-            Command(id: "settings", title: "Settings", symbol: "gearshape", detail: "⌘,") { m.openSettings() },
-            Command(id: "icons", title: "View as Icons", symbol: "square.grid.2x2") { m.layout = .grid },
-            Command(id: "list", title: "View as List", symbol: "list.bullet") { m.layout = .list },
-            Command(id: "group", title: m.groupByKind ? "Stop Grouping by Kind" : "Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2") { m.groupByKind.toggle() },
-            Command(id: "extensions", title: m.showExtensions ? "Hide File Extensions" : "Show File Extensions", symbol: "textformat") { m.showExtensions.toggle() },
-            Command(id: "select", title: "Select Items", symbol: "checkmark.circle") { m.selecting = true },
-            Command(id: "playlists", title: "Albums", symbol: "rectangle.stack") { m.showAlbums() },
-            Command(id: "pictureGroups", title: "Picture Groups", symbol: "rectangle.on.rectangle.angled") { m.pictureGroupsShown = true },
-            Command(id: "refresh", title: "Refresh", symbol: "arrow.clockwise") { Task { await m.refresh() } },
+        if m.inVault { list.append(Self(id: "lock", title: "Lock Private Library", symbol: "lock.fill") { m.lock() }) }
+        return list
+    }
+    private static func places(_ m: AppModel) -> [Self] {
+        var list = [
+            Self(id: "files", title: m.rootName, symbol: m.inVault ? "lock.shield" : "house", detail: "⌘1") { if m.destination.explorer { m.show(.files) } else { m.leaveBrowser() } },
+            Self(id: "trash", title: "Recently Deleted", symbol: "trash", detail: "⌘2") { m.show(.trash) },
+            Self(id: "browser", title: "Browser", symbol: "globe", detail: "⌘3") { m.openBrowser() },
+            Self(id: "playlists", title: "Albums", symbol: "rectangle.stack") { m.showAlbums() },
+            Self(id: "pictureGroups", title: "Picture Groups", symbol: "rectangle.on.rectangle.angled") { m.pictureGroupsShown = true },
+            Self(id: "operations", title: "Operations", symbol: "list.bullet.rectangle") { m.operations.shown = true },
+            Self(id: "settings", title: "Settings", symbol: "gearshape", detail: "⌘,") { m.openSettings() }
         ]
-        if m.destination.explorer { list.append(Command(id: "search", title: "Search", symbol: "magnifyingglass", detail: "⌘F") { m.searchFocusRequest += 1 }) }
-        if m.canGoBack { list.append(Command(id: "back", title: "Back", symbol: "chevron.backward") { m.goBack() }) }
-        if m.canGoForward { list.append(Command(id: "forward", title: "Forward", symbol: "chevron.forward") { m.goForward() }) }
-        let selected = m.selectedEntries
-        if !selected.isEmpty {
-            let count = AppModel.count(selected.count, "item")
-            list += [
-                Command(id: "share", title: "Share Selection", symbol: "square.and.arrow.up", detail: count) { m.share(selected) },
-                Command(id: "move", title: "Move Selection To…", symbol: "folder", detail: count) { m.sheet = .destination(DestinationRequest(items: selected, mode: .move)) },
-                Command(id: "copyTo", title: "Copy Selection To…", symbol: "doc.on.doc", detail: count) { m.sheet = .destination(DestinationRequest(items: selected, mode: .copy)) },
-                Command(id: "batchRename", title: "Rename Selection…", symbol: "character.cursor.ibeam", detail: count) { m.sheet = .batchRename(selected) },
-                Command(id: "export", title: "Export Selection to Files", symbol: "folder.badge.plus", detail: count) { m.exportToFiles(selected) },
-                Command(id: "duplicate", title: "Duplicate Selection", symbol: "plus.square.on.square", detail: count) { m.duplicate(selected) },
-                Command(id: "delete", title: "Move Selection to Recently Deleted", symbol: "trash", detail: count) { m.delete(selected) },
-            ]
-            if selected.allSatisfy({ m.albumReference($0) != nil }) {
-                list.append(Command(id: "addToAlbum", title: "Add Selection to Album", symbol: "rectangle.stack.badge.plus", detail: count) { m.playlistCandidate = AlbumDestinationRequest(entries: selected) })
-            }
-            if selected.contains(where: \.photosCompatible) {
-                list.append(Command(id: "photos", title: "Save Selection to Photos", symbol: "photo.badge.arrow.down", detail: count) { m.saveToPhotos(selected) })
-            }
+        if m.canGoUp { list.append(Self(id: "up", title: "Enclosing Folder", symbol: "chevron.up", detail: "⌘↑") { m.up() }) }
+        if m.canGoBack { list.append(Self(id: "back", title: "Back", symbol: "chevron.backward", detail: "⌘[") { m.goBack() }) }
+        if m.canGoForward { list.append(Self(id: "forward", title: "Forward", symbol: "chevron.forward", detail: "⌘]") { m.goForward() }) }
+        return list
+    }
+    private static func view(_ m: AppModel) -> [Self] {
+        let display = m.display, source = m.source
+        var list = [
+            Self(id: "search", title: "Search", symbol: "magnifyingglass", detail: "⌘F") { m.searchFocusRequest += 1 },
+            Self(id: "select", title: "Select Items", symbol: "checkmark.circle") { Design.Motion.run { m.selecting = true } },
+            Self(id: "icons", title: "View as Icons", symbol: "square.grid.2x2") { m.display.layout = .grid },
+            Self(id: "list", title: "View as List", symbol: "list.bullet") { m.display.layout = .list },
+            Self(id: "extensions", title: display.showExtensions ? "Hide File Extensions" : "Show File Extensions", symbol: "textformat", suggested: false) { m.display.showExtensions.toggle() },
+            Self(id: "refresh", title: "Refresh", symbol: "arrow.clockwise", suggested: false) { Task { await m.refresh() } }
+        ]
+        if source.abilities.contains(.group) {
+            list.append(Self(id: "group", title: display.grouped ? "Stop Grouping by Kind" : "Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2", suggested: false) { m.display.grouped.toggle() })
         }
-        if m.inVault { list.append(Command(id: "lock", title: "Lock Private Library", symbol: "lock.fill") { m.lock() }) }
+        list += source.sortKeys.map { key in Self(id: "sort." + key.rawValue, title: "Sort by " + key.rawValue, symbol: key.symbol, suggested: false) { m.display.sort = key } }
         return list
     }
 }

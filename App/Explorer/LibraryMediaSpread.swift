@@ -58,7 +58,7 @@ struct AlbumPictureSpread: ViewModifier {
             guard let frame = LibraryMediaSpread.frame(gesture, tileWidth: CGFloat(tileSide), id: id, model: model) else { return }
             driver.id = id
             let closing = gesture.scale < 1
-            if starting || driver.closing != closing { UIImpactFeedbackGenerator(style: closing ? .medium : .light).impactOccurred() }
+            if starting || driver.closing != closing { if closing { Haptics.lift() } else { Haptics.tap() } }
             driver.closing = closing
             model.stage.spread(id, frame: frame.points, place: frame.place, closing: closing)
             if starting { model.openLoopingPicture(entry, id: id) }

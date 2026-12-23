@@ -21,20 +21,26 @@ final class ExplorerContainer: UIView {
     }
 }
 
-/// A one-finger pan that gives up at once unless it starts at the left edge, so scrolling, list swipe
+extension UIView {
+    /// 1 where back means to the right, -1 in right-to-left layouts.
+    fileprivate var backward: CGFloat { effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1 }
+}
+
+/// A one-finger pan that gives up at once unless it starts at the leading edge, so scrolling, list swipe
 /// actions and selecting never wait for it anywhere else.
-private final class LeftEdgePan: UIPanGestureRecognizer {
+private final class LeadingEdgePan: UIPanGestureRecognizer {
     static let edge: CGFloat = 28
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         guard state == .possible, let view, let touch = touches.first else { return }
-        if numberOfTouches > 1 || touch.location(in: view).x > Self.edge { state = .failed }
+        let x = touch.location(in: view).x, inward = view.backward > 0 ? x : view.bounds.width - x
+        if numberOfTouches > 1 || inward > Self.edge { state = .failed }
     }
 }
 
 /// Back to the enclosing folder with the finger, as in a navigation controller: the listing follows the
-/// finger out to the right while the enclosing folder comes in beneath it, as it looked when it was left.
+/// finger out of the window while the enclosing folder comes in beneath it, as it looked when it was left.
 /// Let go early and the listing slides back; past the middle, or with a flick, the enclosing folder opens.
 /// At the top level the listing only gives a little and springs back.
 @MainActor final class FolderSwipe: NSObject, UIGestureRecognizerDelegate {
@@ -50,7 +56,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
     /// The picture of a listing as it was left, by context.
     private let picture: (String, CGSize) -> UIView?
     private let go: () -> Void
-    private let pan = LeftEdgePan()
+    private let pan = LeadingEdgePan()
     private var phase = Phase.idle
     private var destination: Target?
     private var incoming: UIView?
@@ -84,6 +90,8 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
     }
 
     var active: Bool { phase != .idle }
+    /// The swipe is on its way to this listing and shows a picture of it meanwhile.
+    func awaits(_ context: String) -> Bool { awaiting == context }
 
     /// A listing was shown for `context`: the picture over it can go. Any other listing ends a swipe in
     /// progress (the keyboard or a menu went somewhere else meanwhile).
@@ -110,8 +118,8 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
         if phase == .covering || fading != nil { clear() }
         guard phase == .idle, allowed() else { return false }
         let velocity = pan.velocity(in: container), moved = pan.translation(in: container)
-        let sideways = abs(velocity.x) > 0 || abs(velocity.y) > 0 ? velocity : moved
-        guard sideways.x > 0, sideways.x > abs(sideways.y) * 1.2 else { return false }
+        let sideways = abs(velocity.x) > 0 || abs(velocity.y) > 0 ? velocity : moved, inward = sideways.x * container.backward
+        guard inward > 0, inward > abs(sideways.y) * 1.2 else { return false }
         destination = target()
         return true
     }
@@ -125,7 +133,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
 
     @objc private func panned() {
         guard let container else { return }
-        let x = max(0, pan.translation(in: container).x)
+        let x = max(0, pan.translation(in: container).x * container.backward)
         switch pan.state {
         case .began:
             // Measured from here on, so the listing does not jump by the distance it took to recognize.
@@ -137,7 +145,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
         case .ended, .cancelled, .failed:
             guard phase == .tracking else { return }
             guard destination != nil else { letGo(); return }
-            let velocity = pan.velocity(in: container).x
+            let velocity = pan.velocity(in: container).x * container.backward
             settle(pan.state == .ended && SwipeMotion.commits(distance: x, velocity: velocity, width: container.bounds.width), velocity: velocity)
         default: break
         }
@@ -163,7 +171,10 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
             container.addSubview(shade)
         }
         dim.frame = container.bounds
-        shade.frame = CGRect(x: -EdgeShade.width, y: 0, width: EdgeShade.width, height: container.bounds.height)
+        shade.frame = CGRect(x: container.backward > 0 ? -EdgeShade.width : container.bounds.width, y: 0, width: EdgeShade.width, height: container.bounds.height)
+        // Darkest beside the page.
+        (shade.layer as? CAGradientLayer)?.startPoint.x = container.backward > 0 ? 0 : 1
+        (shade.layer as? CAGradientLayer)?.endPoint.x = container.backward > 0 ? 1 : 0
         update(0)
     }
 
@@ -185,7 +196,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
         guard let container, let list else { return }
         progress = min(1, max(0, value))
         if reduced { incoming?.alpha = progress; return }
-        let width = container.bounds.width, edge = width * progress
+        let width = container.bounds.width * container.backward, edge = width * progress
         (outgoing ?? list).transform = CGAffineTransform(translationX: edge, y: 0)
         let under = CGAffineTransform(translationX: -width * SwipeMotion.parallax * (1 - progress), y: 0)
         incoming?.transform = under; dim.transform = under
@@ -254,7 +265,7 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
         incoming = nil
         clear()
         fading = still
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { still?.alpha = 0 } completion: { [weak self] _ in
+        Design.Motion.fadeViews { still?.alpha = 0 } then: { [weak self] _ in
             still?.removeFromSuperview()
             if self?.fading === still { self?.fading = nil }
         }
@@ -278,7 +289,8 @@ private final class LeftEdgePan: UIPanGestureRecognizer {
 
     /// The listing resists, further the more it is pulled.
     private func pull(_ x: CGFloat) {
-        if !reduced { list?.transform = CGAffineTransform(translationX: SwipeMotion.resistance(x), y: 0) }
+        guard !reduced, let list, let container else { return }
+        list.transform = CGAffineTransform(translationX: SwipeMotion.resistance(x) * container.backward, y: 0)
     }
 
     private func letGo() {

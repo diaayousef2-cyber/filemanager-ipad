@@ -276,7 +276,7 @@ extension AppModel {
         let pendingAlbums = playlistSave, pendingPictures = pictureGroupSave, pendingOrders = folderOrder.pendingWrite
         playlistGeneration = UUID(); privateAlbumSession = nil; albumSourceRevisions = [:]; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false; albumBrowserModal = false; albumNavigationPath = []
         forgetPictureGroups()
-        destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
+        destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; question = nil; textQuestion = nil; listingFailure = nil; entriesArtwork = [:]; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
         if clipboard?.vault == true { clipboard = nil }
         searchEverywhere = false; search = ""; searchTokens = []; notice = nil; forgetHistory()
         returnPublic()
@@ -337,6 +337,7 @@ extension AppModel {
         publicPlace = nil
         var folders: [ExplorerEntry] = []
         for folder in place.breadcrumbs {
+            if folder.albumID != nil { folders.append(folder); continue }
             guard let path = folder.publicPath, let url = try? publicStore.fileURL(path), FileManager.default.fileExists(atPath: url.path) else { break }
             folders.append(folder)
         }

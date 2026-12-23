@@ -70,8 +70,8 @@ enum ExplorerPrompt: Identifiable {
         case .newFolder: return "Leave the name empty to use “New Folder”."
         case .newText: return "The file opens in the editor right away."
         case .rename(let item): return "Enter a new name for “" + item.name + "”."
-        case .compress(let items): return items.count == 1 ? "Name the zip archive." : "Name the zip archive for " + AppModel.count(items.count, "item") + "."
-        case .folderWithSelection(let items): return AppModel.count(items.count, "item") + " will move into the new folder."
+        case .compress(let items): return items.count == 1 ? "Name the zip archive." : "Name the zip archive for " + Format.count(items.count, "item") + "."
+        case .folderWithSelection(let items): return Format.count(items.count, "item") + " will move into the new folder."
         }
     }
     var placeholder: String {
@@ -115,13 +115,13 @@ enum ExplorerConfirmation: Identifiable {
     }
     var title: String {
         switch self {
-        case .trash(let items): return items.count == 1 ? "Move “" + items[0].name + "” to Recently Deleted?" : "Move " + AppModel.count(items.count, "item") + " to Recently Deleted?"
-        case .deletePermanently(let items): return items.count == 1 ? "Delete “" + items[0].name + "” permanently?" : "Delete " + AppModel.count(items.count, "item") + " permanently?"
+        case .trash(let items): return items.count == 1 ? "Move “" + items[0].name + "” to Recently Deleted?" : "Move " + Format.count(items.count, "item") + " to Recently Deleted?"
+        case .deletePermanently(let items): return items.count == 1 ? "Delete “" + items[0].name + "” permanently?" : "Delete " + Format.count(items.count, "item") + " permanently?"
         case .emptyTrash: return "Empty Recently Deleted?"
-        case .exportDecrypted(let items): return items.count == 1 ? "Export a decrypted copy of “" + items[0].name + "”?" : "Export decrypted copies of " + AppModel.count(items.count, "item") + "?"
+        case .exportDecrypted(let items): return items.count == 1 ? "Export a decrypted copy of “" + items[0].name + "”?" : "Export decrypted copies of " + Format.count(items.count, "item") + "?"
         case .shareDecrypted: return "Share decrypted copies?"
-        case .exportToFiles(let items): return items.count == 1 ? "Export a readable copy of “" + items[0].name + "”?" : "Export readable copies of " + AppModel.count(items.count, "item") + "?"
-        case .saveToPhotos(let items): return items.count == 1 ? "Save “" + items[0].name + "” to Photos?" : "Save " + AppModel.count(items.count, "item") + " to Photos?"
+        case .exportToFiles(let items): return items.count == 1 ? "Export a readable copy of “" + items[0].name + "”?" : "Export readable copies of " + Format.count(items.count, "item") + "?"
+        case .saveToPhotos(let items): return items.count == 1 ? "Save “" + items[0].name + "” to Photos?" : "Save " + Format.count(items.count, "item") + " to Photos?"
         }
     }
     var message: String {
@@ -134,6 +134,20 @@ enum ExplorerConfirmation: Identifiable {
         case .exportToFiles: return "You choose where the copies go in Files. They are not encrypted there. The originals stay in the private library."
         case .saveToPhotos: return "The copies in Photos are not encrypted and anyone who opens Photos can see them. The originals stay in the private library."
         }
+    }
+}
+/// Asks for one line of text, for what `ExplorerPrompt` does not know.
+struct TextQuestion: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let placeholder: String
+    let initial: String
+    /// The verb on the confirming button.
+    let action: String
+    let run: @MainActor (String) -> Void
+    init(_ title: String, message: String, placeholder: String, initial: String = "", action: String, run: @escaping @MainActor (String) -> Void) {
+        self.title = title; self.message = message; self.placeholder = placeholder; self.initial = initial; self.action = action; self.run = run
     }
 }
 /// A folder in one of the two libraries.

@@ -123,7 +123,7 @@ import FileManagerCore
     /// pushed, and the browser keeps the open folder for the way back.
     func testLibraryRootPlacesReplaceTheSidebar() async throws {
         let model = AppModel.testing(root); await model.start()
-        XCTAssertEqual(Destination.allCases, [.files, .trash, .browser])
+        XCTAssertEqual(Destination.allCases, [.files, .trash, .albums, .browser])
         XCTAssertTrue(model.atLibraryRoot)
         XCTAssertEqual(model.trashCount, 0)
         model.openStandardFolder("Documents"); try await settle(model)
@@ -257,10 +257,11 @@ import FileManagerCore
         let view = coordinator.makeView()
         defer { coordinator.tearDown() }
         let collection = try XCTUnwrap(view.subviews.compactMap { $0 as? ExplorerUICollectionView }.first)
+        func rows() -> Int { (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) } }
         var state = ExplorerCollectionState(); state.context = model.listingContext; state.listing = rows
-        coordinator.update(state, reduceMotion: true)
-        let position = try XCTUnwrap(coordinator.dataSource.indexPath(for: projects.id))
-        XCTAssertNotNil(coordinator.entry(at: position)); XCTAssertFalse(collection.isHidden)
+        coordinator.update(state)
+        let position = try XCTUnwrap(coordinator.indexPath(for: projects.id))
+        XCTAssertNotNil(coordinator.entry(at: position)); XCTAssertEqual(rows(), state.listing.items.count)
         model.openFolder(projects)
         // No await: refresh() for Projects has not begun, and UIKit still has the old state.
         XCTAssertEqual(origin.request, model.folderReadOrigin.request)
@@ -269,12 +270,12 @@ import FileManagerCore
         XCTAssertTrue(model.visible.isEmpty); XCTAssertTrue(model.selectedEntries.isEmpty)
         XCTAssertNil(coordinator.entry(at: position))
         state.context = model.listingContext
-        coordinator.update(state, reduceMotion: true)
-        XCTAssertTrue(collection.isHidden)
+        coordinator.update(state)
+        XCTAssertEqual(rows(), 0, "no row of the folder before under the new title"); XCTAssertNil(coordinator.indexPath(for: projects.id))
         try await settle(model)
         state.listing = model.listing
-        coordinator.update(state, reduceMotion: true)
-        XCTAssertFalse(collection.isHidden)
+        coordinator.update(state)
+        XCTAssertEqual(rows(), model.listing.items.count)
         XCTAssertEqual(model.listing.context, model.listingContext)
         XCTAssertFalse(model.visible.contains { $0.id == projects.id })
     }
@@ -353,17 +354,20 @@ import FileManagerCore
         let pub = ExplorerEntry(id: "clip.mov", name: "clip.mov", kind: .video, size: 1, modified: .distantPast, publicPath: "clip.mov")
         let priv = ExplorerEntry(id: sameRoot.uuidString, name: "clip.mov", kind: .video, size: 1, modified: .distantPast, vaultID: sameRoot)
         let pubChild = ExplorerEntry(id: "Projects/x", name: "x", kind: .text, size: 1, modified: .distantPast, publicPath: "Projects/x")
-        for target in [FolderTarget.publicFolder(""), .publicFolder("Projects")] {
-            XCTAssertEqual(ExplorerLocalDrop.route([priv], pointed: target, open: .vaultFolder(nil), canArrange: true), .transfer(target))
-            XCTAssertEqual(ExplorerLocalDrop.route([priv], pointed: nil, open: target, canArrange: true), .transfer(target))
+        func effect(_ rows: [ExplorerEntry], pointed: DropTarget?, open: DropTarget?, canArrange: Bool = true) -> DropEffect {
+            DropEffect.of(rows, pointed: pointed, open: open, canArrange: canArrange)
         }
-        for target in [FolderTarget.vaultFolder(nil), .vaultFolder(UUID())] {
-            XCTAssertEqual(ExplorerLocalDrop.route([pub], pointed: target, open: .publicFolder(""), canArrange: true), .transfer(target))
-            XCTAssertEqual(ExplorerLocalDrop.route([pub], pointed: nil, open: target, canArrange: true), .transfer(target))
+        for target in [DropTarget.folder(.publicFolder("")), .folder(.publicFolder("Projects"))] {
+            XCTAssertEqual(effect([priv], pointed: target, open: .folder(.vaultFolder(nil))), .move(target))
+            XCTAssertEqual(effect([priv], pointed: nil, open: target), .move(target))
         }
-        XCTAssertEqual(ExplorerLocalDrop.route([pubChild], pointed: nil, open: .publicFolder("Projects"), canArrange: true), .arrange)
-        XCTAssertEqual(ExplorerLocalDrop.route([pubChild], pointed: .publicFolder("Projects"), open: .publicFolder(""), canArrange: true), .forbidden)
-        XCTAssertEqual(ExplorerLocalDrop.route([priv], pointed: nil, open: .vaultFolder(nil), canArrange: false), .forbidden)
+        for target in [DropTarget.folder(.vaultFolder(nil)), .folder(.vaultFolder(UUID()))] {
+            XCTAssertEqual(effect([pub], pointed: target, open: .folder(.publicFolder(""))), .move(target))
+            XCTAssertEqual(effect([pub], pointed: nil, open: target), .move(target))
+        }
+        XCTAssertEqual(effect([pubChild], pointed: nil, open: .folder(.publicFolder("Projects"))), .arrange)
+        XCTAssertEqual(effect([pubChild], pointed: .folder(.publicFolder("Projects")), open: .folder(.publicFolder(""))), .none)
+        XCTAssertEqual(effect([priv], pointed: nil, open: .folder(.vaultFolder(nil)), canArrange: false), .none)
     }
 
     func testOpeningVaultAlbumFolderFromPublicMirrorBuildsPrivateBreadcrumbs() async throws {
@@ -431,8 +435,8 @@ import FileManagerCore
         model.save(Data("moving".utf8), named: "Move me.txt"); try await settle(model)
         let file = try XCTUnwrap(model.entries.first { $0.name == "Move me.txt" })
         model.draggedEntries = [file]
-        XCTAssertFalse(model.dropDragged(["something else"], into: .publicFolder("Projects")), "only items being dragged can drop")
-        XCTAssertTrue(model.dropDragged([file.id], into: .publicFolder("Projects")))
+        XCTAssertFalse(model.dropDragged(["something else"], into: .folder(.publicFolder("Projects"))), "only items being dragged can drop")
+        XCTAssertTrue(model.dropDragged([file.id], into: .folder(.publicFolder("Projects"))))
         try await settle(model)
         model.draggedEntries = []
         XCTAssertTrue(FileManager.default.fileExists(atPath: try model.publicStore.fileURL("Projects/Move me.txt").path))

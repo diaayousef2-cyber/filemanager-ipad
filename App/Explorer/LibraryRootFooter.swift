@@ -1,10 +1,11 @@
 import SwiftUI
+import FileManagerCore
 
 private enum LibraryPlace: String, CaseIterable, Identifiable {
     case trash, settings
     var id: String { rawValue }
     var title: String { self == .trash ? "Recently Deleted" : "Settings" }
-    var symbol: String { self == .trash ? "trash" : "gearshape" }
+    var symbol: String { self == .trash ? "trash.fill" : "gearshape.fill" }
 }
 
 /// Recently Deleted and Settings below the root listing as folder-sized tiles or list cards.
@@ -12,33 +13,22 @@ private enum LibraryPlace: String, CaseIterable, Identifiable {
 struct LibraryRootFooter: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        Group {
-            if model.layout == .grid { tiles } else { cards }
-        }
-        .padding(.vertical, Design.Space.l)
+        Group { if model.display.layout == .grid { tiles } else { cards } }
+            .padding(.top, Design.Space.s).padding(.bottom, Design.Space.xl)
     }
 
-    /// Same metrics as the icon grid (`ExplorerCoordinator.section`): two tiles always fit.
+    /// Same sizes as the icon grid (`TileFit`, `TileMetrics`).
     private var tiles: some View {
-        let spacing = Design.Space.m, inset = Design.Space.l
-        let imageHeight = (model.tileSize * 0.78).rounded()
-        return PlaceTiles(tileSize: CGFloat(model.tileSize), spacing: spacing, inset: inset) {
+        PlaceTiles(tileSize: model.display.tileSize) {
             ForEach(LibraryPlace.allCases) { place in
                 PlaceButton(place: place, detail: detail(place)) { open(place) } label: { targeted in
-                    VStack(alignment: .leading, spacing: Design.Space.xs) {
-                        Rectangle().fill(Color.slate.opacity(targeted ? 0.24 : 0.08).gradient)
-                            .overlay {
-                                Image(systemName: place.symbol).font(.system(size: 40, weight: .light))
-                                    .symbolRenderingMode(.hierarchical).foregroundStyle(Color.slate.gradient)
-                            }
-                            .frame(height: imageHeight)
-                            .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous))
-                            .padding(.bottom, Design.Space.xs)
-                        Text(place.title).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(.primary)
-                        Text(detail(place)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    VStack(spacing: Design.Space.xxs) {
+                        PlaceGlyph(symbol: place.symbol, targeted: targeted).aspectRatio(1 / 0.8, contentMode: .fit).padding(.bottom, Design.Space.xs)
+                        Text(place.title).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.primary)
+                        Text(detail(place)).font(.caption).foregroundStyle(.secondary).lineLimit(1).contentTransition(.numericText())
                     }
-                    .padding(6)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(TileMetrics.padding)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
             }
         }
@@ -49,19 +39,17 @@ struct LibraryRootFooter: View {
             ForEach(LibraryPlace.allCases) { place in
                 PlaceButton(place: place, detail: detail(place)) { open(place) } label: { targeted in
                     HStack(spacing: Design.Space.m) {
-                        Image(systemName: place.symbol).font(.title3).symbolRenderingMode(.hierarchical).foregroundStyle(Color.slate)
-                            .frame(width: 44, height: 44)
-                            .background(Color.slate.opacity(targeted ? 0.24 : 0.1), in: RoundedRectangle(cornerRadius: Design.Radius.control, style: .continuous))
+                        PlaceGlyph(symbol: place.symbol, targeted: targeted).frame(width: 44, height: 38)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(place.title).foregroundStyle(.primary).lineLimit(1)
-                            Text(detail(place)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(detail(place)).font(.caption).foregroundStyle(.secondary).lineLimit(1).contentTransition(.numericText())
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s)
                     .frame(maxWidth: .infinity, minHeight: 60)
-                    .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.control, style: .continuous))
+                    .background(targeted ? Design.accent.opacity(0.2) : Design.panel, in: .rounded(Design.Radius.panel))
                 }
             }
         }
@@ -72,7 +60,7 @@ struct LibraryRootFooter: View {
         switch place {
         case .trash:
             guard let count = model.trashCount else { return " " }
-            return count == 0 ? "Empty" : AppModel.count(count, "item")
+            return count == 0 ? "Empty" : Format.count(count, "item")
         case .settings:
             return model.inVault ? "Security and options" : "Options and privacy"
         }
@@ -85,6 +73,24 @@ struct LibraryRootFooter: View {
     }
 }
 
+/// A place that is not a folder: its symbol on a quiet plate as large as the folders beside it.
+private struct PlaceGlyph: View {
+    let symbol: String
+    let targeted: Bool
+    var body: some View {
+        GeometryReader { bounds in
+            let height = bounds.size.height
+            RoundedRectangle(cornerRadius: min(Design.Radius.tile, height * 0.22), style: .continuous)
+                .fill((targeted ? Design.accent : Color.slate).opacity(targeted ? 0.35 : 0.16).gradient)
+                .overlay {
+                    Image(systemName: symbol).font(.system(size: height * 0.42, weight: .medium)).symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(targeted ? Design.accent : Color.slate)
+                }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// A place's button: hover lift, menu and, for Recently Deleted, a drop target for dragged items.
 private struct PlaceButton<Label: View>: View {
     @EnvironmentObject private var model: AppModel
@@ -94,9 +100,8 @@ private struct PlaceButton<Label: View>: View {
     @ViewBuilder let label: (_ targeted: Bool) -> Label
     @State private var targeted = false
     var body: some View {
-        Button(action: action) { label(targeted).contentShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous)) }
-            .buttonStyle(.plain)
-            .hoverEffect(.lift)
+        Button(action: action) { label(targeted).contentShape(.rounded()) }
+            .buttonStyle(.pressCard).hovers(.lift, radius: Design.Radius.tile + 6)
             .contextMenu {
                 Button("Open", systemImage: place == .trash ? "trash" : "gearshape", action: action)
                 if place == .trash {
@@ -104,9 +109,8 @@ private struct PlaceButton<Label: View>: View {
                         .disabled(model.trashCount == 0)
                 }
             }
-            .dropDestination(for: DraggedItem.self) { items, _ in
-                place == .trash && model.trashDragged(items.map(\.id))
-            } isTargeted: { targeted = $0 && place == .trash }
+            .takesRows(place == .trash ? .trash : nil, targeted: $targeted)
+            .scaleEffect(targeted ? 1.04 : 1).motion(Design.Motion.quick, value: targeted)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(place.title)
             .accessibilityValue(detail)
@@ -120,29 +124,21 @@ private struct PlaceButton<Label: View>: View {
 /// the width offered: a width measured and fed back would make the self-sizing cell around it
 /// lay itself out again and again while the app is resized.
 private struct PlaceTiles: Layout {
-    let tileSize: CGFloat
-    let spacing: CGFloat
-    let inset: CGFloat
+    let tileSize: Double
+    private func side(_ width: CGFloat) -> CGFloat { CGFloat(TileFit(width: width, wanted: tileSize, spacing: TileMetrics.spacing, inset: TileMetrics.inset).side) }
 
-    /// Same metrics as the icon grid (`ExplorerCoordinator.section`).
-    private func tileWidth(_ width: CGFloat) -> CGFloat {
-        let available = max(1, width - inset * 2)
-        let columns = max(1, Int((available + spacing) / (tileSize + spacing)))
-        let fitted = (available - spacing * CGFloat(columns - 1)) / CGFloat(columns)
-        return max(1, min(fitted, (available - spacing) / 2))
-    }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? (inset * 2 + (tileSize + spacing) * CGFloat(subviews.count))
-        let tile = tileWidth(width)
+        let width = proposal.width ?? (TileMetrics.inset * 2 + (tileSize + TileMetrics.spacing) * CGFloat(subviews.count))
+        let tile = side(width)
         let height = subviews.map { $0.sizeThatFits(ProposedViewSize(width: tile, height: nil)).height }.max() ?? 0
         return CGSize(width: width, height: height)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let tile = tileWidth(bounds.width)
-        var x = bounds.minX + inset
+        let tile = side(bounds.width)
+        var x = bounds.minX + TileMetrics.inset
         for subview in subviews {
             subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: tile, height: nil))
-            x += tile + spacing
+            x += tile + TileMetrics.spacing
         }
     }
 }

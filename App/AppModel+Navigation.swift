@@ -6,10 +6,16 @@ import FileManagerCore
 extension AppModel {
     // MARK: Navigation
 
-    /// A tap on an item. Folders open with a single tap everywhere. Opening the standard
-    /// folders in the right order (see `FolderSequence`) asks for the private passcode.
-    func navigate(_ entry: ExplorerEntry) {
+    /// A tap on a row: the open place decides what it opens.
+    /// - Parameter point: where its picture is in the window, for what opens to grow out of.
+    func navigate(_ entry: ExplorerEntry, from point: UnitPoint? = nil) {
         if selecting { toggleSelection(entry); return }
+        openedFrom = point
+        source.open(entry)
+    }
+    /// Opens a file or folder of the library. Folders open with a single tap everywhere. Opening the
+    /// standard folders in the right order (see `FolderSequence`) asks for the private passcode.
+    func openItem(_ entry: ExplorerEntry) {
         if entry.inTrash { sheet = .info([entry]); return }
         if entry.folder {
             if !inVault && entry.anchor && sequence.tap(entry.name) { unlockPrompt = true; return }
@@ -17,13 +23,17 @@ extension AppModel {
         }
         // Next and previous move through the same kind of media in the current listing.
         let queue = entry.kind.media ? visible.filter { $0.kind == entry.kind } : []
-        guard ofOpenLibrary(entry) else { return }
+        openInPlace(entry) { [weak self] in self?.present($0, queue: queue) }
+    }
+    /// Opens a file and hands it to `show`, unless something else was opened or the library changed meanwhile.
+    func openInPlace(_ entry: ExplorerEntry, show: @escaping @MainActor (OpenFile) -> Void) {
+        guard ofOpenLibrary(entry), !entry.folder else { return }
         previewWorkspace = PreviewWorkspace()
         let origin = fileInteractionSession, request = UUID(); navigationRequest = request
         attempt {
             let file = try await self.open(entry)
             guard origin == self.fileInteractionSession, request == self.navigationRequest else { if let reader = file.reader { await self.vault.release(reader) }; return }
-            self.present(file, queue: queue)
+            show(file)
         }
     }
     /// Opens a video, photo, GIF or audio file straight into a floating picture.
@@ -110,6 +120,24 @@ extension AppModel {
         destination = .files; highlighted = highlighting
         await refresh()
     }
+    /// Shows a nested album, or any other.
+    func openAlbum(_ entry: ExplorerEntry) {
+        guard let id = entry.albumID, !unlockPrompt else { return }
+        let albums = Dictionary(playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var chain: [FileAlbum] = [], next: UUID? = id
+        while let current = next, let album = albums[current], chain.count < 128 { chain.append(album); next = album.parentID }
+        guard !chain.isEmpty else { return }
+        remember()
+        navigationRequest = UUID(); highlighted = nil; clearSearch(); selecting = false
+        breadcrumbs = chain.reversed().map { AlbumSource.row($0, in: $0.parentID) }; destination = .albums
+        Task { await refresh() }
+    }
+    /// The open folder is gone: the nearest one that is still there opens, and Back does not lead to the lost one.
+    func leaveLostFolder(keeping count: Int) {
+        navigationRequest = UUID(); highlighted = nil; selecting = false
+        breadcrumbs = Array(breadcrumbs.prefix(count))
+        Task { await refresh() }
+    }
     static func publicChain(_ path: String) -> [ExplorerEntry] {
         var chain: [ExplorerEntry] = [], current = ""
         for component in path.split(separator: "/").map(String.init) {
@@ -120,17 +148,23 @@ extension AppModel {
         return chain
     }
     func goRoot() { navigationRequest = UUID(); remember(); settingsShown = false; destination = .files; breadcrumbs = []; clearSearch(); Task { await refresh() } }
-    func up() {
-        guard destination == .files, !breadcrumbs.isEmpty else { return }
+    var canGoUp: Bool { destination.explorer && place.path.count > 1 }
+    /// To the enclosing folder or album, or from a collection to the top level.
+    func up() { if destination.explorer, let step = place.path.dropLast().last { go(to: step) } }
+    /// Goes to a level of the path.
+    func go(to step: PathStep) {
+        guard destination == .albums, step.index >= 0 else { goToBreadcrumb(step.index); return }
         remember()
-        navigationRequest = UUID(); breadcrumbs.removeLast(); highlighted = nil
+        navigationRequest = UUID(); highlighted = nil; selecting = false; clearSearch()
+        breadcrumbs = Array(breadcrumbs.prefix(step.index))
         Task { await refresh() }
     }
     /// Jumps to a breadcrumb; `index` -1 is the library root.
     func goToBreadcrumb(_ index: Int) {
         guard index < breadcrumbs.count - 1 || destination != .files else { return }
         remember()
-        navigationRequest = UUID(); breadcrumbs = index < 0 ? [] : Array(breadcrumbs.prefix(index + 1))
+        navigationRequest = UUID(); highlighted = nil; selecting = false
+        breadcrumbs = index < 0 || destination != .files ? [] : Array(breadcrumbs.prefix(index + 1))
         destination = .files; clearSearch()
         Task { await refresh() }
     }
@@ -146,20 +180,19 @@ extension AppModel {
     var listingContext: String {
         Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: searchingEverywhere)
     }
-    /// Where a swipe from the left edge goes: the enclosing folder, or the top level from Recently
-    /// Deleted. Nil at the top level and in results from every folder (the listing springs back).
+    /// Where a swipe from the leading edge goes: the level above in the path. Nil at the top level and in
+    /// results from every folder (the listing springs back).
     var swipeBackTarget: (name: String, context: String)? {
-        guard !selecting, !unlockPrompt, !searchingEverywhere else { return nil }
-        switch destination {
-        case .trash:
-            return (rootName, Self.listingContext(inVault: inVault, destination: .files, folder: nil, everywhere: false))
-        case .files where !breadcrumbs.isEmpty:
-            let parent = breadcrumbs.dropLast().last
-            return (parent?.name ?? rootName, Self.listingContext(inVault: inVault, destination: .files, folder: parent?.id, everywhere: false))
-        default: return nil
-        }
+        guard !selecting, !unlockPrompt, !searchingEverywhere, destination.explorer, let step = place.path.dropLast().last else { return nil }
+        return (step.title, context(of: step))
     }
-    func swipeBack() { if destination == .trash { goToBreadcrumb(-1) } else { up() } }
+    /// The listing a level of the path shows.
+    func context(of step: PathStep) -> String {
+        let albums = destination == .albums && step.index >= 0
+        let folder = albums ? breadcrumbs.prefix(step.index).last : step.index >= 0 ? breadcrumbs.prefix(step.index + 1).last : nil
+        return Self.listingContext(inVault: inVault, destination: albums ? .albums : .files, folder: folder?.id, everywhere: false)
+    }
+    func swipeBack() { up() }
 
     // MARK: Picking folders while holding
 
@@ -203,12 +236,12 @@ extension AppModel {
     private func apply(_ target: ExplorerLocation) {
         navigationRequest = UUID()
         selecting = false; clearSearch()
-        if destination != target.destination || breadcrumbs != target.breadcrumbs { entries = [] }
+        highlighted = nil
         breadcrumbs = target.breadcrumbs; destination = target.destination
         Task { await refresh() }
     }
     /// History never crosses a lock or a change of library.
-    func forgetHistory() { backStack = []; forwardStack = []; folderBackPages.clear() }
+    func forgetHistory() { backStack = []; forwardStack = []; behindBrowser = nil; folderBackPages.forget() }
 
     /// Switches between My Files, Recently Deleted and the browser. Leaving for the browser and
     /// coming back keeps the open folder; showing the current place again goes to the top.
@@ -217,9 +250,17 @@ extension AppModel {
         if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         selecting = false; settingsShown = false
         guard value != destination else { if value == .files { goRoot() }; return }
-        if value.explorer, destination.explorer { remember(); entries = [] }
-        destination = value
-        if value.explorer { Task { await refresh() } }
+        if value == .browser {
+            behindBrowser = destination; destination = value
+        } else if destination == .browser, value == .files {
+            // Back from the browser: the place it covered, as it was.
+            destination = breadcrumbs.first?.albumID != nil ? .albums : behindBrowser ?? .files
+            behindBrowser = nil
+        } else {
+            if destination.explorer { remember() }
+            breadcrumbs = []; destination = value
+        }
+        if destination.explorer { Task { await refresh() } }
     }
     /// Settings, pushed over the explorer from anywhere.
     func openSettings() {
@@ -277,6 +318,7 @@ extension AppModel {
     /// Opens a finished download in its library.
     func openDownload(_ item: DownloadItem) {
         guard item.isPrivate == inVault, opened == nil else { return }
+        openedFrom = nil
         attempt {
             let token = self.epoch
             switch item.location {
@@ -320,7 +362,7 @@ extension AppModel {
     /// Closes the document preview (media windows close on their own).
     func closePreview() {
         if let reader = opened?.reader { reader.revoke(); Task { await vault.release(reader) } }
-        opened = nil
+        opened = nil; openedFrom = nil
         previewWorkspace = PreviewWorkspace()
     }
     /// Shows a document (PDF, text, web page, archive, Office file) over the app, under the pictures.

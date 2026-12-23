@@ -7,6 +7,8 @@ import Foundation
 public protocol ArrangeableItem {
     var id: String { get }
     var name: String { get }
+    /// The name it is sorted and found by, when that is not the file's (a title given in an album).
+    var shownName: String { get }
     var searchableNote: String? { get }
     var kind: FileKind { get }
     var size: Int64 { get }
@@ -22,7 +24,10 @@ public protocol ArrangeableItem {
     var duration: Double? { get }
 }
 
-public extension ArrangeableItem { var searchableNote: String? { nil } }
+public extension ArrangeableItem {
+    var shownName: String { name }
+    var searchableNote: String? { nil }
+}
 
 public enum SortKey: String, CaseIterable, Sendable {
     case name = "Name", imported = "Date Imported", created = "Date Created", date = "Date Modified", size = "Size", length = "Length", kind = "Kind", manual = "Manual"
@@ -117,58 +122,19 @@ public struct ItemQuery: Sendable, Equatable {
     }
     public var hasFilters: Bool { !kinds.isEmpty || minimumSize != nil || modifiedAfter != nil }
     public var isEmpty: Bool { text.isEmpty && !hasFilters }
-    public func matches<T: ArrangeableItem>(_ item: T) -> Bool {
-        if !kinds.isEmpty, !kinds.contains(item.kind) { return false }
-        if let minimumSize, item.kind == .folder || item.size < minimumSize { return false }
-        if let modifiedAfter, (item.deleted ?? item.modified) < modifiedAfter { return false }
-        if !text.isEmpty, !item.name.localizedStandardContains(text), item.searchableNote?.localizedStandardContains(text) != true { return false }
-        return true
-    }
-}
+    public func matches<T: ArrangeableItem>(_ item: T) -> Bool { Filter(self).matches(item) }
 
-/// Finder-style name order: case, width and diacritics ignored, digit runs compared as numbers
-/// ("File 2" before "File 10"). Keys are computed once per item, so a sort compares arrays of
-/// scalars instead of bridging two strings through the locale for every comparison.
-public struct NaturalKey: Sendable {
-    let scalars: [UInt32]
-    public init(_ name: String) {
-        let folded = name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-        scalars = folded.unicodeScalars.map(\.value)
-    }
-    @inline(__always) static func digit(_ value: UInt32) -> Bool { value >= 48 && value <= 57 }
-    /// -1, 0 or 1.
-    public static func compare(_ a: NaturalKey, _ b: NaturalKey) -> Int {
-        let x = a.scalars, y = b.scalars
-        var i = 0, j = 0
-        while i < x.count && j < y.count {
-            let p = x[i], q = y[j]
-            if digit(p) && digit(q) {
-                // Skip leading zeros, then the longer run is the larger number.
-                var si = i, sj = j
-                while si < x.count, x[si] == 48 { si += 1 }
-                while sj < y.count, y[sj] == 48 { sj += 1 }
-                var ei = si, ej = sj
-                while ei < x.count, digit(x[ei]) { ei += 1 }
-                while ej < y.count, digit(y[ej]) { ej += 1 }
-                let lengthX = ei - si, lengthY = ej - sj
-                if lengthX != lengthY { return lengthX < lengthY ? -1 : 1 }
-                var k = 0
-                while k < lengthX {
-                    if x[si + k] != y[sj + k] { return x[si + k] < y[sj + k] ? -1 : 1 }
-                    k += 1
-                }
-                // Equal values: fewer leading zeros first ("2" before "02").
-                let zerosX = si - i, zerosY = sj - j
-                if zerosX != zerosY { return zerosX < zerosY ? -1 : 1 }
-                i = ei; j = ej
-                continue
-            }
-            if p != q { return p < q ? -1 : 1 }
-            i += 1; j += 1
+    /// A query made ready for many items.
+    struct Filter {
+        private let query: ItemQuery
+        private let text: TextMatcher
+        init(_ query: ItemQuery) { self.query = query; text = TextMatcher(query.text) }
+        func matches<T: ArrangeableItem>(_ item: T) -> Bool {
+            if !query.kinds.isEmpty, !query.kinds.contains(item.kind) { return false }
+            if let size = query.minimumSize, item.kind == .folder || item.size < size { return false }
+            if let after = query.modifiedAfter, (item.deleted ?? item.modified) < after { return false }
+            return text.isEmpty || text.matches(item.shownName) || item.searchableNote.map(text.matches) == true
         }
-        if i < x.count { return 1 }
-        if j < y.count { return -1 }
-        return 0
     }
 }
 
@@ -220,9 +186,13 @@ public enum ExplorerArrangement {
                                                    checkpoint: () throws -> Void = {}) throws -> Arranged<T> {
         var kept: [Int] = []
         kept.reserveCapacity(source.count)
-        for index in source.indices {
-            if index & 255 == 255 { try checkpoint() }
-            if query.isEmpty || query.matches(source[index]) { kept.append(index) }
+        if query.isEmpty { kept.append(contentsOf: source.indices) }
+        else {
+            let filter = ItemQuery.Filter(query)
+            for index in source.indices {
+                if index & 255 == 255 { try checkpoint() }
+                if filter.matches(source[index]) { kept.append(index) }
+            }
         }
         let count = kept.count
         guard count > 0 else { return Arranged(items: [], sections: []) }
@@ -235,8 +205,8 @@ public enum ExplorerArrangement {
         var magnitude = [Int64](repeating: 0, count: sort == .size ? count : 0)
         var metric = [Double](repeating: 0, count: sort == .date || sort == .created || sort == .length ? count : 0)
         var extensions = [String](repeating: "", count: sort == .kind ? count : 0)
-        var eagerKeys: [NaturalKey] = []
-        if sort == .name { eagerKeys.reserveCapacity(count) }
+        var names: [String] = []
+        if sort == .name { names.reserveCapacity(count) }
         var keys: [NaturalKey?] = []
         let unknownDate = Date.distantPast.timeIntervalSinceReferenceDate
         @inline(__always) func timestamp(_ date: Date) -> Double { Self.finite(date.timeIntervalSinceReferenceDate) ?? unknownDate }
@@ -247,7 +217,7 @@ public enum ExplorerArrangement {
             let anchor = item.anchor ? anchors.firstIndex(of: item.name) ?? anchors.count : anchors.count
             prefix[position] = (g * (anchors.count + 1) + anchor) * 2 + (grouping == .none && !isFolder ? 1 : 0)
             switch sort {
-            case .name: eagerKeys.append(NaturalKey(item.name))
+            case .name: names.append(item.shownName)
             case .manual: number[position] = manual[item.id] ?? .max
             case .size: magnitude[position] = isFolder ? Int64(item.childCount ?? 0) : item.size
             case .length:
@@ -291,7 +261,7 @@ public enum ExplorerArrangement {
             // Optional vector itself is absent until the first tie.
             if keys.isEmpty { keys = [NaturalKey?](repeating: nil, count: count) }
             if let key = keys[position] { return key }
-            let key = NaturalKey(source[kept[position]].name)
+            let key = NaturalKey(source[kept[position]].shownName)
             keys[position] = key; return key
         }
         var order = Array(0..<count)
@@ -299,20 +269,24 @@ public enum ExplorerArrangement {
         let forward = options.ascending || sort == .manual
         @inline(__always) func exactTie(_ a: Int, _ b: Int) -> Bool {
             let left = source[kept[a]], right = source[kept[b]]
-            if left.name != right.name { return forward ? left.name < right.name : right.name < left.name }
+            let x = left.shownName, y = right.shownName
+            if x != y { return forward ? x < y : y < x }
             if left.id != right.id { return forward ? left.id < right.id : right.id < left.id }
             return kept[a] < kept[b]
         }
         if sort == .name {
             // The common name sort has an immutable dense-key hot loop; lazy tie
             // checks for unrelated keys never tax its comparison path.
-            try order.sort { a, b in
-                comparisons += 1
-                if comparisons & 255 == 0 { try checkpoint() }
-                if prefix[a] != prefix[b] { return prefix[a] < prefix[b] }
-                let result = NaturalKey.compare(eagerKeys[a], eagerKeys[b])
-                if result == 0 { return exactTie(a, b) }
-                return forward ? result < 0 : result > 0
+            let keys = try NaturalKeys(names, checkpoint: checkpoint)
+            try keys.withComparison { compare in
+                try order.sort { a, b in
+                    comparisons += 1
+                    if comparisons & 255 == 0 { try checkpoint() }
+                    if prefix[a] != prefix[b] { return prefix[a] < prefix[b] }
+                    let result = compare(a, b)
+                    if result == 0 { return exactTie(a, b) }
+                    return forward ? result < 0 : result > 0
+                }
             }
         } else {
             try order.sort { a, b in
@@ -356,6 +330,35 @@ public enum ExplorerArrangement {
             items.append(source[kept[position]])
         }
         return Arranged(items: items, sections: sections(items, grouping: grouping))
+    }
+
+    /// The first name that begins with what was typed, without regard to case or accents.
+    public static func firstName<T: ArrangeableItem>(_ prefix: String, in items: [T], checkpoint: () throws -> Void = {}) rethrows -> Int? {
+        guard !prefix.isEmpty else { return nil }
+        let wanted = NaturalKey(prefix).scalars
+        var letters: [UInt32] = []
+        for (index, item) in items.enumerated() {
+            if index & 1023 == 1023 { try checkpoint() }
+            var name = item.shownName
+            // Most names are plain and differ in their first letters.
+            let plain: Bool? = name.withUTF8 { bytes in
+                for (place, letter) in wanted.enumerated() {
+                    guard place < bytes.count else { return false }
+                    guard bytes[place] < 0x80 else { return nil }
+                    let byte = bytes[place]
+                    if UInt32(byte >= 65 && byte <= 90 ? byte | 0x20 : byte) != letter {
+                        // An accent on the letter before would be the next character.
+                        return place + 1 < bytes.count && bytes[place + 1] >= 0x80 ? nil : false
+                    }
+                }
+                return wanted.count < bytes.count && bytes[wanted.count] >= 0x80 ? nil : true
+            }
+            if let plain { if plain { return index } else { continue } }
+            letters.removeAll(keepingCapacity: true)
+            NaturalKey.fold(item.shownName, into: &letters)
+            if letters.starts(with: wanted) { return index }
+        }
+        return nil
     }
 
     static func finite(_ value: Double?) -> Double? { value.flatMap { $0.isFinite ? $0 : nil } }

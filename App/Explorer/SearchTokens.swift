@@ -40,7 +40,7 @@ enum SearchToken: Identifiable, Hashable, Sendable {
     var title: String {
         switch self {
         case .kind(let kind): return kind.groupTitle
-        case .largerThan(let bytes): return "Larger than " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        case .largerThan(let bytes): return "Larger than " + Format.bytes(bytes)
         case .modified(let period): return "Changed " + period.title.lowercased()
         }
     }
@@ -138,6 +138,7 @@ extension SortKey {
 struct KindOrderEditor: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
+        @Bindable var model = model
         List {
             Section {
                 Toggle("Group by Kind", isOn: $model.groupByKind)
@@ -146,14 +147,13 @@ struct KindOrderEditor: View {
             }
             Section("Order") {
                 ForEach(model.kindOrder.kinds, id: \.self) { kind in
-                    Label { Text(kind.groupTitle) } icon: { Image(systemName: kind.symbol).foregroundStyle(Design.color(kind)) }
-                        .accessibilityIdentifier("kindOrder." + kind.rawValue)
+                    RowLabel(kind.groupTitle, symbol: kind.symbol, tint: Design.color(kind)).accessibilityIdentifier("kindOrder." + kind.rawValue)
                 }
                 .onMove { offsets, destination in model.kindOrder.move(fromOffsets: offsets, toOffset: destination) }
             }
             .disabled(!model.groupByKind)
             Section {
-                Button("Restore Default Order", systemImage: "arrow.counterclockwise") { model.kindOrder = KindOrder() }
+                Button("Restore Default Order", systemImage: "arrow.counterclockwise") { Design.Motion.run { model.kindOrder = KindOrder() } }
                     .disabled(model.kindOrder == KindOrder())
             }
         }

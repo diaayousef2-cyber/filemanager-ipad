@@ -40,6 +40,10 @@ final class AppModel: ObservableObject {
         return true
     }
     @ObservationIgnored var entriesContext: String?
+    /// Pictures of rows that show another file's, read with `entries`.
+    @ObservationIgnored var entriesArtwork: [String: ExplorerEntry] = [:]
+    /// Why the open place shows nothing, when reading it failed.
+    var listingFailure: ListingFailure?
     var entries: [ExplorerEntry] = [] { didSet {
         entriesContext = folderContext
         updateVisible()
@@ -145,17 +149,7 @@ final class AppModel: ObservableObject {
         didSet {
             guard oldValue != sort else { return }
             UserDefaults.standard.set(sort.rawValue, forKey: "sort")
-            manualRankRequest = UUID()
-            if sort == .manual {
-                // A drag supplies its own ranks; never let an old async read replace them.
-                guard !supplyingManualOrder else { return }
-                let listed = entries, origin = fileInteractionSession, target = openFolderTarget, request = manualRankRequest
-                Task {
-                    let ranks = await loadManualOrder(for: listed)
-                    guard request == manualRankRequest, origin == fileInteractionSession, target == openFolderTarget, sort == .manual else { return }
-                    manualOrder = ranks; updateVisible()
-                }
-            } else { updateVisible() }
+            sortChanged()
         }
     }
     /// Places of the open folder's items in the Manual order.
@@ -182,8 +176,8 @@ final class AppModel: ObservableObject {
 
     // Selection, clipboard and feedback
     var selecting = false { didSet { if !selecting { selection = [] } } }
-    var selection: Set<String> = [] { didSet { if selection.isEmpty { selectionWitnesses.removeAll() } } }
-    @ObservationIgnored var selectionWitnesses: [String: ExplorerSelectionWitness] = [:]
+    /// Identifiers in the open listing. A listing that no longer holds the same item drops its selection (`updateVisible`).
+    var selection: Set<String> = []
     @ObservationIgnored var albumOpenTask: Task<Void, Never>?
     @ObservationIgnored var navigationRequest = UUID() {
         didSet { if oldValue != navigationRequest { albumOpenTask?.cancel(); albumOpenTask = nil } }
@@ -207,6 +201,9 @@ final class AppModel: ObservableObject {
     /// dismissal, because an alert may clear its binding before running the chosen action.
     var promptText = ""
     var confirmation: ExplorerConfirmation?
+    /// A question before something that cannot be undone, and one that asks for a line of text, from any listing.
+    var question: Confirmation?
+    var textQuestion: TextQuestion?
     @ObservationIgnored var photoImportContext: PhotoImportContext?
     var importingPhotos = false {
         didSet { if importingPhotos && !oldValue { photoImportContext = PhotoImportContext(model: self) } }
@@ -235,13 +232,15 @@ final class AppModel: ObservableObject {
     @ObservationIgnored var pendingLock: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored var refreshID = UUID()
-    @ObservationIgnored var loadTask: Task<[ExplorerEntry], Error>?
+    @ObservationIgnored var loadTask: Task<ListingRows, Error>?
     @ObservationIgnored var visibilityID = UUID()
     @ObservationIgnored var visibilityTask: Task<Void, Never>?
     @ObservationIgnored var listingRevision = 0
     /// Back and Forward, memory only.
     var backStack: [ExplorerLocation] = []
     var forwardStack: [ExplorerLocation] = []
+    /// The place the browser covers.
+    @ObservationIgnored var behindBrowser: Destination?
     @ObservationIgnored private var systemObservers: [NSObjectProtocol] = []
     /// Refreshes the public folder on screen when it changes from outside the app.
     @ObservationIgnored lazy var folderWatcher = PublicFolderWatcher { [weak self] in
@@ -321,65 +320,6 @@ final class AppModel: ObservableObject {
         contentHidden = value; FlipbookClock.shared.visibilityChanged()
         if value { browser.suspend(); privateBrowser?.suspend() }
     }
-    var publicFolder: String { breadcrumbs.last?.publicPath ?? "" }
-    var vaultFolder: UUID? { breadcrumbs.last?.vaultID }
-    /// The private library's "Public" folder: the live public area, browsed and changed from
-    /// inside the private library. Its identifier can never be a library path.
-    nonisolated static let publicMirrorID = "/"
-    nonisolated var publicMirror: ExplorerEntry {
-        ExplorerEntry(id: Self.publicMirrorID, name: "Public", kind: .folder, size: 0, modified: .distantPast, anchor: true, publicPath: "")
-    }
-    /// True while the private library shows its Public folder (or a folder inside it).
-    var inPublicMirror: Bool { inVault && destination == .files && breadcrumbs.first?.id == Self.publicMirrorID }
-    /// The listing holds private items (as opposed to public ones, also inside the Public folder).
-    var listsVault: Bool { inVault && !inPublicMirror }
-    /// Items of the open library: public items belong to the private library too, through its
-    /// Public folder; private items never appear outside it.
-    func ofOpenLibrary(_ entry: ExplorerEntry) -> Bool { inVault || entry.vaultID == nil }
-    /// The breadcrumbs of a public folder in the library on screen.
-    func publicBreadcrumbs(_ path: String) -> [ExplorerEntry] { (inVault ? [publicMirror] : []) + Self.publicChain(path) }
-    /// True while a folder is shown, as opposed to a collection or search results.
-    var browsingFolder: Bool { destination == .files && !searchingEverywhere }
-    var searchingEverywhere: Bool { searchEverywhere && (!search.trimmingCharacters(in: .whitespaces).isEmpty || !searchTokens.isEmpty) }
-    /// The search text and tokens as one filter.
-    var itemQuery: ItemQuery { SearchToken.query(text: search.trimmingCharacters(in: .whitespacesAndNewlines), tokens: searchTokens) }
-    var canCreate: Bool { browsingFolder }
-    /// Imports go to the open folder, or to Downloads (the top level when private) from search results.
-    var canImport: Bool { destination.explorer && destination != .trash }
-    var canGoUp: Bool { destination == .files && !breadcrumbs.isEmpty }
-    /// The folder that receives imports, for labels.
-    var importTargetName: String {
-        if browsingFolder { return breadcrumbs.last?.name ?? (inVault ? "Private Library" : "My Files") }
-        return inVault ? "Private Library" : "Downloads"
-    }
-    var title: String {
-        if searchingEverywhere { return "Search" }
-        switch destination {
-        case .trash: return "Recently Deleted"
-        case .browser: return "Browser"
-        case .files: return breadcrumbs.last?.name ?? rootName
-        }
-    }
-    /// The unfiltered root listing of the open library.
-    var atLibraryRoot: Bool { destination == .files && breadcrumbs.isEmpty && !searchingEverywhere && itemQuery.isEmpty }
-    /// Selected items in listing order.
-    var selectedEntries: [ExplorerEntry] {
-        guard !selection.isEmpty, listing.context == listingContext else { return [] }
-        if selection.count * 8 < listing.items.count {
-            return selection.compactMap { listing.index[$0] }.sorted().map { listing.items[$0] }.filter { selectionWitnesses[$0.id] == ExplorerSelectionWitness($0) }
-        }
-        return listing.items.filter { selection.contains($0.id) && selectionWitnesses[$0.id] == ExplorerSelectionWitness($0) }
-    }
-    var rootName: String { inVault ? "Private Library" : "My Files" }
-    /// Recently Deleted and search results mix folders, so items show where they live.
-    var showsLocations: Bool { destination == .trash || searchingEverywhere }
-    /// The name as shown, without the extension when extensions are hidden.
-    func displayName(_ entry: ExplorerEntry) -> String {
-        guard !showExtensions, !entry.folder else { return entry.name }
-        let stem = (entry.name as NSString).deletingPathExtension
-        return stem.isEmpty ? entry.name : stem
-    }
-
     func start() async {
         guard !started else { return }; started = true
         do {

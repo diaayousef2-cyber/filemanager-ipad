@@ -13,12 +13,11 @@ struct OpenFile: Identifiable, Sendable {
     }
 }
 
-/// What fills the window. Folders and Recently Deleted are explorer listings; Settings is a
-/// screen pushed over the explorer (`AppModel.settingsShown`). Media is browsed through
-/// folders only, and there are no cross-folder collections besides Recently Deleted.
+/// What fills the window. Folders, Recently Deleted and albums are explorer listings (`ListingSource`); Settings
+/// is a screen pushed over the explorer (`AppModel.settingsShown`).
 enum Destination: String, CaseIterable, Codable, Sendable {
-    case files = "Files", trash = "Recently Deleted", browser = "Browser"
-    /// Destinations that list files rather than another tool.
+    case files = "Files", trash = "Recently Deleted", albums = "Albums", browser = "Browser"
+    /// Destinations that list items rather than another tool.
     var explorer: Bool { self != .browser }
 }
 enum ExplorerLayout: String, CaseIterable, Sendable {
@@ -35,9 +34,24 @@ struct ExplorerListing: Sendable {
     var sections: [ExplorerSection] = []
     /// Position of each item in `items`.
     var index: [String: Int] = [:]
+    /// Pictures of items that show another file's (album covers and chosen item pictures).
+    var artwork: [String: ExplorerEntry] = [:]
     /// Changes with every published arrangement, so views can skip unchanged ones cheaply.
     var revision = 0
+    /// How to get here from the listing published before, when little changed; worked out with the arrangement.
+    var step: Step? = nil
+    struct Step: Sendable {
+        let from: Int
+        /// The sections folded when it was worked out.
+        let folded: Set<String>
+        let change: ListingChange
+    }
     func entry(_ id: String) -> ExplorerEntry? { index[id].map { items[$0] } }
+    func map(folded: Set<String>) -> ListingMap { ListingMap(sections: sections, folded: folded, count: items.count) }
+    func state(folded: Set<String>) -> ListingChange.State {
+        let items = items, index = index
+        return ListingChange.State(map(folded: folded), id: { items[$0].id }, position: { index[$0] })
+    }
 }
 /// A completed read can arrive after a synchronous tap or Back, before the next refresh starts.
 struct ExplorerReadOrigin: Equatable {
@@ -50,10 +64,23 @@ struct ExplorerLocation: Equatable {
     var destination: Destination
     var breadcrumbs: [ExplorerEntry]
 }
+/// Why the open place shows nothing.
+struct ListingFailure: Equatable {
+    let context: String
+    let message: String
+}
 
 /// Items placed on the in-app clipboard with Copy or Cut.
 struct FileClipboard {
-    var entries: [ExplorerEntry]
-    var copy: Bool
-    var vault: Bool
+    let entries: [ExplorerEntry]
+    let copy: Bool
+    let vault: Bool
+    /// The rows shown as cut.
+    let ids: Set<String>
+    init(entries: [ExplorerEntry], copy: Bool, vault: Bool) {
+        self.entries = entries; self.copy = copy; self.vault = vault
+        ids = copy ? [] : Set(entries.lazy.map(\.id))
+    }
+    /// Pasting into a folder copies: asked for, or because rows cut in an album only refer to files that stay where they are.
+    var copiesFiles: Bool { copy || entries.contains { $0.presentationAlbumID != nil } }
 }
