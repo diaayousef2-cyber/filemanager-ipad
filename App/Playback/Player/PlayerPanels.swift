@@ -57,19 +57,7 @@ struct UpNextPanel: View {
     var body: some View {
         PanelSheet("Up Next", size: .popover, close: .none) {
             ScrollViewReader { proxy in
-                List {
-                    if first > 0 { more(first, "before") }
-                    ForEach(rows) { entry in
-                        Button { stage.jump(item, to: entry); dismiss() } label: { row(entry) }
-                            .listRowBackground(entry.id == item.file.entry.id ? Design.strongFill : nil)
-                            .id(entry.id)
-                    }
-                    .onMove(perform: reorderable ? move : nil)
-                    if first + rows.count < total { more(total - first - rows.count, "after") }
-                }
-                .listStyle(.plain)
-                .environment(\.editMode, Binding<EditMode>.constant(editing ? EditMode.active : EditMode.inactive))
-                .onAppear { load(); proxy.scrollTo(item.file.entry.id, anchor: .center) }
+                list.onAppear { load(); proxy.scrollTo(item.file.entry.id, anchor: .center) }
             }
             .toolbar {
                 if reorderable {
@@ -79,6 +67,28 @@ struct UpNextPanel: View {
                 }
             }
         }
+    }
+
+    // In small typed pieces: as one expression the compiler gave up on it.
+    private var list: some View {
+        List {
+            if first > 0 { more(first, "before") }
+            ForEach(rows) { entry in button(entry) }.onMove(perform: mover)
+            if first + rows.count < total { more(total - first - rows.count, "after") }
+        }
+        .listStyle(.plain)
+        .environment(\.editMode, mode)
+    }
+    private var mode: Binding<EditMode> { Binding<EditMode>.constant(editing ? EditMode.active : EditMode.inactive) }
+    private var mover: ((IndexSet, Int) -> Void)? {
+        guard reorderable else { return nil }
+        return { from, to in move(from: from, to: to) }
+    }
+    private func button(_ entry: ExplorerEntry) -> some View {
+        let fill: Color? = entry.id == item.file.entry.id ? Design.strongFill : nil
+        return Button { stage.jump(item, to: entry); dismiss() } label: { row(entry) }
+            .listRowBackground(fill)
+            .id(entry.id)
     }
 
     private func row(_ entry: ExplorerEntry) -> some View {

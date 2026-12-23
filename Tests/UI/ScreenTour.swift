@@ -1,11 +1,7 @@
 import XCTest
 
-/// Pictures of the main screens, for looking at rather than for passing or failing: a step whose control is
-/// missing is skipped and named in the log. Runs only in the "Screen tour" workflow, with made-up files.
-@MainActor final class ScreenTour: XCTestCase {
-    private var app: XCUIApplication!
-    private var shots = 0
-
+/// The main screens of finished areas.
+@MainActor final class ScreenTour: TourCase {
     func testExplorer() {
         launch(["--workspace-ui-fixture"]); closePlayer()
         shoot("explorer root")
@@ -60,54 +56,5 @@ import XCTest
         key("b", [.command, .option]); shoot("bookmarks"); leave()
         key("t", .command); shoot("start page")
         XCUIDevice.shared.appearance = .dark; shoot("start page dark")
-    }
-
-    // MARK: Steps
-
-    private func start(_ arguments: [String]) {
-        continueAfterFailure = true
-        app = XCUIApplication(); app.launchArguments = arguments
-        XCUIDevice.shared.appearance = .light; XCUIDevice.shared.orientation = .landscapeLeft
-    }
-    private func launch(_ arguments: [String]) {
-        start(arguments); app.launch()
-        if !app.buttons["player.more"].waitForExistence(timeout: 90) { print("TOUR the demo files did not open") }
-    }
-    private func find(_ id: String) -> Step { Step(app.descendants(matching: .any)[id].firstMatch, id) }
-    private func open(_ folder: String) { find("item." + folder).tap(); settle() }
-    private func tap(_ id: String) { find(id).tap(); settle() }
-    private func closePlayer() { showBars(); tap("player.close") }
-    private func showBars() {
-        if !app.buttons["player.close"].exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap(); settle() }
-    }
-    private func key(_ key: String, _ modifiers: XCUIElement.KeyModifierFlags) { app.typeKey(key, modifierFlags: modifiers); settle() }
-    private func key(_ key: XCUIKeyboardKey) { app.typeKey(key, modifierFlags: []); settle() }
-    /// Closes a panel or viewer by whatever button it has.
-    private func leave() {
-        for label in ["Done", "Close", "Cancel", "Back"] {
-            let button = app.buttons[label].firstMatch
-            if button.exists, button.isHittable { button.tap(); settle(); return }
-        }
-        key(.escape)
-    }
-    private func dismissPopover() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.98)).tap(); settle() }
-    private func settle() { RunLoop.current.run(until: Date().addingTimeInterval(0.9)) }
-    private func shoot(_ name: String) {
-        settle(); shots += 1
-        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        picture.name = String(format: "%@ %02d %@", self.name.components(separatedBy: " test").last?.replacingOccurrences(of: "]", with: "") ?? "", shots, name)
-        picture.lifetime = .keepAlways; add(picture)
-    }
-    /// A control that may be missing.
-    @MainActor private struct Step {
-        let element: XCUIElement, id: String
-        init(_ element: XCUIElement, _ id: String) { self.element = element; self.id = id }
-        private var ready: Bool {
-            let found = element.waitForExistence(timeout: 6) && element.isHittable
-            if !found { print("TOUR missing", id) }
-            return found
-        }
-        func tap() { if ready { element.tap() } }
-        func press(forDuration seconds: TimeInterval) { if ready { element.press(forDuration: seconds) } }
     }
 }

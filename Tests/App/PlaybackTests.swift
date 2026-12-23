@@ -593,12 +593,15 @@ import FileManagerCore
         let preview = EditorPreview(playback: playback)
         defer { preview.stop() }
         var edits = VideoEdits(); edits.trimStart = 1; edits.trimEnd = 5; edits.speed = 2; edits.quarterTurns = 1; edits.cropWidth = 0.5
-        preview.update(edits, at: 3)
-        try await waitUntil(10, "composition built") { preview.edited?.currentItem != nil && !preview.building }
-        XCTAssertEqual(preview.duration, 2, accuracy: 0.01)
-        XCTAssertEqual(preview.clock.seconds, 1, accuracy: 0.05, "source 3 s is edited 1 s")
-        preview.seek(1.5); XCTAssertEqual(preview.sourceTime, 4, accuracy: 0.01)
-        let size = try XCTUnwrap(preview.edited?.currentItem?.videoComposition?.renderSize)
+        await preview.open()
+        preview.update(edits)
+        try await waitUntil(10, "composition built") { preview.player?.currentItem?.videoComposition != nil }
+        XCTAssertEqual(preview.duration, playback.duration, accuracy: 0.01, "times are the recording's own")
+        XCTAssertEqual(preview.span.start, 1, accuracy: 0.01); XCTAssertEqual(preview.span.end, 5, accuracy: 0.01)
+        preview.drag(to: 3.5); preview.release(at: 4)
+        XCTAssertEqual(preview.clock.seconds, 4, accuracy: 0.01)
+        try await waitUntil(5, "the exact picture") { abs((preview.player?.currentTime().seconds ?? 0) - 4) < 0.05 }
+        let size = try XCTUnwrap(preview.player?.currentItem?.videoComposition?.renderSize)
         // 96×64 turned a quarter: 64×96, then half the width: 32×96.
         XCTAssertEqual(size.width, 32); XCTAssertEqual(size.height, 96)
         XCTAssertTrue(preview.canCompare)

@@ -30,7 +30,8 @@ import FileManagerCore
         let stage = model.stage
         defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
         var state = PreviewWorkspace(); state.shuffle = true; state.repeatMode = .all; state.wasPlaying = false
-        XCTAssertTrue(stage.open(try await model.open(entries[0]), queue: entries, state: state))
+        let opened = try await model.open(entries[0])
+        XCTAssertTrue(stage.open(opened, queue: entries, state: state))
         var played = [entries[0].id]
         for _ in 0..<4 {
             let item = try XCTUnwrap(stage.mainItem), next = try XCTUnwrap(stage.upcoming(item))
@@ -54,12 +55,14 @@ import FileManagerCore
         let (model, root, entries) = try await films(1)
         let stage = model.stage
         defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
-        XCTAssertTrue(stage.open(try await model.open(entries[0]), queue: entries))
+        let opened = try await model.open(entries[0])
+        XCTAssertTrue(stage.open(opened, queue: entries))
         stage.setSleep(.minutes(15)); XCTAssertTrue(stage.maintenanceClockActive); XCTAssertNotNil(stage.sleepDeadline)
         stage.close(try XCTUnwrap(stage.mainItem).id, gracefully: false)
         stage.fireSleep()
         XCTAssertNil(stage.sleep); XCTAssertNil(stage.sleepDeadline); XCTAssertFalse(stage.maintenanceClockActive); XCTAssertNil(stage.live.banner)
-        XCTAssertTrue(stage.open(try await model.open(entries[0]), queue: entries))
+        let reopened = try await model.open(entries[0])
+        XCTAssertTrue(stage.open(reopened, queue: entries))
         let playback = try XCTUnwrap(stage.mainItem?.playback)
         try await waitUntil("plays") { playback.playing }
         stage.setSleep(.minutes(15)); stage.fireSleep()

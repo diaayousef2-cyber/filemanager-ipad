@@ -22,7 +22,7 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           mkdir -p build/tour
           xcrun simctl io "$device" recordVideo --codec h264 --force build/tour/tour.mp4 & recorder=$!
-          status=0; bash scripts/test-apple.sh FileManagerUITests FileManagerUITests/ScreenTour || status=$?
+          status=0; bash scripts/test-apple.sh FileManagerUITests "$(cat scripts/tour-scope.txt)" || status=$?
           kill -INT "$recorder" || true; wait "$recorder" || true
           grep 'TOUR' build/xcodebuild.log > build/tour/missing.txt || true
           xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/tour/pictures || true
