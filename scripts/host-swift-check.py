@@ -33,7 +33,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CORE = ROOT / "Packages/FileManagerCore/Sources"
-OUT = ROOT / "build/host-swift"
+# FM_HOST_OUT lets independent runs build side by side without replacing each other's sources.
+OUT = Path(os.environ.get("FM_HOST_OUT") or ROOT / "build/host-swift").resolve()
 
 
 def cut_function(source: str, signature: str) -> tuple[str, str]:

@@ -1,6 +1,7 @@
 name: Host and fuzz verification
 on:
   push:
+    branches-ignore: ['wip/**']
   workflow_dispatch:
 permissions:
   contents: read

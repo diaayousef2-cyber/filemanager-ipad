@@ -1,6 +1,7 @@
 name: Apple build and tests
 on:
   push:
+    branches-ignore: ['wip/**']
   workflow_dispatch:
     inputs:
       only:
