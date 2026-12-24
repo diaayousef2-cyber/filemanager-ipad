@@ -351,7 +351,7 @@ extension ExplorerChecks {
             var seen: [String: Set<String>] = [:]
             for (index, item) in items.enumerated() where plan.problems[index] == nil {
                 let name = plan.names[index]
-                check(RenamePlanner.problem(name) == nil && !name.hasPrefix("."), "accepted names are valid: \(name)")
+                check(RenamePlanner.problem(name, from: item.name) == nil && (!name.hasPrefix(".") || item.name.hasPrefix(".")), "accepted names are valid: \(name)")
                 let key = FileNaming.key(name)
                 check(seen[item.parent, default: []].insert(key).inserted, "accepted names are distinct per folder")
                 check(taken[item.parent]?.contains(key) != true, "accepted names do not meet a kept item")

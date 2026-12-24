@@ -25,10 +25,10 @@ struct FolderSource: ListingSource {
     }
     func load() async throws -> ListingRows {
         if model.listsVault { return ListingRows(entries: try await Self.rows(of: model.vaultFolder, vault: model.vault, store: model.publicStore, mirror: model.publicMirror)) }
-        return ListingRows(entries: try await Self.rows(in: model.publicFolder, store: model.publicStore))
+        return ListingRows(entries: try await Self.rows(in: model.publicFolder, store: model.publicStore, hidden: model.showHiddenFiles))
     }
-    private nonisolated static func rows(in path: String, store: PublicStore) async throws -> [ExplorerEntry] {
-        try await store.list(path).map { AppModel.entry($0) }
+    private nonisolated static func rows(in path: String, store: PublicStore, hidden: Bool) async throws -> [ExplorerEntry] {
+        try await store.list(path, hidden: hidden).map { AppModel.entry($0) }
     }
     private nonisolated static func rows(of folder: UUID?, vault: VaultStore, store: PublicStore, mirror: ExplorerEntry) async throws -> [ExplorerEntry] {
         let counts = try await vault.childCounts()

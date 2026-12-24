@@ -114,7 +114,9 @@ public struct ThumbnailChoice: Hashable, Sendable {
 /// and last always included (a 4-second segment with 5 frames: 0, 1, 2, 3 and 4 seconds in).
 public enum LiveFramePlan {
     public static let minimumFrames = 2
-    public static let maximumFrames = 60
+    public static let maximumFrames = 300
+    /// What the slider covers in fine steps; more can be typed.
+    public static let usualFrames = 60
     /// The shortest segment, in seconds.
     public static let minimumLength = 0.1
     /// Frames stop this far before the end of the video, where a picture still exists.
@@ -173,7 +175,9 @@ public enum ThumbnailPlan {
     }
     /// Keep all of the chosen moments, reducing spatial resolution instead of dropping
     /// frames from long loops. At 60 frames this bounds a tile to 8.44 MiB rather
-    /// than 33.75 MiB of decoded pixels; shorter loops still get the full 384 px.
+    /// than 33.75 MiB of decoded pixels; shorter loops still get the full 384 px. Past 144
+    /// frames 128 px would exceed it too: such loops keep two bytes for each pixel instead of
+    /// four (9.4 MiB at 300 frames).
     public static let livePixelBudget = 9 * 1_048_576
     public static func liveBucket(pixels: Double, frames: Int) -> Int {
         let requested = min(bucket(pixels: pixels), 384)
@@ -182,6 +186,13 @@ public enum ThumbnailPlan {
             return side
         }
         return 128
+    }
+}
+
+extension ThumbnailPlan {
+    /// Bytes for each decoded pixel of a loop of this many frames at its `liveBucket`.
+    public static func liveBytesPerPixel(side: Int, frames: Int) -> Int {
+        side * side * 4 * LiveFramePlan.clampedCount(frames) <= livePixelBudget ? 4 : 2
     }
 }
 

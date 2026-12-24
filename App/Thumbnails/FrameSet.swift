@@ -1,11 +1,23 @@
 import SwiftUI
 import UIKit
+import FileManagerCore
 
 /// The frames of a live tile, small and decoded, and how long each one shows.
 final class FrameSet: NSObject, @unchecked Sendable {
     let frames: [CGImage]
     let interval: Double
     init(frames: [CGImage], interval: Double) { self.frames = frames; self.interval = interval }
+    /// Very long loops keep two bytes for each pixel: at tile size nobody sees it, and hundreds of frames stay near
+    /// the nine megabytes a tile may take.
+    static func compact(_ frames: [CGImage], side: Int) -> [CGImage] {
+        guard ThumbnailPlan.liveBytesPerPixel(side: side, frames: frames.count) == 2 else { return frames }
+        return frames.map { frame in
+            guard let context = CGContext(data: nil, width: frame.width, height: frame.height, bitsPerComponent: 5, bytesPerRow: frame.width * 2, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder16Little.rawValue) else { return frame }
+            context.draw(frame, in: CGRect(x: 0, y: 0, width: frame.width, height: frame.height))
+            return context.makeImage() ?? frame
+        }
+    }
     var cost: Int { frames.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 }
 

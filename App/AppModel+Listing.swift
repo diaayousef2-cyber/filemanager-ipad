@@ -208,7 +208,7 @@ extension AppModel {
             defer { if token == epoch, request == searchRequest { searching = false } }
             do {
                 try await Task.sleep(for: .milliseconds(200))
-                let results = try await SearchSource.find(query, privately: privately, vault: vault, store: publicStore)
+                let results = try await SearchSource.find(query, privately: privately, vault: vault, store: publicStore, hidden: showHiddenFiles)
                 try Task.checkCancellation()
                 guard token == epoch, request == searchRequest, context == listingContext, privately == listsVault else { return }
                 searchResults = results; updateVisible()

@@ -13,7 +13,7 @@ struct DownloadDetailsView: View {
 
     var body: some View {
         let item = entry.item
-        List {
+        CardList {
             Section { headline(item) }
             if entry.phase == .running { progress(item) }
             if entry.phase != .finished, center.hasResumableRecord(entry.id) { settings(item) }
@@ -23,7 +23,7 @@ struct DownloadDetailsView: View {
                     .foregroundStyle(Design.danger).accessibilityIdentifier("download.remove")
             }
         }
-        .listStyle(.insetGrouped).scrollContentBackground(.hidden)
+        .listStyle(.insetGrouped)
         .motion(value: entry.phase)
         .appNavigationTitle("Details") {
             ToolbarItem(placement: .topBarTrailing) {
@@ -57,11 +57,11 @@ struct DownloadDetailsView: View {
             }
             if item.state != .completed, let share = item.progress {
                 HStack(alignment: .firstTextBaseline) {
-                    RollingText(Format.percent(share), value: share).font(.title2.weight(.semibold))
+                    RollingText(Format.percent(share), value: share).font(.system(.largeTitle, design: .rounded, weight: .bold))
                     Spacer()
                     if item.speed > 1 { RollingText(Format.rate(item.speed), value: item.speed).font(.headline).foregroundStyle(.secondary) }
                 }
-                ProgressLine(value: share, tone: item.state.needsAttention ? .failed : (item.state.active ? .running : .paused), height: 8)
+                ProgressLine(value: share, tone: item.state.needsAttention ? .failed : (item.state.active ? .running : .paused), height: 14)
             }
             Text(item.status).font(.subheadline).foregroundStyle(item.state.needsAttention ? Design.warning : Color.secondary).fixedSize(horizontal: false, vertical: true)
             buttons(item)

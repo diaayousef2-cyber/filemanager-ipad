@@ -3,14 +3,15 @@ import CGuard
 
 /// Listing, searching and counting. None of this waits for the actor.
 extension PublicStore {
-    public nonisolated func list(_ path: String = "") async throws -> [PublicEntry] {
+    /// `hidden` also gives names that start with a dot, which are left out everywhere else.
+    public nonisolated func list(_ path: String = "", hidden: Bool = false) async throws -> [PublicEntry] {
         if path.isEmpty { try ensureLibrary() }
         let directory = try folderURL(path)
         var keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
         #if canImport(Darwin)
         keys.append(.addedToDirectoryDateKey)
         #endif
-        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: hidden ? [] : [.skipsHiddenFiles])
         // Each entry costs several file-system calls: a folder of thousands is read on several cores.
         let width = 64
         let wanted = Set(keys)
@@ -72,9 +73,9 @@ extension PublicStore {
         return taken
     }
     /// Every regular file in the library. Saved adaptive streams count as one entry.
-    public nonisolated func allFiles() async throws -> [PublicEntry] {
+    public nonisolated func allFiles(hidden: Bool = false) async throws -> [PublicEntry] {
         try ensureLibrary()
-        return try walk(root: "", files: true, folders: false)
+        return try walk(root: "", files: true, folders: false, hidden: hidden)
     }
     /// One scan-only enumeration. Ordinary files do not read thumbnail/description
     /// xattrs; only directories collect artwork links, and only true matches need
@@ -120,10 +121,10 @@ extension PublicStore {
         return (found, true)
     }
     /// Names containing the query below `folder`, including folders.
-    public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000, kinds: Set<FileKind>? = nil) async throws -> [PublicEntry] {
+    public nonisolated func search(_ query: String, in folder: String = "", limit: Int = 2_000, kinds: Set<FileKind>? = nil, hidden: Bool = false) async throws -> [PublicEntry] {
         let matcher = TextMatcher(query)
         guard !matcher.isEmpty, limit > 0, kinds?.isEmpty != true else { return [] }
-        return try walk(root: folder, files: true, folders: true, limit: limit, kinds: kinds, annotationQuery: matcher, nameFilter: matcher.matches)
+        return try walk(root: folder, files: true, folders: true, limit: limit, kinds: kinds, hidden: hidden, annotationQuery: matcher, nameFilter: matcher.matches)
     }
     /// Folders whose names contain the query, for the destination picker.
     public nonisolated func searchFolders(_ query: String, limit: Int = 300) async throws -> [PublicFolder] {
@@ -134,7 +135,7 @@ extension PublicStore {
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
     private nonisolated func walk(root folder: String, files: Bool, folders: Bool, limit: Int = .max,
-                                  kinds: Set<FileKind>? = nil, annotationQuery: TextMatcher? = nil, scanArtwork: ((PlaylistReference?) -> Void)? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
+                                  kinds: Set<FileKind>? = nil, hidden: Bool = false, annotationQuery: TextMatcher? = nil, scanArtwork: ((PlaylistReference?) -> Void)? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
         let base = try folderURL(folder)
         guard let enumerator = FileManager.default.enumerator(atPath: base.path) else { throw FMError.invalidData }
         var result: [PublicEntry] = [], visited = 0
@@ -148,7 +149,7 @@ extension PublicStore {
             let attributes = enumerator.fileAttributes ?? [:]
             let type = attributes[.type] as? FileAttributeType
             let name = (relative as NSString).lastPathComponent
-            if name.hasPrefix(".") || type == .typeSymbolicLink { enumerator.skipDescendants(); continue }
+            if (!hidden && name.hasPrefix(".")) || type == .typeSymbolicLink { enumerator.skipDescendants(); continue }
             let path = Self.join(folder, relative)
             guard (try? PathPolicy.validate(path)) != nil else { enumerator.skipDescendants(); continue }
             let url = base.appendingPathComponent(relative)

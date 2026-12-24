@@ -21,47 +21,48 @@ private struct JobCapsule: View {
     /// Quick jobs finish before the capsule appears, so it never flickers.
     @State private var visible = false
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: Design.Space.xs) {
             Button(action: open) {
-                HStack(spacing: 14) {
-                    if let fraction = job.fraction {
-                        ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small)
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(job.state == .waiting ? job.title + " (waiting)" : job.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: Design.Space.m) {
+                    ProgressRing(value: job.state == .waiting ? 0 : job.fraction, tone: job.state == .waiting ? .paused : .running, size: 38, symbol: job.symbol)
+                    VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                        Text(job.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        RollingText(detail, value: Double(job.bytesTotal > 0 ? job.bytesDone : Int64(job.completed))).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(minWidth: 150, alignment: .leading)
                 }
+                .padding(.leading, Design.Space.m).padding(.vertical, Design.Space.s)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressCard)
             .accessibilityHint("Shows all operations.")
             .accessibilityIdentifier("operations.open")
             if job.crossingID != nil, job.state == .running {
-                Button("Pause", systemImage: "pause.fill", action: job.pause).labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("progress.pause")
+                IconButton("Pause", symbol: "pause.fill", action: job.pause).accessibilityIdentifier("progress.pause")
             }
-            Button("Cancel", action: job.cancel).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("progress.cancel")
+            IconButton("Cancel", symbol: "xmark", action: job.cancel).accessibilityIdentifier("progress.cancel")
         }
-        .padding(.horizontal, 18).padding(.vertical, 12)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
+        .padding(.trailing, Design.Space.xs)
+        .shimmer(job.state == .running, radius: 30)
+        .floatingGlass()
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.horizontal, Design.Space.l)
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
         .task {
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            visible = true
+            Design.Motion.run(Design.Motion.fade) { visible = true }
         }
         .accessibilityElement(children: .contain)
+        .accessibilityHidden(!visible)
     }
     private var detail: String {
         var parts: [String] = []
-        if job.bytesTotal > 0 { parts.append(TransferText.bytes(job)) }
-        else if job.total > 1 { parts.append("\(job.completed) of \(job.total)") }
+        if job.state == .waiting { parts.append("Waiting") }
+        else if job.bytesTotal > 0 { parts.append(Format.bytes(job.bytesDone) + " of " + Format.bytes(job.bytesTotal)) }
+        else if job.total > 1 { parts.append("\(job.completed.formatted()) of \(job.total.formatted())") }
         if let current = job.current { parts.append(current) }
-        if !job.failures.isEmpty { parts.append(AppModel.count(job.failures.count, "problem")) }
+        if !job.failures.isEmpty { parts.append(Format.count(job.failures.count, "problem")) }
         if others > 0 { parts.append("+\(others) more") }
         return parts.isEmpty ? "Working…" : parts.joined(separator: " · ")
     }
@@ -71,19 +72,11 @@ private struct JobCapsule: View {
 /// what happened, failed items and Retry. Memory only; private jobs leave the list at lock.
 struct OperationCenterView: View {
     @ObservedObject var center: OperationCenter
-    @Environment(\.dismiss) private var dismiss
     var body: some View {
-        NavigationStack {
-            List {
-                let active = center.active
-                let finished = center.jobs.filter { !$0.active && $0.state != .paused }
-                if center.jobs.isEmpty {
-                    ContentUnavailableView("No operations", systemImage: "checkmark.circle", description: Text("Copies, imports and other file operations appear here while they run."))
-                }
-                if !active.isEmpty {
-                    Section("Running") { ForEach(active) { JobRow(job: $0) } }
-                }
-                let paused = center.paused
+        let active = center.active, paused = center.paused, finished = center.jobs.filter { !$0.active && $0.state != .paused }
+        PanelSheet("Operations", size: .small, close: .done) {
+            CardList {
+                if !active.isEmpty { Section("Running") { ForEach(active) { JobRow(job: $0) } } }
                 if !paused.isEmpty {
                     Section {
                         ForEach(paused) { JobRow(job: $0) }
@@ -95,20 +88,16 @@ struct OperationCenterView: View {
                     Section {
                         ForEach(finished) { JobRow(job: $0) }
                     } header: { Text("Finished") } footer: {
-                        Text("Operations keep running when you switch apps for the short time iPadOS allows. Keep File Manager open for long copies.")
+                        Text("Operations go on for as long as iPadOS allows when you switch apps.")
                     }
                 }
             }
-            .appNavigationTitle("Operations")
-            .navigationBarTitleDisplayMode(.inline)
+            .motion(value: center.jobs.map(\.id))
+            .overlay { if center.jobs.isEmpty { EmptyState("No operations", symbol: "checkmark.circle", message: "Copies, imports and other file operations appear here while they run.") } }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Clear") { center.clear() }.disabled(!center.jobs.contains { !$0.active && $0.state != .paused })
-                }
+                ToolbarItem(placement: .topBarLeading) { Button("Clear") { Design.Motion.run { center.clear() } }.disabled(finished.isEmpty) }
             }
         }
-        .presentationDetents([.medium, .large])
     }
 }
 
@@ -118,42 +107,60 @@ private struct JobRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s) {
             HStack(spacing: Design.Space.m) {
-                Image(systemName: icon).font(.title3).symbolRenderingMode(.hierarchical).foregroundStyle(tint).frame(width: 30)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(job.title).font(.body.weight(.medium)).lineLimit(2)
+                SymbolTile(symbol: icon, tint: tint, scale: 1.2).shimmer(job.state == .running, radius: 11).motion(value: icon)
+                VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                    Text(job.title).font(Design.Typography.row.weight(.semibold)).lineLimit(2)
                     Text(status).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: Design.Space.s)
-                if job.state == .paused {
-                    Button("Resume", systemImage: "play.fill") { job.resumeAction?() }.buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("job.resume")
-                    Button("Cancel", role: .destructive, action: job.cancel).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("job.discard")
-                } else if job.active {
-                    if job.crossingID != nil, job.state == .running {
-                        Button("Pause", systemImage: "pause.fill", action: job.pause).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("job.pause")
-                    }
-                    Button("Cancel", role: .cancel, action: job.cancel).buttonStyle(.bordered).controlSize(.small)
-                } else if !job.failures.isEmpty, let retry = job.retry {
-                    Button("Retry Failed", action: retry).buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("job.retry")
-                }
+                buttons
             }
-            if job.active || job.state == .paused, let fraction = job.fraction { ProgressView(value: fraction).tint(job.state == .paused ? .secondary : Design.accent) }
+            if job.state == .running { Route(symbol: job.symbol, tint: tint).transition(.opacity) }
+            if job.active || job.state == .paused, let fraction = job.fraction { ProgressLine(value: fraction, tone: job.state == .paused ? .paused : .running) }
             if job.crossingID != nil, job.active || job.state == .paused { TransferDetails(job: job) }
-            if !job.failures.isEmpty {
-                DisclosureGroup(isExpanded: $expanded) {
-                    ForEach(Array(job.failures.prefix(200).enumerated()), id: \.offset) { _, failure in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(failure.name).font(.subheadline).lineLimit(1)
-                            Text(failure.message).font(.caption).foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                    if job.failures.count > 200 { Text("and \(job.failures.count - 200) more").font(.caption).foregroundStyle(.secondary) }
-                } label: {
-                    Text(AppModel.count(job.failures.count, "item") + " could not be completed").font(.subheadline).foregroundStyle(.orange)
-                }
-            }
+            if !job.failures.isEmpty { failures }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, Design.Space.xs)
+    }
+    /// Files on their way.
+    private struct Route: View {
+        let symbol: String
+        let tint: Color
+        var body: some View {
+            HStack(spacing: Design.Space.s) {
+                Image(systemName: "folder.fill")
+                FlowDots(tint: tint, count: 6)
+                Image(systemName: symbol.contains("trash") ? "trash.fill" : symbol.contains("archive") || symbol.contains("zip") ? "archivebox.fill" : "folder.fill")
+            }
+            .font(.footnote).foregroundStyle(tint.opacity(0.8)).accessibilityHidden(true)
+        }
+    }
+    @ViewBuilder private var buttons: some View {
+        if job.state == .paused {
+            Button("Resume", systemImage: "play.fill") { job.resumeAction?() }.rowAction(prominent: true).accessibilityIdentifier("job.resume")
+            Button("Cancel", role: .destructive, action: job.cancel).rowAction().accessibilityIdentifier("job.discard")
+        } else if job.active {
+            if job.crossingID != nil, job.state == .running {
+                Button("Pause", systemImage: "pause.fill", action: job.pause).rowAction().accessibilityIdentifier("job.pause")
+            }
+            Button("Cancel", action: job.cancel).rowAction()
+        } else if !job.failures.isEmpty, let retry = job.retry {
+            Button("Retry Failed", action: retry).rowAction().accessibilityIdentifier("job.retry")
+        }
+    }
+    private var failures: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            ForEach(Array(job.failures.prefix(200).enumerated()), id: \.offset) { _, failure in
+                VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                    Text(failure.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    Text(failure.message).font(.caption).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if job.failures.count > 200 { Text("and \((job.failures.count - 200).formatted()) more").font(.caption).foregroundStyle(.secondary) }
+        } label: {
+            Text(Format.count(job.failures.count, "item") + " could not be completed").font(.subheadline).foregroundStyle(Design.warning)
+        }
     }
     private var icon: String {
         switch job.state {
@@ -167,8 +174,8 @@ private struct JobRow: View {
     }
     private var tint: Color {
         switch job.state {
-        case .finished: return .green
-        case .failed: return .orange
+        case .finished: return Design.success
+        case .failed: return Design.warning
         case .cancelled: return .secondary
         default: return Design.accent
         }
@@ -179,7 +186,8 @@ private struct JobRow: View {
         case .paused: return job.total > 0 ? "\(job.completed) of \(job.total) files" : "Paused"
         case .running:
             var parts: [String] = []
-            if job.bytesTotal > 0 { parts.append("\(job.completed) of \(job.total) files") }
+            if job.crossingID != nil { parts.append("\(job.completed) of \(job.total) files") }
+            else if job.bytesTotal > 0 { parts.append(Format.bytes(job.bytesDone) + " of " + Format.bytes(job.bytesTotal)) }
             else if job.total > 1 { parts.append("\(job.completed) of \(job.total)") }
             if let current = job.current { parts.append(current) }
             return parts.isEmpty ? "Working…" : parts.joined(separator: " · ")
@@ -220,34 +228,17 @@ private struct TransferDetails: View {
             }
     }
     private func details(stalled: Bool) -> some View {
-        return VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Design.Space.s) {
-                    Text(TransferText.bytes(job))
-                    if job.state == .running, job.speed > 0, !stalled { Text("· " + TransferText.speed(job.speed)) }
-                    if job.state == .running, !stalled, let left = job.remaining { Text("· " + TransferText.duration(left) + " left") }
-                    if stalled {
-                        Label("Stalled", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            .accessibilityLabel("Stalled: no progress for at least " + TransferText.duration(FileJob.stallInterval))
-                    }
+        let running = job.state == .running && !stalled
+        return VStack(alignment: .leading, spacing: Design.Space.xxs) {
+            HStack(spacing: Design.Space.s) {
+                TransferReadout(done: job.bytesDone, total: job.bytesTotal, speed: running ? job.speed : nil, remaining: running ? job.remaining : nil)
+                if stalled {
+                    Label("Stalled", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Design.warning)
+                        .accessibilityLabel("Stalled: no progress for at least " + Format.interval(FileJob.stallInterval))
                 }
-                if let current = job.current, job.state == .running { Text(current).lineLimit(1).truncationMode(.middle) }
             }
+            if let current = job.current, job.state == .running { Text(current).lineLimit(1).truncationMode(.middle) }
+        }
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-    }
-}
-
-@MainActor enum TransferText {
-    static func bytes(_ job: FileJob) -> String {
-        ByteCountFormatter.string(fromByteCount: job.bytesDone, countStyle: .file) + " of " + ByteCountFormatter.string(fromByteCount: job.bytesTotal, countStyle: .file)
-    }
-    static func speed(_ value: Double) -> String {
-        guard value.isFinite, value >= 0, let count = Int64(exactly: value.rounded(.down)) else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: count, countStyle: .file) + "/s"
-    }
-    static func duration(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds >= 0, let total = Int(exactly: seconds.rounded(.up)) else { return "—" }
-        if total < 60 { return "\(max(1, total)) s" }
-        if total < 3600 { return "\(total / 60) min" }
-        return "\(total / 3600) h \((total % 3600) / 60) min"
     }
 }

@@ -17,11 +17,11 @@ private struct ViewOptionsPanel: View {
         @Bindable var model = model
         let display = model.display, source = model.source
         PanelSheet("View", size: .popover, close: .none) {
-            Form {
+            CardForm {
                 Section {
                     FilterPills(options: ExplorerLayout.allCases.map { .init(value: $0, title: $0.title, symbol: $0.symbol) }, selection: $model.display.layout)
                     if display.layout == .grid {
-                        ValueSlider("Size", value: $model.display.tileSize, in: 100...320, step: 20, usual: 180, low: "square.grid.3x3", high: "square.grid.2x2",
+                        ValueSlider("Size", value: $model.display.tileSize, in: 100...320, step: 20, usual: 180, typed: 100...320, low: "square.grid.3x3", high: "square.grid.2x2",
                                     id: "view.size", format: { "\(Int($0)) pt" })
                     }
                 }
@@ -30,9 +30,9 @@ private struct ViewOptionsPanel: View {
                 }
                 if source.abilities.contains(.group) {
                     Section("Sections") {
-                        Toggle("Group by Kind", systemImage: "square.grid.3x1.below.line.grid.1x2", isOn: $model.display.grouped)
+                        SettingToggle("Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2", isOn: $model.display.grouped)
                         if display.grouped {
-                            NavigationLink { KindOrderEditor() } label: { Label("Kind Order", systemImage: "arrow.up.arrow.down") }
+                            NavigationLink { KindOrderEditor() } label: { RowLabel("Kind Order", symbol: "arrow.up.arrow.down") }
                             if !model.collapsedSections.isEmpty {
                                 Button("Unfold All Sections", systemImage: "chevron.down.2") { model.collapsedSections = [] }
                             }
@@ -40,9 +40,9 @@ private struct ViewOptionsPanel: View {
                     }
                 }
                 Section("Names and Tiles") {
-                    Toggle("Show File Extensions", isOn: $model.display.showExtensions)
-                    Toggle("Names on Photos & Videos", isOn: Binding(get: { !model.display.hideNames }, set: { model.display.hideNames = !$0 }))
-                    Toggle("Large Video Tiles", isOn: $model.display.largeVideos).disabled(!display.grouped)
+                    SettingToggle("Show File Extensions", symbol: "doc.badge.ellipsis", isOn: $model.display.showExtensions)
+                    SettingToggle("Names on Photos & Videos", symbol: "character.textbox", isOn: Binding(get: { !model.display.hideNames }, set: { model.display.hideNames = !$0 }))
+                    SettingToggle("Large Video Tiles", symbol: "rectangle.expand.vertical", isOn: $model.display.largeVideos).disabled(!display.grouped)
                 }
             }
         }

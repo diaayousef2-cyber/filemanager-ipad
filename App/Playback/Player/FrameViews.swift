@@ -33,7 +33,7 @@ struct FrameRangeSheet: View {
 
     var body: some View {
         PanelSheet("Save Frames", size: .standard, close: .cancel, confirm: PanelAction("Save", enabled: playback.frameCount > 0) { save() }) {
-            Form {
+            CardForm {
                 Section {
                     bound("From frame", $start)
                     bound("To frame", $end)

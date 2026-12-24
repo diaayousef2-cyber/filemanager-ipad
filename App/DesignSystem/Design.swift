@@ -11,7 +11,7 @@ enum Design {
     /// Corner radii: small badges, controls, tiles and cells, panels and sheets. Always continuous
     /// (`.rounded(_:)`); controls that float are capsules or circles.
     enum Radius {
-        static let small: CGFloat = 6, control: CGFloat = 12, tile: CGFloat = 16, panel: CGFloat = 26
+        static let small: CGFloat = 6, control: CGFloat = 12, tile: CGFloat = 16, card: CGFloat = 22, panel: CGFloat = 26
         /// The radius that runs parallel to an outer corner, `inset` points inside it.
         static func inside(_ outer: CGFloat, inset: CGFloat) -> CGFloat { max(small, outer - inset) }
     }
@@ -23,7 +23,11 @@ enum Design {
     }
     /// Text styles by what the text is for. All follow Dynamic Type.
     enum Typography {
-        static let hero = Font.largeTitle.bold()
+        static let hero = Font.largeTitle.weight(.bold)
+        /// The one number a card is about.
+        static let figure = Font.system(.title, design: .rounded, weight: .bold).monospacedDigit()
+        /// The heading of a card, beside its symbol.
+        static let heading = Font.subheadline.weight(.semibold)
         static let title = Font.title2.bold()
         static let panel = Font.headline
         static let row = Font.body

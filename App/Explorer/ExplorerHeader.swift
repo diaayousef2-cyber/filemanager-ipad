@@ -16,32 +16,32 @@ struct DraggedItem: Transferable {
 struct ExplorerHeader: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        let source = model.source, path = source.path
+        let source = model.source, path = source.path, root = model.atLibraryRoot
         VStack(alignment: .leading, spacing: Design.Space.xxs) {
-            HStack(alignment: .firstTextBaseline, spacing: Design.Space.m) {
+            HStack(alignment: .center, spacing: Design.Space.m) {
                 Text(source.title).font(Design.Typography.hero).lineLimit(1).minimumScaleFactor(0.6)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
+                if root { LibraryPlaces() }
                 if model.destination == .trash, !model.searchingEverywhere {
-                    Button("Empty", role: .destructive) { model.confirmation = .emptyTrash }
+                    Button("Empty", systemImage: "trash.slash", role: .destructive) { model.confirmation = .emptyTrash }
                         .rowAction().disabled(model.entries.isEmpty).accessibilityIdentifier("trash.empty")
                 }
             }
             if path.count > 1 { PathBar(steps: path) }
             HStack(spacing: Design.Space.s) {
                 ListingCount()
-                if let note = source.note { Text(note).lineLimit(2) }
+                if let note = source.note { Text(note).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
             }
-            .font(.subheadline).foregroundStyle(.secondary)
-            .frame(minHeight: 22)
+            .frame(minHeight: 30)
         }
-        .padding(.horizontal, Design.Space.l + Design.Space.xs).padding(.top, Design.Space.s).padding(.bottom, Design.Space.xs)
+        .padding(.horizontal, Design.Space.l + Design.Space.xs).padding(.top, Design.Space.s).padding(.bottom, Design.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     /// About the height it takes, so the list starts in its place before the header is measured.
     static func height(traits: UITraitCollection, levels: Int) -> CGFloat {
         func line(_ style: UIFont.TextStyle) -> CGFloat { UIFont.preferredFont(forTextStyle: style, compatibleWith: traits).lineHeight }
-        return ceil(line(.largeTitle) + max(22, line(.subheadline)) + (levels > 1 ? Design.Size.touch + 2 : 0) + 14)
+        return ceil(max(Design.Size.touch, line(.largeTitle)) + max(30, line(.footnote) + 10) + (levels > 1 ? Design.Size.touch + 2 : 0) + 18)
     }
 }
 
@@ -52,10 +52,11 @@ private struct ListingCount: View {
     var body: some View {
         let busy = model.loading || model.filtering || model.searching, count = model.visible.count
         HStack(spacing: Design.Space.s) {
-            if count > 0 { RollingText(Format.count(count, "item"), value: Double(count)) }
-            if slow, busy { ProgressRing(size: 14).arrives(scale: 0.5) }
+            if count > 0 { FactChip(Format.count(count, "item"), symbol: "square.grid.2x2.fill", value: Double(count)) }
+            if slow, busy { ProgressRing(size: 16).arrives(scale: 0.5) }
         }
         .motion(Design.Motion.quick, value: slow && busy)
+        .motion(Design.Motion.quick, value: count > 0)
         .task(id: busy) {
             slow = false
             guard busy else { return }

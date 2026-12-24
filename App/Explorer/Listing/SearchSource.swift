@@ -16,7 +16,7 @@ struct SearchSource: ListingSource {
     func load() async throws -> ListingRows { try await model.place.load() }
 
     /// Text finds names and descriptions; tokens alone look through every file.
-    nonisolated static func find(_ query: ItemQuery, privately: Bool, vault: VaultStore, store: PublicStore) async throws -> [ExplorerEntry] {
+    nonisolated static func find(_ query: ItemQuery, privately: Bool, vault: VaultStore, store: PublicStore, hidden: Bool = false) async throws -> [ExplorerEntry] {
         if privately {
             let items = query.text.isEmpty ? try await vault.allFiles() : try await vault.search(query.text)
             let locations = try await vault.locations(for: items.map(\.id)), counts = try await vault.childCounts()
@@ -26,7 +26,7 @@ struct SearchSource: ListingSource {
                 return entry
             }
         }
-        let items = query.text.isEmpty ? try await store.allFiles() : try await store.search(query.text)
+        let items = query.text.isEmpty ? try await store.allFiles(hidden: hidden) : try await store.search(query.text, hidden: hidden)
         return items.map { item in
             var entry = AppModel.entry(item)
             entry.location = PublicStore.parent(of: item.path)

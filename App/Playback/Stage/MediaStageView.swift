@@ -41,7 +41,7 @@ struct MediaStageView: View {
                     DockDivider(stage: stage, live: live, side: side, area: area, full: full, active: live.divider?.side == side).zIndex(900)
                 }
             }
-            hints(shown)
+            SnapArea(target: landing(shown), bounds: full.cgRect).zIndex(950)
             if !stage.state.minimized.isEmpty {
                 ShelfView(stage: stage, live: live, full: full, safe: safe, open: live.shelfOpen, center: ShelfView.center(live: live, safe: safe),
                           quiet: stage.state.covering && !live.controlsVisible && !live.shelfOpen).zIndex(1000)
@@ -60,11 +60,9 @@ struct MediaStageView: View {
     }
 
     /// Where the picture, the pulled player or the file under the finger would land.
-    @ViewBuilder private func hints(_ shown: StageLayout) -> some View {
+    private func landing(_ shown: StageLayout) -> CGRect? {
         let picture = live.drag.flatMap { $0.target == nil ? nil : shown.frames[$0.id]?.cgRect }
-        if let frame = picture ?? live.pullTarget ?? shown.frames[StagePreview.slot]?.cgRect {
-            DockHint(frame: frame).zIndex(950).allowsHitTesting(false)
-        }
+        return picture ?? live.pullTarget ?? shown.frames[StagePreview.slot]?.cgRect
     }
 
     private func look(_ window: StageWindow) -> WindowLook {

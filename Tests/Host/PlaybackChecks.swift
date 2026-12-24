@@ -582,14 +582,15 @@ enum ExportChecks {
         check(ExportPlanning.videoBitrate(width: 1920, height: 1080, fps: 30, settings: settings) < hevc, "smaller quality, fewer bits")
         settings.customMbps = 5
         check(ExportPlanning.videoBitrate(width: 1920, height: 1080, fps: 30, settings: settings) == 5_000_000, "custom rate")
+        func gifTimes(duration: Double, settings: GIFExportSettings) -> [Double] { ExportPlanning.GIFFramePlan(duration: duration, settings: settings)?.map(\.sourceTime) ?? [] }
         var gif = GIFExportSettings(); gif.frameRate = 10; gif.speed = 1
-        check(ExportPlanning.gifTimes(duration: 2, settings: gif).count == 20, "2 s at 10 fps")
+        check(gifTimes(duration: 2, settings: gif).count == 20, "2 s at 10 fps")
         gif.speed = 2
-        check(ExportPlanning.gifTimes(duration: 2, settings: gif).count == 10, "twice as fast, half the frames")
+        check(gifTimes(duration: 2, settings: gif).count == 10, "twice as fast, half the frames")
         gif.speed = 1; gif.boomerang = true
-        let boomerang = ExportPlanning.gifTimes(duration: 2, settings: gif)
+        let boomerang = gifTimes(duration: 2, settings: gif)
         check(boomerang.count == 38 && boomerang[19] > boomerang[20] && boomerang.last == boomerang[1], "boomerang goes back without repeating its ends")
-        check(ExportPlanning.gifDelay(settings: gif) == 0.1, "10 fps delay")
+        check(ExportPlanning.GIFFramePlan(duration: 2, settings: gif)?.allSatisfy { $0.hundredths == 10 } == true, "10 fps delay")
         var random = Random(state: seed)
         func number() -> Double {
             switch random.int(0...9) { case 0: return .nan; case 1: return .infinity; case 2: return -Double(random.int(0...100)); default: return Double(random.int(0...100_000)) / 10 }
@@ -608,12 +609,11 @@ enum ExportChecks {
             var settings = GIFExportSettings()
             settings.frameRate = number(); settings.speed = number(); settings.boomerang = random.chance(50)
             let duration = number()
-            let times = ExportPlanning.gifTimes(duration: duration, settings: settings)
+            let times = gifTimes(duration: duration, settings: settings)
             check(times.count <= ExportPlanning.gifFrameLimit, "frame limit")
             check(times.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= max(0, duration) }, "times inside the media")
             if duration.isFinite, duration > 0 { check(!times.isEmpty, "a GIF of something has a frame") }
-            let delay = ExportPlanning.gifDelay(settings: settings)
-            check(delay >= 0.02 && delay <= 1, "delay bounds \(delay)")
+            check(ExportPlanning.GIFFramePlan(duration: duration, settings: settings)?.allSatisfy { (2...65_535).contains($0.hundredths) } ?? true, "delay bounds")
         }
         print("EXPORT_PLANNING_FUZZ cases=\(cases)")
     }

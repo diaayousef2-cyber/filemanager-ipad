@@ -6,12 +6,35 @@ struct MediaInfoPanel: View {
     @ObservedObject var playback: PlaybackController
     var body: some View {
         PanelSheet("Information", size: .popover, close: .none) {
-            List(playback.info, id: \.self) { row in
-                LabeledContent(row.label) { Text(row.value).textSelection(.enabled).multilineTextAlignment(.trailing) }
+            CardList(tint: Design.color(playback.file.entry.kind)) {
+                Section {
+                    ForEach(playback.info, id: \.self) { row in
+                        HStack(spacing: Design.Space.m) {
+                            SymbolTile(symbol: Self.symbol(row.label), tint: Design.color(playback.file.entry.kind))
+                            VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                                Text(row.label).font(.footnote).foregroundStyle(.secondary)
+                                Text(row.value).textSelection(.enabled)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
             }
             .overlay { if playback.info.isEmpty { LoadingState() } }
         }
-        .frame(idealHeight: 420)
+        .frame(idealHeight: 460)
+    }
+    private static func symbol(_ label: String) -> String {
+        switch label {
+        case "Name": "textformat"
+        case "Decoder": "cpu"
+        case "Size": "internaldrive"
+        case "Duration": "clock"
+        case "Audio": "waveform"
+        case let label where label.localizedCaseInsensitiveContains("bit rate"): "speedometer"
+        case let label where label.hasPrefix("Video"): "film"
+        default: "info"
+        }
     }
 }
 
@@ -23,7 +46,8 @@ struct SubtitleStylePanel: View {
     @AppStorage("subtitleLift") private var lift = 0.06
     var body: some View {
         PanelSheet("Subtitle Style", size: .popover, close: .none) {
-            Form {
+            CardForm(tint: Design.Topic.videos.color) {
+                Section { SubtitleSample(size: size, background: background, yellow: yellow, lift: lift).listRowInsets(EdgeInsets()) }
                 Section {
                     ValueSlider("Size", value: $size, in: 0.6...2.2, step: 0.1, usual: 1, low: "textformat.size.smaller", high: "textformat.size.larger", format: Format.percent)
                     ValueSlider("Height", value: $lift, in: 0...0.4, usual: 0.06, low: "arrow.down.to.line", high: "arrow.up.to.line", format: Format.percent)
@@ -31,8 +55,8 @@ struct SubtitleStylePanel: View {
                                 format: { $0.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always(includingZero: false))) + " s" })
                 }
                 Section {
-                    Toggle("Background Box", isOn: $background)
-                    Toggle("Yellow Text", isOn: $yellow)
+                    SettingToggle("Background Box", symbol: "rectangle.fill", isOn: $background)
+                    SettingToggle("Yellow Text", symbol: "textformat", isOn: $yellow)
                 }
             }
         }
@@ -77,6 +101,7 @@ struct UpNextPanel: View {
             if first + rows.count < total { more(total - first - rows.count, "after") }
         }
         .listStyle(.plain)
+        .pageSurface(Design.color(item.kind))
         .environment(\.editMode, mode)
     }
     private var mode: Binding<EditMode> { Binding<EditMode>.constant(editing ? EditMode.active : EditMode.inactive) }
@@ -85,7 +110,7 @@ struct UpNextPanel: View {
         return { from, to in move(from: from, to: to) }
     }
     private func button(_ entry: ExplorerEntry) -> some View {
-        let fill: Color? = entry.id == item.file.entry.id ? Design.strongFill : nil
+        let fill = entry.id == item.file.entry.id ? Design.accent.opacity(0.16) : Color.clear
         return Button { stage.jump(item, to: entry); dismiss() } label: { row(entry) }
             .listRowBackground(fill)
             .id(entry.id)

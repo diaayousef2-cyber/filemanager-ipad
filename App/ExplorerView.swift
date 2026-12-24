@@ -8,7 +8,7 @@ struct ExplorerView: View {
     var body: some View {
         ExplorerCanvas(header: header)
             .ignoresSafeArea(.container)
-            .background(Design.canvas.ignoresSafeArea())
+            .pageBackground()
             .overlay(alignment: .top) { DragStrip(header: header) }
             .overlay(alignment: .bottom) { SelectionBar() }
             .modifier(ExplorerChrome(header: header))

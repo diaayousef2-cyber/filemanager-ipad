@@ -17,6 +17,26 @@ extension ExplorerCoordinator {
         let watcher = FingerWatcher(coordinator: self)
         view.addGestureRecognizer(watcher); self.watcher = watcher
         view.addGestureRecognizer(HoldWatcher(coordinator: self))
+        // Two taps beside the items leave select mode, like Done. Touches on items never reach it, so nothing waits.
+        let leave = UITapGestureRecognizer(target: self, action: #selector(tappedBeside(_:)))
+        leave.numberOfTapsRequired = 2
+        leave.cancelsTouchesInView = false; leave.delaysTouchesEnded = false
+        besideDelegate.receives = { [weak self] point in self?.model.selecting == true && self?.beside(point) == true }
+        leave.delegate = besideDelegate
+        view.addGestureRecognizer(leave)
+    }
+
+    @objc private func tappedBeside(_ gesture: UITapGestureRecognizer) {
+        // Both taps close together: one here and one far away are two single taps.
+        guard gesture.state == .ended, model.selecting, besideDelegate.close, beside(gesture.location(in: collectionView)) else { return }
+        Haptics.tap()
+        Design.Motion.run { model.selecting = false }
+    }
+    /// Empty space of the list: no item, header or footer.
+    private func beside(_ point: CGPoint) -> Bool {
+        guard collectionView.indexPathForItem(at: point) == nil else { return false }
+        let kinds = [UICollectionView.elementKindSectionHeader, Self.rootFooterKind, Self.titleKind]
+        return !kinds.contains { kind in collectionView.visibleSupplementaryViews(ofKind: kind).contains { $0.frame.contains(point) } }
     }
 
     /// The video, audio, photo or GIF under both fingers where they went down, if they share one:
@@ -94,17 +114,15 @@ extension ExplorerCoordinator {
 
     /// Whether a finger at `point` may hold: empty space (no item, header or footer) at the public top level.
     func mayHold(at point: CGPoint) -> Bool {
-        guard currentRows, state.holdPicks, !model.selecting, swipe?.active != true, collectionView.indexPathForItem(at: point) == nil else { return false }
-        let kinds = [UICollectionView.elementKindSectionHeader, Self.rootFooterKind, Self.titleKind]
-        return !kinds.contains { kind in
-            collectionView.visibleSupplementaryViews(ofKind: kind).contains { $0.frame.contains(point) }
-        }
+        currentRows && state.holdPicks && !model.selecting && swipe?.active != true && beside(point)
     }
-    func beginHold() {
-        guard state.holdPicks, !holding else { return }
-        holding = true
+    /// False when the list scrolls already.
+    func beginHold() -> Bool {
+        guard state.holdPicks, !holding, !collectionView.isDragging else { return false }
+        holding = true; heldPicks = []
         // The held finger does not scroll the list.
         collectionView.panGestureRecognizer.isEnabled = false
+        return true
     }
     func endHold(clearingPicks: Bool = true) {
         guard holding else { return }
@@ -112,9 +130,30 @@ extension ExplorerCoordinator {
         collectionView.panGestureRecognizer.isEnabled = true
         if clearingPicks { model.endHold() }
     }
+    /// Another finger touches a folder while holding: it shows at once as selected, the same for every folder.
+    func holdTouch(at point: CGPoint) {
+        guard holding, let indexPath = collectionView.indexPathForItem(at: point), let entry = entry(at: indexPath), entry.folder else { return }
+        Haptics.tap()
+        if !model.selection.contains(entry.id) { model.addSelection(entry) }
+        // Touched once more, it answers once more.
+        guard !Design.Motion.reduced, let cell = collectionView.cellForItem(at: indexPath) as? ExplorerTileCell else { return }
+        cell.contentView.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+        Design.Motion.animate(.pop) { cell.contentView.transform = .identity }
+    }
+    /// The touch was no tap: a folder not picked before is not selected any more.
+    func holdLetGo(at point: CGPoint) {
+        guard holding, let indexPath = collectionView.indexPathForItem(at: point), let entry = entry(at: indexPath), !heldPicks.contains(entry.id) else { return }
+        model.removeSelection(entry.id)
+    }
     /// Another finger tapped while holding: a folder there is picked.
     func holdTap(at point: CGPoint) {
         guard holding, let indexPath = collectionView.indexPathForItem(at: point), let entry = entry(at: indexPath) else { return }
+        heldPicks.insert(entry.id)
         model.pickHeld(entry)
+    }
+    /// Two quick taps that were no hold: the row opens as usual.
+    func openRow(at point: CGPoint) {
+        guard let indexPath = collectionView.indexPathForItem(at: point) else { return }
+        collectionView(collectionView, performPrimaryActionForItemAt: indexPath)
     }
 }

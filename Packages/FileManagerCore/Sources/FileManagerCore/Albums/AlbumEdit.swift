@@ -6,6 +6,12 @@ public struct AlbumEdit: Equatable, Sendable {
     public let after: FileAlbum?
     public init(before: FileAlbum?, after: FileAlbum?) { self.before = before; self.after = after }
     public var id: UUID? { before?.id ?? after?.id }
+    /// Another tile size or order, nothing that was in the album or given to it.
+    public var lookOnly: Bool {
+        guard var before, let after else { return false }
+        before.appearance = after.appearance
+        return before == after
+    }
     public var reversed: AlbumEdit { AlbumEdit(before: after, after: before) }
 
     /// What differs between two states of all albums.

@@ -8,31 +8,36 @@ concurrency:
   group: screens-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  # Pictures of every main screen and a recording of the animations, on an iPad simulator with made-up files.
+  # Pictures of the screens and a recording of the animations, on an iPad simulator with made-up files. Every part has
+  # its own limit and saves its log at once, whatever happens after it (scripts/tour.sh).
   tour:
     runs-on: xcode-27
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prepare
-      - name: Walk through the app
-        run: |
-          device=$(bash scripts/simulator-device.sh)
-          xcrun simctl boot "$device" || true
-          xcrun simctl bootstatus "$device" -b
-          mkdir -p build/tour
-          xcrun simctl io "$device" recordVideo --codec h264 --force build/tour/tour.mp4 & recorder=$!
-          status=0; bash scripts/test-apple.sh FileManagerUITests "$(cat scripts/tour-scope.txt)" || status=$?
-          kill -INT "$recorder" || true; wait "$recorder" || true
-          grep 'TOUR' build/xcodebuild.log > build/tour/missing.txt || true
-          xcrun xcresulttool export attachments --path build/SimulatorTests.xcresult --output-path build/tour/pictures || true
-          exit "$status"
+      - name: Build
+        timeout-minutes: 20
+        run: bash scripts/tour.sh build
       - uses: actions/upload-artifact@v4
         if: always()
-        with:
-          name: tour
-          path: |
-            build/tour
-            build/xcodebuild.log
-          retention-days: 3
-          if-no-files-found: warn
+        with: { name: tour-build, path: build/log, retention-days: 3, if-no-files-found: ignore }
+      - name: First look
+        timeout-minutes: 9
+        run: bash scripts/tour.sh look
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: tour-look, path: build/look, retention-days: 3, if-no-files-found: ignore }
+      - name: Unit tests
+        timeout-minutes: 8
+        continue-on-error: true
+        run: bash scripts/tour.sh units
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: tour-units, path: build/units, retention-days: 3, if-no-files-found: ignore }
+      - name: Walk through the app
+        timeout-minutes: 29
+        run: bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: tour, path: build/tour, retention-days: 3, if-no-files-found: warn }

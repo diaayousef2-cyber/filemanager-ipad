@@ -36,8 +36,8 @@ struct SecuritySettingsView: View {
                 Toggle(isOn: $shuffled) { RowLabel("Shuffle Keypad", detail: "New places each time, so smudges give nothing away.", symbol: "shuffle", tint: .gray) }
             }
             Section {
-                Picker("Lock After Leaving", selection: $model.privacyTimeout) { ForEach(PrivacyTimeout.allCases, id: \.self) { Text($0.title).tag($0) } }.setting("security.lock")
-                Toggle("Lock When Placed Face Down", isOn: $model.lockFaceDown)
+                Picker(selection: $model.privacyTimeout) { ForEach(PrivacyTimeout.allCases, id: \.self) { Text($0.title).tag($0) } } label: { RowLabel("Lock After Leaving", symbol: "lock.badge.clock.fill") }.setting("security.lock")
+                SettingToggle("Lock When Placed Face Down", symbol: "ipad.gen2", isOn: $model.lockFaceDown)
             } header: { Text("Locking") } footer: {
                 Text("The lock in the corner, a swipe down with three fingers, or ⌘⇧L lock at once. Recording or mirroring the screen locks too. Control Center only covers the library.")
             }

@@ -4,7 +4,7 @@ import XCTest
 final class ThumbnailPacketTests: XCTestCase {
     func testFrameOnlyAndTaggedPacketsRecoverDurationWithoutAnotherDiskFile() throws {
         for count in 1...LiveFramePlan.maximumFrames {
-            let frames = (0..<count).map { Data([UInt8($0), 42]) }
+            let frames = (0..<count).map { Data([UInt8($0 & 255), 42]) }
             let previous = try XCTUnwrap(ThumbnailPacket(parts: frames, expectedFrames: count))
             XCTAssertEqual(previous.frames, frames); XCTAssertNil(previous.duration)
             let parts = ThumbnailPacket(frames: frames, duration: 12.25).parts

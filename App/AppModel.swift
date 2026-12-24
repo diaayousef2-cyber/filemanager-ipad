@@ -28,6 +28,8 @@ final class AppModel: ObservableObject {
     var destination = Destination.files { didSet { if oldValue != destination { selection = []; updateVisible() } } }
     /// Settings, pushed over the explorer.
     var settingsShown = false
+    /// The page of Settings on screen.
+    var settingsPage: SettingsPage?
     /// Items in the open library's Recently Deleted, for its tile below the root listing.
     var trashCount: Int?
     var folderContext: String { Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: false) }
@@ -174,6 +176,14 @@ final class AppModel: ObservableObject {
     /// Folded sections, by section identifier. Memory only.
     var collapsedSections: Set<String> = []
     var showExtensions = true { didSet { if oldValue != showExtensions { UserDefaults.standard.set(showExtensions, forKey: "showExtensions") } } }
+    /// Names that start with a dot, in the public folders.
+    var showHiddenFiles = false {
+        didSet {
+            guard oldValue != showHiddenFiles else { return }
+            UserDefaults.standard.set(showHiddenFiles, forKey: "showHiddenFiles")
+            folderBackPages.clear(); refreshSoon()
+        }
+    }
     var confirmDeletion = false { didSet { if oldValue != confirmDeletion { UserDefaults.standard.set(confirmDeletion, forKey: "confirmDeletion") } } }
 
     // Selection, clipboard and feedback
@@ -219,6 +229,8 @@ final class AppModel: ObservableObject {
     /// Items being dragged from the explorer, for drop targets outside the collection.
     @ObservationIgnored var activeExplorerDrag: UUID?
     var draggedEntries: [ExplorerEntry] = [] { didSet { dragIndex = ExplorerDragIndex(draggedEntries) } }
+    /// Where the finger is, nothing takes them: shown by `DragRefusalView`.
+    var dragRefusal: DragRefusal?
     private(set) var dragIndex = ExplorerDragIndex()
     var dragging: Set<String> { dragIndex.ids }
     /// Item to scroll to and highlight after "Show in Folder".
@@ -256,7 +268,7 @@ final class AppModel: ObservableObject {
         }
         var fixtureRoot = testRoot
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") { fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Workspace-UI-" + UUID().uuidString) }
+        if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") || LookFixture.wanted { fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Workspace-UI-" + UUID().uuidString) }
         if ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") {
             fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-UI-" + UUID().uuidString)
             // UI tests start from the same download choices, whatever earlier runs saved.
@@ -292,6 +304,7 @@ final class AppModel: ObservableObject {
         groupByKind = defaults.object(forKey: "groupByKind") as? Bool ?? true
         kindOrder = KindOrder(serialized: defaults.string(forKey: "kindOrder"))
         showExtensions = defaults.object(forKey: "showExtensions") as? Bool ?? true
+        showHiddenFiles = defaults.bool(forKey: "showHiddenFiles")
         confirmDeletion = defaults.bool(forKey: "confirmDeletion")
         ascending = defaults.object(forKey: "ascending") as? Bool ?? true
         sort = defaults.string(forKey: "sort").flatMap(SortKey.init(rawValue:)) ?? .name
@@ -334,6 +347,7 @@ final class AppModel: ObservableObject {
                 browser.navigate("http://127.0.0.1:8765/browser-controls/first")
                 try await WorkspaceDebugFixture.prepare(self)
             }
+            if LookFixture.wanted { try await LookFixture.prepare(self) }
             if ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") {
                 destination = .browser
                 if let raw = ProcessInfo.processInfo.environment["FM_BROWSER_PAGING"], let mode = BrowserPagingMode(rawValue: raw) { browser.changePreference(\.paging, to: mode) }

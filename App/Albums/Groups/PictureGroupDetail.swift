@@ -26,7 +26,7 @@ struct PictureGroupDetailView: View {
     }
 
     private func form(_ group: PictureGroup) -> some View {
-        List {
+        CardList {
             Section {
                 // The saved cover is a square, exactly as framed in the editor.
                 // A mosaic has no chosen crop and can use the full banner.

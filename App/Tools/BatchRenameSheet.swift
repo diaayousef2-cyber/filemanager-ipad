@@ -22,11 +22,12 @@ struct BatchRenameSheet: View {
     @State private var placement = RenameRule.Placement.replace
     @State private var style = RenameRule.CaseStyle.title
     @State private var keepExtension = true
-    /// Names of other items in the affected folders, by folder (comparison keys).
-    @State private var taken: [String: Set<String>] = [:]
-    @State private var loaded = false
+    /// Names of other items in the affected folders, by folder (comparison keys); nil while they are read.
+    @State private var taken: [String: Set<String>]?
+    @State private var plan: RenamePlan?
+    /// The rule `plan` was made for: a newer one cannot be applied before its names are on screen.
+    @State private var planned: RenameRule?
 
-    private var inputs: [RenameInput] { items.map { RenameInput(name: $0.name, folder: $0.folder, parent: Self.parent($0)) } }
     private var rule: RenameRule {
         let operation: RenameRule.Operation
         switch kind {
@@ -40,50 +41,60 @@ struct BatchRenameSheet: View {
     }
 
     var body: some View {
-        let plan = RenamePlanner.plan(inputs, rule: rule, taken: taken)
-        NavigationStack {
-            Form {
+        let ready = plan?.canApply == true && planned == rule
+        PanelSheet("Rename " + Format.count(items.count, "Item"), size: .large, close: .cancel, confirm: PanelAction("Rename", enabled: ready, id: "batchRename.apply", action: apply)) {
+            CardForm {
                 Section {
                     Picker("Rule", selection: $kind) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
                         .pickerStyle(.segmented)
                     fields
-                    Toggle("Keep extensions", isOn: $keepExtension)
+                    SettingToggle("Keep Extensions", symbol: "doc.badge.ellipsis", isOn: $keepExtension)
                 }
+                .motion(value: kind)
                 Section {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        let problem = plan.problems[index]
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            HStack(spacing: 6) {
-                                Image(systemName: problem == nil ? "arrow.turn.down.right" : "exclamationmark.triangle.fill")
-                                    .font(.caption).foregroundStyle(problem == nil ? Color.secondary : Color.orange)
-                                Text(plan.names[index]).foregroundStyle(problem == nil ? (plan.names[index] == item.name ? .secondary : .primary) : Color.orange).lineLimit(2)
-                            }
-                            if let problem { Text(problem.rawValue).font(.caption2).foregroundStyle(.orange) }
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                } header: { Text("Preview") } footer: {
-                    if !loaded { Text("Checking the folders…") }
-                    else if plan.changed == 0 { Text("No name changes yet.") }
-                    else if !plan.canApply { Text("Fix the marked names to continue.") }
-                    else { Text(AppModel.count(plan.changed, "item") + " will be renamed. Undo reverses all of them at once.") }
-                }
+                    ForEach(items.indices, id: \.self) { row($0) }
+                } header: { Text("Preview") } footer: { Text(summary) }
             }
-            .appNavigationTitle("Rename " + AppModel.count(items.count, "Item"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Rename") {
-                        let changes = items.indices.map { (entry: items[$0], name: plan.names[$0]) }
-                        dismiss(); model.batchRename(changes)
-                    }
-                    .fontWeight(.semibold).disabled(!plan.canApply || !loaded).accessibilityIdentifier("batchRename.apply")
-                }
-            }
-            .task { await loadTaken() }
         }
+        .task { await loadTaken() }
+        .task(id: Request(rule: rule, ready: taken != nil)) { await replan() }
+    }
+    private struct Request: Equatable { let rule: RenameRule, ready: Bool }
+    private func row(_ index: Int) -> some View {
+        let item = items[index], name = plan?.names[index] ?? item.name, problem = plan?.problems[index]
+        return VStack(alignment: .leading, spacing: Design.Space.xxs) {
+            Text(item.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: Design.Space.s) {
+                Image(systemName: problem == nil ? "arrow.turn.down.right" : "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(problem == nil ? Color.secondary : Design.warning).accessibilityHidden(true)
+                Text(name).foregroundStyle(problem == nil ? (name == item.name ? .secondary : .primary) : Design.warning).lineLimit(2)
+                    .contentTransition(.opacity)
+            }
+            if let problem { Text(problem.rawValue).font(.caption).foregroundStyle(Design.warning) }
+        }
+        .accessibilityElement(children: .combine)
+    }
+    private var summary: String {
+        guard let plan else { return "Checking the folders…" }
+        if plan.changed == 0, plan.problems.allSatisfy({ $0 == nil }) { return "No name changes yet." }
+        let wrong = plan.problems.reduce(0) { $1 == nil ? $0 : $0 + 1 }
+        if wrong > 0 { return Format.count(wrong, "name") + " cannot be used. Fix " + (wrong == 1 ? "it" : "them") + " to continue." }
+        return Format.count(plan.changed, "item") + " will be renamed. Undo reverses all of them at once."
+    }
+    private func apply() {
+        guard let plan, plan.canApply, planned == rule else { return }
+        let changes = items.indices.map { (entry: items[$0], name: plan.names[$0]) }
+        dismiss(); model.batchRename(changes)
+    }
+    /// Thousands of names are worked out off the main actor, the newest rule only.
+    private func replan() async {
+        guard let taken else { return }
+        let rule = rule, items = items
+        if items.count > 500 { do { try await Task.sleep(for: .milliseconds(120)) } catch { return } }
+        guard let made = try? await BackgroundWork.run({
+            RenamePlanner.plan(items.map { RenameInput(name: $0.name, folder: $0.folder, parent: Self.parent($0)) }, rule: rule, taken: taken)
+        }), !Task.isCancelled else { return }
+        plan = made; planned = rule
     }
 
     @ViewBuilder private var fields: some View {
@@ -91,8 +102,8 @@ struct BatchRenameSheet: View {
         case .replace:
             TextField("Find", text: $find).autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityIdentifier("batchRename.find")
             TextField("Replace with", text: $replacement).autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityIdentifier("batchRename.replace")
-            Toggle("Regular expression", isOn: $regex)
-            Toggle("Ignore case", isOn: $ignoreCase)
+            SettingToggle("Regular Expression", symbol: "asterisk", isOn: $regex)
+            SettingToggle("Ignore Case", symbol: "textformat", isOn: $ignoreCase)
         case .add:
             TextField("Text", text: $addition).autocorrectionDisabled().accessibilityIdentifier("batchRename.text")
             Picker("Where", selection: $atEnd) { Text("Before Name").tag(false); Text("After Name").tag(true) }.pickerStyle(.segmented)
@@ -108,25 +119,26 @@ struct BatchRenameSheet: View {
         }
     }
 
-    static func parent(_ entry: ExplorerEntry) -> String {
+    nonisolated static func parent(_ entry: ExplorerEntry) -> String {
         if let path = entry.publicPath { return "public:" + PublicStore.parent(of: path) }
         return "private:" + (entry.parentID?.uuidString ?? "")
     }
     /// Reads the names of the other items in every affected folder, once (names only).
     private func loadTaken() async {
-        var renamedKeys: [String: Set<String>] = [:]
-        for item in items { renamedKeys[Self.parent(item), default: []].insert(FileNaming.key(item.name)) }
-        var result: [String: Set<String>] = [:]
-        for item in items where result[Self.parent(item)] == nil {
+        var renamed: [String: Set<String>] = [:], folders: [String: ExplorerEntry] = [:]
+        for item in items {
             let key = Self.parent(item)
-            var names = Set<String>()
-            if let path = item.publicPath {
-                names = Set(((try? await model.publicStore.names(in: PublicStore.parent(of: path))) ?? []).map(FileNaming.key))
-            } else if item.vaultID != nil {
-                names = (try? await model.vault.nameKeys(in: item.parentID)) ?? []
-            }
-            result[key] = names.subtracting(renamedKeys[key] ?? [])
+            renamed[key, default: []].insert(FileNaming.key(item.name)); folders[key] = item
         }
-        taken = result; loaded = true
+        var result: [String: Set<String>] = [:]
+        for (key, item) in folders {
+            var names = Set<String>()
+            // Should a folder be unreadable, renaming itself still refuses a name that is taken.
+            if let path = item.publicPath { names = Set(((try? await model.publicStore.names(in: PublicStore.parent(of: path))) ?? []).map(FileNaming.key)) }
+            else if item.vaultID != nil { names = (try? await model.vault.nameKeys(in: item.parentID)) ?? [] }
+            result[key] = names.subtracting(renamed[key] ?? [])
+        }
+        guard !Task.isCancelled else { return }
+        taken = result
     }
 }

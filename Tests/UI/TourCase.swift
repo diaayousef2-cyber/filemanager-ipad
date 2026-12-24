@@ -36,6 +36,7 @@ import XCTest
     func dismissPopover() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.98)).tap(); settle() }
     func settle() { RunLoop.current.run(until: Date().addingTimeInterval(0.9)) }
     func shoot(_ name: String) {
+        print("TOUR picture", name)
         settle(); shots += 1
         let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         picture.name = String(format: "%@ %02d %@", self.name.components(separatedBy: " test").last?.replacingOccurrences(of: "]", with: "") ?? "", shots, name)

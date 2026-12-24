@@ -104,16 +104,9 @@ struct VaultAccessView: View {
     private func header(compact: Bool) -> some View {
         VStack(spacing: compact ? 6 : 12) {
             if !compact {
-                Image(systemName: opened ? "lock.open.fill" : headerSymbol)
-                    .font(.largeTitle).imageScale(.large)
-                    .symbolRenderingMode(.hierarchical)
-                    .contentTransition(.symbolEffect(.replace))
-                    .foregroundStyle(Design.accent)
-                    .frame(width: 88, height: 88)
-                    .background(Design.accent.opacity(opened ? 0.24 : 0.12), in: Circle())
-                    .overlay { if working, !opened { ProgressRing(size: 88).transition(.opacity) } }
-                    .scaleEffect(opened ? 1.08 : 1)
-                    .accessibilityHidden(true)
+                if case .restore = now {
+                    SymbolTile(symbol: headerSymbol, scale: 2.6).overlay { if working { ProgressRing(size: 88).transition(.opacity) } }.accessibilityHidden(true)
+                } else { LockPicture(open: opened, working: working) }
             }
             Text(title).font(compact ? .title3.bold() : .title2.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
             if let subtitle { Text(subtitle).font(compact ? .callout : .body).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440) }

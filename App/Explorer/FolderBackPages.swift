@@ -88,7 +88,8 @@ extension AppModel {
                 ranks = key.sort == .manual ? try await folderOrder.ranks(folder: parent?.uuidString ?? "", entries: rows, vault: vault, session: session) : [:]
             case .publicFolder(let path):
                 let directory = path.isEmpty ? publicStore.root : try publicStore.fileURL(path)
-                rows = try await BackgroundWork.run { try Self.samplePublicPage(directory, path: path, limit: cap) }
+                let hidden = showHiddenFiles
+                rows = try await BackgroundWork.run { try Self.samplePublicPage(directory, path: path, limit: cap, hidden: hidden) }
                 ranks = key.sort == .manual ? try await folderOrder.ranks(folder: path, entries: rows, vault: nil) : [:]
             }
             let sorted = try await BackgroundWork.run {
@@ -104,10 +105,10 @@ extension AppModel {
     /// Direct children only, stopped after one viewport-sized sample. In
     /// particular don't use the normal directory listing: it reads artwork,
     /// xattrs and identities the real explorer needs but a passive preview doesn't.
-    private nonisolated static func samplePublicPage(_ directory: URL, path: String, limit: Int) throws -> [ExplorerEntry] {
+    private nonisolated static func samplePublicPage(_ directory: URL, path: String, limit: Int, hidden: Bool) throws -> [ExplorerEntry] {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
         guard let children = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants, .skipsPackageDescendants]) else { throw CocoaError(.fileReadUnknown) }
+            options: hidden ? [.skipsSubdirectoryDescendants, .skipsPackageDescendants] : [.skipsHiddenFiles, .skipsSubdirectoryDescendants, .skipsPackageDescendants]) else { throw CocoaError(.fileReadUnknown) }
         var result: [ExplorerEntry] = []
         for case let url as URL in children {
             try Task.checkCancellation()
@@ -138,7 +139,7 @@ struct FolderBackUnderlay: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Design.canvas
+            PageBackground()
             if key.origin == model.fileInteractionSession, key.session == model.privateAlbumSession, !model.obscured, let entries = pages.page(key) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(key.title).font(Design.Typography.hero).lineLimit(1)
@@ -159,10 +160,10 @@ struct FolderBackUnderlay: View {
         return ExplorerCellState(entry: entry, style: style, selected: false, highlighted: false, cut: false, artwork: pages.artwork(key)[entry.id])
     }
     private func grid(_ entries: [ExplorerEntry]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(80, style.tileSize)), spacing: Design.Space.m)], alignment: .leading, spacing: Design.Space.m) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(80, style.tileSize)), spacing: TileMetrics.spacing)], alignment: .leading, spacing: TileMetrics.spacing) {
             ForEach(entries) { ExplorerGridCell(state: state($0), model: model) }
         }
-        .padding(.horizontal, Design.Space.l)
+        .padding(.horizontal, TileMetrics.inset)
     }
     private func list(_ entries: [ExplorerEntry]) -> some View {
         VStack(spacing: 0) {

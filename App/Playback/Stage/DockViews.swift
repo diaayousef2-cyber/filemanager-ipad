@@ -22,35 +22,89 @@ struct DockDropArea: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) { context.coordinator.drop = drop }
 }
 
-/// Where a dragged or pulled picture would land: its frame in the dock.
-struct DockHint: View {
-    let frame: CGRect
+/// Where a dragged picture, a pulled player or a file from the explorer would land. Always in place: it grows out of
+/// the edge of the screen it belongs to, glides when the finger moves on, and closes back into its edge. It animates by
+/// itself, whatever changed the target; the picture under the finger is not part of it.
+struct SnapArea: View {
+    /// Nil while there is nowhere to land.
+    let target: CGRect?
+    /// The whole stage, whose edges it grows out of.
+    let bounds: CGRect
+    var radius = Design.Radius.control
+    var label: (title: String, symbol: String)?
+    @State private var shown: CGRect?
+    @State private var visible = false
+    /// Kept while it closes.
+    @State private var said: (title: String, symbol: String)?
+
     var body: some View {
-        RoundedRectangle.rounded(Design.Radius.control).fill(Design.accent.opacity(0.25))
-            .overlay { RoundedRectangle.rounded(Design.Radius.control).strokeBorder(Design.accent, lineWidth: 2.5) }
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if let shown { area(shown) }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+        .onChange(of: target, initial: true) { _, next in move(to: next) }
+    }
+    private func area(_ frame: CGRect) -> some View {
+        RoundedRectangle.rounded(radius)
+            .fill(LinearGradient(colors: [Design.accent.opacity(0.42), Design.accent.opacity(0.2)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay { RoundedRectangle.rounded(radius).strokeBorder(Design.accent, lineWidth: 2.5) }
+            .overlay {
+                if let said {
+                    Label(said.title, systemImage: said.symbol).font(.headline).lineLimit(1).fixedSize()
+                        .contentTransition(.symbolEffect(.replace))
+                        .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s).floatingGlass()
+                        .opacity(visible ? 1 : 0).scaleEffect(visible ? 1 : 0.7)
+                }
+            }
             .frame(width: max(1, frame.width - 8), height: max(1, frame.height - 8))
             .position(x: frame.midX, y: frame.midY)
-            .motion(Design.Motion.quick, value: frame)
-            .transition(.opacity)
+            .opacity(visible ? 1 : 0)
+    }
+    private func move(to next: CGRect?) {
+        if let next {
+            said = label
+            if shown == nil {
+                guard !Design.Motion.reduced else { shown = next; reveal { visible = true }; return }
+                shown = edge(next)
+                reveal { shown = next; visible = true }
+            } else { Design.Motion.run(Design.Motion.quick) { shown = next; visible = true } }
+        } else if let last = shown {
+            Design.Motion.run(Design.Motion.quick) {
+                visible = false
+                if !Design.Motion.reduced { shown = edge(last) }
+            } then: { if target == nil, !visible { shown = nil } }
+        }
+    }
+    /// Once the first frame has been laid out, so there is something to grow from.
+    private func reveal(_ changes: @escaping () -> Void) { DispatchQueue.main.async { if target != nil { Design.Motion.run(Design.Motion.quick, changes) } } }
+    /// The same place flat against the screen's edge it lies at: a column at the left or right, a row at the top or bottom.
+    private func edge(_ frame: CGRect) -> CGRect {
+        var flat = frame
+        if frame.height >= bounds.height * 0.8 || frame.width < bounds.width * 0.55 {
+            flat.size.width = 8
+            if frame.midX > bounds.midX { flat.origin.x = bounds.maxX - 8 } else { flat.origin.x = bounds.minX }
+        } else {
+            flat.size.height = 8
+            if frame.midY > bounds.midY { flat.origin.y = bounds.maxY - 8 } else { flat.origin.y = bounds.minY }
+        }
+        return flat
     }
 }
 
 /// A file dragged from the explorer over an edge of the app: the side it would dock on.
 struct DropZoneHint: View {
-    let side: StageDockSide
+    let side: StageDockSide?
     let area: StageRect
+    let full: StageRect
     var body: some View {
+        SnapArea(target: side.map(frame), bounds: full.cgRect, radius: Design.Radius.panel, label: side.map { ($0.title, $0.symbol) })
+            .frame(width: full.width, height: full.height).ignoresSafeArea()
+    }
+    private func frame(_ side: StageDockSide) -> CGRect {
         let width = side.column ? area.width * 0.4 : area.width, height = side.column ? area.height : area.height * 0.4
         let x = side == .trailing ? area.maxX - width : area.minX, y = side == .bottom ? area.maxY - height : area.minY
-        RoundedRectangle.rounded(Design.Radius.panel).fill(Design.accent.opacity(0.22))
-            .overlay { RoundedRectangle.rounded(Design.Radius.panel).strokeBorder(Design.accent, lineWidth: 2.5) }
-            .overlay {
-                Label(side.title, systemImage: side.symbol).font(.headline)
-                    .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s).floatingGlass()
-            }
-            .frame(width: max(1, width - 12), height: max(1, height - 12))
-            .position(x: x + width / 2, y: y + height / 2)
-            .transition(.opacity)
+        return CGRect(x: x + 2, y: y + 2, width: width - 4, height: height - 4)
     }
 }
 

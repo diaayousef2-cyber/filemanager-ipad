@@ -234,8 +234,8 @@ struct PasscodeBackdrop: View {
     var lit = false
     var body: some View {
         ZStack {
-            Design.canvas
-            RadialGradient(colors: [Design.accent.opacity(lit ? 0.32 : 0.14), .clear], center: UnitPoint(x: 0.5, y: 0.16), startRadius: 0, endRadius: 560)
+            PageBackground()
+            RadialGradient(colors: [Design.accent.opacity(lit ? 0.45 : 0.18), .clear], center: UnitPoint(x: 0.5, y: 0.2), startRadius: 0, endRadius: lit ? 900 : 560)
         }
         .ignoresSafeArea()
         .motion(Design.Motion.progress, value: lit)

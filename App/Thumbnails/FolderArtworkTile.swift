@@ -17,17 +17,6 @@ extension ExplorerEntry {
     }
 }
 
-struct FolderArtworkBadge: View {
-    let symbolSize: CGFloat
-    var body: some View {
-        Image(systemName: "folder.fill").font(.system(size: max(11, symbolSize * 0.48), weight: .semibold))
-            .foregroundStyle(Design.onAccent).padding(symbolSize > 24 ? 8 : 4)
-            .background(Design.accent, in: .rounded(Design.Radius.small))
-            .padding(symbolSize > 24 ? 8 : 3)
-            .accessibilityHidden(true)
-    }
-}
-
 /// A folder retains its own poster/loop choice but the chosen media is never copied.
 struct FolderArtworkTile: View {
     let entry: ExplorerEntry
@@ -53,9 +42,6 @@ struct FolderArtworkTile: View {
             if !style.obscured, loaded?.artwork == key.artwork, loaded?.folder == key.folder,
                loaded?.session == key.session, let visual {
                 MediaTileImage(entry: visual, style: style, model: model, symbolSize: symbolSize)
-                    .overlay(alignment: .bottomTrailing) {
-                        FolderArtworkBadge(symbolSize: symbolSize)
-                    }
             } else {
                 MediaTileImage(entry: entry, style: style, model: model, symbolSize: symbolSize)
             }

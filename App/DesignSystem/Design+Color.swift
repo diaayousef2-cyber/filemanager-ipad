@@ -8,33 +8,50 @@ extension Design {
     /// Text and symbols on a fill of `accent` or a status color.
     static let onAccent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark && $0.accessibilityContrast == .high ? .black : .white })
 
-    /// Behind everything.
-    static let canvas = Color(uiColor: .systemGroupedBackground)
+    /// Behind everything: not black and not white, a breath of blue in it. Pages lay their light on it (`pageBackground`).
+    static let canvas = Color(uiColor: uiCanvas)
     /// Cards and rows on the canvas.
-    static let panel = Color(uiColor: .secondarySystemGroupedBackground)
-    /// Something inside a panel.
-    static let inset = Color(uiColor: .tertiarySystemGroupedBackground)
+    static let panel = Color(uiColor: uiPanel)
+    /// Something inside a panel: one shade deeper.
+    static let inset = Color(uiColor: uiInset)
+    static let uiCanvas = UIColor.adaptive(light: 0xF2F3F9, dark: 0x0D0F16)
+    static let uiPanel = UIColor.adaptive(light: 0xFFFFFF, dark: 0x181B25)
+    static let uiInset = UIColor.adaptive(light: 0xEBEDF5, dark: 0x222633)
     /// Quiet controls in content: chips, fields, tracks. `strong` for the pressed or selected state.
     static let fill = Color(uiColor: .tertiarySystemFill)
     static let strongFill = Color(uiColor: .secondarySystemFill)
     static let hairline = Color(uiColor: .separator)
+    /// The fine line around a card.
+    static let border = Color(uiColor: UIColor { traits in
+        let dark = traits.userInterfaceStyle == .dark, high = traits.accessibilityContrast == .high
+        return dark ? UIColor.white.withAlphaComponent(high ? 0.5 : 0.09) : UIColor(rgb: 0x1C2340).withAlphaComponent(high ? 0.5 : 0.10)
+    })
 
     /// Status colors, readable as text on `canvas` and `panel` in light, dark and increased contrast.
     static let success = Color(uiColor: Palette.green.uiColor)
     static let warning = Color(uiColor: Palette.orange.uiColor)
     static let danger = Color(uiColor: Palette.red.uiColor)
 
+    /// Every topic has one color, everywhere: a kind of file, a page of Settings, a tool.
+    enum Topic: String, CaseIterable, Sendable {
+        case accent, pictures, videos, music, documents, text, web, archives, downloads, tools, storage, security, calm
+        var color: Color { self == .accent ? Design.accent : Color(uiColor: Self.colors[self] ?? .systemGray) }
+        private static let colors: [Topic: UIColor] = [
+            .pictures: Palette.teal.uiColor, .videos: Palette.purple.uiColor, .music: Palette.pink.uiColor, .documents: Palette.orange.uiColor,
+            .text: Palette.blue.uiColor, .web: Palette.sky.uiColor, .archives: Palette.amber.uiColor, .downloads: Palette.green.uiColor,
+            .tools: Palette.orange.uiColor, .storage: Palette.teal.uiColor, .security: Palette.indigo.uiColor, .calm: Palette.graphite.uiColor]
+    }
     static func color(_ kind: FileKind) -> Color {
         switch kind {
         case .folder: return accent
-        case .image: return .teal
-        case .video: return .purple
-        case .audio: return .pink
-        case .pdf: return .orange
-        case .text: return .blue
-        case .html: return .cyan
-        case .archive: return .brown
-        case .document: return .slate
+        case .image: return Topic.pictures.color
+        case .video: return Topic.videos.color
+        case .audio: return Topic.music.color
+        case .pdf: return Topic.documents.color
+        case .text: return Topic.text.color
+        case .html: return Topic.web.color
+        case .archive: return Topic.archives.color
+        case .document: return Topic.calm.color
         }
     }
 
@@ -56,12 +73,15 @@ extension Design {
         static let orange = Palette(light: 0xB14A05, dark: 0xE7620A, lightHigh: 0x853703, darkHigh: 0xF89553)
         static let green = Palette(light: 0x15793F, dark: 0x2E9E5D, lightHigh: 0x105B2F, darkHigh: 0x39C573)
         static let teal = Palette(light: 0x0B7482, dark: 0x2A98A7, lightHigh: 0x085761, darkHigh: 0x3CBDCE)
+        static let sky = Palette(light: 0x0B6E99, dark: 0x2E9ED1, lightHigh: 0x08526F, darkHigh: 0x6CC0E6)
+        static let amber = Palette(light: 0x8A5A06, dark: 0xC98A1B, lightHigh: 0x664205, darkHigh: 0xE6AE4F)
         static let graphite = Palette(light: 0x5C6A7F, dark: 0x7C8CA4, lightHigh: 0x454F5F, darkHigh: 0xA3AEBF)
     }
 }
 
 extension UIColor {
-    fileprivate convenience init(rgb: UInt32) {
+    static func adaptive(light: UInt32, dark: UInt32) -> UIColor { UIColor { UIColor(rgb: $0.userInterfaceStyle == .dark ? dark : light) } }
+    convenience init(rgb: UInt32) {
         self.init(red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
     }
 }

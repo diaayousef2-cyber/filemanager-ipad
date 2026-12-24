@@ -13,7 +13,7 @@ struct DownloadSettingsView: View {
     private let keeper = BackgroundKeeper.shared
 
     var body: some View {
-        Group { if titled { SettingsForm("Download Settings") { sections } } else { Form { sections } } }
+        Group { if titled { SettingsForm("Download Settings") { sections } } else { CardForm { sections } } }
             .motion(value: center.settings)
             .sheet(isPresented: $choosing) {
                 DestinationPicker(request: DestinationRequest(items: [], mode: .choose) { target in
@@ -69,17 +69,17 @@ struct DownloadSettingsView: View {
 
     private var speed: some View {
         Section {
-            Stepper(value: binding(\.activeDownloads), in: 1...10) { LabeledContent("Downloads at once") { RollingText(center.settings.activeDownloads) } }
+            Stepper(value: binding(\.activeDownloads), in: 1...10) { HStack { RowLabel("Downloads at once", symbol: "square.stack.3d.down.right.fill"); Spacer(); RollingText(center.settings.activeDownloads).foregroundStyle(.secondary) } }
                 .accessibilityIdentifier("downloads.active").setting("downloads.active")
-            Stepper(value: binding(\.connections), in: 1...32) { LabeledContent("Connections for each") { RollingText(center.settings.connections) } }
+            Stepper(value: binding(\.connections), in: 1...32) { HStack { RowLabel("Connections for each", symbol: "point.3.connected.trianglepath.dotted"); Spacer(); RollingText(center.settings.connections).foregroundStyle(.secondary) } }
                 .accessibilityIdentifier("downloads.connections")
-            Toggle("Limit the speed", isOn: binding(\.limited)).accessibilityIdentifier("downloads.limited").setting("downloads.limited")
+            SettingToggle("Limit the speed", symbol: "tortoise.fill", isOn: binding(\.limited)).accessibilityIdentifier("downloads.limited").setting("downloads.limited")
             if center.settings.limited {
                 ValueSlider("All downloads together", value: Binding(get: { log10(Double(center.settings.speedLimit)) }, set: { exponent in center.change { $0.speedLimit = Self.round(pow(10, exponent)) } }),
                             in: 4.7...8, low: "tortoise", high: "hare", id: "downloads.speed", format: { Format.rate(Double(Self.round(pow(10, $0)))) })
             }
-            Toggle("Try again by itself", isOn: binding(\.retries)).accessibilityIdentifier("downloads.retries")
-            Toggle("Use cellular data", isOn: binding(\.cellular)).accessibilityIdentifier("downloads.cellular").setting("downloads.cellular")
+            SettingToggle("Try again by itself", symbol: "arrow.clockwise", isOn: binding(\.retries)).accessibilityIdentifier("downloads.retries")
+            SettingToggle("Use cellular data", symbol: "antenna.radiowaves.left.and.right", isOn: binding(\.cellular)).accessibilityIdentifier("downloads.cellular").setting("downloads.cellular")
         } header: { Text("Speed and Network") } footer: {
             Text("The limit works at once on everything that runs. Servers that allow fewer connections get fewer. After an error a download tries again on its own for about a day, and right away when the network is back. With cellular data off it waits for Wi-Fi; hotspots count as cellular.")
         }
@@ -92,7 +92,7 @@ struct DownloadSettingsView: View {
 
     private var schedule: some View {
         Section {
-            Toggle("Only at certain hours", isOn: binding(\.schedule.enabled)).accessibilityIdentifier("downloads.schedule").setting("downloads.schedule")
+            SettingToggle("Only at certain hours", symbol: "calendar.badge.clock", isOn: binding(\.schedule.enabled)).accessibilityIdentifier("downloads.schedule").setting("downloads.schedule")
             if center.settings.schedule.enabled {
                 DatePicker("From", selection: time(\.schedule.start), displayedComponents: .hourAndMinute)
                 DatePicker("Until", selection: time(\.schedule.stop), displayedComponents: .hourAndMinute)
@@ -112,10 +112,10 @@ struct DownloadSettingsView: View {
 
     private var power: some View {
         Section {
-            Toggle("Keep working in the background", isOn: Binding(get: { keeper.enabled }, set: { keeper.enabled = $0 }))
+            SettingToggle("Keep working in the background", symbol: "moon.zzz.fill", isOn: Binding(get: { keeper.enabled }, set: { keeper.enabled = $0 }))
                 .accessibilityIdentifier("downloads.background").setting("downloads.background")
-            Toggle("Keep the screen on while downloading", isOn: binding(\.keepAwake)).accessibilityIdentifier("downloads.awake")
-            Toggle("Notify when a download finishes", isOn: binding(\.notifyWhenDone)).accessibilityIdentifier("downloads.notify")
+            SettingToggle("Keep the screen on while downloading", symbol: "sun.max.fill", isOn: binding(\.keepAwake)).accessibilityIdentifier("downloads.awake")
+            SettingToggle("Notify when a download finishes", symbol: "bell.badge.fill", isOn: binding(\.notifyWhenDone)).accessibilityIdentifier("downloads.notify")
         } header: { Text("While You Are Away") } footer: {
             Text("Downloads and long file jobs go on after you leave the app or turn the screen off, as long as iPadOS allows; Device Capabilities shows how it does here. Whatever is stopped continues where it was." + (center.vaultOpen ? " Private downloads stop when the library locks, and never show their names." : ""))
         }
@@ -125,14 +125,14 @@ struct DownloadSettingsView: View {
 
     private var videos: some View {
         Section {
-            Picker("Quality", selection: binding(\.quality)) { ForEach(BrowserDownloadQuality.allCases) { Text($0.rawValue).tag($0) } }
+            Picker(selection: binding(\.quality)) { ForEach(BrowserDownloadQuality.allCases) { Text($0.rawValue).tag($0) } } label: { RowLabel("Quality", symbol: "sparkles.tv") }
                 .accessibilityIdentifier("downloads.quality").setting("downloads.quality")
-            Toggle("Ask for the quality each time", isOn: binding(\.askQuality)).accessibilityIdentifier("downloads.askQuality")
-            Picker("Subtitles", selection: binding(\.subtitles)) { ForEach(DownloadSettings.Subtitles.allCases) { Text($0.rawValue).tag($0) } }
+            SettingToggle("Ask for the quality each time", symbol: "questionmark.bubble.fill", isOn: binding(\.askQuality)).accessibilityIdentifier("downloads.askQuality")
+            Picker(selection: binding(\.subtitles)) { ForEach(DownloadSettings.Subtitles.allCases) { Text($0.rawValue).tag($0) } } label: { RowLabel("Subtitles", symbol: "captions.bubble.fill") }
             if center.settings.subtitles != .none {
-                Picker("Put subtitles", selection: binding(\.subtitlePlace)) { ForEach(DownloadSettings.SubtitlePlace.allCases) { Text($0.rawValue).tag($0) } }
+                Picker(selection: binding(\.subtitlePlace)) { ForEach(DownloadSettings.SubtitlePlace.allCases) { Text($0.rawValue).tag($0) } } label: { RowLabel("Put subtitles", symbol: "text.below.photo") }
             }
-            Toggle("Title and picture in the file", isOn: binding(\.artwork))
+            SettingToggle("Title and picture in the file", symbol: "photo.badge.checkmark", isOn: binding(\.artwork))
         } header: { Text("Videos and Streams") } footer: {
             Text("Streams become one MP4 file that plays and seeks anywhere. Without asking, one tap saves the quality chosen here.")
         }
@@ -197,7 +197,7 @@ struct DownloadRulesView: View {
     let center: DownloadCenter
     @State private var editing: DownloadRule?
     var body: some View {
-        List {
+        CardList {
             if center.settings.rules.isEmpty {
                 EmptyState("No folders set", symbol: "arrow.triangle.branch", message: "Send files of a site, or of some kinds, into a folder of their own.") {
                     Button("Add a Folder", systemImage: "plus") { editing = DownloadRule() }.primaryAction()
@@ -246,7 +246,7 @@ private struct RuleEditor: View {
             }
             dismiss()
         }) {
-            Form {
+            CardForm {
                 Section {
                     TextField("Site, for example example.com", text: $site).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Kinds, for example mp4, mkv", text: $kinds).textInputAutocapitalization(.never).autocorrectionDisabled()

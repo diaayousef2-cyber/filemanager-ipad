@@ -9,7 +9,7 @@ extension ExplorerCoordinator: UICollectionViewDelegate {
     }
     func collectionView(_ collectionView: UICollectionView, performPrimaryActionForItemAt indexPath: IndexPath) {
         // While a finger holds empty space, taps pick folders (see `HoldWatcher`) and open nothing.
-        guard !holding, !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
+        guard !holding, !holdPending, !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
         collectionView.becomeFirstResponder()
         open(entry)
     }
@@ -72,13 +72,18 @@ extension ExplorerCoordinator: UICollectionViewDelegate {
         for indexPath in collectionView.indexPathsForSelectedItems ?? [] { collectionView.deselectItem(at: indexPath, animated: false) }
     }
     func collectionView(_ collectionView: UICollectionView, shouldSpringLoadItemAt indexPath: IndexPath, with context: UISpringLoadedInteractionContext) -> Bool {
-        guard let entry = entry(at: indexPath), entry.folder, !entry.inTrash else { return false }
-        return !model.dragging.contains(entry.id)
+        guard let entry = entry(at: indexPath), entry.folder, !entry.inTrash, !model.dragging.contains(entry.id) else { return false }
+        // With room made elsewhere another row may be drawn here: only the one that lights up opens.
+        return model.activeExplorerDrag == nil || dropSpot == entry.id
     }
 
     // MARK: Showing rows
 
-    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) { displayed(cell, at: indexPath) }
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        displayed(cell, at: indexPath)
+        if gap != nil { stand(cell, at: indexPath) }
+        if lifting, cell.alpha != 1 { cell.alpha = 1 }
+    }
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) { hidden(cell) }
     func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView, forElementKind elementKind: String, at indexPath: IndexPath) {
         guard let view = view as? ExplorerSupplement, elementKind == UICollectionView.elementKindSectionHeader else { return }

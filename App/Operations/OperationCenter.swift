@@ -205,8 +205,8 @@ final class ProgressSink: @unchecked Sendable {
                 // and actually running on the main actor. Pass the turn on without starting it.
                 try Task.checkCancellation()
                 job.state = .running
+                // Work that came to its end is done, also when Cancel arrived just then.
                 try await JobContext.$job.withValue(job) { try await body(job) }
-                try Task.checkCancellation()
             } catch { failure = error }
             if failure is CancellationError { job.end(job.pauseRequested ? .paused : .cancelled) }
             else if failure != nil { job.end(.failed) }

@@ -115,7 +115,9 @@ extension ThumbnailLoader {
         }
         guard let loop, loop.pictures.count >= LiveFramePlan.minimumFrames, !Task.isCancelled, session == model.presentationID else { return nil }
         if let seconds = loop.duration { DurationStore.shared.record(seconds, for: entry, session: session) }
-        let frames = loop.pictures
+        let pictures = loop.pictures
+        let frames = await BackgroundWork.optional { FrameSet.compact(pictures, side: bucket) } ?? pictures
+        guard !Task.isCancelled, session == model.presentationID else { return nil }
         let set = FrameSet(frames: frames, interval: LiveFramePlan.interval(start: choice.start, end: choice.end, count: frames.count))
         flipbooks.setObject(set, forKey: key as NSString, cost: set.cost)
         rememberPlaceholder(frames[0], name)
@@ -183,7 +185,8 @@ extension ThumbnailLoader {
         case .pdf:
             return try? await BackgroundWork.run { Poster(DocumentRendering.firstPage(file, side: bucket)) }
         default:
-            guard let url = file.url else { return nil }
+            let drawn: @Sendable () throws -> Poster? = { Poster(try OfficePicture.firstPage(file, side: bucket)) }
+            guard let url = file.url else { return try? await BackgroundWork.run(drawn) }
             // The bucket is already in physical pixels. Applying a second Retina
             // scale generated up to four times the needed native bitmap area.
             let request = quickLookRequest(for: url, pixels: bucket)
@@ -191,7 +194,8 @@ extension ThumbnailLoader {
                 try Task.checkCancellation()
                 return try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage
             } onCancel: { QLThumbnailGenerator.shared.cancel(request) }
-            guard let picture, !Task.isCancelled else { return nil }
+            guard !Task.isCancelled else { return nil }
+            guard let picture else { return OfficePicture.supports(entry.ext) ? try? await BackgroundWork.run(drawn) : nil }
             return try? await BackgroundWork.run { Poster(SquareRenderer.top(picture, side: bucket)) }
         }
     }

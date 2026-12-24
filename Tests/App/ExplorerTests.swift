@@ -586,3 +586,27 @@ import FileManagerCore
         XCTAssertEqual(model.listing.items.map(\.name), ["late.txt", "m30.txt", "m20.txt", "m10.txt"])
     }
 }
+
+/// Making room between rows while some are dragged.
+final class ReorderGapTests: XCTestCase {
+    func testEveryPlaceHoldsOneRow() throws {
+        for count in 1...7 {
+            for mask in 1..<(1 << count) {
+                let lifted = (0..<count).filter { mask & (1 << $0) != 0 }
+                for over in -1...count {
+                    let gap = try XCTUnwrap(ReorderGap(section: 0, lifted: lifted, count: count, over: over))
+                    // What the drop would make of the list.
+                    var order = (0..<count).filter { !lifted.contains($0) }
+                    let at = gap.before.map { order.firstIndex(of: $0)! } ?? order.count
+                    order.insert(contentsOf: lifted, at: at)
+                    for (place, item) in order.enumerated() {
+                        XCTAssertEqual(gap.place(of: item), place)
+                        XCTAssertEqual(gap.item(at: place), lifted.contains(item) ? nil : item)
+                    }
+                    XCTAssertEqual(gap.still, order == Array(0..<count))
+                }
+            }
+        }
+        XCTAssertNil(ReorderGap(section: 0, lifted: [], count: 3, over: 0))
+    }
+}

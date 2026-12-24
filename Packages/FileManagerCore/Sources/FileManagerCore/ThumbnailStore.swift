@@ -94,7 +94,7 @@ public final class ThumbnailStore: @unchecked Sendable {
     public init(root: URL, limit: Int64 = 1_536 * 1_048_576) { self.root = root; self.limit = max(0, limit) }
 
     private static let magic: [UInt8] = Array("FMT1".utf8)
-    static let maximumParts = 256
+    static let maximumParts = 320
     static let maximumBytes = 64 * 1_048_576
 
     // MARK: Container

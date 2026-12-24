@@ -72,16 +72,8 @@ final class ProtectedPreviewFile: @unchecked Sendable {
             let fm = FileManager.default, directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
             let result = ProtectedPreviewFile(directory: directory, name: file.entry.name)
-            guard fm.createFile(atPath: result.url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else { throw FMError.invalidData }
-            let output = try FileHandle(forWritingTo: result.url); defer { try? output.close() }
-            var offset: UInt64 = 0
-            while offset < reader.size {
-                try Task.checkCancellation()
-                let block = try reader.read(offset: offset, count: CryptoReader.chunkSize)
-                guard !block.isEmpty else { throw FMError.invalidData }
-                try output.write(contentsOf: block); offset += UInt64(block.count)
-            }
-            try output.close(); try Task.checkCancellation()
+            try AppModel.write(reader, to: result.url)
+            try Task.checkCancellation()
             return result
         }
     }

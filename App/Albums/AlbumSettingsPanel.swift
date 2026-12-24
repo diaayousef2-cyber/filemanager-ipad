@@ -12,7 +12,7 @@ struct AlbumSettingsPanel: View {
 
     var body: some View {
         PanelSheet("Album Settings", close: .done) {
-            Form {
+            CardForm {
                 Section("Color") { AlbumColors(tint: Binding(get: { draft.display.tint }, set: { tint in look { $0.tint = tint } })) }
                 Section {
                     Toggle(isOn: Binding(get: { draft.display.liveThumbnails }, set: { value in look { $0.liveThumbnails = value } })) {
@@ -21,7 +21,7 @@ struct AlbumSettingsPanel: View {
                 }
                 Section("Playing") {
                     Picker(selection: change(\.mode)) { ForEach(PlaylistMode.allCases, id: \.self) { Text($0.title).tag($0) } } label: { RowLabel("Order", symbol: draft.mode.symbol, filled: false) }
-                    ValueSlider("Each Photo", value: $draft.slides, in: 1...60, step: 1, usual: 6, low: "hare", high: "tortoise", id: "album.slides", format: { Format.interval($0) }) { if !$0 { save() } }
+                    ValueSlider("Each Photo", value: $draft.slides, in: 1...60, step: 1, usual: 6, typed: 1...60, low: "hare", high: "tortoise", id: "album.slides", format: { Format.interval($0) }) { if !$0 { save() } }
                     Picker(selection: change(\.transition, plain: .plain)) { ForEach(SlideshowTransition.allCases, id: \.self) { Text($0.title).tag($0) } } label: { RowLabel("Between Photos", symbol: "square.on.square.dashed", filled: false) }
                 }
                 Section {
@@ -101,7 +101,7 @@ struct AlbumInfoPanel: View {
     var body: some View {
         let chain = FileAlbum.chain(to: album.id, in: model.playlists).dropLast(), nested = FileAlbum.descendants(of: album.id, in: model.playlists).count - 1
         PanelSheet(album.name, size: .small, close: .close) {
-            Form {
+            CardForm {
                 Section {
                     HStack(spacing: Design.Space.l) {
                         AlbumCoverImage(album: album, side: 96).frame(width: 96, height: 96)

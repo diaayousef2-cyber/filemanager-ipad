@@ -41,7 +41,8 @@ import FileManagerCore
     var supplements = NSHashTable<ExplorerSupplement>.weakObjects()
     /// Picture sides of the gallery sections (photos, videos) and tile sides, from the last layout pass.
     var gallerySides: [FileKind: CGFloat] = [:]
-    var tileSide: CGFloat = 0
+    /// Tile sides by section kind (nil: not grouped), from the last layout pass.
+    var tileSides: [FileKind?: CGFloat] = [:]
 
     // Prefetching. UIKit cancels by original coordinates, not by the item currently there.
     // Transfer visible leases to actual cell objects so changes cannot detach a neighbor.
@@ -59,6 +60,13 @@ import FileManagerCore
     var dropActive = false
     /// The folder or album under dragged rows.
     var dropSpot: String?
+    /// The row under them that takes nothing.
+    var refusedSpot: String?
+    /// Rows of this list are being dragged, and the room made for them (ExplorerCoordinator+Arranging.swift).
+    var lifting = false
+    var gap: ReorderGap?
+    /// Dropped into the gap: it stays until the new order arrives.
+    var gapSettling = false
     var typed = ""
     var typedAt = Date.distantPast
     var typing: Task<Void, Never>?
@@ -74,8 +82,13 @@ import FileManagerCore
     var spreadClosing = false
     weak var watcher: FingerWatcher?
     let pinchDelegate = SimultaneousGestures()
+    let besideDelegate = PlaceGestures()
     /// A finger is held on empty space at the public top level: taps pick folders.
     var holding = false
+    /// A finger rests on empty space and may be about to hold: taps wait for that.
+    var holdPending = false
+    /// Folders picked by complete taps since the hold began.
+    var heldPicks: Set<String> = []
 
     static let titleKind = "explorer.title", rootFooterKind = "explorer.rootFooter"
     private let tileCell: UICollectionView.CellRegistration<ExplorerTileCell, ExplorerCellState>
@@ -89,7 +102,7 @@ import FileManagerCore
 
     func makeView() -> ExplorerContainer {
         let container = ExplorerContainer(frame: .zero)
-        container.backgroundColor = .systemGroupedBackground
+        container.backgroundColor = Design.uiCanvas
         let view = ExplorerUICollectionView(frame: .zero, collectionViewLayout: makeLayout())
         view.coordinator = self
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -98,7 +111,7 @@ import FileManagerCore
         view.inputAssistantItem.leadingBarButtonGroups = []
         view.inputAssistantItem.trailingBarButtonGroups = []
         // Opaque (the explorer's canvas), so the enclosing folder stays hidden beneath it until a swipe moves it.
-        view.backgroundColor = .systemGroupedBackground
+        view.backgroundColor = Design.uiCanvas
         view.backgroundView = UIHostingConfiguration { ExplorerBackdrop().environmentObject(self.model) }.margins(.all, 0).makeContentView()
         for kind in [UICollectionView.elementKindSectionHeader, Self.titleKind, Self.rootFooterKind] {
             view.register(ExplorerSupplement.self, forSupplementaryViewOfKind: kind, withReuseIdentifier: kind)
@@ -179,11 +192,11 @@ import FileManagerCore
     func cellState(_ entry: ExplorerEntry) -> ExplorerCellState {
         var style = state.style
         style.gallery = state.gallery && shown.layout == .grid && (entry.kind == .image || entry.kind == .video)
-        let folders = state.gallery && entry.folder, side = tileSide > 0 ? tileSide : CGFloat(style.tileSize)
+        let folders = state.gallery && entry.folder, side = tileSides[state.gallery ? entry.kind : nil] ?? CGFloat(style.tileSize)
         style.pictureSide = shown.layout == .list ? 44 : style.gallery ? gallerySides[entry.kind] ?? CGFloat(style.tileSize) : side - TileMetrics.padding * 2
         return ExplorerCellState(entry: entry, style: style, selected: state.selection.contains(entry.id),
                                  highlighted: state.highlighted == entry.id, cut: state.cut.contains(entry.id), artwork: shown.listing.artwork[entry.id], tint: state.tint,
-                                 targeted: dropSpot == entry.id, pictureHeight: TileMetrics.pictureHeight(side: side, folders: folders),
+                                 targeted: dropSpot == entry.id, refused: refusedSpot == entry.id, lifted: lifting && model.dragging.contains(entry.id), pictureHeight: TileMetrics.pictureHeight(side: side, folders: folders),
                                  columns: shown.layout == .list && columns)
     }
     /// Wide enough for date, size and kind beside the name, at ordinary text sizes.
@@ -191,10 +204,10 @@ import FileManagerCore
 
     static func configure(_ cell: ExplorerTileCell, _ state: ExplorerCellState, _ model: AppModel) {
         cell.shown = state
-        cell.contentConfiguration = UIHostingConfiguration { ExplorerGridCell(state: state, model: model) }.margins(.all, 0)
+        cell.contentConfiguration = UIHostingConfiguration { ExplorerGridCell(state: state, model: model).environment(cell.press) }.margins(.all, 0)
         cell.backgroundConfiguration = .clear()
         // The keyboard's ring follows the tile.
-        cell.focusEffect = UIFocusHaloEffect(roundedRect: cell.bounds, cornerRadius: state.style.gallery ? Design.Radius.small : Design.Radius.tile + 6, curve: .continuous)
+        cell.focusEffect = UIFocusHaloEffect(roundedRect: cell.bounds, cornerRadius: state.style.gallery ? Design.Radius.small : Design.Radius.card, curve: .continuous)
         cell.accessibilityIdentifier = "item." + state.entry.name
     }
     static func configure(_ cell: ExplorerRowCell, _ state: ExplorerCellState, _ model: AppModel) {
@@ -203,7 +216,8 @@ import FileManagerCore
             .margins(.horizontal, Design.Space.l).margins(.vertical, 6)
         var background = UIBackgroundConfiguration.listCell()
         let marked = state.selected || state.highlighted || state.targeted
-        background.backgroundColor = marked ? UIColor((state.tint ?? Design.accent).opacity(state.targeted ? 0.24 : 0.14)) : .secondarySystemGroupedBackground
+        if state.refused { background.strokeColor = UIColor(Design.danger); background.strokeWidth = 2.5 }
+        background.backgroundColor = marked ? UIColor((state.tint ?? Design.accent).opacity(state.targeted ? 0.24 : 0.14)) : Design.uiPanel
         cell.backgroundConfiguration = background
         cell.accessibilityIdentifier = "item." + state.entry.name
     }
@@ -249,12 +263,14 @@ extension ExplorerCoordinator: UICollectionViewDataSource {
         supplements.add(view)
         return view
     }
+    /// Titles keep their proportion to the tiles: about the usual size at 100 points, 1.6 times that at 320.
+    static func headerScale(_ tileSize: Double) -> CGFloat { min(1.6, max(0.95, 0.95 + CGFloat(tileSize - 100) / 220 * 0.65)) }
     func configureHeader(_ view: ExplorerSupplement) {
         guard let index = view.section, shown.map.sections.indices.contains(index), let info = shown.map.sections[index].info else { view.contentConfiguration = nil; return }
         let folded = shown.map.sections[index].folded, list = shown.layout == .list, model = model, pin = view.pin
         let title = info.kind.flatMap { model.source.sectionTitle($0) } ?? info.title ?? ""
         view.contentConfiguration = UIHostingConfiguration {
-            ExplorerSectionHeader(title: title, symbol: info.symbol, count: info.count, collapsed: folded, list: list, pin: pin, select: {
+            ExplorerSectionHeader(title: title, symbol: info.symbol, tint: info.kind.map { Design.color($0) } ?? Design.accent, count: info.count, collapsed: folded, list: list, scale: list ? 1 : Self.headerScale(state.style.tileSize), pin: pin, select: {
                 Design.Motion.run { model.selecting = true }
                 model.select(info.range)
             }) { model.toggleSection(info.id) }

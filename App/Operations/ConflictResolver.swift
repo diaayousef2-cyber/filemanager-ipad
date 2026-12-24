@@ -21,7 +21,7 @@ struct ConflictQuestion: Identifiable {
     let canReplace: Bool
     fileprivate let answer: CheckedContinuation<ConflictPolicy?, Never>
     var title: String {
-        names.count == 1 ? "“" + names[0] + "” already exists in “" + folder + "”" : AppModel.count(names.count, "item") + " already exist in “" + folder + "”"
+        names.count == 1 ? "“" + names[0] + "” already exists in “" + folder + "”" : Format.count(names.count, "item") + " already exist in “" + folder + "”"
     }
     var message: String {
         let listed = names.count > 1 ? "\n\n" + names.prefix(4).joined(separator: "\n") + (names.count > 4 ? "\n…" : "") : ""
@@ -99,9 +99,11 @@ extension AppModel {
 
 /// The conflict question as a centered alert.
 struct ConflictAlert: ViewModifier {
-    @ObservedObject var model: AppModel
+    let model: AppModel
+    /// Closing the question without a button is Cancel.
+    private var asking: Binding<Bool> { Binding(get: { model.conflict != nil }, set: { if !$0, model.conflict != nil { model.answerConflict(nil) } }) }
     func body(content: Content) -> some View {
-        content.alert(Text(model.conflict?.title ?? ""), isPresented: Binding(get: { model.conflict != nil }, set: { if !$0, model.conflict != nil { model.answerConflict(nil) } }),
+        content.alert(Text(model.conflict?.title ?? ""), isPresented: asking,
                       presenting: model.conflict) { question in
             Button("Keep Both") { model.answerConflict(.keepBoth) }.accessibilityIdentifier("conflict.keepBoth")
             if question.canReplace { Button("Replace", role: .destructive) { model.answerConflict(.replace) }.accessibilityIdentifier("conflict.replace") }

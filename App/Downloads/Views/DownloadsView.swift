@@ -67,7 +67,7 @@ struct DownloadsView: View {
     private func list(_ listing: DownloadListing) -> some View {
         List(selection: $selection) { content(listing) }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+            .pageSurface(Design.Topic.downloads.color)
             .environment(\.editMode, .constant(selecting ? .active : .inactive))
             .motion(value: listing.all.map(\.id))
             .motion(value: center.refreshing)
@@ -76,12 +76,12 @@ struct DownloadsView: View {
 
     @ViewBuilder private func content(_ listing: DownloadListing) -> some View {
         if !selecting {
-            Section { addRow } footer: {
+            Section { addRow.listRowBackground(Design.panel) } footer: {
                 if center.entries.isEmpty {
                     Text(center.vaultOpen ? "Downloads are saved inside the private library and never touch the public one." : "Paste any address. Unfinished downloads always continue where they stopped.")
                 }
             }
-            if center.summary.count > 0 { Section { DownloadsOverview(center: center) } }
+            if center.summary.count > 0 { Section { DownloadsOverview(center: center) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
             if let id = center.refreshing, let entry = center.entry(id) { Section { refreshBanner(entry) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
             if let notice = center.notice ?? browser.error {
                 Section {
@@ -106,7 +106,13 @@ struct DownloadsView: View {
                         center.move(from.map { entries[$0].id }, before: target ?? after(entries))
                     }
                 } else { ForEach(entries) { entry in row(entry) } }
-            } header: { Text(title + " · " + entries.count.formatted()) }
+            } header: {
+                HStack(spacing: Design.Space.s) {
+                    StatusDot(tint: title == "Downloading" ? Design.Topic.downloads.color : title == "Stopped" ? Design.warning : title == "Finished" ? Design.success : .secondary, live: title == "Downloading")
+                    Text(title)
+                    RollingText(entries.count).foregroundStyle(.tertiary)
+                }
+            }
         }
     }
     /// What follows a section in the queue: dropping at its end must not go to the end of everything.
@@ -116,7 +122,7 @@ struct DownloadsView: View {
     }
     private func row(_ entry: DownloadEntry) -> some View {
         DownloadRow(entry: entry, center: center, selecting: selecting, details: { path = [entry.id] }, present: { sheet = $0 })
-            .tag(entry.id)
+            .tag(entry.id).listRowBackground(Design.panel)
     }
 
     @ViewBuilder private var empty: some View {
@@ -147,7 +153,7 @@ struct DownloadsView: View {
                     let text = texts.joined(separator: "\n")
                     Task { @MainActor in submit(text) }
                 }
-                .labelStyle(.iconOnly).buttonBorderShape(.capsule).tint(Design.accent)
+                .labelStyle(.iconOnly).buttonBorderShape(.capsule).tint(Design.accent).fixedSize()
             } else {
                 IconButton("Download Link", symbol: "arrow.down.circle.fill", tint: Design.accent) { submit(link) }
             }
@@ -264,20 +270,45 @@ struct DownloadsView: View {
 /// All running downloads together: how far, how fast, how long, and the switches for all of them.
 private struct DownloadsOverview: View {
     let center: DownloadCenter
+    /// The speed of the last minute, a sample a second while the list is open.
+    @State private var speeds: [Double] = []
     var body: some View {
-        let summary = center.summary, stopped = summary.running == 0
-        HStack(spacing: Design.Space.m) {
-            ProgressRing(value: stopped ? 0 : summary.fraction, tone: stopped ? .paused : .running, size: 46, symbol: "arrow.down")
-            VStack(alignment: .leading, spacing: Design.Space.xxs) {
-                RollingText(headline(summary), value: Double(summary.count)).font(.headline)
-                if !stopped { RollingText(detail(summary), value: summary.speed).font(.subheadline).foregroundStyle(.secondary) }
+        let summary = center.summary, stopped = summary.running == 0, tint = stopped ? Design.Topic.calm.color : Design.Topic.downloads.color
+        VStack(alignment: .leading, spacing: Design.Space.m) {
+            HStack(spacing: Design.Space.l) {
+                LiquidGauge(level: summary.fraction ?? (stopped ? 0 : 0.5), tint: tint, moving: !stopped) {
+                    let share = summary.fraction ?? 0
+                    Group {
+                        if stopped { Image(systemName: "pause.fill").font(.title2) }
+                        else if summary.fraction == nil { Image(systemName: "arrow.down").font(.title2.weight(.bold)) }
+                        else { Text(Format.percent(share)).font(.headline.monospacedDigit()).contentTransition(.numericText(value: share)) }
+                    }
+                    .foregroundStyle(share > 0.5 ? Color.white : Color.primary)
+                }
+                .frame(width: 78, height: 78)
+                VStack(alignment: .leading, spacing: Design.Space.xs) {
+                    RollingText(headline(summary), value: Double(summary.count)).font(.headline).lineLimit(2)
+                    if !stopped { RollingText(detail(summary), value: summary.speed).font(.subheadline).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+                VStack(spacing: 0) {
+                    IconButton("Pause All", symbol: "pause.fill", action: center.pauseAll).disabled(stopped && summary.count == 0)
+                    SymbolToggle("Speed Limit", on: "tortoise.fill", off: "tortoise", isOn: Binding(get: { center.settings.limited }, set: { value in center.change { $0.limited = value } }))
+                        .accessibilityIdentifier("downloads.limit")
+                }
             }
-            Spacer(minLength: 0)
-            SymbolToggle("Speed Limit", on: "tortoise.fill", off: "tortoise", isOn: Binding(get: { center.settings.limited }, set: { value in center.change { $0.limited = value } }))
-                .accessibilityIdentifier("downloads.limit")
-            IconButton("Pause All", symbol: "pause.fill", action: center.pauseAll)
+            if !stopped, speeds.count > 3 { SparkBars(values: speeds, tint: tint).frame(height: 34).transition(.opacity) }
         }
-        .padding(.vertical, Design.Space.xs)
+        .padding(Design.Space.l)
+        .cardSurface(tint: tint)
+        .motion(value: stopped)
+        .task(id: stopped) {
+            guard !stopped else { speeds = []; return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                speeds = Array((speeds + [center.summary.speed]).suffix(40))
+            }
+        }
         .accessibilityElement(children: .contain)
     }
     private func headline(_ summary: DownloadSummary) -> String {

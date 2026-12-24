@@ -28,6 +28,12 @@ extension AppModel {
         guard destination == .albums, !breadcrumbs.isEmpty else { show(.albums); return }
         if let top = place.path.dropFirst().first { go(to: top) }
     }
+    /// The Albums button of the bar: opens albums, and taps out of them again to the place they were opened from.
+    func toggleAlbums() {
+        guard destination == .albums, !settingsShown else { showAlbums(); return }
+        guard !unlockPrompt else { return }
+        leaveAlbums()
+    }
     func navigateToAlbum(_ id: UUID) {
         guard let album = playlists.first(where: { $0.id == id }) else { return }
         openAlbum(AlbumSource.row(album, in: album.parentID))

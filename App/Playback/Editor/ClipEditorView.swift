@@ -65,16 +65,16 @@ struct ClipEditorView: View {
     @ViewBuilder private var content: some View {
         switch page {
         case .clips: clips
-        case .look: Form { look }.formStyle(.grouped)
-        case .sound: Form { sound }.formStyle(.grouped)
-        case .save: Form { save }.formStyle(.grouped)
+        case .look: CardForm { look }.formStyle(.grouped)
+        case .sound: CardForm { sound }.formStyle(.grouped)
+        case .save: CardForm { save }.formStyle(.grouped)
         }
     }
 
     // MARK: Clips
 
     private var clips: some View {
-        List {
+        CardList {
             Section {
                 ForEach($project.clips) { $clip in
                     ClipRow(project: project, clip: $clip)
@@ -105,7 +105,8 @@ struct ClipEditorView: View {
 
     @ViewBuilder private var look: some View {
         Section {
-            Picker("Shape", selection: $project.style.shape) { ForEach(ClipShape.allCases, id: \.self) { Text($0.title).tag($0) } }
+            ShapeTiles(options: ClipShape.allCases.map { .init(value: $0, title: $0 == .first ? "First Clip" : $0.title, aspect: $0.aspect, symbol: "film") }, selection: $project.style.shape)
+                .listRowInsets(EdgeInsets(top: Design.Space.s, leading: Design.Space.m, bottom: Design.Space.s, trailing: Design.Space.m))
             Picker("Clips", selection: $project.style.fill) { Text("Fit (Bars)").tag(false); Text("Fill (Crop)").tag(true) }.pickerStyle(.segmented)
         }
         Section {
@@ -113,8 +114,8 @@ struct ClipEditorView: View {
                 Text("Cut").tag(0.0)
                 ForEach([0.25, 0.5, 1.0, 1.5, 2.0], id: \.self) { Text("Cross-Fade " + $0.formatted() + " s").tag($0) }
             }
-            Toggle("Fade In from Black", isOn: $project.style.fadeIn)
-            Toggle("Fade Out to Black", isOn: $project.style.fadeOut)
+            SettingToggle("Fade In from Black", symbol: "sunrise.fill", isOn: $project.style.fadeIn)
+            SettingToggle("Fade Out to Black", symbol: "sunset.fill", isOn: $project.style.fadeOut)
         }
     }
 
@@ -122,7 +123,7 @@ struct ClipEditorView: View {
         Section {
             Button { choosingMusic = true } label: { RowLabel("Soundtrack", symbol: "music.note", tint: Design.color(.audio), value: project.soundtrack?.entry.name ?? "None") }
             if project.soundtrack != nil {
-                Toggle("Keep the Clips’ Sound", isOn: $project.style.keepClipSound)
+                SettingToggle("Keep the Clips’ Sound", symbol: "film", isOn: $project.style.keepClipSound)
                 volume("Soundtrack", $project.style.musicVolume)
                 Button("Remove Soundtrack", role: .destructive) { Task { await project.setSoundtrack(nil) } }
             }

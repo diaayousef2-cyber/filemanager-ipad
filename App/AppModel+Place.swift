@@ -33,13 +33,15 @@ extension AppModel {
     var showsLocations: Bool { source.abilities.contains(.mixed) }
 
     var canCreate: Bool { source.abilities.contains(.create) }
-    /// Imports go to the open folder, or to Downloads (the top level when private) from search results.
+    /// Imports go to the open folder, or to Downloads (the top level when private) from search results and albums,
+    /// which then hold them too.
     var canImport: Bool { destination.explorer && source.abilities.contains(.importFiles) }
     /// Something copied or cut in the app can be put here.
     var pasteReady: Bool { clipboard?.vault == inVault && source.abilities.contains(.paste) }
     /// The folder that receives imports, for labels.
     var importTargetName: String {
         if browsingFolder { return breadcrumbs.last?.name ?? rootName }
+        if creationAlbum != nil { return title }
         return inVault ? "Private Library" : "Downloads"
     }
     var title: String { destination == .browser ? "Browser" : source.title }

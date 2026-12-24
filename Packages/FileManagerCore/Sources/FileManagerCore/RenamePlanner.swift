@@ -78,7 +78,7 @@ public enum RenamePlanner {
             let name = rename(item.name, folder: item.folder, index: index, rule: rule, regex: regex)
             names.append(name)
             if name != item.name { changed += 1 }
-            problems.append(problem(name))
+            problems.append(problem(name, from: item.name))
         }
         // Collisions inside the batch and with items that stay.
         for (index, item) in items.enumerated() where problems[index] == nil {
@@ -137,10 +137,10 @@ public enum RenamePlanner {
     }
 
     /// Why a name cannot be used, or nil when it can.
-    public static func problem(_ name: String) -> RenameProblem? {
+    public static func problem(_ name: String, from old: String = "") -> RenameProblem? {
         if name.isEmpty { return .empty }
-        // A leading dot would hide the item in the library.
-        if name.hasPrefix(".") || (try? PathPolicy.filename(name)) == nil { return .invalid }
+        // A leading dot would hide the item in the library, unless it is hidden already.
+        if (name.hasPrefix(".") && !old.hasPrefix(".")) || (try? PathPolicy.filename(name)) == nil { return .invalid }
         return nil
     }
 }

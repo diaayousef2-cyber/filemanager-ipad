@@ -39,7 +39,15 @@ struct ExportOptionsSection: View {
             case .gif: gif
             case .audio: audioRate
             }
-            LabeledContent("Estimated Size") { Text(estimate).monospacedDigit().foregroundStyle(.secondary).contentTransition(.numericText()) }.motion(Design.Motion.quick, value: estimate)
+            HStack(spacing: Design.Space.m) {
+                SymbolTile(symbol: choice.format == .video ? "film" : choice.format == .gif ? "photo.stack" : "waveform", tint: Design.Topic.storage.color, scale: 1.3)
+                VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                    Text("Estimated Size").font(.footnote).foregroundStyle(.secondary)
+                    Text(estimate).font(.headline.monospacedDigit()).contentTransition(.numericText())
+                }
+            }
+            .motion(Design.Motion.quick, value: estimate).motion(Design.Motion.quick, value: choice.format)
+            .accessibilityElement(children: .combine)
         } footer: { Text(footer) }
         // A slider can change hundreds of times in one gesture. Persist the final choice
         // after a quiet interval (or on dismissal), never every tick.
@@ -102,7 +110,7 @@ struct ExportOptionsSection: View {
             Text("Forever").tag(0); Text("Once").tag(1)
             ForEach([2, 3, 5, 10], id: \.self) { Text("\($0) times").tag($0) }
         }
-        Toggle("Boomerang (Forward, Then Back)", isOn: $choice.gif.boomerang)
+        SettingToggle("Boomerang", detail: "Forward, then back", symbol: "arrow.left.arrow.right", isOn: $choice.gif.boomerang)
         Picker("Compression", selection: $choice.gif.compression) { ForEach(GIFCompression.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
     }
 

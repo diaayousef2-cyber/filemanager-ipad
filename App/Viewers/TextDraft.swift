@@ -1,0 +1,105 @@
+import Foundation
+import FileManagerCore
+
+/// A text file being read and edited. What was typed is also kept in `AppModel.previewWorkspace`, which survives a
+/// lock, the browser button and the document's screen itself.
+@MainActor @Observable final class TextDraft {
+    nonisolated static let limit = 8 * 1_048_576
+    let file: OpenFile
+    var text = "" { didSet { if loaded, text != oldValue { keep() } } }
+    private(set) var original = ""
+    private(set) var loaded = false
+    private(set) var saving = false
+    /// The file is not UTF-8, which it is saved as.
+    private(set) var encoding: String?
+    /// Why it cannot be shown.
+    private(set) var failure: String?
+    /// Why it was not saved.
+    var problem: String?
+    /// The bytes and the file the text was read from: only these may be replaced.
+    @ObservationIgnored private var baseline: Data?
+    @ObservationIgnored private var identity: PublicFileIdentity?
+    @ObservationIgnored private var session: UUID?
+    init(_ file: OpenFile) { self.file = file }
+
+    var unsaved: Bool { loaded && text != original }
+    var savable: Bool { unsaved && !saving && !file.entry.inTrash && baseline != nil }
+
+    @ObservationIgnored private weak var model: AppModel?
+    private func keep() {
+        guard let model, model.opened?.id == file.id else { return }
+        let changed = text != original
+        model.previewWorkspace.note = changed ? text : nil
+        model.previewWorkspace.noteBaseline = changed ? baseline : nil
+        model.previewWorkspace.noteIdentity = changed ? identity : nil
+    }
+
+    func load(_ model: AppModel) async {
+        guard !loaded else { return }
+        self.model = model
+        let session = model.privateAlbumSession, origin = model.fileInteractionSession, file = file
+        failure = nil
+        do {
+            if file.reader != nil, session == nil { throw FMError.locked }
+            let (decoded, digest, found) = try await BackgroundWork.run { () throws -> (TextDecoding.Result, Data, PublicFileIdentity?) in
+                let found = file.url.flatMap(PublicFileIdentity.read)
+                if let expected = file.entry.publicIdentity, found != expected { throw FMError.unsupported("The file moved or was replaced. Open it again from its folder.") }
+                if file.entry.size > Int64(Self.limit) { throw FMError.unsupported("Text files over " + Format.bytes(Self.limit) + " cannot be edited here. Share it to open it in another app.") }
+                let data = try file.data(limit: Self.limit)
+                guard file.url.flatMap(PublicFileIdentity.read) == found else { throw FMError.conflict }
+                guard let decoded = Self.decode(data) else { throw FMError.unsupported("This is not text in an encoding the app knows. Share it to open it in another app.") }
+                return (decoded, Checksum.sha256(data), found)
+            }
+            guard !Task.isCancelled, origin == model.fileInteractionSession, model.opened?.id == file.id, file.reader == nil || session == model.privateAlbumSession else { return }
+            let kept = model.previewWorkspace
+            self.session = session
+            baseline = kept.note == nil ? digest : kept.noteBaseline ?? digest
+            identity = kept.note == nil ? found : kept.noteIdentity ?? found
+            encoding = decoded.encoding
+            original = decoded.text; text = kept.note ?? decoded.text; loaded = true
+        } catch is CancellationError {} catch { failure = FileJob.message(error) }
+    }
+    /// What the core is certain of, then the system's guess among the older encodings.
+    nonisolated static func decode(_ data: Data) -> TextDecoding.Result? {
+        if let known = TextDecoding.decode(data) { return known }
+        guard !data.prefix(4_096).contains(0) else { return nil }
+        var text: NSString?, lossy: ObjCBool = false
+        let found = NSString.stringEncoding(for: data, encodingOptions: [.allowLossyKey: false], convertedString: &text, usedLossyConversion: &lossy)
+        guard found != 0, !lossy.boolValue, let text else { return nil }
+        return .init(text: text as String, encoding: String.localizedName(of: String.Encoding(rawValue: found)))
+    }
+
+    func save(_ model: AppModel) {
+        guard savable, let expected = baseline else { return }
+        let content = text, identity = identity, origin = model.fileInteractionSession, session = session, file = file
+        guard model.opened?.id == file.id, file.reader == nil || (session != nil && session == model.privateAlbumSession) else { return }
+        saving = true
+        model.startJob("Saving " + file.entry.name, symbol: "square.and.arrow.down", weight: .light, onError: { [self] error in
+            problem = (error as? FMError) == .conflict
+                ? "The file was changed elsewhere while you were editing. Your text is still here: copy it, then open the file again."
+                : FileJob.message(error)
+        }, cleanup: { [self] in saving = false }) { [self] _ in
+            let digest = try await BackgroundWork.run { Checksum.sha256(Data(content.utf8)) }
+            guard origin == model.fileInteractionSession else { throw CancellationError() }
+            var rebound: (PublicFileIdentity, PublicFileIdentity)?, saved = identity
+            if let id = file.entry.vaultID {
+                guard let session else { throw FMError.locked }
+                try await model.vault.saveText(id, text: content, expectedDigest: expected, session: session)
+            } else if let path = file.entry.publicPath {
+                let (old, new) = try await model.publicStore.writeText(content, path: path, expectedDigest: expected, expectedIdentity: identity)
+                saved = new
+                if let old, let new, old != new { rebound = (old, new) }
+            }
+            if origin == model.fileInteractionSession, model.opened?.id == file.id {
+                original = content; baseline = digest; self.identity = saved; encoding = nil
+                if let saved { model.opened?.entry.publicIdentity = saved }
+                keep()
+            }
+            // The text is saved already; what follows must not say that it is not.
+            if let path = file.entry.publicPath, let (old, new) = rebound {
+                do { try await model.rebindPublicAlbumOriginal(path: path, from: old, to: new) }
+                catch { if origin == model.fileInteractionSession { model.notice = "The document is saved, but an album no longer finds it. Choose Find Moved Originals in that album." } }
+            }
+        }
+    }
+}

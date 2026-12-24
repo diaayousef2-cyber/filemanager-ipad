@@ -185,7 +185,7 @@ private final class LeadingEdgePan: UIPanGestureRecognizer {
         if let content = picture(target.context, container.bounds.size) {
             content.frame = page.bounds; page.addSubview(content)
         }
-        page.backgroundColor = .systemGroupedBackground
+        page.backgroundColor = Design.uiCanvas
         page.clipsToBounds = true
         page.isUserInteractionEnabled = false
         page.accessibilityElementsHidden = true

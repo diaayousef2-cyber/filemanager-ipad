@@ -22,13 +22,13 @@ public actor ThumbnailAdmission {
         capacity = max(1, bytes); concurrency = max(1, jobs)
     }
     public static func pixelBytes(side: Int, frames: Int) -> Int {
-        let side = min(4096, max(1, side)), frames = min(256, max(1, frames))
+        let side = min(4096, max(1, side)), frames = min(320, max(1, frames))
         return side * side * 4 * frames
     }
     /// A generated square packet should not consume the general 64 MiB cache
     /// limit to decode a tiny still. Includes generous per-frame/container overhead.
     public static func encodedLimit(side: Int, frames: Int) -> Int {
-        let count = min(256, max(1, frames))
+        let count = min(320, max(1, frames))
         return min(64 * 1_048_576 + 64, pixelBytes(side: side, frames: count) + count * 4096 + 4096)
     }
 

@@ -211,7 +211,7 @@ private struct FramingTools: View {
                             selection: Binding(get: { framing.kind }, set: { framing.choose($0) }))
                     .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s)
             }
-            Form {
+            CardForm {
                 if framing.kind == .live, framing.moving { live }
                 square
                 Section("As a Tile") { tile }
@@ -252,7 +252,7 @@ private struct FramingTools: View {
     @ViewBuilder private var live: some View {
         Section {
             ValueSlider("Frames", value: Binding(get: { Double(framing.count) }, set: { framing.count = LiveFramePlan.clampedCount(Int($0.rounded())) }),
-                        in: Double(LiveFramePlan.minimumFrames)...Double(LiveFramePlan.maximumFrames), step: 1, usual: 5, id: "thumbnail.count", format: { Int($0).formatted() })
+                        in: Double(LiveFramePlan.minimumFrames)...Double(LiveFramePlan.usualFrames), step: 1, usual: 5, typed: Double(LiveFramePlan.minimumFrames)...Double(LiveFramePlan.maximumFrames), id: "thumbnail.count", format: { Int($0).formatted() })
             TrimControls(span: framing.span, step: 1 / max(1, framing.frameRate), playhead: { framing.video?.seconds ?? framing.span.start }) { framing.set($0, shown: $1) }
         } header: { Text("Stretch") } footer: {
             Text("One frame every " + (framing.span.length / Double(max(1, framing.count - 1))).formatted(.number.precision(.fractionLength(0...2))) + " seconds.")

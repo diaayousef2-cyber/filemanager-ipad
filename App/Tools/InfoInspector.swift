@@ -21,9 +21,9 @@ struct ItemInfoView: View {
     @State private var hashID: UUID?
     @State private var copied: ChecksumKind?
     var body: some View {
-        NavigationStack {
-            List {
-                Section { header }
+        PanelSheet(single == nil ? Format.count(items.count, "Item") : "Info", close: .done) {
+            CardList {
+                Section { header }.listRowBackground(Color.clear)
                 Section("Details") { details }
                 ForEach(groups) { group in
                     Section(group.title) {
@@ -33,36 +33,39 @@ struct ItemInfoView: View {
                 if let item = single, !item.folder { checksums(item) }
                 Section { actions }
             }
-            .appNavigationTitle(single == nil ? AppModel.count(items.count, "item") : "Info")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task { await load() }
-            .onDisappear { cancelHash() }
+            .motion(value: groups)
         }
+        .task { await load() }
+        .onDisappear { cancelHash() }
     }
     private var single: ExplorerEntry? { items.count == 1 ? items[0] : nil }
     private var inTrash: Bool { items.contains(where: \.inTrash) }
 
+    /// The item itself, large, as its tile shows it, with what matters about it as chips.
     private var header: some View {
-        HStack(spacing: 16) {
-            let kind = single?.kind ?? (items.allSatisfy(\.folder) ? .folder : .document)
+        let kind = single?.kind ?? (items.allSatisfy(\.folder) ? .folder : .document), tint = Design.color(kind)
+        return VStack(spacing: Design.Space.m) {
             ZStack {
-                RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous).fill(Design.color(kind).opacity(0.14))
-                if let picture {
-                    Image(uiImage: picture).resizable().scaledToFill()
-                } else {
-                    Image(systemName: single == nil ? "square.stack.3d.up.fill" : kind.symbol).font(.title).symbolRenderingMode(.hierarchical).foregroundStyle(Design.color(kind))
-                }
+                if let picture { Image(uiImage: picture).resizable().scaledToFill().frame(width: 172, height: 136).clipShape(.rounded(Design.Radius.tile)).elevation(.raised).transition(.opacity) }
+                else if let item = single {
+                    ExplorerArtworkImage(entry: item, artwork: nil, style: TileStyle(tileSize: 172, obscured: model.obscured, session: model.presentationID, allowLiveThumbnails: false), model: model)
+                } else { Image(systemName: "square.stack.3d.up.fill").font(.system(size: 64)).symbolRenderingMode(.hierarchical).foregroundStyle(tint) }
             }
-            .frame(width: 76, height: 76)
-            .clipShape(RoundedRectangle(cornerRadius: Design.Radius.tile, style: .continuous))
+            .frame(width: 172, height: 136)
+            .motion(Design.Motion.fade, value: picture)
             .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(single?.name ?? AppModel.count(items.count, "item")).font(.headline).lineLimit(3).textSelection(.enabled)
-                Text(single.map { $0.kind.title + ($0.ext.isEmpty ? "" : " · " + $0.ext.uppercased()) } ?? summaryOfKinds).font(.subheadline).foregroundStyle(.secondary)
+            .entrance(0)
+            Text(single?.name ?? Format.count(items.count, "item")).font(.title3.weight(.bold)).lineLimit(3).multilineTextAlignment(.center).textSelection(.enabled).entrance(1)
+            FlowLayout {
+                if let item = single { FactChip(item.kind.title + (item.ext.isEmpty ? "" : " · " + item.ext.uppercased()), symbol: item.kind.symbol, tint: tint) }
+                else { FactChip(summaryOfKinds, symbol: "square.stack", tint: tint) }
+                FactChip(totals.map { Format.bytes($0.bytes) } ?? (items.contains(where: \.folder) ? (totalsFailed ? "Size unknown" : "Counting…") : Format.bytes(items.reduce(Int64(0)) { $0 + $1.size })),
+                         symbol: "internaldrive", tint: Design.Topic.storage.color, value: Double(totals?.bytes ?? 0))
+                if let contents = contentsText { FactChip(contents, symbol: "square.grid.2x2.fill") }
             }
+            .entrance(2)
         }
-        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity).padding(.vertical, Design.Space.s)
     }
     @ViewBuilder private var details: some View {
         LabeledContent("Size", value: sizeText)
@@ -78,26 +81,26 @@ struct ItemInfoView: View {
             if let added = item.added { LabeledContent("Imported", value: added.formatted(date: .abbreviated, time: .shortened)) }
             if let deleted = item.deleted {
                 LabeledContent("Deleted", value: deleted.formatted(date: .abbreviated, time: .shortened))
-                if let days = item.daysLeft { LabeledContent("Removed For Good", value: days == 0 ? "Today" : "In " + AppModel.count(days, "day")) }
+                if let days = item.daysLeft { LabeledContent("Removed For Good", value: days == 0 ? "Today" : "In " + Format.count(days, "day")) }
             }
             if item.vaultID != nil { LabeledContent("Storage", value: "Encrypted (AES-GCM)") }
         }
     }
     private var summaryOfKinds: String {
         let folders = items.filter(\.folder).count, files = items.count - folders
-        return [folders > 0 ? AppModel.count(folders, "folder") : nil, files > 0 ? AppModel.count(files, "file") : nil].compactMap { $0 }.joined(separator: ", ")
+        return [folders > 0 ? Format.count(folders, "folder") : nil, files > 0 ? Format.count(files, "file") : nil].compactMap { $0 }.joined(separator: ", ")
     }
     private var sizeText: String {
-        if let totals { return ByteCountFormatter.string(fromByteCount: totals.bytes, countStyle: .file) }
+        if let totals { return Format.bytes(totals.bytes) }
         if items.contains(where: \.folder) { return totalsFailed ? "Unavailable" : "Calculating…" }
         let bytes = items.reduce(Int64(0)) { $0 + $1.size }
         // Exact bytes for one file, as Files shows them.
-        if items.count == 1 { return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + " (" + bytes.formatted() + " bytes)" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        if items.count == 1 { return Format.bytes(bytes) + " (" + bytes.formatted() + " bytes)" }
+        return Format.bytes(bytes)
     }
     private var contentsText: String? {
         guard let totals, items.contains(where: \.folder) else { return nil }
-        return AppModel.count(totals.files, "file") + ", " + AppModel.count(totals.folders, "folder")
+        return Format.count(totals.files, "file") + ", " + Format.count(totals.folders, "folder")
     }
 
     // MARK: Checksums
@@ -113,17 +116,17 @@ struct ItemInfoView: View {
                             Button(copied == kind ? "Copied" : "Copy", systemImage: copied == kind ? "checkmark" : "doc.on.doc") {
                                 UIPasteboard.general.string = value; copied = kind
                             }
-                            .labelStyle(.titleAndIcon).buttonStyle(.borderless).font(.caption)
+                            .rowAction()
                         }
                         Text(value).font(.system(.caption, design: .monospaced)).textSelection(.enabled).foregroundStyle(.secondary)
                     }
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
                 }
             }
             if let hashing {
                 HStack {
-                    ProgressView(value: hashing)
-                    Button("Stop", role: .cancel) { cancelHash() }.buttonStyle(.borderless)
+                    ProgressLine(value: hashing)
+                    Button("Stop") { cancelHash() }.rowAction()
                 }
             } else {
                 let missing = Set(ChecksumKind.allCases).subtracting(digests.keys)

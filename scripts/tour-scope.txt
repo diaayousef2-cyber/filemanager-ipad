@@ -1,1 +1,1 @@
-FileManagerUITests/ScreenTour
+FileManagerUITests/LookTour/testEarly,FileManagerUITests/LookTour/testBack,FileManagerUITests/LookTour/testDownloads,FileManagerUITests/LookTour/testSettings,FileManagerTests/ReorderGapTests

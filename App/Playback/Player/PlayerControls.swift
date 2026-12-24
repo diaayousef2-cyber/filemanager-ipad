@@ -50,6 +50,7 @@ struct SpeedPanel: View {
     var body: some View {
         PanelSheet("Speed", size: .popover, close: .none) {
             VStack(spacing: Design.Space.l) {
+                SpeedDial(speed: playback.speed, range: playback.speedRange)
                 HStack {
                     IconButton("Slower", symbol: "minus") { Haptics.select(); playback.stepSpeed(-1) }.disabled(playback.speed <= playback.speedRange.lowerBound)
                     Spacer()
@@ -69,8 +70,9 @@ struct SpeedPanel: View {
                 Spacer(minLength: 0)
             }
             .padding(Design.Space.l)
+            .pageBackground()
         }
-        .frame(idealHeight: 330)
+        .frame(idealHeight: 480)
     }
 }
 

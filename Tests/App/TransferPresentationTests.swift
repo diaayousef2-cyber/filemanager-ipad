@@ -5,13 +5,13 @@ import FileManagerCore
 @MainActor final class TransferPresentationTests: XCTestCase {
     func testTransferLabelsDoNotTrapOnInvalidOrUnrepresentableNumbers() {
         for input in [Double.nan, .infinity, -.infinity, -1, .greatestFiniteMagnitude, Double(Int64.max)] {
-            XCTAssertEqual(TransferText.duration(input), "—")
-            XCTAssertEqual(TransferText.speed(input), "—")
+            XCTAssertEqual(Format.interval(input), "—")
+            XCTAssertEqual(Format.rate(input), "—")
         }
-        XCTAssertEqual(TransferText.duration(0.01), "1 s")
-        XCTAssertEqual(TransferText.duration(60), "1 min")
-        XCTAssertEqual(TransferText.duration(7_260), "2 h 1 min")
-        XCTAssertNotEqual(TransferText.speed(1_048_576), "—")
+        XCTAssertEqual(Format.interval(0.01), "1 s")
+        XCTAssertEqual(Format.interval(60), "1 min")
+        XCTAssertEqual(Format.interval(7_260), "2 h 1 min")
+        XCTAssertNotEqual(Format.rate(1_048_576), "—")
     }
 
     func testCorruptProgressNeverOverflowsRemainingAndResetsSpeedAfterResume() {

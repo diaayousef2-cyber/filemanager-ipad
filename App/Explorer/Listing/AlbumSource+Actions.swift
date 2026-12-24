@@ -81,7 +81,7 @@ extension AlbumSource {
             if writable { first.append(ItemAction("rename", "Rename", "pencil") { rename(one) }) }
         }
         groups.append(ItemActionGroup("open", first + pick("info")))
-        groups.append(ItemActionGroup("edit", pick("copy", "cut", "pasteInto")))
+        groups.append(ItemActionGroup("edit", pick("copy", "cut", "pasteInto", "duplicate")))
         groups.append(ItemActionGroup("place", placing(entries, pick("addToAlbum")) + pick("copyTo", "compress", "extract", "extractTo")))
         if let one, writable, let id, let ref = one.albumRef { groups += looks(one, ref, in: id) }
         groups.append(ItemActionGroup("media", pick("picture", "useAsCover", "description", "clipStudio")))

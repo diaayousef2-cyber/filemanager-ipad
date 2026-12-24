@@ -27,13 +27,13 @@ struct SmartRulesPanel: View {
     var body: some View {
         PanelSheet(title, close: .cancel, unsaved: name != original.name || rules != original.rules,
                    confirm: PanelAction(original.name.isEmpty ? "Create" : "Save", enabled: valid, id: "smart.save") { save(trimmed, rules); dismiss() }) {
-            Form {
+            CardForm {
                 Section { TextField("Album name", text: $name).accessibilityIdentifier("smart.name") } footer: { found }
                 Section("Kinds") { KindChips(kinds: $rules.kinds) }
                 Section("Where") {
                     Button { choosingFolder = true } label: { RowLabel("Folder", symbol: "folder", filled: false, value: rules.folder == nil ? "Whole Library" : folderName ?? "Chosen Folder") }
                     if rules.folder != nil {
-                        Toggle("Include Subfolders", isOn: $rules.includeSubfolders)
+                        SettingToggle("Include Subfolders", symbol: "folder.badge.plus", isOn: $rules.includeSubfolders)
                         Button("Whole Library") { rules.folder = nil }
                     }
                     TextField("Name contains", text: $rules.nameContains).autocorrectionDisabled()

@@ -17,6 +17,8 @@ enum ReversibleChange: Sendable {
     /// Items that now exist (created, copied, imported or restored).
     case publicAdded([String])
     case vaultAdded([UUID])
+    /// Albums before and after a change. No file is touched.
+    case albums([AlbumEdit])
 
     struct PathPair: Sendable, Equatable { var from: String; var to: String }
     struct VaultName: Sendable, Equatable { var id: UUID; var from: String; var to: String }
@@ -46,6 +48,7 @@ enum ReversibleChange: Sendable {
         case .publicTrashed(let value), .vaultTrashed(let value): return value.isEmpty
         case .publicAdded(let value): return value.isEmpty
         case .vaultAdded(let value): return value.isEmpty
+        case .albums(let value): return value.isEmpty
         }
     }
 }
@@ -95,6 +98,7 @@ struct UndoStep: Identifiable {
     }
     /// Publish just the successfully reversed part, on the history's own actor.
     func pushOpposite(of step: UndoStep, undoing: Bool, changes: [ReversibleChange], publicIDs: [String: PublicFileIdentity]) {
+        let changes = changes.filter { !$0.isEmpty }
         guard !changes.isEmpty else { return }
         let next = UndoStep(action: step.action, privateLibrary: step.privateLibrary, changes: changes, publicIDs: publicIDs)
         if undoing { pushRedo(next) } else { pushUndo(next) }
@@ -143,6 +147,7 @@ extension AppModel {
         replay(step, undoing: true)
     }
     private func replay(_ step: UndoStep, undoing: Bool) {
+        if replayAlbums(step, undoing: undoing) { return }
         let privateMode = step.privateLibrary, session = privateAlbumSession, origin = fileInteractionSession
         startJob((undoing ? "Undo " : "Redo ") + step.action, symbol: undoing ? "arrow.uturn.backward" : "arrow.uturn.forward", weight: .light, onError: { [weak self] error in
             self?.notice = "“" + (undoing ? "Undo " : "Redo ") + step.action + "” could not be completed. " + FileJob.message(error)
@@ -171,6 +176,27 @@ extension AppModel {
             self.showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
         }
     }
+    /// Changes of albums alone happen at once, without a job. False when the step holds something else.
+    private func replayAlbums(_ step: UndoStep, undoing: Bool) -> Bool {
+        var edits: [[AlbumEdit]] = []
+        for change in step.changes.reversed() { guard case .albums(let value) = change else { return false }; edits.append(value) }
+        var albums = playlists
+        for value in edits {
+            guard let back = AlbumEdit.undoing(value, in: albums) else {
+                showToast("The album was changed again since, so nothing was " + (undoing ? "undone." : "done again."), symbol: "exclamationmark.triangle"); return true
+            }
+            albums = back
+        }
+        savePlaylists(albums)
+        guard playlists == albums else {
+            // It was not taken: the step stays for another try.
+            if undoing { history.pushUndo(step) } else { history.pushRedo(step) }
+            return true
+        }
+        history.pushOpposite(of: step, undoing: undoing, changes: edits.map { .albums($0.map(\.reversed)) }, publicIDs: [:])
+        showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
+        return true
+    }
     /// Performs the opposite of `change` and returns the change that reverses that.
     private func reverse(_ change: ReversibleChange, job: FileJob, identities: [String: PublicFileIdentity], session: UUID?, receipts: inout [String: PublicFileIdentity]) async throws -> ReversibleChange {
         func checked(_ path: String) throws -> PublicFileIdentity {
@@ -185,7 +211,7 @@ extension AppModel {
                 let publication = try await publicStore.transferPublication(pair.to, to: PublicStore.parent(of: pair.from), copy: false,
                                                                          named: (pair.from as NSString).lastPathComponent, expectedIdentity: checked(pair.to))
                 let returned = publication.path; receipts[returned] = publication.identity
-                do { try await relocatePublicReferences(from: pair.to, to: returned) } catch { job.fail("Updating library references", error) }
+                do { try await relocatePublicReferences(from: pair.to, to: returned) } catch { job.fail("Albums and playback positions", error) }
                 back.append(.init(from: pair.to, to: returned))
             }
             return .publicMoved(back)
@@ -197,7 +223,7 @@ extension AppModel {
             for pair in pairs { _ = try checked(pair.to) }
             let renamed = try await publicStore.rename(changes, identities: identities)
             for (pair, target) in Swift.zip(pairs, renamed) { receipts[target] = identities[pair.to] }
-            do { try await relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.to, Optional($0.1)) }) } catch { job.fail("Updating library references", error) }
+            do { try await relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.to, Optional($0.1)) }) } catch { job.fail("Albums and playback positions", error) }
             return .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.to, to: $0.1) })
         case .vaultRenamed(let names):
             var map: [UUID: String] = [:]
@@ -225,6 +251,13 @@ extension AppModel {
             if let opened, let id = opened.entry.vaultID, ids.contains(id) { closePreview() }
             stage.close(showing: Set(ids.map(\.uuidString)))
             return .vaultTrashed(ids)
+        case .albums(let edits):
+            // Beside files, an album that was changed since must not hold them back.
+            guard let back = AlbumEdit.undoing(edits, in: playlists) else {
+                job.fail("Album", FMError.unsupported("The album was changed again since, so it stays as it is.")); return .albums([])
+            }
+            savePlaylists(back)
+            return .albums(edits.map(\.reversed))
         }
     }
 }
