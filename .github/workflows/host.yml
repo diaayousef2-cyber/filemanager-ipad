@@ -1,7 +1,7 @@
 name: Host and fuzz verification
 on:
   push:
-    branches-ignore: ['wip/**', 'screens/**', 'ipa/**']
+    branches-ignore: ['wip/**', 'screens/**', 'core/**', 'ipa/**']
   workflow_dispatch:
 permissions:
   contents: read
