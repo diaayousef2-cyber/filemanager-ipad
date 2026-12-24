@@ -1,1 +1,1 @@
-FileManagerUITests/ScreenTour
+FileManagerUITests/LookTour,FileManagerUITests/ScreenTour/testBrowser
