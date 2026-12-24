@@ -189,6 +189,21 @@ import FileManagerCore
     @Published var state: StageState?
     /// The side a file dragged from the explorer would dock on.
     @Published var dropZone: StageDockSide?
+    /// A file was let go there: the place stays marked until its window takes it.
+    private(set) var zoneHeld = false
+    func holdZone(_ side: StageDockSide) {
+        zoneHeld = true
+        if dropZone != side { dropZone = side }
+        Task { [weak self] in
+            // If it never opens.
+            try? await Task.sleep(for: .seconds(3))
+            self?.releaseZone()
+        }
+    }
+    func releaseZone() {
+        guard zoneHeld else { return }
+        zoneHeld = false; dropZone = nil
+    }
     /// A file dragged over a docked picture: the dock place it would take. `slot` stands for it
     /// in `state` (nothing is drawn there but the box that says so).
     @Published var dropTarget: StageDockTarget?

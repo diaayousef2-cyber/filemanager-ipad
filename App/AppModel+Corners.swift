@@ -22,6 +22,8 @@ extension AppModel {
     /// Files again, as they were left, with the document that was open.
     func leaveBrowser() {
         closePresented()
+        // For the next time. Emptied with everything else of the private library when it locks.
+        if destination == .browser { for tab in activeBrowser.visibleTabs { activeBrowser.captureNow(tab) } }
         show(.files)
         returnToDocument()
     }

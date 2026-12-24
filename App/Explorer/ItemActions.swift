@@ -111,7 +111,7 @@ struct ItemActionGroup: Identifiable {
             if entry.vaultID != nil || !(entry.publicPath ?? "").isEmpty {
                 let visual = entry.kind == .image || entry.kind == .video
                 if visual || entry.folder {
-                    list.append(ItemAction("thumbnail", entry.folder ? "Folder Picture…" : "Thumbnail…", "photo.badge.checkmark") { model.thumbnailCandidate = entry })
+                    list.append(ItemAction("thumbnail", entry.folder ? "Choose Folder Picture…" : "Choose Picture…", "photo.badge.checkmark") { model.thumbnailCandidate = entry })
                 }
                 if visual { list.append(ItemAction("useAsCover", "Use as Folder Cover…", "folder.badge.plus") { model.sheet = .folderCoverFrom(entry) }) }
                 if entry.folder, entry.annotation?.folderArtwork != nil {
@@ -163,19 +163,5 @@ struct ItemActionGroup: Identifiable {
         if model.canImport { paste.append(ItemAction("pasteSystem", "Save Clipboard as File", "list.clipboard") { model.pasteFromClipboard() }) }
         groups.append(ItemActionGroup("paste", paste))
         return groups.filter { !$0.actions.isEmpty }
-    }
-}
-
-/// Groups of actions as the content of a SwiftUI menu.
-struct ItemActionMenu: View {
-    let groups: [ItemActionGroup]
-    var body: some View {
-        ForEach(groups) { group in
-            Section {
-                ForEach(group.actions) { action in
-                    Button(action.title, systemImage: action.symbol, role: action.role == .destructive ? .destructive : nil, action: action.run)
-                }
-            } header: { if let title = group.title { Text(title) } }
-        }
     }
 }

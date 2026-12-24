@@ -44,6 +44,15 @@ extension BrowserModel {
         pagingOffers.joined(tab, page: page, address: url)
     }
 
+    /// The website has no more pages.
+    func pagingEnded(_ tab: UUID) { pagingOffers.clear(tab) }
+    /// The next page could not be put where it can be seen. The website's own links are as they were.
+    func pagingFailed(_ tab: UUID) {
+        guard options(for: tab)?.paging != .off else { return }
+        if pagingOffers.buttons[tab] == .offer { pagingOffers.clear(tab) }
+        showBanner(tab, BrowserBanner(title: "The next page can’t be joined here. Use the page links of the website.", symbol: "arrow.down.to.line"))
+    }
+
     /// Opens the last joined page on its own, as an ordinary page; it offers its own next pages again.
     func openJoinedPage(_ tab: UUID) {
         guard case .joined(_, let address) = pagingOffers.buttons[tab] else { return }

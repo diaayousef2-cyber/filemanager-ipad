@@ -24,7 +24,7 @@ struct BrowserSessionsPanel: View {
                             Button("Delete Session", systemImage: "trash", role: .destructive) { ask(session) }.disabled(saved.count < 2)
                         }
                         .swipeActions {
-                            if saved.count > 1 { Button("Delete", systemImage: "trash", role: .destructive) { ask(session) } }
+                            if saved.count > 1 { SwipeRemove("Delete", symbol: "trash") { ask(session) } }
                             Button("Rename", systemImage: "pencil") { edit(session) }.tint(Design.accent)
                         }
                     }

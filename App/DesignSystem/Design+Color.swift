@@ -46,7 +46,7 @@ extension Design {
     }
     static func color(_ kind: FileKind) -> Color {
         switch kind {
-        case .folder: return color(FolderTone.standard)
+        case .folder: return Color(uiColor: Palette.sky.uiColor)
         case .image: return Topic.pictures.color
         case .video: return Topic.videos.color
         case .audio: return Topic.music.color

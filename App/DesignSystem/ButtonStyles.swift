@@ -36,6 +36,16 @@ extension View {
     }
 }
 
+/// The swipe action of a row that closes, removes or deletes it. Red by itself: the app's accent is a tint around
+/// everything, and it wins over the red that iPadOS gives a destructive action.
+struct SwipeRemove: View {
+    private let title: String
+    private let symbol: String
+    private let action: () -> Void
+    init(_ title: String, symbol: String = "trash", action: @escaping () -> Void) { self.title = title; self.symbol = symbol; self.action = action }
+    var body: some View { Button(title, systemImage: symbol, role: .destructive, action: action).tint(Design.danger) }
+}
+
 private struct RowAction: ViewModifier {
     let prominent: Bool
     func body(content: Content) -> some View { content.buttonStyle(RowActionStyle(prominent: prominent)) }

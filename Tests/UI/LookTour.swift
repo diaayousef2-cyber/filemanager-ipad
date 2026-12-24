@@ -12,10 +12,13 @@ import XCTest
     }
     private func dark(_ on: Bool = true) { XCUIDevice.shared.appearance = on ? .dark : .light; settle() }
     private func wait(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
-    private func menu(_ item: String, _ action: String) {
+    /// - Parameter steps: a submenu and what is in it, or one action.
+    private func menu(_ item: String, _ steps: String...) {
         find("item." + item).press(forDuration: 1.1); settle()
-        let button = app.buttons[action].firstMatch
-        if button.waitForExistence(timeout: 4), button.isHittable { button.tap(); settle() } else { print("TOUR missing menu", action); dismissPopover() }
+        for step in steps {
+            let button = app.buttons[step].firstMatch
+            if button.waitForExistence(timeout: 4), button.isHittable { button.tap(); settle() } else { print("TOUR missing menu", step); dismissPopover(); return }
+        }
     }
 
     /// Few taps and long looks, with everything moving, for the recording.
@@ -120,8 +123,8 @@ import XCTest
         tap("playlists.open"); open("Not filled yet"); shoot("album empty")
         key("1", .command); open("Pictures")
         menu("Landscape 1.jpg", "Add to Album…"); shoot("add to album"); leave()
-        menu("Landscape 1.jpg", "Thumbnail…"); wait(2); shoot("thumbnail editor"); leave(); leave()
-        menu("Landscape 1.jpg", "Move To…"); wait(1); shoot("move to"); leave()
+        menu("Landscape 1.jpg", "Picture", "Choose Picture…"); wait(2); shoot("thumbnail editor"); leave(); leave()
+        menu("Landscape 1.jpg", "Copy & Move", "Move To…"); wait(1); shoot("move to"); leave()
         menu("Landscape 1.jpg", "Get Info"); wait(1); shoot("get info"); leave()
         menu("Holiday 2026", "Folder Picture…"); wait(1); shoot("folder picture"); leave()
         tap("pictureGroups.open"); shoot("picture groups"); leave()

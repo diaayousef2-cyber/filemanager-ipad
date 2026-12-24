@@ -42,13 +42,14 @@ final class WebPageContainer: UIView {
             self.bars = bars; self.inset = newHeight
             // An already half-collapsed bar may not publish a settled value until the next drag.
             barsShown = bars.visibility >= 0.5
-            applyInsets()
+            // In the layout that follows, not now: SwiftUI is updating its views, and the page answers by scrolling.
+            setNeedsLayout()
             following = bars.$visibility.sink { [weak self] visibility in
                 guard let self, visibility <= 0.001 || visibility >= 0.999 else { return }
                 barsShown = visibility >= 0.999
                 applyInsets()
             }
-        } else if self.inset != newHeight { self.inset = newHeight; applyInsets() }
+        } else if self.inset != newHeight { self.inset = newHeight; setNeedsLayout() }
     }
 
     private func applyInsets() {

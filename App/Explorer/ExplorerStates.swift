@@ -9,7 +9,7 @@ struct ExplorerBackdrop: View {
         ZStack { state }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // The same calm light in every folder; an album has the color it was given.
-            .pageBackground(model.display.tint ?? Design.Topic.calm.color)
+            .pageBackground().environment(\.pageLight, model.display.tint)
     }
     @ViewBuilder private var state: some View {
         let context = model.listingContext, source = model.source

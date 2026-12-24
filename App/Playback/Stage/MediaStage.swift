@@ -124,7 +124,7 @@ import FileManagerCore
             }
             if let following { live.drag = StageLive.Drag(id: item.id, frame: following) }
             // A file dropped on a dock has taken the place its preview showed.
-            if side != nil { clearDrop() }
+            if side != nil { clearDrop(); preview.releaseZone() }
         } else {
             var replaced: UUID?
             apply { replaced = $0.openMain(item.id) }

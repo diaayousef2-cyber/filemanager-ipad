@@ -39,7 +39,7 @@ extension BrowserModel {
     }
 
     func put(_ tab: BrowserTab, at index: Int) {
-        sessions[sessionIndex].tabs.insert(tab, at: max(0, min(tabs.count, index)))
+        sessions[sessionIndex].tabs.insert(tab, at: BrowserTabPins.place(index, pinned: tab.isPinned, count: tabs.count(where: \.isPinned), total: tabs.count))
         if !incognito { save() }
     }
 
@@ -100,7 +100,7 @@ extension BrowserModel {
     func duplicateTab(_ id: UUID) {
         guard var entry = tabs.first(where: { $0.id == id }) else { return }
         entry.id = UUID()
-        entry.opener = nil
+        entry.opener = nil; entry.pinned = nil
         if let history = pageHistory(id), hasRoom { keepInteraction(history, for: entry.id) }
         insertTab(entry, after: id)
     }
@@ -117,7 +117,8 @@ extension BrowserModel {
         case .others: closing = tabs.filter { $0.id != id }
         case .all: closing = tabs
         }
-        close(closing, in: sessionIndex, remember: true)
+        // A pinned tab closes only by itself.
+        close(scope == .this ? closing : BrowserTabPins.closing(closing, pinned: \.isPinned), in: sessionIndex, remember: true)
     }
 
     func closeTabs(_ ids: Set<UUID>) {
@@ -205,12 +206,35 @@ extension BrowserModel {
         pages[id] = nil
     }
 
+    /// Pins a tab at the end of the circles, or puts it back at the start of the strip. A pinned tab is in no group.
+    func setPinned(_ on: Bool, for id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }), tabs[index].isPinned != on else { return }
+        var session = sessions[sessionIndex]
+        session.selected = selectedTab
+        var tab = session.tabs.remove(at: index)
+        tab.pinned = on ? true : nil
+        if on { tab.group = nil }
+        // The end of the one kind is the start of the other.
+        session.tabs.insert(tab, at: session.tabs.count(where: \.isPinned))
+        sessions[sessionIndex] = session
+        if !incognito { save() }
+    }
+    /// Gives a tab another place among those of its kind.
+    func arrange(_ id: UUID, to place: Int) {
+        guard let from = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let kind = tabs[from].isPinned ? pinnedTabs : stripTabs
+        guard let old = kind.firstIndex(where: { $0.id == id }), kind.indices.contains(place), old != place,
+              let target = tabs.firstIndex(where: { $0.id == kind[place].id }) else { return }
+        moveTabs(from: IndexSet(integer: from), to: place > old ? target + 1 : target)
+    }
+
     func moveTabs(from source: IndexSet, to destination: Int) {
         guard !source.isEmpty, source.allSatisfy({ tabs.indices.contains($0) }), (0...tabs.count).contains(destination) else { return }
         let id = selectedTab
         var group = sessions[sessionIndex]
         group.selected = id
         group.tabs.move(fromOffsets: source, toOffset: destination)
+        group.tabs = BrowserTabPins.ordered(group.tabs, pinned: \.isPinned)
         if group.tabs != tabs { sessions[sessionIndex] = group; if !incognito { save() } }
     }
 

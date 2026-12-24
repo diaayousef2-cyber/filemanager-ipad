@@ -58,6 +58,8 @@ import FileManagerCore
     var finalStorageCapture: Task<Void, Never>?
     var batchTimer: Task<Void, Never>?
     var landingTimer: Task<Void, Never>?
+    /// What the address begins with the next time it is edited ("w ").
+    var addressStart: String?
     /// The iPad's dark mode, which pages set to match the iPad follow.
     var systemDark = UITraitCollection.current.userInterfaceStyle == .dark
     var interactionStates: [UUID: Any] = [:]
@@ -215,6 +217,9 @@ import FileManagerCore
 
     var sessionIndex: Int { sessions.firstIndex(where: { $0.id == selectedSession }) ?? 0 }
     var tabs: [BrowserTab] { sessions[sessionIndex].tabs }
+    /// The circles before the strip, and the tabs in it.
+    var pinnedTabs: [BrowserTab] { tabs.filter(\.isPinned) }
+    var stripTabs: [BrowserTab] { tabs.filter { !$0.isPinned } }
     var groups: [BrowserTabGroup] { sessions[sessionIndex].groups ?? [] }
     var selectedTab: UUID { sessions[sessionIndex].selected.flatMap { id in tabs.contains(where: { $0.id == id }) ? id : nil } ?? tabs[0].id }
     var activeTab: BrowserTab { tabs.first(where: { $0.id == selectedTab }) ?? tabs[0] }

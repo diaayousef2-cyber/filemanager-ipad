@@ -198,7 +198,7 @@ struct ShieldScopeRulesSection: View {
                     Spacer(minLength: 0)
                     FactChip(field == .popups ? (settings.popups == .block ? "Block All" : value ? "Smart" : "Allow") : value ? "On" : "Off", tint: value ? Design.success : Design.Topic.calm.color)
                 }
-                .swipeActions { Button("Clear", systemImage: "xmark", role: .destructive) { model.setShieldSwitch(field, nil, scope: scope, privately: privately) } }
+                .swipeActions { SwipeRemove("Clear", symbol: "xmark") { model.setShieldSwitch(field, nil, scope: scope, privately: privately) } }
             }
             ForEach(ShieldRuleDraft.Kind.allCases) { kind in
                 let writable = BrowserModel.editableRule(kind.keyPath, privately: privately)
@@ -214,7 +214,7 @@ struct ShieldScopeRulesSection: View {
                     .frame(minHeight: 44, alignment: .leading)
                     .swipeActions {
                         if writable {
-                            Button("Delete", systemImage: "trash", role: .destructive) {
+                            SwipeRemove("Delete", symbol: "trash") {
                                 model.editRuleValues(kind.keyPath, scope: scope, privately: privately, owner: owner) { $0.removeAll { $0 == value } }
                             }
                         }

@@ -250,7 +250,10 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
         dropSpot = id
         reconfigureVisible()
     }
-    private func setDock(_ side: StageDockSide?) { if model.stage.preview.dropZone != side { model.stage.preview.dropZone = side } }
+    private func setDock(_ side: StageDockSide?) {
+        guard !model.stage.preview.zoneHeld, model.stage.preview.dropZone != side else { return }
+        model.stage.preview.dropZone = side
+    }
 
     /// One media file of this library dragged to an edge of the app: the side it would dock on,
     /// as a picture that plays it over and over.
@@ -314,7 +317,13 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
         guard currentRows else { endDrop(); return }
         if session.localDragSession != nil {
             guard isOwn(session) else { endDrop(); return }
-            if let dock { endDrop(); model.openLoopingPicture(dock.entry, dock: dock.side); return }
+            if let dock {
+                endDrop()
+                model.stage.preview.holdZone(dock.side)
+                grow(coordinator, into: dock.side)
+                model.openLoopingPicture(dock.entry, dock: dock.side)
+                return
+            }
             let rows = model.draggedEntries
             let effect = effect(pointed?.target)
             switch effect {
@@ -333,6 +342,21 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
         case .album(let album?): importDropped(files, into: model.creationTarget, arrival: model.arrival(in: album))
         case .album(nil), .trash: return
         }
+    }
+    /// The dragged picture grows into the place its window takes.
+    private func grow(_ coordinator: UICollectionViewDropCoordinator, into side: StageDockSide) {
+        guard let item = coordinator.items.first else { return }
+        let seen = CGRect(origin: collectionView.contentOffset, size: container.bounds.size), part: CGFloat = 0.4
+        var area = seen
+        switch side {
+        case .leading: area.size.width *= part
+        case .trailing: area.origin.x += seen.width * (1 - part); area.size.width *= part
+        case .top: area.size.height *= part
+        case .bottom: area.origin.y += seen.height * (1 - part); area.size.height *= part
+        }
+        let tile = model.draggedEntries.first.flatMap { indexPath(for: $0.id) }.flatMap { collectionView.layoutAttributesForItem(at: $0)?.size } ?? CGSize(width: 180, height: 180)
+        let scale = min(3, max(1, min(area.width / max(1, tile.width), area.height / max(1, tile.height))))
+        coordinator.drop(item.dragItem, to: UIDragPreviewTarget(container: collectionView, center: CGPoint(x: area.midX, y: area.midY), transform: CGAffineTransform(scaleX: scale, y: scale)))
     }
     /// The dragged pictures sink into the folder they were dropped on.
     private func land(_ coordinator: UICollectionViewDropCoordinator, on id: String?) {

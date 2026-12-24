@@ -8,14 +8,13 @@ struct ExplorerView: View {
     var body: some View {
         ExplorerCanvas(header: header)
             .ignoresSafeArea(.container)
-            // One quiet fade under the buttons; the automatic style jumped between a hard line and a blur while scrolling.
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .pageBackground(Design.Topic.calm.color)
+            .pageBackground()
             .overlay(alignment: .top) { DragStrip(header: header) }
             .overlay(alignment: .bottom) { SelectionBar() }
             .modifier(ExplorerChrome(header: header))
             .modifier(ExplorerSearch())
             .modifier(ExplorerUpkeep())
+            .environment(\.pageLight, model.display.tint)
     }
 }
 
@@ -183,8 +182,13 @@ private struct ExplorerSearch: ViewModifier {
     func body(content: Content) -> some View {
         @Bindable var model = model
         content
-            .searchable(text: $model.search, tokens: $model.searchTokens, suggestedTokens: $suggestions, prompt: prompt) { token in
+            .searchable(text: $model.search, tokens: $model.searchTokens, prompt: prompt) { token in
                 Label(token.title, systemImage: token.symbol)
+            }
+            // A list of its own: the system's lies on glass and cannot be read over pictures.
+            .overlay(alignment: .topTrailing) {
+                ZStack { if focused, !suggestions.isEmpty { tokens.arrives(y: -10, scale: 0.94, anchor: .top) } }
+                    .motion(Design.Motion.quick, value: focused).motion(Design.Motion.quick, value: suggestions)
             }
             .searchFocused($focused)
             .searchScopes($model.searchEverywhere) {
@@ -197,6 +201,24 @@ private struct ExplorerSearch: ViewModifier {
             .onChange(of: model.searchFocusRequest) { _, _ in focused = true }
             // ⌘F lives on the explorer itself, so the browser's own ⌘F (find in page) is never shadowed.
             .shortcut("Find", "f") { focused = true }
+    }
+    private var tokens: some View {
+        VStack(spacing: 0) {
+            ForEach(suggestions.prefix(8)) { token in
+                Button {
+                    Haptics.select()
+                    model.searchTokens.append(token); model.search = ""
+                } label: {
+                    Label(token.title, systemImage: token.symbol).foregroundStyle(Color.primary).lineLimit(1)
+                        .padding(.horizontal, Design.Space.l).frame(maxWidth: .infinity, minHeight: Design.Size.touch, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.pressCard).hoverEffect(.highlight)
+                .accessibilityIdentifier("search.token." + token.id)
+            }
+        }
+        .padding(.vertical, Design.Space.xs).frame(width: 280)
+        .floatingPanel()
+        .padding(.trailing, Design.Space.xl).padding(.top, Design.Space.xs)
     }
     private var prompt: String {
         if model.searchEverywhere { return "Search everywhere" }

@@ -34,7 +34,10 @@ struct AddressEditor: UIViewRepresentable {
             let coordinator = context.coordinator
             Task { @MainActor [weak view, weak coordinator] in
                 guard let view, let coordinator, view.window != nil, !view.isFirstResponder, coordinator.editor.focused else { return }
-                if view.becomeFirstResponder() { view.selectedTextRange = view.textRange(from: view.beginningOfDocument, to: view.endOfDocument) }
+                guard view.becomeFirstResponder() else { return }
+                // An address is replaced by what is typed; a shortcut ("w ") is gone on with.
+                let start = view.text.hasSuffix(" ") ? view.endOfDocument : view.beginningOfDocument
+                view.selectedTextRange = view.textRange(from: start, to: view.endOfDocument)
             }
         } else if !focused, view.isFirstResponder {
             // Never during SwiftUI's update: the keyboard's notifications start another update inside this one, and the

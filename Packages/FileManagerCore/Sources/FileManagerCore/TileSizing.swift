@@ -26,59 +26,149 @@ public enum TileSize {
     static var all: [Double] { Array(stride(from: range.lowerBound, through: range.upperBound, by: 1)) }
 }
 
-/// Tiles that change size under the fingers. The list lays its tiles out only a few times on the way; between that
-/// they are drawn larger or smaller (`scale`), exactly as large as the fingers ask for. Laid out anew, they look as
-/// large as the moment before: only their order across the row changes.
+/// One section of tiles that change size under the fingers. Its tiles stand in as many columns as fit beside each
+/// other, from the leading edge, exactly as large as the fingers ask for; what is left of the row stays free until
+/// another column fits. The list lays them out as large as that number of columns allows and they are drawn smaller
+/// (`scale`), so nothing is laid out while the number stays the same, and never is a tile cut at the edge.
 public struct TileSizing: Equatable, Sendable {
-    /// The wanted size at the start.
-    public let base: Double
-    private let first: Double
-    /// How wide the tiles become at the ends of the range: with few of them side by side that is not the size itself.
-    private let ends: ClosedRange<Double>
-    /// How wide the tiles under the fingers look now, a little past those ends when the fingers go on.
+    /// How the tiles stood when it began.
+    public let first: TileFit
+    /// How they are laid out now.
+    public private(set) var fit: TileFit
+    /// The sizes the ends of the range give: least and most columns, and the smallest and largest tile.
+    private let columns: ClosedRange<Int>, ends: ClosedRange<Double>
+    private let width: Double, inset: Double, spacing: Double?
+    /// How wide the tiles look now.
     public private(set) var visual: Double
-    /// The size the list is laid out for.
-    public private(set) var laid: Double
-    private var laidSide: Double
 
-    /// Drawn tiles stay between these times their laid out size. Below the first the edges of the screen would be
-    /// empty; above the second tiles near the fingers would push too many others out of view.
-    public static let least = 0.96, most = 1.45
+    /// Tiles as wide as the row allows hold on a little while the fingers go on, so that trembling fingers do not
+    /// switch between two numbers of columns.
+    public static let hold = 1.04
 
-    /// - Parameter side: how wide tiles become for a wanted size, for the row under the fingers.
-    public init(base: Double, side: (Double) -> Double) {
-        self.base = max(1, base); first = max(1, side(self.base))
-        let low = max(1, side(TileSize.range.lowerBound)), high = max(1, side(TileSize.range.upperBound))
-        ends = min(low, first)...max(high, first)
-        visual = first; laid = self.base; laidSide = first
+    /// - Parameters:
+    ///   - spacing: between the tiles; nil when it follows their size (`TileLook`).
+    ///   - fit: how the section is laid out for a wanted size.
+    public init(base: Double, width: Double, inset: Double, spacing: Double? = nil, fit: (Double) -> TileFit) {
+        let now = fit(base), small = fit(TileSize.range.lowerBound), large = fit(TileSize.range.upperBound)
+        first = now; self.fit = now; visual = now.side
+        self.width = width; self.inset = inset; self.spacing = spacing
+        columns = min(large.columns, now.columns)...max(small.columns, now.columns)
+        ends = min(small.side, now.side)...max(large.side, now.side)
     }
-    /// What the fingers ask for, as a wanted size.
-    public var wanted: Double { base * visual / first }
-    public var scale: Double { visual / laidSide }
-
-    /// - Parameter ratio: how many times farther apart the fingers are than at the start.
-    public mutating func follow(ratio: Double) { if ratio.isFinite, ratio > 0 { ask(base * ratio) } }
-    /// Past the ends of the range it gives less and less.
-    public mutating func ask(_ size: Double) {
-        guard size.isFinite, size > 0 else { return }
-        let next = first * size / base, low = ends.lowerBound, high = ends.upperBound
-        visual = next > high ? high * pow(next / high, 0.25) : next < low ? low * pow(next / low, 0.25) : next
+    /// What the size is multiplied by, within the ends: past the smallest it gives less and less, past the largest nothing.
+    public func held(_ ratio: Double) -> Double {
+        guard ratio.isFinite, ratio > 0 else { return visual / first.side }
+        let next = first.side * ratio
+        return (next < ends.lowerBound ? ends.lowerBound * pow(next / ends.lowerBound, 0.2) : min(ends.upperBound, next)) / first.side
     }
-    /// The size to lay out now; nil while drawing the present tiles larger or smaller will do.
-    public func next(side: (Double) -> Double) -> Double? {
-        let scale = scale, visual = visual
-        guard scale < Self.least || scale > Self.most else { return nil }
-        var best: (size: Double, off: Double)?
-        for size in TileSize.all {
-            let width = max(1, side(size))
-            // Growing: as large as fits into what is seen, so nothing jumps back. Shrinking: room to go on shrinking.
-            if scale > 1 { guard width <= visual + 0.01, width > laidSide * 1.03 else { continue } } else { guard width < laidSide * 0.97 else { continue } }
-            let off = abs(log(width / (scale > 1 ? visual : visual / 1.2)))
-            if best == nil || off < best!.off - 1e-9 { best = (size, off) }
+    /// - Parameter ratio: of the section under the fingers, from its `held`.
+    public mutating func follow(ratio: Double) {
+        guard ratio.isFinite, ratio > 0 else { return }
+        visual = min(ends.upperBound, max(1, first.side * ratio))
+    }
+    /// How large the laid out tiles are drawn.
+    public var scale: Double { min(1, visual / fit.side) }
+    /// The layout to change to; nil while this one will do.
+    public var next: TileFit? {
+        var now = fit
+        while now.columns > columns.lowerBound, visual > now.side * Self.hold { now = tiles(now.columns - 1) }
+        while now.columns < columns.upperBound {
+            let more = tiles(now.columns + 1)
+            guard visual <= more.side else { break }
+            now = more
         }
-        return best?.size
+        return now.columns == fit.columns ? nil : now
     }
-    public mutating func laidOut(_ size: Double, side: Double) { laid = size; laidSide = max(1, side) }
+    public mutating func lay() { if let next { fit = next } }
+    /// How much more of the page than usual has to be laid out so that it is still full just before the next layout.
+    public var reserve: Double {
+        guard fit.columns < columns.upperBound else { return max(1, 1 / scale) * 1.05 }
+        return max(1 / scale, fit.side / tiles(fit.columns + 1).side) * 1.02
+    }
+    private func tiles(_ count: Int) -> TileFit {
+        if count == first.columns { return first }
+        let rough = (width - inset * 2) / Double(count)
+        return TileFit(columns: count, width: width, spacing: spacing ?? TileLook.spacing(wanted: rough), inset: inset)
+    }
+    /// The room between the laid out tiles.
+    public var gap: Double { Self.gap(fit, width: width, inset: inset) }
+    public static func gap(_ fit: TileFit, width: Double, inset: Double) -> Double {
+        fit.columns > 1 ? max(0, (width - inset * 2 - fit.side * Double(fit.columns)) / Double(fit.columns - 1)) : 0
+    }
+    /// The wanted size to keep once the fingers are up: the tiles stay in the rows they are in and only fill them.
+    /// Where the row is not full anyway, the size nearest to what is seen.
+    public func landing(count: Int, base: Double, fit: (Double) -> TileFit) -> Double {
+        let wanted = base * visual / first.side, target = count >= self.fit.columns ? self.fit.side : visual
+        return TileSize.landing(on: target, wanted: wanted, base: base) { fit($0).side }
+    }
+    /// Whether a tile that is `lead` rows from the row that is held stays there. The others fade out and in.
+    public static func stays(_ item: Int, from old: Int, to new: Int, held: Int?) -> Bool {
+        let before = item / max(1, old) - (held.map { $0 / max(1, old) } ?? 0), after = item / max(1, new) - (held.map { $0 / max(1, new) } ?? 0)
+        return before == after
+    }
+}
+
+/// A page whose tiles are drawn smaller than they are laid out, everything between them as it is: where each place of
+/// the layout is drawn, counted from the top of the page.
+public struct TilePage: Equatable, Sendable {
+    /// The rows of one section, without its title.
+    public struct Rows: Equatable, Sendable {
+        public let top: Double, bottom: Double, scale: Double
+        public init(top: Double, bottom: Double, scale: Double) { self.top = top; self.bottom = max(top, bottom); self.scale = scale }
+    }
+    public let rows: [Rows]
+    /// - Parameter rows: from the top down.
+    public init(_ rows: [Rows]) { self.rows = rows }
+
+    /// Where a place of the layout is drawn.
+    public func drawn(_ y: Double) -> Double {
+        var less = 0.0
+        for part in rows {
+            guard y > part.top else { break }
+            less += (min(y, part.bottom) - part.top) * (1 - part.scale)
+        }
+        return y - less
+    }
+    /// The place of the layout that is drawn there.
+    public func laid(_ y: Double) -> Double {
+        var less = 0.0
+        for part in rows {
+            guard y > part.top - less else { break }
+            let height = (part.bottom - part.top) * part.scale
+            if y < part.top - less + height { return part.top + (y - part.top + less) / part.scale }
+            less += (part.bottom - part.top) * (1 - part.scale)
+        }
+        return y + less
+    }
+    /// What the list scrolls to, as drawn. The page never leaves its ends, so nothing springs back afterwards.
+    /// - Parameters:
+    ///   - held: the drawn place that stays at `point` on screen. Nil: the title is in view, and everything above the
+    ///     tiles stays where it is at `start`.
+    public static func offset(held: Double?, point: Double, start: Double, content: Double, height: Double, top: Double, bottom: Double) -> Double {
+        min(max(-top, content - height + bottom), max(-top, held.map { $0 - point } ?? start))
+    }
+}
+
+/// Tiles of a section that are not equally high. Rows align at the top of their pictures. A name in two lines makes
+/// only its own row taller, and a tile whose picture is lower than its neighbor's ends below its own text.
+public struct TileRows: Equatable, Sendable {
+    public struct Frame: Equatable, Sendable { public let column: Int, top: Double, height: Double }
+    public let tiles: [Frame]
+    public let height: Double
+    /// - Parameters:
+    ///   - pictures: the height of each tile's picture.
+    ///   - texts: what each tile needs below and around it.
+    public init(columns: Int, gap: Double, pictures: [Double], texts: [Double]) {
+        let columns = max(1, columns), count = min(pictures.count, texts.count)
+        var tiles: [Frame] = [], top = 0.0, index = 0
+        tiles.reserveCapacity(count)
+        while index < count {
+            let row = index..<min(count, index + columns), text = texts[row].max() ?? 0
+            for item in row { tiles.append(Frame(column: item - index, top: top, height: pictures[item] + text)) }
+            top += (pictures[row].max() ?? 0) + text + gap; index = row.upperBound
+        }
+        self.tiles = tiles; height = max(0, top - gap)
+    }
 }
 
 extension TileFit {
@@ -115,7 +205,7 @@ public struct TileLook: Equatable, Sendable {
     public init(side: Double) {
         let part = Self.part(side)
         self.side = side.isFinite ? (side / 8).rounded() * 8 : TileSize.usual
-        padding = (3 + 7 * part).rounded(); radius = (10 + 12 * part).rounded()
+        padding = (3 + 4 * part).rounded(); radius = (10 + 12 * part).rounded()
         name = side < 84 ? .tiny : side < 112 ? .small : side < 144 ? .medium : .full
         showsFact = side >= 112; plain = side < 96
     }

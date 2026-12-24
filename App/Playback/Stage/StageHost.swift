@@ -1,6 +1,21 @@
 import SwiftUI
 import FileManagerCore
 
+/// The app beside a dock that opens or closes: already laid out for its new room, it slides from the old one.
+private struct RoomChange: ViewModifier {
+    let room: CGRect
+    @State private var way = CGSize.zero
+    func body(content: Content) -> some View {
+        content.offset(way).onChange(of: room) { old, new in
+            let x = old.minX - new.minX, y = old.minY - new.minY
+            // A divider moves it in small steps, which follow the finger. A turned iPad changes the other sides too.
+            guard !Design.Motion.reduced, old.width > 1, abs(x) > 24 || abs(y) > 24 else { return }
+            way = CGSize(width: x, height: y)
+            DispatchQueue.main.async { withAnimation(Design.Motion.resolved(Design.Motion.move)) { way = .zero } }
+        }
+    }
+}
+
 /// The app's window content with the media stage over it. Docked pictures take their side of the
 /// screen and the app (explorer, browser, document) lives in what they leave; a full-screen player
 /// covers the app, and floating pictures and the shelf float over everything.
@@ -47,11 +62,13 @@ struct StageHost<Content: View, Preview: View>: View {
             .padding(.bottom, max(0, safe.maxY - layout.content.maxY))
             .opacity(hidden && !stage.revealing ? 0 : 1)
             .allowsHitTesting(!covering)
-            // Live while a finger moves a divider or a picture; animated when the stage changes.
-            .animation(pending.state == nil ? Design.Motion.resolved(Design.Motion.move) : nil, value: layout.content)
+            // Laid out once, for its new room, and moved there as a whole: live while a finger moves a divider.
+            .transaction(value: layout.content) { $0.animation = nil }
+            .modifier(RoomChange(room: layout.content.cgRect))
+            .background { PageBackground() }
             // Always there, so that the first window can grow out of what was tapped too. Empty, it is nothing.
             MediaStageView(stage: stage, live: stage.live, layout: layout, base: base, full: full, safe: safe)
-            DropZoneHint(side: pending.dropZone, area: layout.content, full: full)
+            DropZoneHint(side: pending.dropZone, area: layout.content, full: full, taken: !layout.docks.isEmpty)
             DragRefusalView(content: layout.content.cgRect, safe: safe.cgRect, full: full.cgRect)
         } }
         .background {

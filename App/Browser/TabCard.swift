@@ -97,7 +97,7 @@ struct TabCard: View {
             .rotationEffect(.degrees(reduceMotion ? 0 : Double(swipe) / 60), anchor: .bottom)
             .opacity(1 - min(0.7, abs(swipe) / 300))
             .simultaneousGesture(DragGesture(minimumDistance: 24).onChanged { value in
-                guard abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                guard !tab.isPinned, abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
                 swipe = value.translation.width
             }.onEnded { value in
                 if swipe != 0, abs(swipe) > 120 || abs(value.predictedEndTranslation.width) > 280 {
@@ -122,6 +122,7 @@ struct TabCard: View {
         return HStack(spacing: Design.Space.s) {
             SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 18)
             if page.audible || page.muted { Image(systemName: page.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.caption).foregroundStyle(page.muted ? Color.secondary : Design.accent).accessibilityLabel(page.muted ? "Muted" : "Playing sound") }
+            if tab.isPinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
             Text(tab.title).font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
             Menu { BrowserTabActions(model: model, tab: tab, newGroup: newGroup) } label: {
@@ -129,11 +130,13 @@ struct TabCard: View {
                     .frame(width: 40, height: 40).contentShape(Rectangle())
             }
             .accessibilityLabel("Actions for \(tab.title)").accessibilityIdentifier("overview.actions")
-            Button { model.closeTab(tab.id) } label: {
-                Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary)
-                    .frame(width: 40, height: 40).contentShape(Rectangle())
+            if !tab.isPinned {
+                Button { model.closeTab(tab.id) } label: {
+                    Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                        .frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close \(tab.title)").accessibilityIdentifier("overview.close")
             }
-            .accessibilityLabel("Close \(tab.title)").accessibilityIdentifier("overview.close")
         }
         .buttonStyle(.press)
         .padding(.leading, Design.Space.m).dynamicTypeSize(...DynamicTypeSize.xxxLarge)

@@ -40,6 +40,34 @@ import XCTest
         }
     }
 
+    func testPinnedTabsStayFirstAndSurviveClosingTheOthers() throws {
+        let (browser, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for number in 1...4 { browser.newTab(url: URL(string: "https://site\(number).example/"), background: true) }
+        let ids = browser.tabs.map(\.id), group = BrowserTabGroup(name: "Group", tint: BrowserTabGroup.Tint.allCases[0])
+        browser.sessions[browser.sessionIndex].groups = [group]
+        browser.setGroup(group.id, for: ids[2])
+        browser.setPinned(true, for: ids[2]); browser.setPinned(true, for: ids[4])
+        XCTAssertEqual(browser.pinnedTabs.map(\.id), [ids[2], ids[4]])
+        XCTAssertNil(browser.tab(ids[2])?.group, "a pinned tab leaves its group")
+        browser.setGroup(group.id, for: ids[2]); XCTAssertNil(browser.tab(ids[2])?.group)
+        browser.arrange(ids[4], to: 0)
+        XCTAssertEqual(browser.pinnedTabs.map(\.id), [ids[4], ids[2]])
+        XCTAssertTrue(browser.moveTab(ids[0], beside: ids[4], after: false))
+        XCTAssertEqual(browser.tabs.prefix(2).map(\.id), [ids[4], ids[2]], "nothing moves in before them")
+        browser.closeTabs(named: ids[0], scope: .others)
+        XCTAssertEqual(Set(browser.tabs.map(\.id)), [ids[0], ids[2], ids[4]])
+        browser.closeTab(ids[4]); browser.reopenTab()
+        XCTAssertEqual(browser.pinnedTabs.map(\.id), [ids[4], ids[2]], "it comes back pinned")
+        browser.setPinned(false, for: ids[4])
+        XCTAssertEqual(browser.stripTabs.first?.id, ids[4], "back at the start of the strip")
+        // Sessions saved before, and with the new word.
+        let old = try JSONDecoder().decode(BrowserTab.self, from: Data(#"{"id":"00000000-0000-0000-0000-000000000001","title":"A","address":"https://a.example/"}"#.utf8))
+        XCTAssertFalse(old.isPinned)
+        let kept = try JSONDecoder().decode(BrowserTab.self, from: JSONEncoder().encode(try XCTUnwrap(browser.tab(ids[2]))))
+        XCTAssertTrue(kept.isPinned)
+    }
+
     func testAddressRoutingAndScopedTabOrder() throws {
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }

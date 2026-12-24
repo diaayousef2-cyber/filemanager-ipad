@@ -40,10 +40,8 @@ import FileManagerCore
 
     // Section headers on screen, to know which one is held at the top.
     var supplements = NSHashTable<ExplorerSupplement>.weakObjects()
-    /// Picture sides of the gallery sections (photos, videos) and tile sides, from the last layout pass.
-    var gallerySides: [FileKind: CGFloat] = [:]
-    /// Tile sides by section kind (nil: not grouped), from the last layout pass.
-    var tileSides: [FileKind?: CGFloat] = [:]
+    /// Which names need two lines.
+    let names = NameWidths()
     /// The width the sections were laid out for.
     var layoutWidth: CGFloat = 0
     /// Tiles that change size under the fingers or a slider (ExplorerCoordinator+Sizing.swift).
@@ -128,6 +126,8 @@ import FileManagerCore
             view.register(ExplorerSupplement.self, forSupplementaryViewOfKind: kind, withReuseIdentifier: kind)
         }
         view.alwaysBounceVertical = true
+        // The page draws one fade of its own under the bar (`softTop`). The system's grew a hard band under a title held there.
+        view.topEdgeEffect.isHidden = true
         view.keyboardDismissMode = .onDrag
         view.allowsMultipleSelection = true
         view.allowsSelectionDuringEditing = true
@@ -140,7 +140,8 @@ import FileManagerCore
         view.accessibilityIdentifier = "explorer.items"
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
-            guard let self else { return }
+            // Only one finger pulls the list to read it again.
+            guard let self, !self.claim.claimed, self.resizing == nil else { refresh?.endRefreshing(); return }
             Task { await self.model.refresh(); refresh?.endRefreshing() }
         }, for: .valueChanged)
         view.refreshControl = refresh
@@ -202,15 +203,14 @@ import FileManagerCore
     }
     func cellState(_ entry: ExplorerEntry) -> ExplorerCellState {
         var style = state.style
-        style.tileSize = laidSize
         style.gallery = state.gallery && shown.layout == .grid && (entry.kind == .image || entry.kind == .video)
-        let folders = state.gallery && entry.folder, side = tileSides[state.gallery ? entry.kind : nil] ?? CGFloat(style.tileSize)
-        let gallery = gallerySides[entry.kind] ?? CGFloat(style.tileSize)
-        let look = TileLook(side: Double(shown.layout == .list ? TileSize.usual : style.gallery ? gallery : side))
-        style.pictureSide = shown.layout == .list ? 44 : pictureSide(entry, gallery: style.gallery)
+        let section = shown.layout == .list ? nil : indexPath(for: entry.id)?.section
+        let side = section.map { CGFloat(laidFit(section: $0, width: layoutWidth).side) } ?? CGFloat(style.tileSize)
+        let look = TileLook(side: Double(shown.layout == .list ? TileSize.usual : side)), artwork = shown.listing.artwork[entry.id]
+        style.pictureSide = shown.layout == .list ? 44 : pictureSide(entry, section: section, gallery: style.gallery)
         return ExplorerCellState(entry: entry, style: style, selected: state.selection.contains(entry.id),
-                                 highlighted: state.highlighted == entry.id, cut: state.cut.contains(entry.id), artwork: shown.listing.artwork[entry.id], tint: state.tint,
-                                 targeted: dropSpot == entry.id, refused: refusedSpot == entry.id, lifted: lifting && model.dragging.contains(entry.id), look: look, pictureHeight: shown.layout == .list ? nil : TileMetrics.pictureHeight(side: side, folders: folders, look: look),
+                                 highlighted: state.highlighted == entry.id, cut: state.cut.contains(entry.id), artwork: artwork, tint: state.tint,
+                                 targeted: dropSpot == entry.id, refused: refusedSpot == entry.id, lifted: lifting && model.dragging.contains(entry.id), look: look, pictureHeight: shown.layout == .list ? nil : TileMetrics.pictureHeight(side: side, share: TileMetrics.share(entry, artwork: artwork), look: look),
                                  columns: shown.layout == .list && columns)
     }
     /// Wide enough for date, size and kind beside the name, at ordinary text sizes.

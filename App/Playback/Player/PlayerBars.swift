@@ -53,9 +53,9 @@ private struct PlayerTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(item.title).font(Design.Typography.panel).lineLimit(1).accessibilityAddTraits(.isHeader)
-            if let note = item.file.entry.annotation?.note { FileDescriptionLine(text: note) }
             HStack(spacing: Design.Space.s) {
-                if let place { Text(place).lineLimit(1) }
+                // One quiet line: where it stands in its queue, else what was written about it.
+                if let line = place ?? item.file.entry.annotation?.note { Text(line.replacing("\n", with: " ")).lineLimit(1) }
                 if let sleep = stage.sleep {
                     Label {
                         if let deadline = stage.sleepDeadline { Text(timerInterval: Date.now...max(Date.now, deadline), countsDown: true) } else { Text(sleep == .endOfItem ? "After this" : sleep.title) }

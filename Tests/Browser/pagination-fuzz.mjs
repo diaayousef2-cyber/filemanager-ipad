@@ -146,14 +146,14 @@ try {
   assert.equal(clicks, 1);
 } finally { nested.window.close(); }
 // Runs a list page whose next pages come from `pages` (path → HTML); returns the window to inspect.
-async function browse(first, pages, { start = '/list', calls = 1, setup } = {}) {
-  const dom = new JSDOM(first, { url: 'https://fixture.example' + start, runScripts: 'outside-only', pretendToBeVisual: true });
+async function browse(first, pages, { start = '/list', calls = 1, setup, host = 'https://fixture.example' } = {}) {
+  const dom = new JSDOM(first, { url: host + start, runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
   const requested = [], results = [];
   window.TextDecoder = TextDecoder;
   window.fmPagingPatience = 0;
   window.fetch = async address => {
-    const path = address.replace('https://fixture.example', '');
+    const path = address.replace(host, '');
     requested.push(path);
     const reply = new Response(pages[path] ?? '', { status: path in pages ? 200 : 404, headers: { 'Content-Type': 'text/html' } });
     Object.defineProperty(reply, 'url', { value: address });
@@ -181,6 +181,67 @@ const shop = (from, to, next) => `<header>Shop</header><main><aside><ul><li><a h
   assert.equal(image.src, 'https://fixture.example/img/11.jpg', 'lazy pictures get their real address');
   assert.ok(!image.className.includes('lazy'));
   window.close();
+}
+// Google's ordinary results as they stood on 24 December 2026 (its blocks and class names, invented words): results in
+// `#rso` between empty blocks and boxes that need scripts, a row of cards above them, the pager below.
+{
+  const result = (n, picture = true) => `<div class="MjjYud"></div><div class="MjjYud"><div class="A6K0A"><div class="wHYlTd Ww4FFb"><div class="N54PNb"><a href="https://site${n}.example/"><h3>Title ${n}</h3></a>${picture ? `<img src="data:image/png;base64,AAAA">` : ''}<div>Words about ${n}</div></div></div></div></div>`;
+  const span = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => result(from + i, i % 2 === 0)).join('');
+  const questions = '<div class="ULSxyf"><div class="MjjYud"><div data-q="Why?">Why?</div><div data-q="How?">How?</div><a href="/search?q=why">More</a></div></div>';
+  const carousel = '<div id="top" class="trap">' + Array.from({ length: 12 }, (_, i) => `<div class="card"><a href="https://video${i}.example/">${'A long title of a card in a row '.repeat(12)}</a><img src="data:image/png;base64,AAAA"></div>`).join('') + '</div>';
+  const page = (body, at, last, { dir = 'ltr', words = ['Next'], empty = false } = {}) => {
+    const digits = n => dir === 'rtl' ? n.toLocaleString('ar-EG') : String(n);
+    const numbers = Array.from({ length: last }, (_, i) => i + 1 === at ? `<td class="here"><span></span>${digits(i + 1)}</td>` : `<td class="other"><a class="fl" href="/search?q=lights&start=${i * 10}&sa=N" aria-label="Page ${i + 1}"><span></span>${digits(i + 1)}</a></td>`).join('');
+    return `<!doctype html><html dir="${dir}"><body><div id="main"><div id="center_col">${carousel}<div id="search"><div id="rso">${empty ? '' : body}</div></div>
+      <div id="botstuff"><div id="bres"><a href="/search?q=more">More searches</a></div><div role="navigation"><h1>Pages</h1><table><tbody><tr><td></td>${numbers}${at < last ? `<td><a id="pnnext" href="/search?q=lights&start=${at * 10}&sa=N"><span>${words[0]}</span></a></td>` : ''}</tr></tbody></table></div></div></div></div></body></html>`;
+  };
+  // Boxes as a browser would lay them out: one under the other; the cards of the row stand beside each other in a closed box.
+  const laidOut = window => {
+    window.innerWidth = 1210;
+    const all = () => [...window.document.querySelectorAll('body *')];
+    window.Element.prototype.getBoundingClientRect = function () {
+      const row = this.closest('.trap'), blank = !this.textContent.trim() && !this.querySelector('img') && this.localName !== 'img';
+      const order = this === window.document.documentElement ? 0 : all().indexOf(this), height = this === window.document.documentElement ? 5000 : blank ? 0 : 20;
+      const left = row && row !== this ? [...row.children].indexOf(this) * 160 : 0, width = row && row !== this ? 150 : 650, top = row ? 10 : order * 20;
+      return { top, left, width, height, bottom: top + height, right: left + width };
+    };
+  };
+  for (const dir of ['ltr', 'rtl']) {
+    const options = { dir, words: [dir === 'rtl' ? 'التالية' : 'Next'] }, messages = [];
+    const { window, document, results } = await browse(page(span(1, 9) + questions, 1, 3, options), {
+      '/search?q=lights&start=10&sa=N': page(span(9, 18), 2, 4, options), '/search?q=lights&start=20&sa=N': page(span(19, 27), 3, 4, options),
+      '/search?q=lights&start=30&sa=N': page('', 4, 4, { ...options, empty: true }),
+    }, { start: '/search?q=lights', host: 'https://www.google.com', calls: 4, setup: window => { laidOut(window); window.webkit = { messageHandlers: { pagination: { postMessage: value => messages.push(value) } } }; } });
+    assert.deepEqual(results, [true, true, false, false], dir);
+    const titles = [...document.querySelectorAll('#rso h3')].map(title => title.textContent);
+    assert.deepEqual(titles, Array.from({ length: 27 }, (_, i) => `Title ${i + 1}`), 'every result once, in the results’ own block');
+    assert.equal(document.querySelectorAll('#top .card').length, 12, 'nothing joins the row of cards');
+    assert.ok(document.querySelector('#rso').compareDocumentPosition(document.querySelector('[role=navigation]')) & 4, 'the pager stands below');
+    const pager = [...document.querySelectorAll('[role=navigation] td')].filter(cell => /\p{Nd}/u.test(cell.textContent));
+    assert.equal(pager.length, 4); assert.ok(!pager[2].querySelector('a') && pager[1].querySelector('a'), 'it shows the page that was reached');
+    assert.equal(document.querySelector('#pnnext'), null, 'an empty page ends the list');
+    assert.deepEqual(messages.filter(value => value?.joined).map(value => value.joined), [2, 3]);
+    assert.equal(messages.filter(value => value?.ended).length, 1); assert.ok(!messages.some(value => value?.failed));
+    window.close();
+  }
+}
+// Entries nobody would see are taken out again, and the browser says so once.
+{
+  const boxes = hidden => window => {
+    window.Element.prototype.getBoundingClientRect = function () {
+      const joined = Number(this.dataset?.id ?? 0) > 6 || this.localName === 'section';
+      const height = this === window.document.documentElement ? 3000 : joined && hidden ? 0 : 40, top = Number(this.dataset?.id ?? 0) * 40;
+      return { top, left: 0, width: 700, height, bottom: top + height, right: 700 };
+    };
+  };
+  for (const hidden of [true, false]) {
+    const messages = [];
+    const { window, document, results } = await browse(shop(1, 6, '/list?page=2'), { '/list?page=2': shop(7, 12) }, { setup: window => { boxes(hidden)(window); window.webkit = { messageHandlers: { pagination: { postMessage: value => messages.push(value) } } }; } });
+    assert.deepEqual(results, [!hidden]);
+    assert.equal(document.querySelectorAll('.card').length, hidden ? 6 : 12); assert.equal(document.querySelectorAll('main > section').length, 0);
+    assert.equal(messages.filter(value => value?.failed).length, hidden ? 1 : 0); assert.ok(document.querySelector('.pagination a[rel=next]'), 'the website’s own link stays');
+    window.close();
+  }
 }
 // "Next" under an article goes to another article: nothing is loaded.
 for (const link of ['<a rel="next" href="/2026/12/another-story">Another story</a>', '<a class="next" href="/about">Next</a>', '<a rel="next" href="/news/901234">Next</a>']) {

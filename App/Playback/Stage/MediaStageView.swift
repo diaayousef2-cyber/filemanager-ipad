@@ -27,7 +27,7 @@ struct MediaStageView: View {
                 // The dock's ground takes files dragged from the explorer, like its pictures do.
                 if let area = shown.docks[side] {
                     DockDropArea(drop: stage.dockDropActions(side, layout: base))
-                        .frame(width: area.width, height: area.height).offset(x: area.x, y: area.y).zIndex(1)
+                        .frame(width: area.width, height: area.height).transition(DockOpening(side: side)).offset(x: area.x, y: area.y).zIndex(1)
                 }
             }
             ForEach(stage.state.windows) { window in
@@ -41,7 +41,7 @@ struct MediaStageView: View {
                     DockDivider(stage: stage, live: live, side: side, area: area, full: full, active: live.divider?.side == side).zIndex(900)
                 }
             }
-            SnapArea(target: landing(shown), bounds: full.cgRect).zIndex(950)
+            SnapArea(target: landing(shown), bounds: full.cgRect, taken: !docks.isEmpty).zIndex(950)
             if !stage.state.minimized.isEmpty {
                 ShelfView(stage: stage, live: live, full: full, safe: safe, open: live.shelfOpen, center: ShelfView.center(live: live, safe: safe),
                           quiet: stage.state.covering && !live.controlsVisible && !live.shelfOpen).zIndex(1000)

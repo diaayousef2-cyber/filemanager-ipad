@@ -42,7 +42,7 @@ struct FolderPicture: View {
             let width = min(bounds.size.width, bounds.size.height * 1.28), height = width / 1.28
             let raised = open || press?.pressed == true
             ZStack(alignment: .bottom) {
-                FolderBack().fill(LinearGradient(colors: [look.tint.mix(with: .black, by: 0.12), look.tint.mix(with: .black, by: 0.38)], startPoint: .top, endPoint: .bottom))
+                FolderBack().fill(LinearGradient(colors: [look.tint.mix(with: .black, by: 0.12), look.tint.mix(with: .black, by: 0.24)], startPoint: .top, endPoint: .bottom))
                     .frame(height: height * 0.82)
                 contents(width, height, raised: raised)
                 front(width, height, raised: raised)
@@ -115,7 +115,7 @@ struct FolderPicture: View {
         let shape = RoundedRectangle(cornerRadius: width * 0.075, style: .continuous)
         let tall = height * (peek?.pictures.isEmpty == false ? 0.28 : filled ? 0.33 : 0.66)
         return shape
-            .fill(LinearGradient(colors: [look.tint.mix(with: .white, by: 0.26), look.tint.mix(with: .white, by: 0.02)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .fill(LinearGradient(colors: [look.tint.mix(with: .white, by: 0.2), look.tint], startPoint: .topLeading, endPoint: .bottomTrailing))
             // Light from above, along the upper edge.
             .overlay { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: max(0.75, width * 0.008)) }
             .overlay(alignment: .bottomLeading) { marks(height).padding(.horizontal, width * 0.06).padding(.vertical, height * 0.065) }
@@ -147,12 +147,12 @@ struct ChosenCover: View {
     @Environment(PressState.self) private var press: PressState?
     var body: some View {
         GeometryReader { bounds in
-            let side = min(bounds.size.width, bounds.size.height / 1.07), raised = open || press?.pressed == true
+            let side = min(bounds.size.width, bounds.size.height / TileMetrics.coverShare), raised = open || press?.pressed == true
             ZStack(alignment: .bottom) {
                 if album {
-                    RoundedRectangle.rounded(side * 0.08).fill(tint.mix(with: .black, by: 0.12)).frame(width: side * 0.88, height: side).frame(height: side * 1.07, alignment: .top)
+                    RoundedRectangle.rounded(side * 0.08).fill(tint.mix(with: .black, by: 0.12)).frame(width: side * 0.88, height: side).frame(height: side * TileMetrics.coverShare, alignment: .top)
                 } else {
-                    FolderBack().fill(LinearGradient(colors: [tint, tint.mix(with: .black, by: 0.25)], startPoint: .top, endPoint: .bottom)).frame(width: side, height: side * 1.07)
+                    FolderBack().fill(LinearGradient(colors: [tint, tint.mix(with: .black, by: 0.25)], startPoint: .top, endPoint: .bottom)).frame(width: side, height: side * TileMetrics.coverShare)
                 }
                 TileImage(entry: entry, style: style, model: model, symbolSize: side * 0.3)
                     .frame(width: side, height: side).clipShape(.rounded(side * 0.08))
@@ -217,7 +217,7 @@ struct AlbumStack: View {
     }
     var body: some View {
         GeometryReader { bounds in
-            let side = min(bounds.size.height, bounds.size.width / 1.12), print = side * 0.8
+            let side = min(bounds.size.height, bounds.size.width), print = side * 0.86
             let raised = open || press?.pressed == true, prints = prints
             ZStack {
                 ForEach(Array((0..<3).reversed()), id: \.self) { index in
@@ -236,8 +236,8 @@ struct AlbumStack: View {
     private static func place(_ index: Int, raised: Bool) -> (x: CGFloat, y: CGFloat, turn: Double) {
         switch index {
         case 0: (0, raised ? -0.02 : 0.02, 0)
-        case 1: (raised ? 0.16 : 0.085, raised ? -0.05 : -0.03, raised ? 13 : 7)
-        default: (raised ? -0.16 : -0.085, raised ? -0.05 : -0.03, raised ? -13 : -7)
+        case 1: (raised ? 0.07 : 0.035, raised ? -0.03 : -0.02, raised ? 9 : 5)
+        default: (raised ? -0.07 : -0.035, raised ? -0.03 : -0.02, raised ? -9 : -5)
         }
     }
     @ViewBuilder private func card(_ index: Int, _ prints: [ExplorerEntry], _ side: CGFloat) -> some View {

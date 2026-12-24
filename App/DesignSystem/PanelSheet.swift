@@ -80,6 +80,9 @@ struct PanelSheet<Content: View>: View {
                 .navigationBarTitleDisplayMode(.inline)
         }
         .environment(\.insidePanel, true)
+        .environment(\.onPage, false)
+        // To the edge of the panel, also while the keyboard comes and goes and where a page ends early.
+        .presentationBackground { PageBackground() }
         .interactiveDismissDisabled(unsaved || confirm?.busy == true)
         .alert("Discard your changes?", isPresented: $asking) {
             Button("Discard Changes", role: .destructive) { if let next = afterDiscard { afterDiscard = nil; next() } else { leave() } }

@@ -124,9 +124,9 @@ extension AlbumSource {
         let model = model, style = album?.style(for: ref)
         // The picture shown: chosen from another file, or its own.
         let picture = model.listing.artwork[entry.id] ?? entry, visual = picture.kind == .image || picture.kind == .video
-        var list = [ItemAction("itemPicture", "Choose Picture…", "photo.on.rectangle") { model.albumSheet = .picture(ref, album: id) }]
+        var list = [ItemAction("itemPicture", "Another File’s Picture…", "photo.on.rectangle") { model.albumSheet = .picture(ref, album: id) }]
         if visual {
-            list.append(ItemAction("itemThumbnail", "Edit Picture…", "crop") { model.editAlbumPicture(id, item: ref) })
+            list.append(ItemAction("itemThumbnail", "Choose Picture…", "crop") { model.editAlbumPicture(id, item: ref) })
             list.append(ItemAction("setCover", "Set as Album Cover", "rectangle.stack.fill") {
                 var cover = AlbumCover(source: style?.artwork?.source ?? ref, thumbnail: picture.thumbnailIdentity == nil ? nil : picture.thumbnail)
                 if picture.thumbnailIdentity != nil, picture.thumbnail == nil { cover.automaticThumbnail = true }
@@ -134,7 +134,7 @@ extension AlbumSource {
             })
         }
         if let style, style.thumbnailData != nil || style.automaticThumbnail == true || style.artwork != nil {
-            list.append(ItemAction("itemOriginalPicture", "Use Original Picture", "arrow.counterclockwise") {
+            list.append(ItemAction("itemOriginalPicture", "Back to the File’s Own Picture", "arrow.counterclockwise") {
                 model.changeAlbum(id, said: "The original’s picture is back") { album in
                     guard var value = album.style(for: ref) else { return }
                     value.thumbnailData = nil; value.automaticThumbnail = nil; value.artwork = nil; album.setStyle(value)
@@ -154,7 +154,7 @@ extension AlbumSource {
         // The four standard folders stay where they are, also when an album refers to them.
         let fixed = entries.contains { $0.folder && $0.vaultID == nil && ($0.anchor || FolderSequence.anchors.contains($0.publicPath ?? "")) }
         let usual = fixed ? usual.filter { !["moveTo", "batchRename"].contains($0.id) } : usual
-        let model = model, titles = ["moveTo": "Move Original…", "thumbnail": one?.folder == true ? "Folder Picture…" : "Original’s Thumbnail…", "batchRename": "Rename Originals…"]
+        let model = model, titles = ["moveTo": "Move Original…", "thumbnail": one?.folder == true ? "Picture of the Original Folder…" : "Picture of the Original File…", "batchRename": "Rename Originals…"]
         var list: [ItemAction] = []
         if let one { list.append(ItemAction("reveal", "Show in Folder", "folder") { model.revealOriginal(one) }) }
         if let one, !fixed { list.append(ItemAction("renameOriginal", "Rename Original…", "pencil.line") { model.prompt = .rename(one) }) }

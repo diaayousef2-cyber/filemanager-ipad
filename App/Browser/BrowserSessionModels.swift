@@ -30,7 +30,11 @@ struct BrowserTab: Identifiable, Codable, Equatable {
     var popup: BrowserPopupAttribution?
     /// The window it is open in, when that is not the leading one (`BrowserModel+Windows.swift`).
     var window: UUID?
-    private enum CodingKeys: String, CodingKey { case id, title, address, options, group, opener, popup, window }
+    /// A circle before the strip that only its own menu closes; nil: an ordinary tab. (Nothing to do with pages that are
+    /// kept in memory.)
+    var pinned: Bool?
+    var isPinned: Bool { pinned == true }
+    private enum CodingKeys: String, CodingKey { case id, title, address, options, group, opener, popup, window, pinned }
 }
 
 extension BrowserTab {
@@ -42,7 +46,8 @@ extension BrowserTab {
         self.init(id: try values.decode(UUID.self, forKey: .id), title: address == "about:blank" ? "New Tab" : (try? values.decode(String.self, forKey: .title)) ?? "New Tab",
                   address: address, options: try? values.decode(BrowserTabOptions.self, forKey: .options),
                   group: try? values.decode(UUID.self, forKey: .group), opener: try? values.decode(UUID.self, forKey: .opener),
-                  popup: try? values.decode(BrowserPopupAttribution.self, forKey: .popup), window: try? values.decode(UUID.self, forKey: .window))
+                  popup: try? values.decode(BrowserPopupAttribution.self, forKey: .popup), window: try? values.decode(UUID.self, forKey: .window),
+                  pinned: (try? values.decode(Bool.self, forKey: .pinned)) == true ? true : nil)
     }
 }
 

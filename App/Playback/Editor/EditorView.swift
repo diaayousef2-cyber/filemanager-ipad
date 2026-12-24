@@ -240,7 +240,7 @@ struct EditorLayout<Picture: View, Tools: View>: View {
             let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
                 picture.frame(maxWidth: .infinity, maxHeight: wide ? .infinity : max(220, geometry.size.height * 0.46))
-                tools.frame(width: wide ? min(420, geometry.size.width * 0.4) : nil).frame(maxWidth: wide ? nil : .infinity, maxHeight: .infinity)
+                tools.environment(\.onPage, true).frame(width: wide ? min(420, geometry.size.width * 0.4) : nil).frame(maxWidth: wide ? nil : .infinity, maxHeight: .infinity)
             }
         }
         .pageBackground(Design.Topic.videos.color)

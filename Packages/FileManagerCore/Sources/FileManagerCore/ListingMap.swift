@@ -143,6 +143,11 @@ public struct TileFit: Sendable, Equatable {
         columns = max(1, least, Int(min(512, (room + spacing) / (target + spacing))))
         side = max(1, (room - spacing * Double(columns - 1)) / Double(columns))
     }
+    /// Exactly this many tiles side by side.
+    public init(columns: Int, width: Double, spacing: Double, inset: Double) {
+        self.columns = max(1, columns)
+        side = max(1, ((width.isFinite ? width : 1) - inset * 2 - spacing * Double(self.columns - 1)) / Double(self.columns))
+    }
 }
 
 /// Finds a name by some of its letters in order ("nf" finds "New Folder"). Higher is better; nil when they do

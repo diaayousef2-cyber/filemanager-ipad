@@ -31,7 +31,7 @@ import UIKit
                 let still = grows ? nil : part.flatMap { cell.resizableSnapshotView(from: $0, afterScreenUpdates: false, withCapInsets: .zero) }
                 places[id] = Place(frame: part.map { $0.offsetBy(dx: frame.minX, dy: frame.minY) } ?? frame, picture: still)
             }
-            if !kept || grows, leaving.count < 24, let still = cell.snapshotView(afterScreenUpdates: false) { leaving.append((still, frame)) }
+            if !kept || grows, leaving.count < 60, let still = cell.snapshotView(afterScreenUpdates: false) { leaving.append((still, frame)) }
         }
         self.heads = heads.filter { $0.window != nil }.map { head in
             let layer = head.layer.presentation() ?? head.layer

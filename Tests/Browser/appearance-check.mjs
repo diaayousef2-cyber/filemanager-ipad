@@ -48,4 +48,20 @@ for (let shade=255; shade>=0; shade--) {
 }
 page.body.style.backgroundColor='rgb(255, 255, 255)'; page.notify(); page.tick();
 page.scheme.matches=false; page.scheme.change(); page.tick(); assert.equal(page.flag(),undefined);
+// Pictures on a darkened page: line drawings turn with it, others that may be transparent get the light ground they had.
+{
+  const { createRequire } = await import('node:module');
+  const { JSDOM } = createRequire(new URL('../../.tools/node-shield/package.json', import.meta.url))('jsdom');
+  const { readFileSync } = await import('node:fs');
+  const script = readFileSync(new URL('../../App/Browser/Scripts/BrowserAppearance.js', import.meta.url), 'utf8');
+  const { window } = new JSDOM(`<body style="background-color:rgb(255,255,255)"><img id="a" src="https://x.test/E.svg/220px-E.svg.png"><img id="b" src="https://x.test/logo.png?1">
+    <img id="c" src="https://x.test/photo.jpg"><div style="background-color:rgb(20,20,20)"><img id="d" src="https://x.test/white.png"></div></body>`, { runScripts: 'outside-only', pretendToBeVisual: true });
+  window.matchMedia = () => ({ matches: true, addEventListener() {} });
+  window.CSSStyleSheet = class { replaceSync() {} };
+  Object.defineProperty(window.document, 'adoptedStyleSheets', { value: [], writable: true });
+  window.eval(script);
+  assert.equal(window.document.documentElement.getAttribute('data-fm-dark-page'), 'page');
+  assert.deepEqual(['a', 'b', 'c', 'd'].map(id => window.document.getElementById(id).getAttribute('data-fm-drawing')), ['turn', 'ground', null, null]);
+  window.close();
+}
 console.log('Document-start browser appearance: parser timing, native themes, P3, 256 shade transitions and coalescing passed.');

@@ -71,8 +71,8 @@ struct FolderArtwork: View {
     var body: some View {
         if let album = entry.albumID {
             if let artwork, model.playlists.first(where: { $0.id == album })?.cover != nil {
-                ChosenCover(entry: artwork, tint: tint ?? Design.accent, album: true, open: targeted, style: style, model: model)
-            } else { AlbumStack(tint: tint ?? Design.accent, smart: entry.childCount == nil, peek: peek, cover: artwork, open: targeted, style: style, model: model) }
+                ChosenCover(entry: artwork, tint: tint ?? Design.color(FolderTone.standard), album: true, open: targeted, style: style, model: model)
+            } else { AlbumStack(tint: tint ?? Design.color(FolderTone.standard), smart: entry.childCount == nil, peek: peek, cover: artwork, open: targeted, style: style, model: model) }
         } else {
             let look = tone.map { FolderLook(entry, tone: $0) } ?? FolderLook(entry, model: model), filled = (entry.childCount ?? 0) > 0
             if artwork != nil || entry.annotation?.folderArtwork != nil {
@@ -142,10 +142,10 @@ private struct FolderTile: View {
     var body: some View {
         let entry = state.entry
         PeekReader(entry, model: model, active: !state.style.obscured) { peek in
-            let tint = entry.albumID != nil ? state.tint ?? Design.accent : FolderLook(entry, model: model).tint
-            TileCard(state: state, tint: tint) {
+            let tint = entry.albumID != nil ? state.tint ?? Design.color(FolderTone.standard) : FolderLook(entry, model: model).tint
+            // Softly: the folder itself is the color on the page.
+            TileCard(state: state, tint: tint.opacity(0.55)) {
                 FolderArtwork(entry: entry, artwork: state.artwork, peek: peek, style: state.style, model: model, tint: state.tint, targeted: state.targeted)
-                    .padding(.horizontal, state.look.padding * 0.6).padding(.top, state.look.padding * 0.6)
             }
         }
     }
@@ -172,7 +172,6 @@ private struct TileCard<Picture: View>: View {
             if !style.hidesStandardNames {
                 VStack(alignment: look.plain ? .center : .leading, spacing: Design.Space.xxs) {
                     Text(style.displayName(entry)).font(look.font).lineLimit(2).foregroundStyle(Color.primary)
-                    Spacer(minLength: 0)
                     if look.showsFact {
                         Text(state.subtitle).monospacedDigit().lineLimit(1).contentTransition(.numericText()).font(.caption).foregroundStyle(Color.secondary)
                     }
@@ -181,7 +180,7 @@ private struct TileCard<Picture: View>: View {
                     }
                 }
                 .multilineTextAlignment(look.plain ? .center : .leading)
-                .padding(.horizontal, look.plain ? 0 : Design.Space.xs).padding(.top, look.showsFact ? Design.Space.s : Design.Space.xs)
+                .padding(.horizontal, look.plain ? 0 : Design.Space.xs).padding(.top, TileMetrics.nameTop(look))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: look.plain ? .top : .topLeading)
             }
         }
@@ -350,8 +349,11 @@ struct ExplorerSectionHeader: View {
                 .motion(Design.Motion.quick, value: collapsed)
         }
         .padding(.leading, Design.Space.s).padding(.trailing, Design.Space.m).frame(minHeight: 40 * scale)
-        return Group { if pin.pinned { face.floatingGlass() } else { face } }
+        // Always the same quiet capsule once it is held: a ground of its own, so that it reads over any picture.
+        return face
+            .background { Capsule().fill(Design.panel.opacity(0.94)).overlay { Capsule().strokeBorder(Design.border, lineWidth: 0.75) }.elevation(.raised).opacity(pin.pinned ? 1 : 0) }
             .motion(Design.Motion.fade, value: pin.pinned)
+            .motion(Design.Motion.settle, value: scale)
             .padding(.vertical, Design.Space.xs).contentShape(Rectangle()).contentShape(.hoverEffect, Capsule()).hoverEffect(.highlight)
     }
 }
@@ -362,14 +364,22 @@ struct ExplorerSectionHeader: View {
 enum TileMetrics {
     static let inset: CGFloat = 16
     static let galleryGap: CGFloat = 2
-    /// Folders are wider than high.
-    static func pictureHeight(side: CGFloat, folders: Bool, look: TileLook) -> CGFloat { max(1, ((side - look.padding * 2) * (folders ? 0.78 : 1)).rounded(.down)) }
-    /// The picture, two lines of name, the detail line and the location line, at the current text size.
-    @MainActor static func tileHeight(side: CGFloat, folders: Bool, look: TileLook, style: TileStyle, traits: UITraitCollection) -> CGFloat {
-        func line(_ textStyle: UIFont.TextStyle) -> CGFloat { UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traits).lineHeight }
-        var height = look.padding * 2 + pictureHeight(side: side, folders: folders, look: look)
-        if !style.hidesStandardNames { height += (look.showsFact ? Design.Space.s : Design.Space.xs) + line(look.textStyle) * 2 + (look.showsFact ? Design.Space.xs + line(.caption1) : 0) }
+    /// How high a drawn folder is for its width, and a chosen picture with the edge of its folder above it.
+    static let folderShare: CGFloat = 0.78, coverShare: CGFloat = 1.06
+    /// How high the picture of an item is for its width: it always fills the width of its tile.
+    static func share(_ entry: ExplorerEntry, artwork: ExplorerEntry?) -> CGFloat {
+        guard entry.folder else { return 1 }
+        if artwork != nil || entry.annotation?.folderArtwork != nil { return coverShare }
+        return entry.albumID == nil ? folderShare : 1
+    }
+    static func pictureHeight(side: CGFloat, share: CGFloat, look: TileLook) -> CGFloat { max(1, ((side - look.padding * 2) * share).rounded(.down)) }
+    static func nameTop(_ look: TileLook) -> CGFloat { look.showsFact ? 6 : Design.Space.xs }
+    /// Everything but the picture, for a name of so many lines: the margins, the name, the detail line and the location line, at the current text size.
+    static func textHeight(look: TileLook, style: TileStyle, traits: UITraitCollection, lines: Int) -> CGFloat {
+        func line(_ textStyle: UIFont.TextStyle) -> CGFloat { ceil(UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traits).lineHeight) }
+        var height = look.padding * 2
+        if !style.hidesStandardNames { height += nameTop(look) + line(look.textStyle) * CGFloat(lines) + (look.showsFact ? Design.Space.xxs + line(.caption1) : 0) }
         if style.showsLocations, look.showsFact { height += Design.Space.xxs + line(.caption2) }
-        return ceil(height + 2)
+        return ceil(height + 1)
     }
 }

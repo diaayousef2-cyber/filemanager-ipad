@@ -97,7 +97,7 @@ struct PopupManager: View {
             ForEach(matching) { rule in
                 RowLabel(rule.targetLabel, detail: rule.scopeLabel, symbol: action == .block ? "hand.raised.fill" : "checkmark.shield.fill", tint: action == .block ? Design.danger : Design.success)
                 .swipeActions {
-                    Button("Delete", systemImage: "trash", role: .destructive) { model.removePopupRule(rule.id, temporary: temporary) }
+                    SwipeRemove("Delete", symbol: "trash") { model.removePopupRule(rule.id, temporary: temporary) }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     flipButton(rule)

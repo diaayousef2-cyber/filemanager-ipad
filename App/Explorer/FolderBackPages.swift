@@ -160,9 +160,9 @@ struct FolderBackUnderlay: View {
         // Pictures in memory only.
         style.presentationVisible = false; style.gallery = false; style.selecting = false
         style.pictureSide = layout == .list ? 44 : 0
-        let look = TileLook(side: style.tileSize), folders = key.grouped && entry.folder
-        return ExplorerCellState(entry: entry, style: style, selected: false, highlighted: false, cut: false, artwork: pages.artwork(key)[entry.id], look: look,
-                                 pictureHeight: layout == .list ? nil : TileMetrics.pictureHeight(side: style.tileSize, folders: folders, look: look))
+        let look = TileLook(side: style.tileSize), artwork = pages.artwork(key)[entry.id]
+        return ExplorerCellState(entry: entry, style: style, selected: false, highlighted: false, cut: false, artwork: artwork, look: look,
+                                 pictureHeight: layout == .list ? nil : TileMetrics.pictureHeight(side: style.tileSize, share: TileMetrics.share(entry, artwork: artwork), look: look))
     }
     private func grid(_ entries: [ExplorerEntry]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: style.tileSize), spacing: TileLook.spacing(wanted: style.tileSize))], alignment: .leading, spacing: TileLook.spacing(wanted: style.tileSize)) {

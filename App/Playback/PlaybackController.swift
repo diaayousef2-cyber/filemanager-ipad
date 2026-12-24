@@ -105,6 +105,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     /// A saved adaptive stream served over loopback.
     @Published var streamed = false
     @Published var videoSize = CGSize.zero
+    /// Its first picture is on screen. Until then the window shows the file's thumbnail.
+    @Published private(set) var pictured = false
+    func firstPicture() { if !pictured { pictured = true } }
     static let preferVLCKey = "preferVLC"
     /// Apple's decoder can play this file (so a VLC player may switch back).
     @Published var applePlayable = false

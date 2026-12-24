@@ -31,7 +31,8 @@ extension EnvironmentValues {
     private var visibilityQueued = false
     private var lastFastScroll: CFTimeInterval = 0
     @Published private(set) var allowsExtraction = true
-    var scrollingFast = false { didSet { if oldValue != scrollingFast { conditionsChanged() } } }
+    /// Told a moment later: the list also scrolls while SwiftUI updates its views, and nothing may be published then.
+    var scrollingFast = false { didSet { if oldValue != scrollingFast { Task { @MainActor in FlipbookClock.shared.conditionsChanged() } } } }
 
     private init() {
         let center = NotificationCenter.default

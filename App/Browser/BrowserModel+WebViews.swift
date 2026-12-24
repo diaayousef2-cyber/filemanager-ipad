@@ -111,7 +111,7 @@ extension BrowserModel {
         viewRecency.append(id)
     }
 
-    private var pinnedTabs: Set<UUID> {
+    private var awakeTabs: Set<UUID> {
         family.reduce(into: Set()) { $0.formUnion($1.visibleTabs); $0.formUnion($1.prompts.compactMap { $0.value.isEmpty ? nil : $0.key }) }
     }
 
@@ -119,11 +119,11 @@ extension BrowserModel {
     /// awake over the limit: their back and forward list would come back, the text would not.
     func evict(keeping id: UUID) async {
         var drafts = 0
-        for old in BrowserResidency.victims(recency: viewRecency, pinned: pinnedTabs.union([id]), limit: residentLimit) {
+        for old in BrowserResidency.victims(recency: viewRecency, pinned: awakeTabs.union([id]), limit: residentLimit) {
             guard let owner = family.first(where: { $0.views[old] != nil }), let view = owner.views[old] else { continue }
             if drafts < 3, await PageTouch.holdsDraft(view) { drafts += 1; continue }
             // The person can have come back to it, or closed it, meanwhile.
-            guard owner.views[old] === view, viewRecency.count > residentLimit + drafts, viewRecency.last != old, !pinnedTabs.contains(old) else { continue }
+            guard owner.views[old] === view, viewRecency.count > residentLimit + drafts, viewRecency.last != old, !awakeTabs.contains(old) else { continue }
             owner.unloadView(old, preserveHistory: true)
         }
     }
@@ -134,7 +134,7 @@ extension BrowserModel {
         icons.removeAll()
         HistoryPictures.removeAll()
         for id in forwardTabs.keys { forwardTabs[id]?.picture = nil }
-        for old in BrowserResidency.victims(recency: viewRecency.filter { views[$0] != nil }, pinned: pinnedTabs, limit: 0) { unloadView(old, preserveHistory: true) }
+        for old in BrowserResidency.victims(recency: viewRecency.filter { views[$0] != nil }, pinned: awakeTabs, limit: 0) { unloadView(old, preserveHistory: true) }
     }
 
     func discardInteraction(_ id: UUID) {

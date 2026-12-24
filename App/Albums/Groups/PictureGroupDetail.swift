@@ -75,7 +75,7 @@ struct PictureGroupDetailView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .swipeActions { Button("Remove", systemImage: "minus.circle", role: .destructive) { remove([member.id]) } }
+        .swipeActions { SwipeRemove("Remove", symbol: "minus.circle") { remove([member.id]) } }
         .contextMenu { Button("Remove from Group", systemImage: "minus.circle", role: .destructive) { remove([member.id]) } }
     }
 

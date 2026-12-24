@@ -347,7 +347,7 @@ import XCTest
         let app = launch("browser-controls/first")
         let menu = app.buttons["browser.actions"]
         XCTAssertTrue(app.webViews.links["Second page"].waitForExistence(timeout: 25))
-        menu.tap()
+        menu.tap(); app.buttons["Keep This Page"].tap()
         let add = app.buttons["menu.bookmark"]
         XCTAssertTrue(add.waitForExistence(timeout: 6))
         XCTAssertEqual(add.label, "Add Bookmark…")
@@ -359,7 +359,7 @@ import XCTest
         XCTAssertFalse(app.buttons["bookmark.delete"].exists)
         app.buttons["bookmark.save"].tap()
         XCTAssertTrue(app.buttons["bookmark.save"].waitForNonExistence(timeout: 6))
-        menu.tap()
+        menu.tap(); app.buttons["Keep This Page"].tap()
         XCTAssertTrue(add.waitForExistence(timeout: 6))
         XCTAssertEqual(add.label, "Edit Bookmark…")
         add.tap()
@@ -369,7 +369,7 @@ import XCTest
         attach("Edit bookmark", app: app)
         delete.tap()
         XCTAssertTrue(delete.waitForNonExistence(timeout: 6))
-        menu.tap()
+        menu.tap(); app.buttons["Keep This Page"].tap()
         XCTAssertTrue(add.waitForExistence(timeout: 6))
         XCTAssertEqual(add.label, "Add Bookmark…")
     }
@@ -488,7 +488,7 @@ import XCTest
         let app = launch("browser-controls/first")
         XCTAssertTrue(app.webViews.links["Second page"].waitForExistence(timeout: 25))
         let menu = app.buttons["browser.actions"]
-        menu.tap(); app.buttons["menu.bookmark"].tap()
+        menu.tap(); app.buttons["Keep This Page"].tap(); app.buttons["menu.bookmark"].tap()
         app.buttons["bookmark.save"].tap()
         XCTAssertTrue(app.buttons["bookmark.save"].waitForNonExistence(timeout: 5))
         menu.tap(); app.buttons["menu.bookmarks"].tap()

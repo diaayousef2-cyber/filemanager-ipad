@@ -71,6 +71,7 @@ extension BrowserModel {
             whole.tabs = WindowTabs.merged(leading: session.tabs, others: parts.map { ($0.window, $0.part.tabs) }, id: \.id, blank: Self.blank) { tab, window in
                 var tab = tab; tab.window = window; return tab
             }
+            whole.tabs = BrowserTabPins.ordered(whole.tabs, pinned: \.isPinned)
             whole.groups = Self.joined(session.groups, parts.flatMap { $0.part.groups ?? [] })
             return whole
         }
@@ -230,6 +231,7 @@ extension BrowserModel {
             // An empty session gives its only, empty tab up for them.
             if whole.tabs.count == 1, Self.blank(whole.tabs[0]), whole.id != lead.selectedSession { whole.tabs = []; whole.selected = moving[0].id }
             whole.tabs += moving.filter { !known.contains($0.id) }.map { var tab = $0; tab.window = nil; return tab }
+            whole.tabs = BrowserTabPins.ordered(whole.tabs, pinned: \.isPinned)
             whole.groups = Self.joined(whole.groups, session.groups ?? [])
             lead.sessions[place] = whole
         }

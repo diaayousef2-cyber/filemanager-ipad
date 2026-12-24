@@ -65,6 +65,12 @@ struct ExplorerCollectionView: UIViewRepresentable {
 /// chain only when no text field is first responder. Space previews, letters jump to names.
 final class ExplorerUICollectionView: UICollectionView {
     weak var coordinator: ExplorerCoordinator?
+    /// How far the list reaches below the screen while its tiles are drawn smaller. What lies behind them stays as it is.
+    var reach: CGFloat = 0
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if reach > 0, let back = backgroundView { back.frame.size.height = bounds.height - reach }
+    }
     override var canBecomeFirstResponder: Bool { true }
     /// The explorer takes first responder only for Edit commands from a hardware keyboard; UIKit
     /// would otherwise raise the on-screen keyboard for it (seen with every menu that opened).

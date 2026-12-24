@@ -37,7 +37,9 @@ private struct CurrentScreen: View {
                 .screenChange(scale: 0.96)
             }
         }
-        .background(Design.canvas.ignoresSafeArea())
+        // The ground of the pages themselves: whatever shows between the two has the color of the one that comes.
+        .background { PageBackground() }
+        .environment(\.pageLight, model.destination == .browser ? nil : model.display.tint)
     }
 }
 

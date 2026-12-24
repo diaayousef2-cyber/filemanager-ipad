@@ -51,7 +51,7 @@ struct TabOverview: View {
     }
 
     private var cards: [BrowserTab] {
-        model.tabs.filter { tab in
+        (model.pinnedTabs + model.stripTabs).filter { tab in
             (filter == nil || tab.group == filter) &&
             (query.isEmpty || tab.title.localizedCaseInsensitiveContains(query) || tab.address.localizedCaseInsensitiveContains(query))
         }
@@ -189,7 +189,7 @@ struct TabOverview: View {
                 .disabled(model.duplicateTabs.isEmpty)
             Button("Add Tabs to Reading List…", systemImage: "eyeglasses") { choosing = true }
                 .disabled(!model.tabs.contains { model.pageURL($0.id) != nil }).accessibilityIdentifier("overview.addReading")
-            if model.tabs.count > 1 {
+            if model.stripTabs.contains(where: { $0.id != model.selectedTab }) {
                 Button("Close Other Tabs", systemImage: "rectangle.on.rectangle.slash", role: .destructive) { Design.Motion.run { model.closeTabs(named: model.selectedTab, scope: .others) } }
                 Button("Close All Tabs", systemImage: "xmark.square", role: .destructive) { model.closeTabs(named: model.selectedTab, scope: .all) }
             }

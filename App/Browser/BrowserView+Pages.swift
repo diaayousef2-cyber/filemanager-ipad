@@ -60,8 +60,8 @@ extension BrowserView {
         return HStack(spacing: 0) {
             ForEach(ids, id: \.self) { tab in
                 BrowserPaneContent(model: model, tab: tab, focusAddress: { focusedAddress = tab }, present: present, topInset: inset)
-                    // Along the lower edge of the bars, or the top of the page while they are away.
-                    .overlay(alignment: .top) { LoadingLine(page: model.page(tab)).modifier(BrowserBarRoom(bars: model.bars, height: inset)) }
+                    // It runs along the open tab; while the bars are away, along the top of the page.
+                    .overlay(alignment: .top) { LoadingLine(page: model.page(tab)).modifier(WithoutBars(bars: model.bars)) }
                     .overlay(alignment: .top) {
                         if split != nil {
                             BrowserBarReveal(bars: model.bars, distance: inset, measured: { paneBarHeight = $0 }) {

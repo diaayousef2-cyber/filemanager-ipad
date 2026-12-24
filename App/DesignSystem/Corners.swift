@@ -50,6 +50,8 @@ import UIKit
     fileprivate(set) var trailing: CGFloat = 38
     fileprivate(set) var middle: CGFloat = 51
     @ObservationIgnored fileprivate var measuredMiddle = false
+    /// Where a bar's buttons stand, from the clock's height alone.
+    @ObservationIgnored fileprivate var usualMiddle: CGFloat = 51
     @ObservationIgnored private var measuredWidth: CGFloat = 0
     @ObservationIgnored private var settledLeading = false
     @ObservationIgnored private var settledTrailing = false
@@ -68,8 +70,10 @@ import UIKit
     /// outermost place counts: the buttons never move from page to page.
     fileprivate func measured(leading: CGFloat?, trailing: CGFloat?, middle: CGFloat, width: CGFloat) {
         func half(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
-        guard (20...120).contains(middle) else { return }
         if width != measuredWidth { measuredWidth = width; settledLeading = false; settledTrailing = false }
+        // A bar's buttons stand a little under the clock. Anything else is a bar on its way, or one laid out for a picture
+        // of the app switcher.
+        guard abs(middle - usualMiddle) <= 10 else { return }
         if self.middle != half(middle) { self.middle = half(middle) }
         measuredMiddle = true
         // Window controls can push the leading buttons in; anything further is a bar caught in a transition.
@@ -107,6 +111,7 @@ struct CornerRoom: Equatable {
     private unowned let corners: Corners
     fileprivate init(_ corners: Corners) { self.corners = corners }
     private var stageWatch: AnyCancellable?
+    private var returning: (any NSObjectProtocol)?
     private var shown = false, dragging = false, library = false, inBrowser = false, covering = false, bare = false
     private weak var model: AppModel?
     private weak var host: UIWindow?
@@ -115,10 +120,20 @@ struct CornerRoom: Equatable {
     func follow(_ model: AppModel, in host: UIWindow) {
         if self.host !== host {
             self.host = host
+            if let returning { NotificationCenter.default.removeObserver(returning) }
             windows.forEach { $0.isHidden = true }
             windows = []
             if let scene = host.windowScene {
                 corners.belong(to: scene)
+                // iPadOS moves small windows of its own accord while the app is away: back in place on return, and once more
+                // when everything has its final size.
+                returning = NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: scene, queue: .main) { [weak self] _ in
+                    Task { @MainActor in
+                        self?.arrange()
+                        try? await Task.sleep(for: .milliseconds(400))
+                        self?.arrange()
+                    }
+                }
                 windows = [CornerWindow(scene: scene, corners: corners, side: .leading, action: { [weak self] in self?.browse() }),
                            CornerWindow(scene: scene, corners: corners, side: .trailing, action: { [weak self] in self?.model?.lockFromCorner() })]
             }
@@ -163,9 +178,13 @@ struct CornerRoom: Equatable {
     /// Stands the windows at their corners; also after the window changed size.
     func arrange() {
         guard let host, host.bounds.width > 0 else { return }
-        if !corners.measuredMiddle {
-            let guess = max(host.safeAreaInsets.top, 0) + 27
-            if corners.middle != guess { corners.middle = guess }
+        // While the app is not in front, iPadOS lays it out for other sizes and without the clock.
+        let active = host.windowScene?.activationState == .foregroundActive
+        if active || !corners.measuredMiddle {
+            let usual = max(host.safeAreaInsets.top, 0) + 27
+            corners.usualMiddle = usual
+            // The clock's height has changed, or nothing was measured yet.
+            if !corners.measuredMiddle || abs(corners.middle - usual) > 10 { corners.measuredMiddle = false; if corners.middle != usual { corners.middle = usual } }
         }
         let rightToLeft = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
         for window in windows {
@@ -205,6 +224,7 @@ struct CornerRoom: Equatable {
         host.view.backgroundColor = .clear
         host.safeAreaRegions = []
         rootViewController = host
+        autoresizingMask = []
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
     override var canBecomeKey: Bool { false }
@@ -215,7 +235,7 @@ struct CornerRoom: Equatable {
         let frame = CGRect(x: centre.x - side / 2, y: centre.y - side / 2, width: side, height: side)
         guard self.frame != frame else { return }
         // A small correction glides; a new window size does not.
-        if !isHidden, abs(self.frame.midX - frame.midX) + abs(self.frame.midY - frame.midY) < 40 { Design.Motion.animate(.move) { self.frame = frame } }
+        if !isHidden, windowScene?.activationState == .foregroundActive, abs(self.frame.midX - frame.midX) + abs(self.frame.midY - frame.midY) < 40 { Design.Motion.animate(.move) { self.frame = frame } }
         else { self.frame = frame }
     }
 }
@@ -233,7 +253,11 @@ private struct CornerFace: View {
                 Button(action: action) {
                     Group {
                         if concealed { IconLabel(symbol: symbol).opacity(0) }
-                        else { IconLabel(symbol: symbol).floatingGlass(interactive: true).transition(.opacity) }
+                        else {
+                            // One sign gives way to the other as a whole; morphing drew half of each.
+                            ZStack { IconLabel(symbol: symbol).id(symbol).transition(.opacity) }.floatingGlass(interactive: true)
+                                .motion(Design.Motion.fade, value: symbol).transition(.opacity)
+                        }
                     }
                     .frame(width: Corners.size, height: Corners.size).contentShape(Circle())
                 }
@@ -337,7 +361,9 @@ private struct BarRoomReader: UIViewRepresentable {
         func read() {
             // While the browser's bars are gone they lie elsewhere, which says nothing about their place.
             guard let window, let corners = Corners.of(window), corners.standing, let room = corners.room(of: self) else { return }
-            let height = max(Design.Size.touch, 2 * (corners.middle - convert(bounds, to: window).minY))
+            // A bar at the top of the window begins under the clock, also while its screen still moves into place.
+            let place = convert(bounds, to: window).minY, clock = window.safeAreaInsets.top
+            let height = max(Design.Size.touch, 2 * (corners.middle - (abs(place - clock) < 60 && room != CornerRoom() ? clock : place)))
             if let last, last == (room, height) { return }
             last = (room, height)
             Task { @MainActor [weak self] in self?.changed?(room, height) }
@@ -403,6 +429,9 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .softTop()
+            // Under the clock too, from the first picture: the navigation stack's own ground is black.
+            .containerBackground(for: .navigation) { PageBackground() }
             .navigationBarBackButtonHidden(ownBack)
             .background {
                 // Follows the corners too: a corner that comes or goes changes what is measured.
@@ -481,10 +510,16 @@ private struct CornerProbe: UIViewRepresentable {
             return false
         }
         private func measure() {
-            guard let window else { return }
+            // Only what is in front and in its place tells: not a page under another, nor while the app is away.
+            guard let window, window.windowScene?.activationState == .foregroundActive else { return }
             var ancestor = superview
             while let view = ancestor, !(view is UINavigationBar) { ancestor = view.superview }
             guard let bar = ancestor else { return }
+            var moving: UIView? = bar
+            while let view = moving {
+                if view.isHidden || view.alpha < 0.99 || !view.transform.isIdentity || view.layer.animation(forKey: "position") != nil { return }
+                moving = view.superview
+            }
             let frame = bar.convert(bar.bounds, to: window)
             // Only the window's own bar tells: not a sheet's (as wide as a narrow window, but lower), nor one beside a docked player.
             guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1, !presented, !pushed else { return }

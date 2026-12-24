@@ -5,7 +5,7 @@ import XCTest
 /// The color of a folder goes where the folder goes.
 final class FolderToneTests: XCTestCase {
     func testWhichToneCounts() {
-        XCTAssertEqual(FolderTone.resolved(own: nil, library: nil), .slate)
+        XCTAssertEqual(FolderTone.resolved(own: nil, library: nil), .blue)
         XCTAssertEqual(FolderTone.resolved(own: nil, library: .sage), .sage)
         XCTAssertEqual(FolderTone.resolved(own: "rose", library: .sage), .rose)
         XCTAssertEqual(FolderTone.resolved(own: "ultraviolet", library: .sage), .sage, "a tone of a later version")

@@ -22,6 +22,15 @@ struct DockDropArea: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) { context.coordinator.drop = drop }
 }
 
+/// A dock's ground opens from the edge of the screen it belongs to and closes back into it, in step with the app beside it.
+struct DockOpening: Transition {
+    let side: StageDockSide
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let closed = !phase.isIdentity, anchor: UnitPoint = switch side { case .leading: .leading; case .trailing: .trailing; case .top: .top; case .bottom: .bottom }
+        content.scaleEffect(x: closed && side.column ? 0.001 : 1, y: closed && !side.column ? 0.001 : 1, anchor: anchor)
+    }
+}
+
 /// Where a dragged picture, a pulled player or a file from the explorer would land. Always in place: it grows out of
 /// the edge of the screen it belongs to, glides when the finger moves on, and closes back into its edge. It animates by
 /// itself, whatever changed the target; the picture under the finger is not part of it.
@@ -31,6 +40,8 @@ struct SnapArea: View {
     /// The whole stage, whose edges it grows out of.
     let bounds: CGRect
     var radius = Design.Radius.control
+    /// What was let go has taken the place: the mark fades where it is instead of closing.
+    var taken = false
     var label: (title: String, symbol: String)?
     @State private var shown: CGRect?
     @State private var visible = false
@@ -72,7 +83,7 @@ struct SnapArea: View {
         } else if let last = shown {
             Design.Motion.run(Design.Motion.quick) {
                 visible = false
-                if !Design.Motion.reduced { shown = edge(last) }
+                if !Design.Motion.reduced, !taken { shown = edge(last) }
             } then: { if target == nil, !visible { shown = nil } }
         }
     }
@@ -97,8 +108,11 @@ struct DropZoneHint: View {
     let side: StageDockSide?
     let area: StageRect
     let full: StageRect
+    /// A dock is there now.
+    let taken: Bool
     var body: some View {
-        SnapArea(target: side.map(frame), bounds: full.cgRect, radius: Design.Radius.panel, label: side.map { ($0.title, $0.symbol) })
+        // It grows out of the edge of the room the app has: beside a dock that is not the edge of the screen.
+        SnapArea(target: side.map(frame), bounds: area.cgRect, radius: Design.Radius.panel, taken: taken, label: side.map { ($0.title, $0.symbol) })
             .frame(width: full.width, height: full.height).ignoresSafeArea()
     }
     private func frame(_ side: StageDockSide) -> CGRect {

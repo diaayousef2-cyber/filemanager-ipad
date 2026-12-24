@@ -176,7 +176,7 @@ extension AppModel {
         "\(inVault)|\(destination.rawValue)|\(folder ?? "")|\(everywhere)"
     }
     var listingContext: String {
-        Self.listingContext(inVault: inVault, destination: destination, folder: breadcrumbs.last?.id, everywhere: searchingEverywhere)
+        Self.listingContext(inVault: inVault, destination: shownDestination, folder: breadcrumbs.last?.id, everywhere: searchingEverywhere)
     }
     /// Where a swipe from the leading edge goes: the level above in the path. Nil at the top level and in
     /// results from every folder (the listing springs back).

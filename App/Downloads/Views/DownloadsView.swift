@@ -42,13 +42,14 @@ struct DownloadsView: View {
         let listing = DownloadListing(center.entries, privately: privately, filter: filter, category: category, query: query, sort: sort)
         NavigationStack(path: $path) {
             list(listing)
-                .searchable(text: $query, prompt: "Name or site")
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name or site")
                 .appNavigationTitle(title) { bar(listing) }
                 .navigationBarTitleDisplayMode(.inline)
                 .safeAreaBar(edge: .bottom) { if selecting { selectionBar } }
                 .navigationDestination(for: UUID.self) { id in details(id) }
         }
         .environment(\.insidePanel, true)
+        .presentationBackground { PageBackground() }
         .environment(\.removeDownloads, { ids in askToRemove(ids, careful: !path.isEmpty) })
         .confirmation($asked)
         .sheet(item: $sheet, onDismiss: { let next = afterSheet; afterSheet = nil; next?() }) { sheet in panel(sheet) }

@@ -57,62 +57,76 @@ public struct BrowserBarScroll: Equatable, Sendable {
     private static func room(_ offset: Double, _ height: Double) -> Double { max(0, min(1, 1 - offset / height)) }
 }
 
-/// Tabs of one width in a strip. Those that do not fit wait in a small pile at either end; the selected
-/// one stops in front of its pile, so it can always be seen.
+/// Ordinary tabs in one strip, joined without gaps. They share it evenly, the open one a little wider for its close
+/// button; when they would get too narrow the strip scrolls. The open tab goes along until it reaches an end, stays there,
+/// shrinks to its icon and title, and the others pass beneath it, so it can always be seen.
 public struct BrowserTabStripLayout: Equatable, Sendable {
-    public static let gap = 5.0
-    public static let widths = 150.0...240.0
-    /// How far each tab of a pile looks out from under the next, and how many do.
-    public static let peek = 6.0, depth = 3
+    public static let narrowest = 123.0, extra = 44.0, stuck = 119.0
     public let count: Int
     public let selected: Int?
     public let viewport: Double
-    public let width: Double
+    /// Of an ordinary tab, and of the open one while it lies whole in the strip.
+    public let width: Double, active: Double
 
     public init(count: Int, selected: Int?, viewport: Double) {
         self.count = max(0, count)
         self.selected = selected.flatMap { (0..<max(0, count)).contains($0) ? $0 : nil }
         self.viewport = viewport.isFinite ? max(0, viewport) : 0
-        let most = min(Self.widths.upperBound, max(72, self.viewport - Self.peek * Double(Self.depth) * 2))
-        let share = (self.viewport - Self.gap * Double(max(0, count - 1))) / Double(max(1, count))
-        width = min(most, max(min(Self.widths.lowerBound, most), share))
+        let extra = self.selected == nil || count < 2 ? 0 : Self.extra
+        let share = (self.viewport - extra) / Double(max(1, count))
+        width = max(min(Self.narrowest, max(72, self.viewport)), share)
+        active = min(width + extra, max(self.viewport, 72))
     }
 
-    public var step: Double { width + Self.gap }
-    public var contentWidth: Double { count == 0 ? 0 : Double(count) * step - Self.gap }
+    public func width(_ index: Int) -> Double { index == selected ? active : width }
+    /// The leading edge of a tab, counted from the first.
+    public func start(_ index: Int) -> Double { Double(index) * width + (selected.map { index > $0 } == true ? active - width : 0) }
+    public var contentWidth: Double { count == 0 ? 0 : start(count - 1) + width(count - 1) }
     public var furthest: Double { max(0, contentWidth - viewport) }
 
-    /// The leading edge of a tab in the strip, scrolled by `offset`.
-    public func place(_ index: Int, offset: Double) -> Double { place(index, at: Double(index) * step - offset) }
-
-    /// Where a tab shows that would lie at `x`: on its way past either end it joins the pile there.
-    public func place(_ index: Int, at x: Double) -> Double {
-        let low = leading(index)
-        return min(max(x, low), max(low, viewport - width - trailing(index)))
-    }
-
-    private func leading(_ index: Int) -> Double {
-        guard let selected, index > selected else { return Self.peek * Double(min(index, Self.depth)) }
-        return Self.peek * Double(min(selected, Self.depth) + min(index - selected, Self.depth))
-    }
-
-    private func trailing(_ index: Int) -> Double {
-        let after = count - 1 - index
-        guard let selected, index < selected else { return Self.peek * Double(min(after, Self.depth)) }
-        return Self.peek * Double(min(count - 1 - selected, Self.depth) + min(selected - index, Self.depth))
+    /// Where a tab shows in the strip scrolled by `offset`, and how wide.
+    public func place(_ index: Int, offset: Double) -> (x: Double, width: Double) { place(index, at: start(index) - offset) }
+    /// The same for a tab whose own place is at `x` now. Only the open one is held at the ends.
+    public func place(_ index: Int, at x: Double) -> (x: Double, width: Double) {
+        let own = width(index)
+        guard index == selected, contentWidth > viewport else { return (x, own) }
+        let least = min(own, Self.stuck)
+        if x < 0 { return (0, max(least, own + x)) }
+        if x + own > viewport { let shown = max(least, min(own, viewport - x)); return (min(x, viewport - shown), shown) }
+        return (x, own)
     }
 
     /// Where a tab whose leading edge is held at `x` would be put down.
     public func slot(at x: Double, offset: Double) -> Int {
         guard count > 1, x.isFinite, offset.isFinite else { return 0 }
-        return max(0, min(count - 1, Int(((x + offset) / step).rounded())))
+        return max(0, min(count - 1, Int(((x + offset) / width).rounded())))
     }
 
-    /// The tab in the middle of the strip: tabs nearer to it lie on top of those further away.
-    public func middle(offset: Double) -> Int { slot(at: viewport / 2 - width / 2, offset: max(0, min(furthest, offset.isFinite ? offset : 0))) }
-
     /// The scroll position that puts a tab in the middle, as far as the strip goes.
-    public func centering(_ index: Int) -> Double { max(0, min(furthest, Double(index) * step - (viewport - width) / 2)) }
+    public func centering(_ index: Int) -> Double { max(0, min(furthest, start(index) - (viewport - width(index)) / 2)) }
+}
+
+/// Pinned tabs: circles before the strip. They come first in a session, in an order of their own.
+public enum BrowserTabPins {
+    public static let side = 44.0, gap = 7.0
+    /// Pinned tabs first, both kinds in the order they have.
+    public static func ordered<Tab>(_ tabs: [Tab], pinned: (Tab) -> Bool) -> [Tab] { tabs.filter(pinned) + tabs.filter { !pinned($0) } }
+    /// Where a tab may be put when `index` is asked for: pinned ones among the pinned, the others behind them.
+    public static func place(_ index: Int, pinned: Bool, count: Int, total: Int) -> Int {
+        pinned ? min(max(0, index), count) : max(count, min(total, index))
+    }
+    /// What closing many tabs at once leaves alone: everything pinned.
+    public static func closing<Tab>(_ tabs: [Tab], pinned: (Tab) -> Bool) -> [Tab] { tabs.filter { !pinned($0) } }
+    /// How wide the row of circles is: never more than a third of the room, then it scrolls.
+    public static func width(_ count: Int, room: Double) -> Double {
+        guard count > 0 else { return 0 }
+        return min(Double(count) * side + Double(count - 1) * gap, max(side, room / 3))
+    }
+    /// The place of a circle held at `x`, in a row scrolled by `offset`.
+    public static func slot(at x: Double, offset: Double, count: Int) -> Int {
+        guard x.isFinite, offset.isFinite else { return 0 }
+        return max(0, min(count - 1, Int(((x + offset) / (side + gap)).rounded())))
+    }
 }
 
 /// Tabs opened from links remember the tab they came from, so Back can return to it.

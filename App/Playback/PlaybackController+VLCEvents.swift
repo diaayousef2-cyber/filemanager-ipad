@@ -136,6 +136,7 @@ extension PlaybackController {
         restoreVLCIfReady()
         let size = vlc.videoSize
         if size.width > 0, size.height > 0, size != videoSize { videoSize = size }
+        if !pictured, size.width > 0, vlc.hasVideoOut { firstPicture() }
         if !confirmedLocalIndex {
             let previous = seekable
             updateSeekability(vlc)

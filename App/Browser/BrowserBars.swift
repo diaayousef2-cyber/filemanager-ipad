@@ -10,6 +10,9 @@ import FileManagerCore
     var height = 0.0
     private var rule = BrowserBarScroll()
     private var pinned = false
+    /// A page that has just come on screen is put in place by the browser and WebKit, not by a finger.
+    private var quietUntil = ContinuousClock.now
+    private var resting: Task<Void, Never>?
 
     /// Keeps the bars in place while something in them is in use.
     func pin(_ value: Bool) {
@@ -19,11 +22,29 @@ import FileManagerCore
     }
 
     func moved(_ scroll: UIScrollView) {
-        guard height > 0, !scroll.isZooming, !scroll.isZoomBouncing else { return }
+        let finger = scroll.isTracking || scroll.isDecelerating
+        guard height > 0, !scroll.isZooming, !scroll.isZoomBouncing, finger || ContinuousClock.now >= quietUntil else { return }
         let offset = scroll.contentOffset.y + height
         let range = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height + height
         rule.move(offset: offset, range: range, height: height, byFinger: scroll.isDragging || scroll.isDecelerating)
-        show(animated: false)
+        if finger { show(animated: false) }
+        // The page is also moved while SwiftUI updates its views, and nothing may be published then.
+        else { DispatchQueue.main.async { [weak self] in self?.show(animated: false) } }
+        // Bars that nobody holds never stay cut in half.
+        resting?.cancel()
+        guard rule.visibility > 0, rule.visibility < 1 else { return }
+        resting = Task { [weak self, weak scroll] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard let self, let scroll, !scroll.isTracking, !scroll.isDecelerating else { return }
+            self.settle(scroll)
+        }
+    }
+    /// The browser opens: whole bars from its first picture.
+    func arrive() {
+        resting?.cancel()
+        quietUntil = .now + .milliseconds(700)
+        rule.reset()
+        if visibility != 1 { visibility = 1 }
     }
 
     /// The finger lifts; `target` is where the page will come to rest. Returns a better place, if any.
@@ -71,6 +92,11 @@ struct CornersFollowBars: View {
     }
 }
 
+/// Shows only while the bars are away.
+struct WithoutBars: ViewModifier {
+    @ObservedObject var bars: BrowserBars
+    func body(content: Content) -> some View { content.opacity(bars.visibility < 0.05 ? 1 : 0) }
+}
 /// Room above a view for as much of the bars as shows.
 struct BrowserBarRoom: ViewModifier {
     @ObservedObject var bars: BrowserBars

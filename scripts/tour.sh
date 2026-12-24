@@ -30,6 +30,17 @@ guard() { # folder
       echo "TOO MUCH MEMORY: ${rss} KB" >> "$1/load.txt"; limit 20 sample "$pid" 1 -file "$1/memory-sample-$rss.txt"; kill -9 "$pid"
     done ) >/dev/null 2>&1 & helpers+=($!)
 }
+# A fresh Mac and a fresh simulator are busy with themselves for many minutes (load over 300). Whatever starts meanwhile
+# never gets ready: wait until both are calm.
+calm() { # name, longest wait in seconds
+  local end=$((SECONDS + $2)) quiet=0 now
+  while [ $SECONDS -lt $end ]; do
+    now=$(sysctl -n vm.loadavg | awk '{print int($2)}'); stage "$1: load $(sysctl -n vm.loadavg), $(memory_pressure -Q | tail -1)"
+    if [ "$now" -lt 5 ]; then quiet=$((quiet + 1)); [ $quiet -ge 2 ] && return 0; else quiet=0; fi
+    sleep 15
+  done
+  stage "$1: not calm after $2 seconds"
+}
 helpers=(); trap '[ ${#helpers[@]} -eq 0 ] || kill "${helpers[@]}" 2>/dev/null' EXIT
 
 case ${1:?part} in
@@ -43,11 +54,13 @@ build)
 boot)
   # The owner's size; the 13-inch screen has a third more to draw on a Mac without a real graphics card.
   out=build/look/0-boot; mkdir -p $out; exec > >(tee "$out/steps.txt") 2>&1
-  sysctl -n hw.memsize hw.ncpu; FM_SIM_SIZE=11-inch bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"
-  limit 60 xcrun simctl boot "$(device)"; limit 300 xcrun simctl bootstatus "$(device)" -b | tail -2; stage "Started"
-  sleep 20; limit 25 xcrun simctl io "$(device)" screenshot "$out/empty.png"; uptime; vm_stat | head -8
+  sysctl -n hw.memsize hw.ncpu; sudo mdutil -a -i off >/dev/null 2>&1; calm "Mac" 300
+  FM_SIM_SIZE=11-inch bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"
+  limit 120 xcrun simctl boot "$(device)"; limit 600 xcrun simctl bootstatus "$(device)" | tail -2; stage "Started"
+  calm "Simulator" 780; ps -Aro %cpu=,rss=,comm= > "$out/processes.txt"
+  limit 100 xcrun simctl io "$(device)" screenshot "$out/empty.png"; stage "Picture of the home screen: $?"
   app=$(find "$products" -maxdepth 2 -name FileManager.app | head -1)
-  limit 120 xcrun simctl install "$(device)" "$app"; stage "Installed: $?"; exit 0;;
+  limit 240 xcrun simctl install "$(device)" "$app"; stage "Installed: $?"; calm "Installed" 180; exit 0;;
 look)
   # look <name> <argument ...>: the app alone, from plain to everything, each in its own step: the last one that saved its folder was harmless.
   out=build/look/$2; mkdir -p "$out"; exec > >(tee "$out/steps.txt") 2>&1; shift 2

@@ -97,7 +97,7 @@ struct ShieldListsView: View {
             if let url = list.url { Button("Copy List Address", systemImage: "link") { UIPasteboard.general.url = url } }
         }
         .swipeActions {
-            if list.custom { Button("Remove", systemImage: "trash", role: .destructive) { model.removeFilterList(list.id) } }
+            if list.custom { SwipeRemove("Remove", symbol: "trash") { model.removeFilterList(list.id) } }
         }
     }
 

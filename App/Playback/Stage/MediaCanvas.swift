@@ -29,7 +29,7 @@ struct MediaCanvas: View {
 
     @ViewBuilder private var media: some View {
         if let playback = item.playback {
-            if item.kind == .audio { AudioArtwork(playback: playback, insets: insets) } else { VideoCanvas(playback: playback, item: item) }
+            if item.kind == .audio { AudioArtwork(playback: playback, insets: insets) } else { VideoCanvas(playback: playback, item: item, pane: insets == nil) }
         }
         else if let image = item.image { Image(uiImage: image).resizable().aspectRatio(contentMode: item.fill ? .fill : .fit) }
         else if let source = item.gifSource { AnimatedImage(source: source, poster: item.poster, paused: item.imagePaused) }
@@ -47,9 +47,26 @@ struct MediaCanvas: View {
 }
 
 private struct VideoCanvas: View {
-    let playback: PlaybackController
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var playback: PlaybackController
     @ObservedObject var item: MediaItem
-    var body: some View { PlaybackSurface(playback: playback, fill: item.fill) }
+    /// In a picture, not the whole screen.
+    let pane: Bool
+    var body: some View {
+        let waiting = !playback.pictured && playback.error == nil
+        ZStack {
+            PlaybackSurface(playback: playback, fill: item.fill)
+            if waiting { opening.transition(.opacity) }
+        }
+        .motion(Design.Motion.fade, value: waiting)
+    }
+    /// The file's thumbnail, which is in memory: never a black card.
+    private var opening: some View {
+        TileImage(entry: item.file.entry, style: TileStyle(obscured: model.obscured, session: model.presentationID, pictureSide: 180, allowLiveThumbnails: false), model: model)
+            .aspectRatio(pane ? nil : item.aspect.map { CGFloat($0) } ?? 1, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black).allowsHitTesting(false).accessibilityHidden(true)
+    }
 }
 
 /// Subtitles drawn by the app (one style for both decoders), sized to the window. In a pane a song's

@@ -15,6 +15,7 @@ enum BrowserChecks {
         httpsChecks(seed: seed &+ 2, cases: max(2_000, cases / 20))
         settingsChecks(seed: seed &+ 3, cases: max(2_000, cases / 20))
         residencyFuzz(seed: seed &+ 4, cases: max(2_000, cases / 20))
+        pinnedTabs()
         barScrollFuzz(seed: seed &+ 5, cases: max(2_000, cases / 20))
         tabStripFuzz(seed: seed &+ 11, cases: max(4_000, cases / 10))
         tabChainFuzz(seed: seed &+ 12, cases: max(4_000, cases / 10))
@@ -340,29 +341,41 @@ enum BrowserChecks {
 
     static func tabStripFuzz(seed: UInt64, cases: Int) {
         let few = BrowserTabStripLayout(count: 3, selected: 1, viewport: 1_000)
-        check(few.furthest == 0 && few.width == 240 && (0..<3).allSatisfy { few.place($0, offset: 0) == Double($0) * few.step }, "tabs that fit lie side by side")
+        check(few.furthest == 0 && abs(few.contentWidth - 1_000) < 1e-9 && few.width(0) == few.width(2) && abs(few.width(1) - few.width(0) - 44) < 1e-9, "tabs that fit share the strip, the open one is wider")
+        check(BrowserTabStripLayout(count: 1, selected: 0, viewport: 1_000).width(0) == 1_000, "one tab fills it")
         let many = BrowserTabStripLayout(count: 20, selected: 10, viewport: 1_000)
-        check(many.place(0, offset: many.furthest) == 0 && many.place(1, offset: many.furthest) == 6, "a pile at the left")
-        check(many.place(19, offset: 0) == 1_000 - many.width && many.place(18, offset: 0) == 1_000 - many.width - 6, "and one at the right")
+        check(many.width == 123 && many.place(0, offset: many.furthest).x == -many.furthest, "tabs that do not fit scroll away")
+        check(many.place(10, offset: many.furthest).x == 0 && many.place(10, offset: many.furthest).width == 119, "the open tab stays at the leading end, small")
+        check(many.place(10, offset: 0).x == 1_000 - 119 && many.place(10, offset: 0).width == 119, "and at the other")
         var random = Random(state: seed)
         for _ in 0..<cases {
             let count = random.int(1...40), selected = random.int(0...(count - 1))
             let strip = BrowserTabStripLayout(count: count, selected: random.chance(5) ? nil : selected, viewport: Double(random.int(0...1_400)))
             let offset = Double(random.int(-200...200)) + strip.furthest * Double(random.int(0...100)) / 100
-            let places = (0..<count).map { strip.place($0, offset: offset) }
-            check(strip.width > 0 && strip.width <= 240, "width")
-            check(zip(places, places.dropFirst()).allSatisfy { $0 <= $1 + 1e-9 }, "tabs keep their order")
-            if strip.viewport >= 120 { check(places.allSatisfy { $0 >= 0 && $0 + strip.width <= strip.viewport + 1e-6 }, "every tab stays within the strip") }
-            let settled = max(0, min(strip.furthest, offset)), middle = strip.middle(offset: settled)
-            check((0..<count).contains(middle), "middle")
+            check(strip.width >= 72 && strip.active >= min(strip.width, max(strip.viewport, 72)), "width")
+            check((1..<max(1, count)).allSatisfy { abs(strip.start($0) - strip.start($0 - 1) - strip.width($0 - 1)) < 1e-6 }, "joined without gaps")
+            if strip.viewport > 400, let open = strip.selected, strip.furthest > 0 {
+                let settled = max(0, min(strip.furthest, offset)), shown = strip.place(open, offset: settled), next = strip.place(open, offset: settled + 1)
+                check(shown.x >= -1e-6 && shown.x + shown.width <= strip.viewport + 1e-6 && shown.width >= 118.9, "the open tab is always in sight")
+                check(abs(shown.x - next.x) <= 1.001 && abs(shown.width - next.width) <= 1.001, "it reaches an end and shrinks without a jump")
+            }
             if strip.viewport > 400 {
-                check(abs(strip.place(middle, offset: settled) + strip.width / 2 - strip.viewport / 2) < strip.viewport / 2, "the middle tab is in sight")
-                let slot = random.int(0...(count - 1)), shown = strip.centering(slot)
+                let slot = random.int(0...(count - 1)), shown = strip.centering(slot), place = strip.place(slot, offset: shown)
                 check((0...strip.furthest).contains(shown), "scroll position within the strip")
-                check(strip.slot(at: strip.place(slot, offset: shown), offset: shown) == slot, "a centred tab lies in its own slot")
+                check(place.x >= -1e-6 && place.x + place.width <= strip.viewport + 1e-6 && place.width == strip.width(slot), "a centred tab is in sight, whole")
             }
             check((0..<count).contains(strip.slot(at: Double(random.int(-900...2_500)), offset: offset)), "slot within the strip")
         }
+    }
+
+    static func pinnedTabs() {
+        let tabs = [("a", false), ("b", true), ("c", false), ("d", true)]
+        check(BrowserTabPins.ordered(tabs) { $0.1 }.map(\.0) == ["b", "d", "a", "c"], "pinned tabs come first, in their order")
+        check(BrowserTabPins.closing(tabs) { $0.1 }.map(\.0) == ["a", "c"], "closing many leaves them alone")
+        check(BrowserTabPins.place(0, pinned: false, count: 2, total: 5) == 2 && BrowserTabPins.place(9, pinned: false, count: 2, total: 5) == 5, "others stay behind them")
+        check(BrowserTabPins.place(4, pinned: true, count: 2, total: 5) == 2 && BrowserTabPins.place(-1, pinned: true, count: 2, total: 5) == 0, "they stay among themselves")
+        check(BrowserTabPins.width(0, room: 900) == 0 && BrowserTabPins.width(2, room: 900) == 95 && BrowserTabPins.width(20, room: 900) == 300, "never more than a third")
+        check(BrowserTabPins.slot(at: 60, offset: 0, count: 3) == 1 && BrowserTabPins.slot(at: 900, offset: 0, count: 3) == 2, "the circle under the finger")
     }
 
     /// A carried tab: sideways moves stay in the row, and the page only takes it well inside the page.

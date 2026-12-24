@@ -166,7 +166,7 @@ struct WebsiteSettingsList: View {
                 NavigationLink { WebsiteSettingsDetail(model: model, key: key) } label: {
                     SiteRow(icons: model.icons, address: "https://" + key, title: key, detail: Self.summary(model.siteSettings[key] ?? BrowserSiteSettings()))
                 }
-                .swipeActions { Button("Reset", systemImage: "arrow.counterclockwise", role: .destructive) { model.resetSite(key, privately: false) } }
+                .swipeActions { SwipeRemove("Reset", symbol: "arrow.counterclockwise") { model.resetSite(key, privately: false) } }
             }
         }
         .motion(value: keys)

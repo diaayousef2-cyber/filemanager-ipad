@@ -55,7 +55,13 @@ struct BrowserView: View {
             .modifier(BrowserSurroundings(model: model, colorScheme: colorScheme, showFiles: showFiles))
             .coordinateSpace(name: "browserDrag")
             .background(Design.canvas)
-            .onAppear { model.common.front = model }
+            .containerBackground(for: .navigation) { BrowserBarPlate(tint: model.tint) }
+            .onAppear {
+                model.common.front = model
+                model.bars.arrive()
+                // What the page looked like last, until WebKit draws it again.
+                model.land(on: model.selectedTab, returning: true)
+            }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: presentationBinding(sheet, value: $sheet), onDismiss: showQueued) { request in
                 if request.available(in: model) { panelView(request.panel, close: { closeSheet(request.id) }) }

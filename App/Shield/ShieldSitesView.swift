@@ -18,7 +18,7 @@ struct ShieldSitesView: View {
                             RowLabel(scope.kindTitle + " · " + scope.title, detail: summary(model.preferences.shield.scopes[scope.key] ?? ShieldScopeSettings()),
                                      symbol: scope.symbol, tint: BrowserSettingsPage.shields.tint)
                         }
-                        .swipeActions { Button("Reset", systemImage: "arrow.counterclockwise", role: .destructive) { model.resetScope(scope, privately: false) } }
+                        .swipeActions { SwipeRemove("Reset", symbol: "arrow.counterclockwise") { model.resetScope(scope, privately: false) } }
                     }
                 }
             }

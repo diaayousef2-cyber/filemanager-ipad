@@ -85,9 +85,14 @@ struct BrowserStartPage: View {
     /// `yt cats`: the words that lead to a website's own search.
     private var shortcuts: some View {
         FlowLayout(spacing: 6) {
-            ForEach(model.preferences.shortcuts.prefix(5)) { item in FactChip(item.keyword + " → " + item.name, tint: Design.Topic.calm.color) }
+            ForEach(model.preferences.shortcuts.prefix(5)) { item in
+                Button { model.addressStart = item.keyword + " "; focusAddress() } label: {
+                    FactChip(item.keyword + " → " + item.name, tint: Design.Topic.calm.color).frame(minHeight: Design.Size.touch).contentShape(Rectangle())
+                }
+                .buttonStyle(.press).hoverEffect(.highlight)
+                .accessibilityLabel("Search " + item.name)
+            }
         }
-        .accessibilityElement(children: .combine)
     }
 
     // MARK: Tiles

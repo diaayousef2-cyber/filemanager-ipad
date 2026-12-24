@@ -132,14 +132,19 @@ struct TabTouch: UIViewRepresentable {
     var offset = 0.0
     var layout = BrowserTabStripLayout(count: 0, selected: nil, viewport: 0)
     var scroll: (Double) -> Void = { _ in }
+    /// The row of pinned tabs, and how far it is scrolled.
+    var pins = CGRect.zero, pinsOffset = 0.0
     private var drifting: Task<Void, Never>?
     private var speed = 0.0
     private var driftTick: (() -> Void)?
     var isDrifting: Bool { drifting != nil }
 
     func slotFrame(_ index: Int, in layout: BrowserTabStripLayout) -> CGRect {
-        CGRect(x: frame.minX + layout.place(index, offset: max(0, min(layout.furthest, offset))), y: frame.minY + BrowserTabStrip.inset,
-               width: layout.width, height: BrowserTabStrip.height)
+        let place = layout.place(index, offset: max(0, min(layout.furthest, offset)))
+        return CGRect(x: frame.minX + place.x, y: frame.minY, width: place.width, height: BrowserTabStrip.height)
+    }
+    func pinFrame(_ index: Int) -> CGRect {
+        CGRect(x: pins.minX + Double(index) * (BrowserTabPins.side + BrowserTabPins.gap) - pinsOffset, y: pins.minY, width: BrowserTabPins.side, height: BrowserTabPins.side)
     }
 
     /// Scrolls along while a tab is held near an end.
@@ -178,6 +183,8 @@ struct TabTouch: UIViewRepresentable {
         let item: BrowserTabDrag
         let frame: CGRect
         let start: CGPoint
+        /// Among how many circles it is one; nil: a tab of the strip.
+        var pins: Int?
         static func == (left: Held, right: Held) -> Bool { left.id == right.id }
     }
 
@@ -222,7 +229,8 @@ struct TabTouch: UIViewRepresentable {
                 motion.frame = held.frame.offsetBy(dx: way.width, dy: way.height)
             } else {
                 let wasInRow = carry.inRow
-                carry.move(x: point.x, y: point.y, stripX: ruler.frame.minX...max(ruler.frame.minX, ruler.frame.maxX),
+                let row = held.pins == nil ? ruler.frame : ruler.pins
+                carry.move(x: point.x, y: point.y, stripX: row.minX...max(row.minX, row.maxX),
                            stripTop: ruler.frame.minY, stripBottom: ruler.frame.maxY,
                            pageTop: dropArea.minY, pageX: dropArea.isEmpty ? nil : dropArea.minX...dropArea.maxX)
                 // In the row only sideways moves count; out of it the tab follows the finger.
@@ -231,7 +239,7 @@ struct TabTouch: UIViewRepresentable {
             }
             place(point)
             let reach = 44.0
-            let speed: Double = held.item.fromAddress || !carry.inRow ? 0 : point.x < ruler.frame.minX + reach ? -9 : point.x > ruler.frame.maxX - reach ? 9 : 0
+            let speed: Double = held.item.fromAddress || held.pins != nil || !carry.inRow ? 0 : point.x < ruler.frame.minX + reach ? -9 : point.x > ruler.frame.maxX - reach ? 9 : 0
             ruler.drift(speed) { [weak self] in self?.place(point) }
         case .ended:
             guard let held, held.item.tab == hold.item.tab, !settling else { return false }
@@ -263,7 +271,7 @@ struct TabTouch: UIViewRepresentable {
         withoutAnimation {
             menu = false; slot = nil; leading = nil
             motion.frame = frame; motion.raised = false
-            held = Held(item: hold.item, frame: frame, start: hold.point)
+            held = Held(item: hold.item, frame: frame, start: hold.point, pins: model.tab(hold.item.tab)?.isPinned == true && !hold.item.fromAddress ? model.pinnedTabs.count : nil)
         }
         Haptics.lift()
         Design.Motion.run(Design.Motion.lift) { motion.raised = true }
@@ -286,7 +294,8 @@ struct TabTouch: UIViewRepresentable {
         var next: Int?, side: Bool?
         if !held.item.fromAddress {
             switch carry.target {
-            case .strip: next = ruler.layout.slot(at: motion.frame.minX - ruler.frame.minX, offset: ruler.offset)
+            case .strip: next = held.pins.map { BrowserTabPins.slot(at: motion.frame.minX - ruler.pins.minX, offset: ruler.pinsOffset, count: $0) }
+                ?? ruler.layout.slot(at: motion.frame.minX - ruler.frame.minX, offset: ruler.offset)
             case .page(let leading): side = leading
             case .none: break
             }
@@ -299,7 +308,7 @@ struct TabTouch: UIViewRepresentable {
     private func drop(_ held: Held, at point: CGPoint, model: BrowserModel) {
         place(point)
         ruler.stopDrift()
-        guard model.ownsDrag(held.item), let source = model.tabs.firstIndex(where: { $0.id == held.item.tab }) else { finish(); return }
+        guard model.ownsDrag(held.item), let source = (held.pins == nil ? model.stripTabs : model.pinnedTabs).firstIndex(where: { $0.id == held.item.tab }) else { finish(); return }
         if held.item.fromAddress {
             if overStrip(point) { Design.Motion.run { _ = model.returnPane(held.item) } }
             vanish()
@@ -310,11 +319,12 @@ struct TabTouch: UIViewRepresentable {
             // The others already made room: the new order changes nothing on screen.
             withoutAnimation {
                 self.slot = nil
-                if source != slot { model.moveTabs(from: IndexSet(integer: source), to: slot > source ? slot + 1 : slot) }
+                if source != slot { model.arrange(held.item.tab, to: slot) }
             }
-            let selected = model.tabs.firstIndex { $0.id == model.selectedTab }
-            settle(to: ruler.slotFrame(slot, in: BrowserTabStripLayout(count: model.tabs.count, selected: selected, viewport: ruler.layout.viewport)))
-        } else { settle(to: ruler.slotFrame(source, in: ruler.layout)) }
+            if held.pins != nil { settle(to: ruler.pinFrame(slot)); return }
+            let strip = model.stripTabs
+            settle(to: ruler.slotFrame(slot, in: BrowserTabStripLayout(count: strip.count, selected: strip.firstIndex { $0.id == model.selectedTab }, viewport: ruler.layout.viewport)))
+        } else { settle(to: held.pins == nil ? ruler.slotFrame(source, in: ruler.layout) : ruler.pinFrame(source)) }
     }
 
     /// The tab goes to its place and becomes the one in the strip again.
@@ -408,8 +418,10 @@ private struct HeldTab: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        BrowserTabChip(model, tab: tab)
+        Group { if tab.isPinned { BrowserPinnedChip(model, tab: tab) } else { BrowserTabChip(model, tab: tab) } }
             .frame(width: motion.frame.width, height: motion.frame.height)
+            // Lifted out of the strip, every tab has a ground.
+            .background { Capsule().fill(Design.panel).padding(tab.isPinned ? 0 : BrowserTabStrip.room) }
             .scaleEffect(reduceMotion || !motion.raised ? 1 : over ? 0.94 : 1.05)
             .elevation(motion.raised ? .lifted : .flat)
             .offset(x: motion.frame.minX - origin.x, y: motion.frame.minY - origin.y)
@@ -429,7 +441,7 @@ struct BrowserTabActions: View {
     var done: () -> Void = {}
 
     var body: some View {
-        let index = model.tabs.firstIndex { $0.id == tab.id } ?? 0, count = model.tabs.count
+        let index = model.tabs.firstIndex { $0.id == tab.id } ?? 0
         if model.pageURL(tab.id) != nil {
             row("Reload", "arrow.clockwise") { model.reload(tab.id) }
             row("Add to Reading List", "eyeglasses") { model.addToReadingList(tab: tab.id) }
@@ -437,6 +449,8 @@ struct BrowserTabActions: View {
             let translated = model.translator.translating(tab.id)
             row(translated ? "Show Original" : "Translate Page", "translate") { model.toggleTranslation(tab.id) }
         }
+        row(tab.isPinned ? "Unpin Tab" : "Pin Tab", tab.isPinned ? "pin.slash" : "pin") { Design.Motion.run { model.setPinned(!tab.isPinned, for: tab.id) } }
+            .accessibilityIdentifier("tabMenu.pin")
         row("Duplicate", "plus.square.on.square") { model.duplicateTab(tab.id) }
             .disabled(!model.hasRoom)
         if let open = model.newWindow, model.tab(tab.id)?.address != "about:blank" {
@@ -454,6 +468,15 @@ struct BrowserTabActions: View {
             let muted = model.mutedTabs.contains(tab.id)
             row(muted ? "Unmute" : "Mute", muted ? "speaker.wave.2" : "speaker.slash") { model.toggleMute(tab.id) }
         }
+        if !tab.isPinned { groups }
+        Divider()
+        row(tab.isPinned ? "Close Tab" : "Close", "xmark", .destructive) { model.closeTab(tab.id) }
+        // What closes many leaves pinned tabs alone.
+        if model.tabs.prefix(index).contains(where: { !$0.isPinned }) { row("Close All to the Left", "arrow.left.to.line", .destructive) { model.closeTabs(named: tab.id, scope: .left) } }
+        if model.tabs.dropFirst(index + 1).contains(where: { !$0.isPinned }) { row("Close All to the Right", "arrow.right.to.line", .destructive) { model.closeTabs(named: tab.id, scope: .right) } }
+        if model.stripTabs.contains(where: { $0.id != tab.id }) { row("Close All Others", "rectangle.on.rectangle.slash", .destructive) { model.closeTabs(named: tab.id, scope: .others) } }
+    }
+    private var groups: some View {
         Menu {
             ForEach(model.groups) { group in
                 Button { done(); model.setGroup(group.id, for: tab.id) } label: {
@@ -465,11 +488,6 @@ struct BrowserTabActions: View {
             Button("New Group…", systemImage: "plus") { done(); newGroup() }.disabled(model.groups.count >= BrowserTabGroup.maximum)
         } label: { Label("Add to Group", systemImage: "folder.badge.plus") }
             .menuStyle(.button).accessibilityIdentifier("tabMenu.group")
-        Divider()
-        row("Close", "xmark", .destructive) { model.closeTab(tab.id) }
-        if index > 0 { row("Close All to the Left", "arrow.left.to.line", .destructive) { model.closeTabs(named: tab.id, scope: .left) } }
-        if index + 1 < count { row("Close All to the Right", "arrow.right.to.line", .destructive) { model.closeTabs(named: tab.id, scope: .right) } }
-        if count > 1 { row("Close All Others", "rectangle.on.rectangle.slash", .destructive) { model.closeTabs(named: tab.id, scope: .others) } }
     }
 
     private func row(_ title: String, _ symbol: String, _ role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {

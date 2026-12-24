@@ -3,14 +3,20 @@ import SwiftUI
 // What everything lies on: a page with light falling on it from above, cards on the page, and a shade deeper
 // for what lies on a card.
 
-/// The page: the canvas with a quiet light from above in the color of its topic. On a plain background (pure black,
-/// dark gray) it is that color and nothing else.
+/// The page: the canvas with a quiet light from above, the same calm one everywhere. Only the background the owner
+/// chose, or the color given to the open album, changes it. On a plain background (pure black, dark gray) it is that
+/// color and nothing else.
 struct PageBackground: View {
+    /// What the page is about. Topics show in their icons, not in the page: kept so that pages can go on naming it.
     var tint: Color?
+    var body: some View { PageGround().ignoresSafeArea().accessibilityHidden(true) }
+}
+private struct PageGround: View {
+    @Environment(\.pageLight) private var given
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let look = AppearanceStore.shared.background, light = look.light ?? tint ?? Design.accent, dark = scheme == .dark
+        let look = AppearanceStore.shared.background, light = look.light ?? given ?? Design.Topic.calm.color, dark = scheme == .dark
         ZStack(alignment: .top) {
             Design.canvas
             if look.lit, contrast != .increased {
@@ -21,10 +27,46 @@ struct PageBackground: View {
                     .frame(height: 620)
             }
         }
-        .motion(Design.Motion.progress, value: tint)
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
+        .motion(Design.Motion.progress, value: given)
     }
+}
+private struct PageLightKey: EnvironmentKey { static let defaultValue: Color? = nil }
+extension EnvironmentValues {
+    /// The color the owner gave the open place (an album); nil: the calm one.
+    var pageLight: Color? { get { self[PageLightKey.self] } set { self[PageLightKey.self] = newValue } }
+}
+
+/// What scrolls under the bar goes into the page: one fade in exactly the page's own ground, whole at the upper edge of
+/// the screen and gone a little under the buttons. It never changes, so there is no line and no band; where only the page
+/// lies under it, nobody sees it.
+private struct TopFade: View {
+    var body: some View {
+        GeometryReader { space in
+            let bar = space.safeAreaInsets.top
+            if bar > 0 {
+                PageGround()
+                    .mask(alignment: .top) { LinearGradient(stops: Self.stops, startPoint: .top, endPoint: .bottom).frame(height: bar + 12) }
+                    .ignoresSafeArea()
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+    private static let stops: [Gradient.Stop] = (0...10).map { step in
+        let way = Double(step) / 10
+        return .init(color: .black.opacity(1 - way * way * (3 - 2 * way)), location: 0.55 + way * 0.45)
+    }
+}
+
+private struct OnPageKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// A part of a page that has its ground already (the tools beside an editor's picture): one of its own would begin its
+    /// light anew, with a step between the two.
+    var onPage: Bool { get { self[OnPageKey.self] } set { self[OnPageKey.self] = newValue } }
+}
+private struct PageLaid: ViewModifier {
+    let tint: Color?
+    @Environment(\.onPage) private var laid
+    func body(content: Content) -> some View { content.background { if !laid { PageBackground(tint: tint) } } }
 }
 
 private struct NestedKey: EnvironmentKey { static let defaultValue = false }
@@ -62,8 +104,11 @@ private struct CardPlate: View {
 extension View {
     /// The rounded surface of a card, without padding. `tint`: a quiet wash for what is on, active or has a topic.
     func cardSurface(radius: CGFloat = Design.Radius.card, tint: Color? = nil) -> some View { modifier(CardSurface(radius: radius, tint: tint)) }
+    /// The one upper edge of every page that scrolls under a bar. `appNavigationTitle` does it. The system's own effect is
+    /// off: it drew a hard band under titles that are held at the top.
+    func softTop() -> some View { scrollEdgeEffectHidden(true, for: .top).overlay { TopFade() } }
     /// The page every screen lies on.
-    func pageBackground(_ tint: Color? = nil) -> some View { background { PageBackground(tint: tint) } }
+    func pageBackground(_ tint: Color? = nil) -> some View { modifier(PageLaid(tint: tint)) }
     /// A system list or form on the app's page. Its rows need `Design.panel` behind them: `CardForm` and `CardList` do both.
     func pageSurface(_ tint: Color? = nil) -> some View { scrollContentBackground(.hidden).pageBackground(tint) }
 }

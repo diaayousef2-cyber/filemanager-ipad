@@ -216,7 +216,7 @@ struct DownloadRulesView: View {
                     ForEach(center.settings.rules) { rule in
                         Button { editing = rule } label: { RowLabel(Self.title(rule), detail: rule.folder.split(separator: "/").joined(separator: " › "), symbol: "folder", tint: .teal, filled: false).contentShape(Rectangle()) }
                             .foregroundStyle(.primary)
-                            .swipeActions { Button("Delete", systemImage: "trash", role: .destructive) { center.change { $0.rules.removeAll { $0.id == rule.id } } } }
+                            .swipeActions { SwipeRemove("Delete", symbol: "trash") { center.change { $0.rules.removeAll { $0.id == rule.id } } } }
                     }
                     .onMove { from, to in center.change { $0.rules.move(fromOffsets: from, toOffset: to) } }
                 } footer: { Text("The first that fits counts. Touch and hold to change the order.") }

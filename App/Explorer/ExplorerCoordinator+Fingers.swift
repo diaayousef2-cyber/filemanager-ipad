@@ -55,6 +55,9 @@ extension ExplorerCoordinator {
         let before = claim.claimed
         claim.down(count, sizes: shown.layout == .grid && !holding && model.activeExplorerDrag == nil)
         guard claim.claimed, !before else { return }
+        // Two fingers never pull the list down, so the sign of reading again does not come. (A list that is pulled already
+        // goes back by itself.)
+        if collectionView.contentOffset.y >= -collectionView.adjustedContentInset.top { collectionView.bounces = false }
         // The first finger may have pressed a tile already.
         for cell in collectionView.visibleCells where cell.isHighlighted { cell.isHighlighted = false }
     }
@@ -64,7 +67,9 @@ extension ExplorerCoordinator {
         // UIKit hears of the last finger after this, and must still be refused.
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
-            self?.claim.released()
+            guard let self else { return }
+            self.claim.released()
+            if !self.claim.claimed { self.collectionView.bounces = true }
         }
     }
     func fingersLifted() { spreadEntry = nil; spreadHold = false; selectionRefused = false }

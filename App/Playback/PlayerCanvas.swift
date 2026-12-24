@@ -10,6 +10,9 @@ final class PlayerLayerView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
+    /// The first picture is there to be seen.
+    var ready: (() -> Void)?
+    private var watching: NSKeyValueObservation?
     private var front = Canvas()
     private var waiting: Canvas?
     var playerLayer: AVPlayerLayer { front.playerLayer }
@@ -21,6 +24,10 @@ final class PlayerLayerView: UIView {
         super.init(frame: frame)
         backgroundColor = .black; isUserInteractionEnabled = false
         fit(front)
+        watching = front.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            Task { @MainActor in self?.ready?(); self?.watching = nil }
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 

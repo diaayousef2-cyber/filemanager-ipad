@@ -23,7 +23,7 @@ extension BrowserModel {
         if partner == nil {
             guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
             let entry = newTabEntry(privateBrowsing: incognito)
-            sessions[sessionIndex].tabs.insert(entry, at: (tabs.firstIndex { $0.id == current } ?? tabs.count - 1) + 1)
+            put(entry, at: (tabs.firstIndex { $0.id == current } ?? tabs.count - 1) + 1)
             partner = entry.id
         }
         guard let partner else { return }

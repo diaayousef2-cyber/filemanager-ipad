@@ -33,7 +33,7 @@ extension BrowserModel {
             throw FMError.unsupported("A selected tab was closed. Reopen the editor to choose the remaining tabs.")
         }
         var changed = list != initialList
-        for i in state.tabs.indices where changes.contains(state.tabs[i].id) {
+        for i in state.tabs.indices where changes.contains(state.tabs[i].id) && !state.tabs[i].isPinned {
             if draft.members.contains(state.tabs[i].id) {
                 if state.tabs[i].group != id { state.tabs[i].group = id; changed = true }
             } else if state.tabs[i].group == id { state.tabs[i].group = nil; changed = true }
@@ -62,7 +62,7 @@ extension BrowserModel {
     }
 
     func setGroup(_ group: UUID?, for id: UUID) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }), group.map({ value in groups.contains { $0.id == value } }) ?? true,
+        guard let index = tabs.firstIndex(where: { $0.id == id }), !tabs[index].isPinned, group.map({ value in groups.contains { $0.id == value } }) ?? true,
               tabs[index].group != group else { return }
         sessions[sessionIndex].tabs[index].group = group
         if !incognito { save() }
@@ -90,7 +90,7 @@ extension BrowserModel {
         var state = sessions[si], groups = state.groups ?? []
         let before = groups.count
         var indexes: [String: [Int]] = [:], sites: [String] = []
-        for (i, tab) in state.tabs.enumerated() where tab.group == nil {
+        for (i, tab) in state.tabs.enumerated() where tab.group == nil && !tab.isPinned {
             guard let key = siteKey(for: URL(string: tab.address)) else { continue }
             if indexes[key] == nil { sites.append(key) }
             indexes[key, default: []].append(i)
@@ -120,7 +120,7 @@ extension BrowserModel {
     /// Tabs showing an address another tab already shows (the open one is kept, else the first).
     var duplicateTabs: Set<UUID> {
         var seen: Set<String> = [activeTab.address], extra = Set<UUID>()
-        for tab in tabs where tab.id != activeTab.id && !seen.insert(tab.address).inserted { extra.insert(tab.id) }
+        for tab in tabs where tab.id != activeTab.id && !seen.insert(tab.address).inserted && !tab.isPinned { extra.insert(tab.id) }
         return extra.subtracting(visibleTabs)
     }
     func closeDuplicateTabs() { closeTabs(duplicateTabs) }

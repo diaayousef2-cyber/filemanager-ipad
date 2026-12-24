@@ -21,7 +21,7 @@ struct BrowserAddressPill: View {
             .onAppear { entry = Self.editable(address) }
             .onChange(of: address) { _, value in if !focused { entry = Self.editable(value) } }
             .onChange(of: focused) { _, now in
-                if now { entry = model.pageURL(tab)?.absoluteString ?? ""; model.focus(tab); finder.prepare(in: model, tab: tab) } else { finder.discard() }
+                if now { entry = model.addressStart ?? model.pageURL(tab)?.absoluteString ?? ""; model.addressStart = nil; model.focus(tab); finder.prepare(in: model, tab: tab) } else { finder.discard() }
             }
             .onChange(of: entry) { _, text in suggest(text) }
             .onChange(of: model.selectedSession) { _, _ in finder.discard() }

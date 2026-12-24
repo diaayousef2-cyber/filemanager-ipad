@@ -218,13 +218,14 @@ extension BrowserModel {
     // MARK: Covering a page that still has to draw
 
     /// Shows a tab's last picture over its page until the page is drawn, so a change of tabs never blinks.
-    func land(on id: UUID) {
+    /// - Parameter returning: the browser itself opens: a page that was kept needs longer to be drawn again.
+    func land(on id: UUID, returning: Bool = false) {
         landingTimer?.cancel()
         guard browsingAvailable, snapshots.sharp(id) != nil, !showsStartPage(id), readerArticles[id] == nil else { landing = nil; return }
         let resident = views[id] != nil
         landing = id
         landingTimer = Task { [weak self] in
-            if resident { try? await Task.sleep(for: .milliseconds(120)) }
+            if resident { try? await Task.sleep(for: .milliseconds(returning ? 550 : 120)) }
             else {
                 let deadline = ContinuousClock.now + .seconds(2.5)
                 // Until the page has loaded, and a moment more for it to be painted.
@@ -235,7 +236,7 @@ extension BrowserModel {
                 }
             }
             guard !Task.isCancelled, let self, self.landing == id else { return }
-            if resident { self.landing = nil } else { withAnimation(Design.Motion.fade) { self.landing = nil } }
+            if resident, !returning { self.landing = nil } else { withAnimation(Design.Motion.fade) { self.landing = nil } }
         }
     }
 }

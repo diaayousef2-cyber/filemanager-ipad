@@ -91,7 +91,7 @@ extension ExplorerCoordinator: UICollectionViewDelegate {
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         displayed(cell, at: indexPath)
-        if resizing != nil { standSized(cell) }
+        if resizing != nil { standSized(cell, at: indexPath) }
         else if gap != nil { stand(cell, at: indexPath) }
         // Drawn at another size when it left the screen.
         else if !lifting, !cell.transform.isIdentity { cell.transform = .identity }
@@ -100,7 +100,7 @@ extension ExplorerCoordinator: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) { hidden(cell) }
     func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView, forElementKind elementKind: String, at indexPath: IndexPath) {
         guard let view = view as? ExplorerSupplement, elementKind == UICollectionView.elementKindSectionHeader else { return }
-        // It arrives in its place; only scrolling holds it at the top.
-        view.pin.pinned = false
+        // It arrives in its place, or already held at the top.
+        view.pin.pinned = holdsTitle(indexPath.section)
     }
 }

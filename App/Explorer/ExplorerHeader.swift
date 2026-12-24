@@ -78,7 +78,7 @@ private struct PathBar: View {
             }
         }
         .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .defaultScrollAnchor(.trailing)
+        .defaultScrollAnchor(.trailing, for: .initialOffset).defaultScrollAnchor(.leading, for: .alignment)
         .padding(.leading, -Design.Space.s)
         .accessibilityElement(children: .contain).accessibilityLabel("Folder path")
     }

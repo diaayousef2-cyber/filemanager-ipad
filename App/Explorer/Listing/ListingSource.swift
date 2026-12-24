@@ -156,9 +156,14 @@ extension ListingSource {
 extension AppModel {
     /// The place on screen, or everything a search in all folders finds.
     var source: any ListingSource { searchingEverywhere ? SearchSource(model: self) : place }
+    /// Under the browser lies the place it covered: until it has gone from the screen nothing of it may change.
+    var shownDestination: Destination {
+        guard destination == .browser else { return destination }
+        return breadcrumbs.first?.albumID != nil ? .albums : behindBrowser ?? .files
+    }
     /// The open place itself, also while a search covers it.
     var place: any ListingSource {
-        switch destination {
+        switch shownDestination {
         case .trash: TrashSource(model: self)
         case .albums: AlbumSource(model: self)
         case .files, .browser: FolderSource(model: self)

@@ -16,6 +16,7 @@ struct PlayerSurface: UIViewRepresentable {
     func updateUIView(_ view: PlayerLayerView, context: Context) { update(view) }
     private func update(_ view: PlayerLayerView) {
         view.gravity = fill ? .resizeAspectFill : .resizeAspect
+        view.ready = { [weak controller] in controller?.firstPicture() }
         view.show(player)
         controller?.attach(surface: view)
     }

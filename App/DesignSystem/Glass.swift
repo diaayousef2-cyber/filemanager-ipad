@@ -58,6 +58,14 @@ extension View {
     }
 }
 
+extension View {
+    /// The ground of a list or a menu of the app's own that floats over content. Not glass: words must be readable over
+    /// any picture.
+    func floatingPanel(radius: CGFloat = Design.Radius.panel) -> some View {
+        background(Design.panel, in: .rounded(radius)).overlay { RoundedRectangle.rounded(radius).strokeBorder(Design.border, lineWidth: 0.75).allowsHitTesting(false) }.elevation(.floating)
+    }
+}
+
 /// Several controls on one piece of glass: a toolbar that floats over the content.
 struct FloatingBar<Content: View>: View {
     var tone = GlassTone.regular

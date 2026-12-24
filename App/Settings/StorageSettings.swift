@@ -174,7 +174,7 @@ private struct LargestFiles: View {
                         RowLabel(model.displayName(file), detail: file.publicPath.map { ($0 as NSString).deletingLastPathComponent.replacingOccurrences(of: "/", with: " › ") },
                                  symbol: file.kind.symbol, tint: Design.color(file.kind), filled: false, value: Format.bytes(file.size))
                     }
-                    .swipeActions { Button("Delete", systemImage: "trash", role: .destructive) { remove(file) } }
+                    .swipeActions { SwipeRemove("Delete", symbol: "trash") { remove(file) } }
                     .contextMenu {
                         Button("Show in Folder", systemImage: "folder") { model.settingsShown = false; model.reveal(file) }
                         Button("Move to Recently Deleted", systemImage: "trash", role: .destructive) { remove(file) }

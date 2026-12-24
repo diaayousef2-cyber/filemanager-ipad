@@ -94,7 +94,7 @@ struct ShelfView: View {
                     ShelfRow(stage: stage, item: item)
                         .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8)).listRowSeparator(.hidden).listRowBackground(Color.clear)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button("Close", systemImage: "xmark", role: .destructive) { stage.close(item.id) }
+                            SwipeRemove("Close", symbol: "xmark") { stage.close(item.id) }
                         }
                 }
             }
@@ -103,7 +103,7 @@ struct ShelfView: View {
             Button("Close All", role: .destructive) { for item in items { stage.close(item.id) } }.rowAction().padding(.vertical, Design.Space.xs)
         }
         .frame(width: width)
-        .floatingGlass(.regular, in: .rounded(Design.Radius.panel))
+        .floatingPanel()
         .grows(at: CGPoint(x: x, y: y), from: center, in: CGSize(width: full.width, height: full.height), scale: 0.4)
         .accessibilityIdentifier("shelf.list")
     }

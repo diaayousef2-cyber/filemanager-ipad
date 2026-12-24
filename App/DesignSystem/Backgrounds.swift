@@ -48,15 +48,12 @@ enum AppBackground: String, CaseIterable, Identifiable, Sendable {
 }
 
 extension Design {
-    /// The calm colors of folders: little color, much the same lightness, so that none of them calls louder than the others.
+    /// The colors of folders, as on a computer: clear and fresh, the front of the folder in exactly this color.
     static func color(_ tone: FolderTone) -> Color { Color(uiColor: tones[tone] ?? .systemGray) }
     private static let tones: [FolderTone: UIColor] = [
-        .slate: Palette(light: 0x8293AB, dark: 0x6E7F98, lightHigh: 0x55657C, darkHigh: 0x9AAAC2).uiColor,
-        .sky: Palette(light: 0x7A9CBE, dark: 0x5F83A6, lightHigh: 0x44688C, darkHigh: 0x93B4D4).uiColor,
-        .lagoon: Palette(light: 0x72A3A6, dark: 0x55878B, lightHigh: 0x3A6C70, darkHigh: 0x8DBCC0).uiColor,
-        .sage: Palette(light: 0x86A489, dark: 0x688A6C, lightHigh: 0x4B6D50, darkHigh: 0xA0BEA4).uiColor,
-        .sand: Palette(light: 0xB39F78, dark: 0x94815C, lightHigh: 0x766440, darkHigh: 0xCDB992).uiColor,
-        .clay: Palette(light: 0xBB8E78, dark: 0x9D715C, lightHigh: 0x7F5541, darkHigh: 0xD4A994).uiColor,
-        .rose: Palette(light: 0xB8899A, dark: 0x99697B, lightHigh: 0x7B4E5F, darkHigh: 0xD1A4B4).uiColor,
-        .lavender: Palette(light: 0x9A8FBD, dark: 0x7C719F, lightHigh: 0x5E5381, darkHigh: 0xB5AAD5).uiColor]
+        .blue: .adaptive(light: 0x57A9DF, dark: 0x57A9DF), .yellow: .adaptive(light: 0xF5C04A, dark: 0xEFBC4B),
+        .sky: .adaptive(light: 0x3F82E6, dark: 0x4A89E8), .lagoon: .adaptive(light: 0x2FB5B4, dark: 0x35AEAF),
+        .sage: .adaptive(light: 0x58B965, dark: 0x55B163), .sand: .adaptive(light: 0xF39B3D, dark: 0xEC9740),
+        .clay: .adaptive(light: 0xEC6A5A, dark: 0xE56A5C), .rose: .adaptive(light: 0xEE7FAE, dark: 0xE67BA9),
+        .lavender: .adaptive(light: 0x9B7FE6, dark: 0x9A80E2), .slate: .adaptive(light: 0x8E99A8, dark: 0x7F8A99)]
 }

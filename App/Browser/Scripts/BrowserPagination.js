@@ -36,6 +36,8 @@
   const guessed = new Set();
   let appended, imageGrid, scroller;
   let siteHeight = 0, siteScrolls = false, siteAsked = false;
+  // Entries were added where nobody could see them, and taken out again.
+  let unseen = false;
   const expanders = '[aria-expanded], [aria-haspopup], [aria-controls]';
   const asides = 'article, p, figure, details, aside, nav, header, footer, dialog, form, table';
   const safeURL = (raw, base, sameOrigin = false) => {
@@ -324,8 +326,11 @@
   }
   const styled = node => node.localName + '.' + [...node.classList].filter(name => !/\d/.test(name)).slice(0, 3).sort().join('.');
   /** The element holding the page's entries: the one with the most content in children of one kind. */
-  function listing(doc, kind) {
-    let best, score = 0, seen = 0;
+  const listing = (doc, kind) => listings(doc, kind)[0];
+  /** The likeliest such elements, the best first. */
+  function listings(doc, kind) {
+    const found = [];
+    let seen = 0;
     for (const node of (doc.body ?? doc).querySelectorAll('div, ul, ol, section, main, tbody, article, [role=list], [role=feed]')) {
       if (++seen > 5000) break;
       if (node.childElementCount < 3 || node.closest('nav, header, footer, aside, dialog, [hidden], ' + pagers)) continue;
@@ -347,10 +352,10 @@
         // Entries link somewhere; the paragraphs of an article do not.
         if (linked * 2 < Math.min(items.length, 40)) continue;
         worth *= Math.log2(items.length + 1);
-        if (worth > score) { score = worth; best = {node, items, kind: key}; }
+        if (worth > 0) found.push({node, items, kind: key, worth});
       }
     }
-    return best;
+    return found.sort((a, b) => b.worth - a.worth).slice(0, 4);
   }
   /** An entry's own address: its link with the most text (a thread's title, not its author's avatar). */
   const identity = (item, base) => {
@@ -573,10 +578,106 @@
     }
     copy(root, into, 0);
   }
+  const boxed = item => item.getBoundingClientRect().height > 0;
+  /** Something around an entry cuts it off: a closed box, or a row of cards that scrolls sideways. */
+  function cutOff(item, box) {
+    for (let node = item.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+      const style = getComputedStyle(node), frame = node.getBoundingClientRect();
+      if (style.display === 'contents') continue;
+      if (/hidden|clip/.test(style.overflowY) && box.top >= frame.bottom - 4) return true;
+      if (!/visible|^$/.test(style.overflowX) && (box.left >= frame.right - 4 || box.right <= frame.left + 4)) return true;
+    }
+    return false;
+  }
+  /** Whether new entries can be seen: as wide as the old ones, below them, with a height, in no closed or narrow box. */
+  function inSight(added, old, column) {
+    // Nothing is laid out at all: there is nothing to judge by.
+    if (!(document.documentElement.getBoundingClientRect().height > 0)) return true;
+    const last = old.filter(item => item.isConnected && boxed(item)).at(-1)?.getBoundingClientRect();
+    if (!last || column.getBoundingClientRect().width < innerWidth * .3) return false;
+    const seen = added.filter(item => {
+      const box = item.getBoundingClientRect(), style = getComputedStyle(item);
+      return box.height >= 8 && box.width >= last.width * .5 && box.top >= last.top - 4 && style.visibility !== 'hidden' && style.opacity !== '0' && !cutOff(item, box);
+    });
+    return seen.length > 0 && seen.length * 2 >= added.length;
+  }
+  /** Puts entries after the last old one. Those that cannot be seen there are taken out again. */
+  function place(fragment, old, column) {
+    const added = [...fragment.children];
+    old[old.length - 1].after(fragment);
+    if (!inSight(added, old, column)) { for (const item of added) item.remove(); unseen = true; return; }
+    for (const entry of added) watchPictures(entry);
+    return 'added';
+  }
+  /** Google's ordinary results stand in a block of their own, on this page and on the next. */
+  const plainResults = raw => {
+    if (!googleSearch(raw)) return false;
+    const url = new URL(raw), kind = url.searchParams.get('udm');
+    return !url.searchParams.get('tbm') && (kind === null || kind === '' || kind === '14');
+  };
+  const resultLink = item => item.querySelector('a[href] h3, h3 a[href]')?.closest('a');
+  function appendResults(doc, base) {
+    const here = document.querySelector('#rso'), there = doc.querySelector('#rso');
+    if (!here?.childElementCount) return;
+    // Without results it is an empty page: the list has ended.
+    if (!there || !resultLink(there)) return 'ended';
+    const have = new Set([...here.querySelectorAll('a[href] h3, h3 a[href]')].map(title => safeURL(title.closest('a').getAttribute('href'), current)));
+    const fragment = document.createDocumentFragment();
+    for (const item of there.children) {
+      // Boxes that only work with Google's own scripts (questions, more searches) have no title that leads anywhere.
+      const address = safeURL(resultLink(item)?.getAttribute('href'), base);
+      if (!address || have.has(address)) continue;
+      have.add(address);
+      copyInto(item, fragment, base);
+    }
+    if (!fragment.childElementCount) return 'known';
+    const result = place(fragment, [...here.children], here);
+    if (result) turnPager(doc, base);
+    return result;
+  }
+  const pagerRow = doc => {
+    const link = doc.querySelector('#botstuff [role="navigation"] a[href*="start="], [role="navigation"] a[href*="start="]');
+    return link?.closest('tr') ?? undefined;
+  };
+  /** The numbers under the results show the page that was reached; they stand below everything that was added. */
+  function turnPager(doc, base) {
+    const row = pagerRow(document), other = pagerRow(doc);
+    const following = searchNextLink(doc, base)?.address;
+    const forward = document.querySelector('#pnnext');
+    if (forward) { if (following) forward.setAttribute('href', following); else forward.closest('td')?.remove(); }
+    if (!row || !other) return;
+    const number = cell => { const text = cell.textContent.trim(); return /^\p{Nd}{1,4}$/u.test(text) ? text : undefined; };
+    const cells = [...row.children].filter(number), linked = cells.find(cell => cell.querySelector('a[href]')), plainCell = cells.find(cell => !cell.querySelector('a[href]'));
+    if (!linked || !plainCell) return;
+    const write = (cell, text) => {
+      for (const node of (cell.querySelector('a') ?? cell).childNodes) if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) { node.textContent = text; return; }
+    };
+    const made = [];
+    for (const cell of [...other.children].filter(number).slice(0, 12)) {
+      const address = safeURL(cell.querySelector('a[href]')?.getAttribute('href'), base, true);
+      const copy = (address ? linked : plainCell).cloneNode(true);
+      write(copy, number(cell));
+      if (address) { const link = copy.querySelector('a'); link.setAttribute('href', address); link.removeAttribute('aria-label'); }
+      made.push(copy);
+    }
+    if (!made.length) return;
+    cells[0].before(...made);
+    for (const cell of cells) cell.remove();
+  }
   /** Adds the next page's new entries to the list. 'known' when every entry is already here. */
   function appendEntries(doc, base) {
-    const here = listing(document);
-    if (!here) return;
+    if (plainResults(current) && plainResults(base)) {
+      const result = appendResults(doc, base);
+      if (result) return result;
+    }
+    const lists = listings(document);
+    // A much poorer list is something beside the entries.
+    for (const here of lists.filter(list => list.worth >= lists[0].worth * .3)) {
+      const result = addTo(here, doc, base);
+      if (result) return result;
+    }
+  }
+  function addTo(here, doc, base) {
     const there = listing(doc, here.kind);
     if (!there) return;
     // Entries a script places by hand would land on top of each other.
@@ -590,10 +691,7 @@
       copyInto(item, fragment, base);
     }
     if (!fragment.childElementCount) return 'known';
-    const added = [...fragment.children];
-    here.items[here.items.length - 1].after(fragment);
-    for (const entry of added) watchPictures(entry);
-    return 'added';
+    return place(fragment, here.items, here.node);
   }
   function appendContent(doc, base) {
     const entries = appendEntries(doc, base);
@@ -610,12 +708,14 @@
     if (!section.textContent.trim() && !section.querySelector('img[src]')) return;
     // The same text again: the address changed, the page did not.
     if (section.textContent.trim().length > 40 && destination.textContent.includes(section.textContent.trim())) return 'known';
+    const before = [...destination.children].filter(child => !child.matches('footer, ' + pagers));
     if (appended?.parentNode === destination) appended.after(section);
     else {
       const tail = [...destination.children].findLast(child => child.matches('footer, ' + pagers));
       if (tail) tail.before(section);
       else destination.append(section);
     }
+    if (before.length && !inSight([section], before, destination)) { section.remove(); unseen = true; return; }
     appended = section;
     watchPictures(section);
     return 'added';
@@ -642,7 +742,7 @@
     generation++; routeKey = key; active?.abort(); active = undefined; busy = false;
     allowed = false; dismissed = false; restUntil = 0; scroller = undefined;
     current = location.href; next = undefined; failures = 0; joined = 0; chunks.clear(); thumbnails.clear(); guessed.clear();
-    appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteAsked = false; siteHeight = 0;
+    appended = undefined; imageGrid?.remove(); imageGrid = undefined; siteScrolls = false; siteAsked = false; siteHeight = 0; unseen = false;
   }
   /** Whether the overlay button has something to load here. */
   globalThis.fmPagingOffer = () => {
@@ -719,8 +819,20 @@
         const guess = guessed.has(address);
         const result = images && appendImages(doc, base) ? 'added' : guess ? appendEntries(doc, base) : appendContent(doc, base);
         note({address: clip(base, 200), bytes: html.length, way: images ? 'images' : guess ? 'guess' : 'list', result: result ?? 'nothing', ...before, filled});
+        if (result === 'ended') {
+          // No more pages: the page keeps its own end, without a link that leads nowhere.
+          next = null; failures = 0;
+          document.querySelector('#pnnext')?.closest('td')?.remove();
+          globalThis.webkit?.messageHandlers.pagination?.postMessage({ended: true});
+          return false;
+        }
         if (guess && result !== 'added') { failures = 2; return false; }
-        if (!result) { failures++; return false; }
+        if (!result) {
+          failures++;
+          // The page's own links are still there and lead on.
+          if (unseen || failures >= 2) { failures = 2; globalThis.webkit?.messageHandlers.pagination?.postMessage({failed: true}); }
+          return false;
+        }
         chunks.add(safeURL(current, current, true)); chunks.add(address); chunks.add(base);
         next = nextLink(doc, base) ?? null;
         if (result === 'added') {
