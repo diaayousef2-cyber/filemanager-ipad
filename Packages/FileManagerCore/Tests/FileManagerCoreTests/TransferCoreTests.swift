@@ -90,7 +90,8 @@ final class TransferCoreTests: XCTestCase {
                     XCTAssertEqual(item.gapEnd(from: start), (lower..<count).first(where: saved.contains) ?? count)
                 }
             }
-            map.removeAll(); XCTAssertNil(map.lastPresent); XCTAssertEqual(map.firstGap(), count == 0 ? nil : 0)
+            let empty = BlockMap(total: Int64(count) * BlockMap.size)
+            XCTAssertNil(empty.lastPresent); XCTAssertEqual(empty.firstGap(), count == 0 ? nil : 0)
         }
         XCTAssertEqual(BlockMap(total: .max).count, Int(DownloadPolicy.maximum / BlockMap.size))
         XCTAssertEqual(BlockMap(total: .min).count, 0)

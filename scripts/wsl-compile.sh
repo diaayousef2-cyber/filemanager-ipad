@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compiles the iPad app in WSL with Apple's SDK: the core, the archive library, the app and its unit tests.
+# Compiles the iPad app in WSL with Apple's SDK: the core and its tests, the archive library, the app and its unit tests.
 # Nothing is linked or run. From Git Bash in the project folder:
 #     bash scripts/wsl-compile.sh            # the working tree; prints every error once, about five minutes
 #     bash scripts/wsl-compile.sh --no-tests
@@ -9,7 +9,7 @@
 set -u
 if [[ "$(uname -s)" != Linux ]]; then
   cd "$(dirname "$0")/.." || exit 2
-  mkdir -p build; tar --force-local -cf build/wsl-source.tar App Extractor/App Extractor/Tests Packages/FileManagerCore/Sources Tests/App || exit 2
+  mkdir -p build; tar --force-local -cf build/wsl-source.tar App Extractor/App Extractor/Tests Packages/FileManagerCore/Sources Packages/FileManagerCore/Tests Tests/App || exit 2
   here=$(pwd -W); here="/mnt/$(echo "${here:0:1}" | tr A-Z a-z)${here:2}"
   export MSYS_NO_PATHCONV=1
   exec wsl.exe -d Ubuntu -- bash "$here/scripts/wsl-compile.sh" "$here/build/wsl-source.tar" "$@"
@@ -17,7 +17,7 @@ fi
 D=~/apple-build; H=$D/tree; O=$D/out; LOG=$D/app.log; . $D/env.sh; export TMPDIR=$D/tmp
 exec 9> $D/lock; flock -n 9 || { echo "Another compile is running."; exit 3; }
 # Only changed files get a new date.
-rm -rf $D/tree.new; mkdir -p $H $D/tree.new $O/{mods,core,arch,app,tests,fw,cg,ca} $TMPDIR
+rm -rf $D/tree.new; mkdir -p $H $D/tree.new $O/{mods,core,arch,app,tests,coretests,fw,cg,ca} $TMPDIR
 tar xf "$1" -C $D/tree.new || exit 2
 rsync -rc --delete $D/tree.new/ $H/; rm -rf $D/tree.new
 
@@ -46,6 +46,11 @@ P
 }
 : > $LOG; status=0
 find $H/Packages/FileManagerCore/Sources/FileManagerCore -name '*.swift' | compile FileManagerCore $O/core &&
+# The package's own tests build in Swift 6 mode; the package manager would make Bundle.module.
+{ [ "${2:-}" = --no-tests ] || { echo 'import Foundation
+extension Bundle { static var module: Bundle { .main } }' > $O/coretests/BundleModule.swift
+  { find $H/Packages/FileManagerCore/Tests/FileManagerCoreTests -name '*.swift' -not -path '*/Fixtures/*'; echo $O/coretests/BundleModule.swift; } |
+  compile FileManagerCoreTests $O/coretests -swift-version 6 -F $PLAT/Library/Frameworks -I $PLAT/usr/lib; }; } &&
 find $D/deps/wrapper/Sources -name '*.swift' | compile LibArchive $O/arch &&
 find $H/App $H/Extractor/App -name '*.swift' | compile FileManager $O/app -strict-concurrency=complete -import-objc-header $H/Extractor/App/Bridging.h &&
 { [ "${2:-}" = --no-tests ] || { find $H/Tests/App -name '*.swift'; echo $H/Extractor/Tests/DetectionTests.swift; } |
