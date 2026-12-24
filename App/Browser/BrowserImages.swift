@@ -5,13 +5,13 @@ import FileManagerCore
 /// Small pictures of tabs for the tab overview. Memory only, bounded by bytes, least recently stored
 /// leaves first; emptied on memory pressure.
 @MainActor final class BrowserSnapshotCache: ObservableObject {
-    static let budget = (DeviceBudget.highMemory ? 72 : 24) * 1_048_576
+    static let budget = DeviceBudget.bytes(24, 72)
     @Published private(set) var images: [UUID: UIImage] = [:]
     private var order: [UUID] = []
     private var bytes = 0
     /// Full-size pictures of the pages left last, oldest first.
     private var large: [(id: UUID, image: UIImage)] = []
-    private static let largeLimit = DeviceBudget.highMemory ? 5 : 2
+    private static let largeLimit = DeviceBudget.count(2, 5)
 
     /// The best picture at hand for showing a page at its full size.
     func full(_ id: UUID) -> UIImage? { sharp(id) ?? images[id] }

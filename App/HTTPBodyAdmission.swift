@@ -5,7 +5,7 @@ import FileManagerCore
 /// Reserve the maximum, not Content-Length: an unknown or inaccurate header cannot expand the
 /// aggregate. Nothing is written to disk; paused work has no URLSession task or response buffer.
 final class HTTPBodyAdmission: @unchecked Sendable {
-    static let shared = HTTPBodyAdmission(bytes: (DeviceBudget.highMemory ? 128 : 64) * 1_048_576, jobs: 32)
+    static let shared = HTTPBodyAdmission(bytes: DeviceBudget.bytes(64, 128), jobs: 32)
     final class Scope: @unchecked Sendable { fileprivate var closed = false } // Protected by its admission lock.
     private typealias Continuation = CheckedContinuation<Void, Error>
     private struct Waiter {

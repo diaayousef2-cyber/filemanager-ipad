@@ -27,7 +27,7 @@ import FileManagerCore
     /// - Parameters:
     ///   - pixels: bytes of decoded pictures that may wait.
     ///   - quiet: tenths of a second without a new picture before the encoded ones are written.
-    init(store: ThumbnailStore, pixels: Int = (DeviceBudget.highMemory ? 64 : 24) * 1_048_576, quiet: Int = 12) {
+    init(store: ThumbnailStore, pixels: Int = DeviceBudget.bytes(24, 64), quiet: Int = 12) {
         self.store = store; self.pixels = pixels; self.quiet = quiet
     }
 

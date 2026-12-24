@@ -95,6 +95,7 @@ struct SettingsEntry: Identifiable, Equatable, Sendable {
         .init(id: "security.change", title: "Change Passcode", page: .security, words: "digits code pin", privateOnly: true),
         .init(id: "security.biometrics", title: "Face ID", page: .security, words: "touch id biometrics", privateOnly: true),
         .init(id: "security.lock", title: "Lock After Leaving", page: .security, words: "timeout grace face down", privateOnly: true),
+        .init(id: "security.screenshots", title: "Hide from Screenshots", page: .security, words: "screen recording capture mirroring black", privateOnly: true),
         .init(id: "security.second", title: "Second Library", page: .security, words: "decoy passcode", privateOnly: true),
         .init(id: "security.findLost", title: "Find Lost Files", page: .security, words: "recover missing repair integrity check", privateOnly: true),
         .init(id: "settings.backup", title: "Back Up Private Library", page: .backup, words: "copy usb drive save", privateOnly: true),

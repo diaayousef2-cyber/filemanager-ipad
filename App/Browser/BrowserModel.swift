@@ -122,7 +122,7 @@ import FileManagerCore
     var removedStores: Set<UUID> = []
     var storeRemoval: Task<Void, Never>?
     let tabDragToken = UUID()
-    let residentLimit = BrowserResidency.limit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+    let residentLimit = DeviceBudget.webPages
     var dirtyParts: Set<BrowserFilePart> = []
     var protectedParts: Set<BrowserFilePart> = []
     var protectedNotices: Set<BrowserFilePart> = []

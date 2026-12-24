@@ -9,7 +9,8 @@ import XCTest
 
     func start(_ arguments: [String]) {
         continueAfterFailure = true
-        app = XCUIApplication(); app.launchArguments = arguments
+        app = XCUIApplication(); // Tours are pictures: private screens must not be black in them.
+        app.launchArguments = arguments + ["-hideFromScreenshots", "NO"]
         XCUIDevice.shared.appearance = .light; XCUIDevice.shared.orientation = .landscapeLeft
     }
     func launch(_ arguments: [String]) {

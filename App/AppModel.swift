@@ -54,7 +54,7 @@ final class AppModel: ObservableObject {
     let folderBackPages = FolderBackPages()
     var listing = ExplorerListing()
     var visible: [ExplorerEntry] { listing.context == listingContext ? listing.items : [] }
-    var inVault = false
+    var inVault = false { didSet { if oldValue != inVault { updateScreenGuard() } } }
     var breadcrumbs: [ExplorerEntry] = []
     var notice: String?
     /// File operations of this session (memory only).
@@ -67,7 +67,7 @@ final class AppModel: ObservableObject {
     @ObservationIgnored var conflictPresentation: Task<Void, Never>?
     var loading = false
     var filtering = false
-    var unlockPrompt = false
+    var unlockPrompt = false { didSet { if oldValue != unlockPrompt { updateScreenGuard() } } }
     var hasVault = false
     var presentationID = UUID()
     var opened: OpenFile?
@@ -139,6 +139,8 @@ final class AppModel: ObservableObject {
     @ObservationIgnored var downloadCheckpointTimer: Task<Void, Never>?
     @ObservationIgnored var faceDownMonitor: FaceDownMonitor?
     var lockFaceDown = false { didSet { if oldValue != lockFaceDown { UserDefaults.standard.set(lockFaceDown, forKey: "lockFaceDown"); updateFaceDownLock() } } }
+    /// Private screens come out black in screenshots (Security/ScreenGuard.swift).
+    var hideFromScreenshots = true { didSet { if oldValue != hideFromScreenshots { UserDefaults.standard.set(hideFromScreenshots, forKey: "hideFromScreenshots"); updateScreenGuard() } } }
     var search = "" { didSet { if search.utf8.count > 4096 { search = String(search.prefix(1024)) }; if oldValue != search { searchChanged() } } }
     /// Kind, size and date filters beside the search text.
     var searchTokens: [SearchToken] = [] { didSet { if oldValue != searchTokens { searchChanged() } } }
@@ -312,6 +314,7 @@ final class AppModel: ObservableObject {
         muteAllMedia = defaults.bool(forKey: "muteAllMedia"); browser.setGlobalMute(muteAllMedia); MediaSession.shared.globalMute = muteAllMedia
         ResumeCenter.shared.configure(publicURL: support.appendingPathComponent("Playback Positions.json"))
         lockFaceDown = defaults.bool(forKey: "lockFaceDown")
+        if defaults.object(forKey: "hideFromScreenshots") != nil { hideFromScreenshots = defaults.bool(forKey: "hideFromScreenshots") }
         if defaults.object(forKey: "privacyTimeout") != nil { privacyTimeout = PrivacyTimeout(rawValue: defaults.integer(forKey: "privacyTimeout")) ?? .seconds30 }
         observeSystemConditions()
         configureDownloads()

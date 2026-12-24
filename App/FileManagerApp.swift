@@ -67,9 +67,7 @@ private struct LifecycleEvents: ViewModifier {
             .onReceive(notes(UIApplication.willResignActiveNotification)) { _ in model.sceneInactive() }
             .onReceive(notes(UIApplication.didEnterBackgroundNotification)) { _ in model.sceneBackground() }
             .onReceive(notes(UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in model.privacyLock() }
-            .onReceive(notes(UIApplication.userDidTakeScreenshotNotification)) { _ in
-                if model.inVault { model.showToast("iPadOS saved a screenshot to Photos. Remove it there if it shows private content.", symbol: "exclamationmark.triangle.fill") }
-            }
+            .onReceive(notes(UIApplication.userDidTakeScreenshotNotification)) { _ in model.screenshotTaken() }
             .onChange(of: model.inVault) { _, _ in model.updateFaceDownLock() }
     }
     private func notes(_ name: Notification.Name) -> NotificationCenter.Publisher { NotificationCenter.default.publisher(for: name) }

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import os
 import Photos
 import UserNotifications
 import LocalAuthentication
@@ -35,6 +36,15 @@ struct CapabilityCheck: Identifiable, Sendable {
         add("System", "Low Power Mode", ProcessInfo.processInfo.isLowPowerModeEnabled ? "On" : "Off", .info)
         let guest = Bundle.main.bundlePath.localizedCaseInsensitiveContains("LiveContainer") || ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("LC_") }
         add("System", "Running as a LiveContainer guest", guest ? "Yes" : "Not detected", .info)
+
+        // Memory. What the signature grants and what iPadOS really allows are read separately; neither is worked out from the other.
+        for (name, entitlement) in [("Increased memory limit", InstalledEntitlements.moreMemory), ("Extended virtual addressing", InstalledEntitlements.largerAddressSpace)] {
+            let holds = InstalledEntitlements.holds(entitlement)
+            add("Memory", name, holds.map { $0 ? "Active" : "Not active" } ?? "iPadOS does not say", holds.map { $0 ? .available : .limited } ?? .info)
+        }
+        add("Memory", "Most this app may use", DeviceBudget.processLimit.map { Int64($0).formatted(.byteCount(style: .memory)) } ?? "Not reported", .info)
+        add("Memory", "Free for this app now", DeviceBudget.processLimit == nil ? "Not reported" : Int64(os_proc_available_memory()).formatted(.byteCount(style: .memory)), .info)
+        add("Memory", "Address space", DeviceBudget.addressSpace().map { Int64(clamping: $0).formatted(.byteCount(style: .memory)) } ?? "Not reported", .info)
 
         // Keys and authentication
         let keys = KeychainDeviceKeyStore(service: KeychainDeviceKeyStore.service + ".probe")
@@ -115,7 +125,7 @@ struct DiagnosticsView: View {
                 }
                 .disabled(checks.isEmpty)
             } footer: {
-                Text("Under LiveContainer, permissions, background modes and Face ID come from the host app’s settings. These checks show what this installation can actually use.")
+                Text("Under LiveContainer, permissions, background modes, Face ID and the memory entitlements come from the host app, not from this one. “Active” means the installed app is signed with the entitlement; the sizes below it are what iPadOS allows right now. These checks show what this installation can actually use.")
             }
         }
         .motion(value: checks.isEmpty)

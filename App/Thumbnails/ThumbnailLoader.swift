@@ -32,7 +32,7 @@ import FileManagerCore
     let pinnedJobs = SharedJobs<Void>()
     let dockReads = SharedJobs<UIImage>()
     let pinnedGate = ThumbnailAdmission(bytes: 2, jobs: 2)
-    let decodeGate = ThumbnailAdmission(bytes: (DeviceBudget.highMemory ? 96 : 40) * 1_048_576, jobs: DeviceBudget.thumbnailJobs)
+    let decodeGate = ThumbnailAdmission(bytes: DeviceBudget.bytes(40, 96), jobs: DeviceBudget.thumbnailJobs)
     /// VLC decodes one file at a time, beside the gate, so that a folder of such films never holds up photos.
     let vlcGate = ThumbnailAdmission(bytes: 1, jobs: 1)
     var sealer: (session: UUID, value: ThumbnailSealer)?

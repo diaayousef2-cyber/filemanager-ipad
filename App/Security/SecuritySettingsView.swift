@@ -41,6 +41,7 @@ struct SecuritySettingsView: View {
             } header: { Text("Locking") } footer: {
                 Text("The lock in the corner, a swipe down with three fingers, or ⌘⇧L lock at once. Recording or mirroring the screen locks too. Control Center only covers the library.")
             }
+            screenshots
             if let security, security.mainLibrary { secondLibrary(security) }
             Section {
                 Button { check(.integrity) } label: { checkLabel("Check Library Integrity", symbol: "checkmark.shield", tint: .blue, .integrity) }
@@ -61,6 +62,25 @@ struct SecuritySettingsView: View {
         .sheet(item: $sheet, onDismiss: { Task { await reload() } }) { route in sheetContent(route) }
         .confirmation($question)
         .message("Passcode & Security", $message)
+    }
+
+    private var screenshots: some View {
+        @Bindable var model = model
+        let support = ScreenGuard.shared.support
+        return Section {
+            SettingToggle("Hide from Screenshots", symbol: "eye.slash.fill", isOn: support == .missing ? .constant(false) : $model.hideFromScreenshots)
+                .disabled(support == .missing)
+                .accessibilityIdentifier("security.screenshots").setting("security.screenshots")
+        } footer: { Text(Self.screenshotNote(support)) }
+    }
+    /// What is covered and what is not, as far as this iPadOS lets the app know.
+    static func screenshotNote(_ support: ScreenGuard.Support) -> String {
+        let reach = "Everything in this app’s window comes out black while the library is open: folders, viewers, players, the browser, panels and menus. A file under your finger while you drag it, Picture in Picture, video sent by AirPlay and the keyboard are drawn by iPadOS and can still be seen."
+        return switch support {
+        case .confirmed: reach
+        case .unconfirmed: "iPadOS does not confirm that this works here. Take a screenshot of this page and look at it in Photos: it should be black. " + reach
+        case .missing: "This version of iPadOS does not let the app hide its screens. Screenshots show the library, and a message reminds you after each one."
+        }
     }
 
     private func secondLibrary(_ security: VaultSecurity) -> some View {

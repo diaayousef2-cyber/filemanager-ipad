@@ -14,10 +14,12 @@ import SwiftUI
             window.backgroundColor = Design.uiCanvas
             window.rootViewController = UIHostingController(rootView: SwitcherCover())
             AppearanceStore.shared.dress(window)
-            window.isHidden = false
+            // Known as the cover before it appears (`owns`).
             windows.append(window)
+            window.isHidden = false
         }
     }
+    func owns(_ window: UIWindow) -> Bool { windows.contains { $0 === window } }
     func hide() {
         let leaving = windows
         guard !leaving.isEmpty else { return }

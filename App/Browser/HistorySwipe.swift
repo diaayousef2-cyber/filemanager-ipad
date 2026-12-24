@@ -134,7 +134,7 @@ private extension UIView {
 @MainActor enum HistoryPictures {
     private static let cache: NSCache<WKBackForwardListItem, UIImage> = {
         let cache = NSCache<WKBackForwardListItem, UIImage>()
-        cache.totalCostLimit = (DeviceBudget.highMemory ? 160 : 40) * 1_048_576
+        cache.totalCostLimit = DeviceBudget.bytes(40, 160)
         return cache
     }()
 
