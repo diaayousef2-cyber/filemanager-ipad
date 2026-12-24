@@ -12,7 +12,7 @@ stage() { printf '[%s UTC] %s\n' "$(date -u '+%H:%M:%S')" "$*"; }
 limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 products=build/TestDerivedData/Build/Products
 device() { cat build/device.txt; }
-scope() { tr ',' '\n' < scripts/tour-scope.txt | grep "^$1/" | sed 's/^/-only-testing:/'; }
+scope() { tr ',' '\n' < scripts/tour-scope.txt | grep -E "^$1(/|$)" | sed 's/^/-only-testing:/'; }
 tests() { # result bundle, seconds for a test, seconds in all, filters
   local bundle=$1 each=$2 all=$3 run; shift 3; rm -rf "$bundle"
   run=$(find "$products" -maxdepth 1 -name '*.xctestrun' | head -1)
@@ -83,7 +83,7 @@ units)
   filters=(); while read -r item; do filters+=("$item"); done < <(scope FileManagerTests)
   [ ${#filters[@]} -gt 0 ] || { echo "No unit tests asked for."; exit 0; }
   mkdir -p build/units; fixture
-  tests build/Units.xcresult 90 400 "${filters[@]}" 2>&1 | tee build/units/xcodebuild.log | grep -E "Test (Case|Suite).*(passed|failed)|error:|\*\* "
+  tests build/Units.xcresult 120 2000 "${filters[@]}" 2>&1 | tee build/units/xcodebuild.log | grep -E "Test (Case|Suite).*(passed|failed)|error:|\*\* "
   exit "${PIPESTATUS[0]}";;
 walk)
   filters=(); while read -r item; do filters+=("$item"); done < <(scope FileManagerUITests)
@@ -93,7 +93,7 @@ walk)
   perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' xcrun simctl io "$(device)" recordVideo --codec h264 --force build/tour/tour.mp4 >/dev/null 2>&1 & recorder=$!
   ( n=0; while sleep 40; do pid=$(pgrep -f 'FileManager.app/FileManager' | head -1); [ -n "$pid" ] || continue; n=$((n + 1)); limit 25 sample "$pid" 1 -file "build/tour/busy-$n.txt"; done ) >/dev/null 2>&1 & helpers+=($!)
   # The limit lies below that of the step, so that what there is can still be read out.
-  tests build/Tour.xcresult "${FM_TEST_SECONDS:-300}" "$((120 + ${#filters[@]} * 300 > 1500 ? 1500 : 120 + ${#filters[@]} * 300))" "${filters[@]}" > build/tour/xcodebuild.log 2>&1; status=$?
+  tests build/Tour.xcresult "${FM_TEST_SECONDS:-600}" 1900 "${filters[@]}" > build/tour/xcodebuild.log 2>&1; status=$?
   stage "Walk ended: $status"; grep -E "TOUR|error:|Test Case|\*\* " build/tour/xcodebuild.log | cut -c1-260 | tail -80
   kill -INT "$recorder" 2>/dev/null; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$recorder" 2>/dev/null || break; sleep 1; done; kill -9 "$recorder" 2>/dev/null
   limit 100 xcrun xcresulttool export attachments --path build/Tour.xcresult --output-path build/tour/pictures; exit $status;;

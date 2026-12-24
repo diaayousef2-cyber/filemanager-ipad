@@ -1,0 +1,6 @@
+[
+  {"name": "units", "run": "FileManagerTests"},
+  {"name": "explorer", "run": "FileManagerUITests/LookTour/testEarly,FileManagerUITests/LookTour/testTilesAndDrags,FileManagerUITests/LookTour/testAlbumsAndPickers"},
+  {"name": "settings", "run": "FileManagerUITests/LookTour/testSettings,FileManagerUITests/LookTour/testBack,FileManagerUITests/LookTour/testUnlock,FileManagerUITests/LookTour/testLargeText"},
+  {"name": "media", "run": "FileManagerUITests/LookTour/testDownloads,FileManagerUITests/LookTour/testWork,FileManagerUITests/LookTour/testViewers,FileManagerUITests/LookTour/testPlayers,FileManagerUITests/LookTour/testMotion"}
+]
