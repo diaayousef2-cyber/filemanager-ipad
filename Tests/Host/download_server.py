@@ -10,6 +10,7 @@ GET /file?key=K&size=N&seed=S        a file whose bytes follow from size and see
   drop=B  drops=N                    the first N answers are cut after B bytes
   stall=B stalls=N                   the first N answers go silent after B bytes
   change=N  changeseed=S             after N answers the file is another one (its ETag and date too, unless hush=1)
+  sign=S                             the bytes follow from S instead of seed (a link that differs in its signature only)
   once=1                             a second request of this key gets 403
   busy=N                             every N-th answer is 503
   fail=N                             the first N answers are 503
@@ -118,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
     def state(key): return KEYS.setdefault(key, State())
 
     def file(self, query):
-        key, size, seed = query.get("key", "default"), int(query.get("size", 1 << 20)), int(query.get("seed", 1))
+        key, size, seed = query.get("key", "default"), int(query.get("size", 1 << 20)), int(query.get("sign") or query.get("seed", 1))
         with LOCK:
             state = self.state(key)
             state.requests += 1; number = state.requests
@@ -142,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
     def send_file(self, query, state, number, size, seed):
         changed = query.get("change") and number > int(query["change"])
         if changed: seed = int(query.get("changeseed", seed + 1))
-        marks = seed if not (changed and query.get("hush")) else int(query.get("seed", 1))
+        marks = seed if not (changed and query.get("hush")) else int(query.get("sign") or query.get("seed", 1))
         body = content(size, seed)
         mode = query.get("etag", "strong")
         etag = {"strong": f'"s{marks}-{size}"', "weak": f'W/"w{marks}"', "flap": f'"f{number}"', "none": None}[mode]

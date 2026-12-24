@@ -65,6 +65,16 @@ struct DownloadsView: View {
     // MARK: List
 
     private func list(_ listing: DownloadListing) -> some View {
+        ScrollViewReader { proxy in rows(listing).onChange(of: center.shown, initial: true) { show(proxy) } }
+    }
+    /// Brings the row of a link that was asked for again into view.
+    private func show(_ proxy: ScrollViewProxy) {
+        guard let id = center.shown else { return }
+        center.shown = nil
+        filter = .all; category = nil; query = ""
+        Task { @MainActor in Design.Motion.run { proxy.scrollTo(id, anchor: .center) } }
+    }
+    private func rows(_ listing: DownloadListing) -> some View {
         List(selection: $selection) { content(listing) }
             .listStyle(.insetGrouped)
             .pageSurface(Design.Topic.downloads.color)

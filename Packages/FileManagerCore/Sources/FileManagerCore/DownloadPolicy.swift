@@ -22,6 +22,23 @@ public enum DownloadPolicy {
         guard span.count == 2, let start = Int64(span[0]), let end = Int64(span[1]), !expected.isEmpty else { return false }
         return start == expected.lowerBound && end == expected.upperBound - 1
     }
+    /// Two addresses of one place that differ only in what lets a link run out: signatures, tokens, times.
+    public static func sameUnsigned(_ a: URL, _ b: URL) -> Bool {
+        guard a != b, a.scheme?.lowercased() == b.scheme?.lowercased(), a.host?.lowercased() == b.host?.lowercased(), a.port == b.port, a.path == b.path,
+              a.path.count > 1 else { return false }
+        func rest(_ url: URL) -> [String]? {
+            guard let text = url.query, !text.isEmpty else { return [] }
+            return text.split(separator: "&").filter { item in
+                let name = item.prefix { $0 != "=" }.lowercased()
+                return !signing.contains(name) && !name.hasPrefix("x-amz-") && !name.hasPrefix("x-goog-")
+            }.map(String.init).sorted()
+        }
+        return rest(a) == rest(b)
+    }
+    private static let signing: Set<String> = [
+        "token", "auth_token", "access_token", "sig", "signature", "sign", "hash", "hmac", "md5", "expires", "expire", "expiry", "exp", "policy", "key-pair-id",
+        "awsaccesskeyid", "googleaccessid", "hdnts", "hdnea", "__token__", "verify", "validfrom", "validto", "wssecret", "wstime", "txsecret", "txtime", "se", "sig2"
+    ]
     public static func strongETag(_ value: String?) -> String? {
         guard let value, value.utf8.count <= 1024, value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2,
               value.dropFirst().dropLast().unicodeScalars.allSatisfy({ $0.value == 0x21 || (0x23...0x7E).contains($0.value) || (0x80...0xFF).contains($0.value) }) else { return nil }

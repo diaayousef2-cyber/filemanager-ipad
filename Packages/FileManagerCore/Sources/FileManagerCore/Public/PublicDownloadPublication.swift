@@ -80,7 +80,10 @@ extension PublicStore {
     }
 
     private func freeDownloadName(_ name: String, directory: Bool, in folder: URL) throws -> String {
-        try FileNaming.unique(name, folder: directory) { candidate in
+        // The iPad's volume tells "a.bin" from "A.bin"; people, and most other places a file goes to, do not.
+        let present = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path).map(FileNaming.key))
+        return try FileNaming.unique(name, folder: directory) { candidate in
+            if present.contains(FileNaming.key(candidate)) { return true }
             do { _ = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(candidate).path); return true }
             catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { return false }
             catch let error as POSIXError where error.code == .ENOENT { return false }

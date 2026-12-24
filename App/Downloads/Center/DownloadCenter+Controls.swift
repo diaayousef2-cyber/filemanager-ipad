@@ -17,8 +17,13 @@ extension DownloadCenter {
         for id in ids { makeReady(id) }
         drain()
     }
-    private func makeReady(_ id: UUID) {
-        guard var record = records[id], running[id] == nil else { return }
+    func makeReady(_ id: UUID) {
+        guard var record = records[id] else { return }
+        if running[id] != nil {
+            // Paused a moment ago and still stopping: it goes on as soon as it has.
+            if record.paused { record.paused = false; records[id] = record; requeue.insert(id); save(id) }
+            return
+        }
         record.paused = false; record.failure = nil; record.retryAt = nil; record.attempts = nil; record.wantsLogin = nil
         if record.expired { record.expired = false; if record.extraction != nil { record.replan = true } else if record.lookup != nil, record.capture == nil { record.looked = nil } }
         // A new link that led to another file: go on looking with the present one.
@@ -42,17 +47,23 @@ extension DownloadCenter {
         guard var record = records[id] else { return }
         guard record.webKitResponse != true else { notice = "Start a new download from the original page. Its one-time request cannot be replayed."; return }
         let previous = running[id]?.task
-        requeue.remove(id)
+        requeue.remove(id); fromZero.remove(id); linkTries[id] = nil
         previous?.cancel()
-        let privately = index[id]?.item.isPrivate ?? false
+        let privately = index[id]?.item.isPrivate ?? false, before = index[id]?.item.state
+        update(id) { $0.state = .preparing; $0.speed = 0; $0.wait = nil; $0.detail = "Starting over…" }
         Task {
             await previous?.value
             guard records[id] != nil, running[id] == nil, !privately || vaultOpen else { return }
             if !privately, FileManager.default.fileExists(atPath: writer.folder(id).appendingPathComponent("publish-" + id.uuidString + ".json").path) {
-                notice = "This download already started saving its output. Resume to finish it, or remove it from Downloads before starting a new copy."
+                // Its file is saved, or about to be: that is finished, not fetched again.
+                resume(id)
                 return
             }
-            guard await writer.discard(id, privately: privately, session: record.ownerSession) else { notice = "The download could not be reset. Try again."; return }
+            guard await writer.discard(id, privately: privately, session: record.ownerSession) else {
+                notice = "The download could not be reset. Try again."
+                if let before { update(id) { $0.state = before; $0.detail = nil } }
+                return
+            }
             guard records[id] != nil, running[id] == nil, !privately || vaultOpen else { return }
             if record.kind == .file, record.extraction == nil {
                 var fresh = FileCheckpoint(url: record.source, name: record.name)
@@ -64,7 +75,7 @@ extension DownloadCenter {
             record.finalForm = nil; record.finalShifts = nil; record.terminalItem = nil; record.terminalBytes = nil
             record.retryAt = nil; record.attempts = nil; record.uncheckedSum = nil; record.partial = nil
             records[id] = record
-            update(id) { $0.state = .queued; $0.received = 0; $0.total = nil; $0.fraction = nil; $0.pieces = nil; $0.wrongSum = false; $0.missingParts = false }
+            update(id) { $0.state = .queued; $0.received = 0; $0.total = nil; $0.fraction = nil; $0.pieces = nil; $0.detail = nil; $0.wrongSum = false; $0.missingParts = false }
             save(id)
             drain()
         }
@@ -102,7 +113,7 @@ extension DownloadCenter {
     }
     /// What memory (and the Keychain) hold for a download that is over.
     func forget(_ id: UUID) {
-        initialCookies[id] = nil; limiters[id] = nil; forgetFound(id)
+        initialCookies[id] = nil; limiters[id] = nil; fromZero.remove(id); linkTries[id] = nil; forgetFound(id)
         if index[id]?.item.isPrivate != true { secrets.delete(id) }
     }
     func clearFinished() { remove(visible.filter { $0.state == .completed }.map(\.id)) }
@@ -203,6 +214,7 @@ extension DownloadCenter {
     /// place first, and a different file is refused.
     func relink(_ id: UUID, to url: URL) {
         guard var record = records[id], HTTPPolicy.allowed(url) else { notice = "Enter a valid HTTP or HTTPS address."; return }
+        if record.asked == nil { record.asked = record.source }
         record.source = url; record.headerOrigin = record.headerOrigin == nil ? nil : url
         record.expired = false; record.failure = nil; record.paused = false; record.changed = false; record.retryAt = nil; record.attempts = nil; record.wantsLogin = nil
         if record.kind == .file { record.file?.relink(url); if record.extraction != nil { record.extraction = nil } } else { record.replan = true }

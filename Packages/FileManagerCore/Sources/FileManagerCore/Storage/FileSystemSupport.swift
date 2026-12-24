@@ -110,7 +110,7 @@ enum FileSystemSupport {
         private static func failure(_ code: Int32) -> Error { FileSystemSupport.failure(code) }
     }
 
-    static func failure(_ code: Int32) -> Error { code == EEXIST ? FMError.conflict : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+    static func failure(_ code: Int32) -> Error { code == EEXIST ? FMError.nameTaken : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
     /// Nothing exists at the path.
     static func isMissing(_ error: Error) -> Bool {
         if let error = error as? CocoaError { return error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile }
@@ -152,10 +152,16 @@ enum FileSystemSupport {
     static func publish(_ data: Data, to destination: URL, replacing: Bool, durability: Durability = .full,
                         protection: Data.WritingOptions = .completeFileProtection,
                         prepare: (URL) throws -> Void = { _ in }, validate: () throws -> Void = {}) throws {
-        let staged = try StagingArea.freshURL()
+        var staged = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: staged) }
-        try StorageFaults.pass(.write(staged))
-        try data.write(to: staged, options: [.withoutOverwriting, protection])
+        do {
+            try StorageFaults.pass(.write(staged))
+            try data.write(to: staged, options: [.withoutOverwriting, protection])
+        } catch let error where isMissing(error) {
+            // The system empties temporary folders when it likes: make ours again.
+            staged = try StagingArea.freshURL()
+            try data.write(to: staged, options: [.withoutOverwriting, protection])
+        }
         try prepare(staged)
         let handle = try FileHandle(forWritingTo: staged)
         defer { try? handle.close() }
@@ -312,16 +318,16 @@ enum FileSystemSupport {
 
 /// Small, permanent app-owned metadata (such as a resumable download checkpoint).
 /// Publish one complete revision after its bytes have reached storage; no
-/// intermediate file is left accessible to a reader.
+/// intermediate file is left accessible to a reader. Only the app writes these files, and always
+/// what it knows best at that moment: whatever lies there is replaced, never a reason to refuse.
 public enum DurableMetadata {
     public static func write(_ data: Data, to url: URL) throws {
         let parent = url.deletingLastPathComponent()
         try FileSystemSupport.requireDirectory(parent)
-        let previous = try FileSystemSupport.Stamp.existing(url)
-        try FileSystemSupport.publish(data, to: url, replacing: previous != nil, durability: .ordered,
-                                      protection: .completeFileProtectionUntilFirstUserAuthentication, validate: {
-            guard try FileSystemSupport.Stamp.existing(url) == previous else { throw FMError.conflict }
-        })
+        // Refuses a link or a folder in its place.
+        _ = try FileSystemSupport.Stamp.existing(url)
+        try FileSystemSupport.publish(data, to: url, replacing: true, durability: .ordered,
+                                      protection: .completeFileProtectionUntilFirstUserAuthentication)
         try FileSystemSupport.synchronizeDirectory(parent)
     }
 }

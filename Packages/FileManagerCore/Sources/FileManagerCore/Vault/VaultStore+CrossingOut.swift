@@ -308,7 +308,7 @@ extension VaultStore {
         let destination = try PathPolicy.child(path, of: run.publicRoot), folder = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         do { try FileSystemSupport.move(part, to: destination) }
-        catch FMError.conflict {
+        catch FMError.nameTaken {
             // Something took the name after it was chosen: choose again, journaled first.
             let name = try freePublicName(destination.lastPathComponent, in: folder, folder: false)
             let again = PublicPath.join(PublicPath.parent(of: path), name)

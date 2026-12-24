@@ -17,8 +17,8 @@ final class LibraryOperationsTests: XCTestCase {
         return store
     }
     private func isConflict(_ error: Error) -> Bool {
-        if case .conflict? = error as? FMError { return true }
-        return false
+        guard let error = error as? FMError else { return false }
+        return error == .nameTaken || error == .conflict
     }
 
     // MARK: Private library

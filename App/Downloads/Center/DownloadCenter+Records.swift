@@ -79,7 +79,7 @@ extension DownloadCenter {
                     guard let attributes = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                           attributes.isDirectory == true, attributes.isSymbolicLink != true else { continue }
                     let file = folder.appendingPathComponent("record.json")
-                    if let data = try? BoundedIO.read(file, limit: 64 * 1_048_576), let record = try? JSONDecoder().decode(DownloadRecord.self, from: data), record.id == id {
+                    if let data = try? BoundedIO.read(file, limit: 64 * 1_048_576), let record = try? RecordCoding.decoder.decode(DownloadRecord.self, from: data), record.id == id {
                         records.append(record)
                     } else { unreadable.append(id) }
                     // A temporarily unreadable checkpoint is not permission to delete
@@ -131,14 +131,22 @@ extension DownloadCenter {
     }
 
     /// Also handles an immediate small download finishing before startup has
-    /// loaded older receipts. Never replace the old list with a partial one.
-    func persistReceipt(_ receipt: DownloadReceipt) async throws {
+    /// loaded older receipts. Never replace the old list with a partial one. Returns whether the list is on disk.
+    func persistReceipt(_ receipt: DownloadReceipt) async throws -> Bool {
         if !receiptsLoaded { await withCheckedContinuation { receiptWaiters.append($0) } }
         guard records[receipt.id] != nil else { throw CancellationError() }
         remember(receipt)
-        let unsaved = await writer.flush()
-        guard !unsaved.contains(.receipts) else {
-            throw FMError.unsupported("The download is saved, but its completion record could not be written. Resume to finish without another download.")
+        return !(await writer.flush()).contains(.receipts)
+    }
+    /// The file is saved, but the list of finished downloads is not on disk yet. Its folder stays until it is: after
+    /// a restart it says that this file is there already, and nothing is saved twice.
+    func discardOnceListed(_ id: UUID) {
+        Task { [weak self] in
+            for pause in [5.0, 30, 300] {
+                do { try await Task.sleep(for: .seconds(pause)) } catch { return }
+                guard let self, records[id] == nil else { return }
+                if !(await writer.flush()).contains(.receipts) { _ = await writer.discard(id, privately: false); return }
+            }
         }
     }
 

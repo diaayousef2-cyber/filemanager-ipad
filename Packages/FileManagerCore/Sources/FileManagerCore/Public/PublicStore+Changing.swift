@@ -14,7 +14,7 @@ extension PublicStore {
         guard source.lastPathComponent != name else { return path }
         let destination = source.deletingLastPathComponent().appendingPathComponent(name)
         if fm.fileExists(atPath: destination.path) {
-            guard let own = PublicFileIdentity.read(source), PublicFileIdentity.read(destination) == own else { throw FMError.conflict }
+            guard let own = PublicFileIdentity.read(source), PublicFileIdentity.read(destination) == own else { throw FMError.nameTaken }
             // A case-only change on a case-insensitive volume: one atomic rename, with no
             // temporary name that a crash could leave behind.
             try FileSystemSupport.replace(destination, with: source)
@@ -31,7 +31,7 @@ extension PublicStore {
             try Self.checkMutable(change.path); try PathPolicy.filename(change.name)
             if let id = identities[change.path], PublicFileIdentity.read(try fileURL(change.path)) != id { throw FMError.conflict }
             let parent = Self.parent(of: change.path)
-            guard targets.insert(FileNaming.key(Self.join(parent, change.name))).inserted else { throw FMError.conflict }
+            guard targets.insert(FileNaming.key(Self.join(parent, change.name))).inserted else { throw FMError.nameTaken }
         }
         let renamed = Set(changes.map { FileNaming.key($0.path) })
         for change in changes where change.name != (change.path as NSString).lastPathComponent {
@@ -39,7 +39,7 @@ extension PublicStore {
             let target = Self.join(parent, change.name)
             // A target may only exist if it is the item itself or is being renamed away.
             if fm.fileExists(atPath: try PathPolicy.child(target, of: root).path), FileNaming.key(target) != FileNaming.key(change.path), !renamed.contains(FileNaming.key(target)) {
-                throw FMError.conflict
+                throw FMError.nameTaken
             }
         }
         // Two phases avoid collisions when names are swapped or shifted. The plan is recorded

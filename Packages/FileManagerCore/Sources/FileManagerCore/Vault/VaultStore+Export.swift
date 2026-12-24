@@ -46,7 +46,7 @@ extension VaultStore {
     }
     /// Gives a finished stage its name. Until then nothing visible exists at the destination.
     static func finishStage(_ stage: URL, as destination: URL) throws {
-        guard !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
+        guard !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.nameTaken }
         try FileSystemSupport.move(stage, to: destination)
         try FileSystemSupport.synchronizeDirectory(destination.deletingLastPathComponent())
     }
@@ -95,7 +95,7 @@ extension VaultStore {
             if item.folder {
                 // A repaired inventory may contain old conflicting folder names.
                 // Never silently merge distinct folders in a reported complete export.
-                guard declared.insert(FileNaming.key(relative)).inserted else { throw FMError.conflict }
+                guard declared.insert(FileNaming.key(relative)).inserted else { throw FMError.nameTaken }
                 try ensureDirectory(target)
             } else {
                 try ensureDirectory(target.deletingLastPathComponent())

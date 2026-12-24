@@ -118,7 +118,7 @@ struct AddDownloadsView: View {
     }
     private func known(_ url: URL) -> String? {
         switch center.known(DownloadRequest(url: url, session: session, privately: browser.privateLibrary)) {
-        case .unfinished: "Already in the list"
+        case .unfinished(let item): item.state == .paused || item.state.needsAttention ? "Goes on with the one that stopped" : "Already in the list"
         case .finished: "Downloaded before"
         case nil: nil
         }

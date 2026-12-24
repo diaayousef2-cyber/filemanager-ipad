@@ -186,7 +186,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         await probe.failNext(2)
         item.name = "not-durable"; writer.save(item, privately: true)
         let uncommitted = await writer.flush(endingPrivateSession: true)
-        XCTAssertEqual(uncommitted, [privateKey])
+        XCTAssertEqual(Set(uncommitted.reasons.keys), [privateKey])
         // A failed private record must not be retained and retried in another vault session.
         let nextSession = await writer.flush()
         let final = await probe.events
@@ -561,8 +561,8 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         model.lock(); await model.pendingLock?.value
     }
 
-    /// The public payload may already have moved. A failed receipt write keeps
-    /// the only resume record; a later launch does not ask the expired source.
+    /// The public payload may already have moved. A failed receipt write is no failure of the
+    /// download, but keeps its folder; a later launch does not ask the expired source.
     func testPublicReceiptFailureAndInterruptedCleanupNeverDuplicateOrFetchTheFile() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -582,14 +582,14 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         let first = DownloadCenter.testing(root)
         first.cookies = { _ in XCTFail("A finished item should not request network credentials"); return [] }
         try await first.settle(timeout: 15)
-        XCTAssertTrue(first.item(id)?.state.isFailure == true); XCTAssertTrue(first.hasResumableRecord(id))
+        XCTAssertEqual(first.item(id)?.state, .completed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: job.appendingPathComponent("record.json").path))
         XCTAssertEqual(try Data(contentsOf: output), bytes)
 
         try FileManager.default.removeItem(at: receiptFile)
         let reopened = DownloadCenter.testing(root)
         reopened.cookies = { _ in XCTFail("Retry must be network-free"); return [] }
-        try await reopened.settle(timeout: 15); reopened.resume(id); try await reopened.settle(timeout: 15)
+        try await reopened.settle(timeout: 15)
         XCTAssertEqual(reopened.item(id)?.state, .completed); XCTAssertEqual(reopened.item(id)?.location, .publicPath(result.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: job.path))
         let receipt = try JSONDecoder().decode([DownloadReceipt].self, from: Data(contentsOf: receiptFile))

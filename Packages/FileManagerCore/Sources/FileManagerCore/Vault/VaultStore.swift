@@ -312,7 +312,7 @@ public actor VaultStore {
         let inventory = try inventory
         try PathPolicy.filename(name)
         guard inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
-        if let owner = inventory.owner(ofName: FileNaming.key(name), in: parent), owner != excluding { throw FMError.conflict }
+        if let owner = inventory.owner(ofName: FileNaming.key(name), in: parent), owner != excluding { throw FMError.nameTaken }
     }
     /// Every record, deleted ones included (tests and diagnostics).
     func records() throws -> [LibraryItem] { Array(try inventory.items.values) }

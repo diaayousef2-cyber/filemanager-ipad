@@ -24,6 +24,8 @@ import FileManagerCore
     var statistics = DownloadStatistics()
     /// A download waiting for a fresh link (the person opened its page again).
     var refreshing: UUID?
+    /// The row of a link that was asked for again, for the list to bring into view.
+    var shown: UUID?
     /// Links pasted into the list, for the sheet that adds several.
     @ObservationIgnored var pasted: String?
     /// A short message for the downloads screen.
@@ -61,6 +63,13 @@ import FileManagerCore
     @ObservationIgnored var live: [UUID: RunningRecord] = [:]
     /// Links given while a download was running.
     @ObservationIgnored var newLinks: [UUID: URL] = [:]
+    /// Started again by their link: when what is there turns out to be useless, they begin from nothing by themselves.
+    @ObservationIgnored var fromZero = Set<UUID>()
+    /// Continued with a link that differs in its signature only: how they were before, and what was asked for.
+    @ObservationIgnored var linkTries: [UUID: (record: DownloadRecord, request: DownloadRequest)] = [:]
+    /// What was added a moment ago: a double tap is one download.
+    @ObservationIgnored var recent: [String: (id: UUID, at: Double)] = [:]
+    @ObservationIgnored var doubleTap = 2.0
     @ObservationIgnored let globalLimiter = RateLimiter()
     /// Opens a page out of sight and tells what videos it has; set by the app.
     @ObservationIgnored var pageReader: (@MainActor (PageVisit) async throws -> PageFindings)?
@@ -119,6 +128,9 @@ import FileManagerCore
         writer = RecordWriter(root: transferRoot, vault: vault)
         NetworkMonitor.shared.allowExpensive(settings.cellular)
         globalLimiter.rate = settings.rate
+        writer.report = { [weak self] id, reason in
+            Task { @MainActor in self?.update(id) { if let reason { $0.recordIssue = reason; $0.recordPending = true } else { $0.recordPending = false } } }
+        }
         NetworkMonitor.shared.onChange { [weak self] in Task { @MainActor in self?.networkChanged() } }
         loadPublic()
     }

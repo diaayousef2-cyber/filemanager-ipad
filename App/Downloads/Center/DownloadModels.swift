@@ -63,7 +63,7 @@ struct DownloadRecord: Codable, Sendable {
     var ownerSession: UUID?
     enum CodingKeys: String, CodingKey {
         case id, created, source, page, session, userAgent, title, kind, mediaIntent, name, destination, selection, record, file, plan, planReference, stream, paused, failure, expired, changed, webFallback, replan, extraction, extractedID, captions, finalForm, finalShifts, terminalItem, terminalBytes, webKitResponse
-        case priority, order, startAt, ignoresSchedule, retryAt, attempts, speedLimit, connections, checksum, uncheckedSum, acceptGaps, partial, afterwards, secrets, wantsLogin, artwork, author, fixedName, lookup, looked, capture
+        case priority, order, startAt, ignoresSchedule, retryAt, attempts, speedLimit, connections, checksum, uncheckedSum, acceptGaps, partial, afterwards, secrets, wantsLogin, artwork, author, fixedName, lookup, looked, capture, asked, picked
     }
     var stream: StreamProgress?
     var paused = false
@@ -132,6 +132,10 @@ struct DownloadRecord: Codable, Sendable {
     var looked: Bool?
     /// What was collected from the page's own player, which builds the video in memory.
     var capture: CaptureState?
+    /// The address that was asked for first, once another one took its place: asking for it again means this download.
+    var asked: URL?
+    /// Whether the person chose the quality; otherwise `selection` is what the settings made of it.
+    var picked: Bool?
 
     var place: Double { order ?? created.timeIntervalSinceReferenceDate }
 }
@@ -197,6 +201,9 @@ struct DownloadItem: Identifiable, Equatable, Sendable {
     var missingParts = false
     /// Its checksum was wrong; it can be kept anyway.
     var wrongSum = false
+    /// Why its progress could not be written down, and whether that is still so. The file is not affected.
+    var recordIssue: String?
+    var recordPending = false
     /// "SHA-256", when the finished file was checked.
     var verified: String?
 

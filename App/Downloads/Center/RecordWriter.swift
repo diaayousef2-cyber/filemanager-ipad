@@ -10,14 +10,19 @@ final class RecordWriter: @unchecked Sendable {
         var isPrivate: Bool { if case .record(_, true, _) = self { return true }; return false }
     }
     typealias Commit = @Sendable (Target, Data?) async throws -> Void
+    /// What a flush could not write, and why.
+    struct Unsaved: Sendable {
+        var reasons: [Target: String] = [:]
+        var isEmpty: Bool { reasons.isEmpty }
+        func contains(_ target: Target) -> Bool { reasons[target] != nil }
+    }
 
     private enum Value: Sendable {
         case record(DownloadRecord), receipts([DownloadReceipt]), statistics(DownloadStatistics)
         func encoded() throws -> Data {
-            let encoder = JSONEncoder()
+            let encoder = RecordCoding.encoder
             // Dictionaries in headers and stream plans must serialize the same way
             // each time for no-change detection, including in the vault's writer.
-            encoder.outputFormatting = .sortedKeys
             switch self {
             case .record(let record): return try encoder.encode(record)
             case .receipts(let receipts): return try encoder.encode(receipts)
@@ -28,7 +33,8 @@ final class RecordWriter: @unchecked Sendable {
     private enum Operation: Sendable {
         case save(Target, Value)
         case discard(Target, CheckedContinuation<Bool, Never>)
-        case flush(endingPrivateSession: Bool, CheckedContinuation<Set<Target>, Never>)
+        case flush(endingPrivateSession: Bool, CheckedContinuation<Unsaved, Never>)
+        case retry
     }
     private final class Node {
         var operation: Operation
@@ -44,7 +50,12 @@ final class RecordWriter: @unchecked Sendable {
     private var head: Node?, tail: Node?, latest: [Target: Node] = [:], active = false
     // Accessed exclusively by that drainer, never by callers. A failure isn't marked
     // saved; the latest unsaved value gets another chance at a flush boundary.
-    private var failures: [Target: Value] = [:], publicDigests: [Target: Data] = [:]
+    private var failures: [Target: (value: Value, reason: String)] = [:], publicDigests: [Target: Data] = [:]
+    // Failed records are written again by themselves, with growing pauses, as long as there are any.
+    private var retryWaits = false, retries = 0
+    /// Told when the record of a download could not be written (with the reason), and when it is there after all.
+    /// Set once, before the first save.
+    var report: (@Sendable (UUID, String?) -> Void)?
 
     init(root: URL, plans: DownloadPlanJournal? = nil, commit: @escaping Commit) { self.root = root; self.plans = plans; self.commit = commit }
 
@@ -86,7 +97,7 @@ final class RecordWriter: @unchecked Sendable {
     func saveReceipts(_ receipts: [DownloadReceipt]) { enqueue(.save(.receipts, .receipts(receipts))) }
 
     @discardableResult
-    func flush(endingPrivateSession: Bool = false) async -> Set<Target> {
+    func flush(endingPrivateSession: Bool = false) async -> Unsaved {
         await withCheckedContinuation { enqueue(.flush(endingPrivateSession: endingPrivateSession, $0)) }
     }
     @discardableResult
@@ -108,6 +119,8 @@ final class RecordWriter: @unchecked Sendable {
                 node = Node(operation)
             case .flush:
                 latest.removeAll(keepingCapacity: true)
+                node = Node(operation)
+            case .retry:
                 node = Node(operation)
             }
             if let tail { tail.next = node } else { head = node }
@@ -143,8 +156,37 @@ final class RecordWriter: @unchecked Sendable {
                 if publicDigests[key] != digest { try await commit(key, data); publicDigests[key] = digest }
             }
             if let control { await plans?.didCommit(control, privately: key.isPrivate) }
-            failures[key] = nil
-        } catch { failures[key] = value }
+            if failures.removeValue(forKey: key) != nil { tell(key, nil) }
+        } catch {
+            let reason = Self.reason(error)
+            if failures[key]?.reason != reason { tell(key, reason) }
+            failures[key] = (value, reason)
+            retryLater()
+        }
+    }
+    private func tell(_ key: Target, _ reason: String?) { if case .record(let id, _, _) = key { report?(id, reason) } }
+    private func retryLater() {
+        guard !retryWaits else { return }
+        retryWaits = true
+        let pause = [1.0, 4, 15, 60][min(retries, 3)]
+        retries += 1
+        Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(pause))
+            self?.enqueue(.retry)
+        }
+    }
+    private func writeFailed() async {
+        for (key, failure) in failures { await write(failure.value, to: key) }
+        if failures.isEmpty { retries = 0 }
+    }
+
+    /// The error in words, with its number where the system made it: what one needs to find the cause.
+    static func reason(_ error: Error) -> String {
+        if let known = error as? FMError { return known.errorDescription ?? "Unknown error." }
+        let system = error as NSError
+        var text = system.localizedDescription + " (\(system.domain) \(system.code)"
+        if let inner = system.userInfo[NSUnderlyingErrorKey] as? NSError { text += ", \(inner.domain) \(inner.code)" }
+        return text + ")"
     }
 
     private func drain() async {
@@ -160,11 +202,30 @@ final class RecordWriter: @unchecked Sendable {
                 }
                 catch { done.resume(returning: false) }
             case .flush(let endingPrivateSession, let done):
-                for (key, value) in failures { await write(value, to: key) }
-                let failed = Set(failures.keys)
-                if endingPrivateSession { for key in failed where key.isPrivate { failures[key] = nil }; await plans?.closePrivate() }
+                await writeFailed()
+                let failed = Unsaved(reasons: failures.mapValues(\.reason))
+                if endingPrivateSession { for key in failed.reasons.keys where key.isPrivate { failures[key] = nil }; await plans?.closePrivate() }
                 done.resume(returning: failed)
+            case .retry:
+                retryWaits = false
+                await writeFailed()
             }
         }
+    }
+}
+
+/// How records are written and read. A number JSON has no word for (a page can call its video endless) must not
+/// cost the whole record.
+enum RecordCoding {
+    static var encoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return encoder
+    }
+    static var decoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return decoder
     }
 }

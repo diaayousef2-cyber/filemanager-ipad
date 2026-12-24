@@ -74,10 +74,9 @@ extension VaultStore {
     /// Saves a download's state (sealed; memory and the encrypted folder only).
     public func saveTransferState(_ id: UUID, _ data: Data, session token: UUID? = nil) throws {
         let s = try current(session: token)
-        try writeMetadata(data, filename: Self.incomingFile(id, "state"),
-                          domain: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id),
-                          limit: 32 * 1_048_576, in: s, directory: try incoming(s),
-                          protection: .completeFileProtectionUntilFirstUserAuthentication)
+        try writeOwned(data, filename: Self.incomingFile(id, "state"),
+                       domain: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id),
+                       limit: 32 * 1_048_576, in: s, directory: try incoming(s))
     }
 
     /// Enumerate identifiers only. A transfer plan can contain up to 32 MiB of
@@ -103,9 +102,9 @@ extension VaultStore {
     /// so temporary I/O errors cannot silently retire resumable downloads.
     public func transferState(_ id: UUID, session token: UUID) -> Data? {
         guard let s = session, s.albumSession == token, let folder = try? incoming(s, create: false) else { return nil }
-        return try? readMetadata(Self.incomingFile(id, "state"),
-                                 domain: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id),
-                                 limit: 32 * 1_048_576, in: s, directory: folder)
+        return try? readOwned(Self.incomingFile(id, "state"),
+                              domain: Data("FileManager/transfer/v1".utf8) + KeyDerivation.uuidBytes(id),
+                              limit: 32 * 1_048_576, in: s, directory: folder)
     }
 
     func committedTransfer(_ id: UUID, in s: Session) throws -> LibraryItem? {
@@ -175,8 +174,15 @@ extension VaultStore {
         var location = parent
         for name in names {
             try PathPolicy.filename(name)
-            let inventory = try current().inventory
-            if let existing = inventory.owner(ofName: FileNaming.key(name), in: location), inventory[existing]?.folder == true { location = existing; continue }
+            let inventory = try current().inventory, parent = location
+            // A file of that name is no obstacle: the folder is the next number, the same one each time.
+            var folder: UUID?
+            _ = try FileNaming.unique(name, folder: true) { candidate in
+                guard let owner = inventory.owner(ofName: FileNaming.key(candidate), in: parent) else { return false }
+                if inventory[owner]?.folder == true { folder = owner; return false }
+                return true
+            }
+            if let folder { location = folder; continue }
             location = try createFolder(name: name, parent: location, uniquing: true).id
         }
         return location
@@ -188,18 +194,19 @@ extension VaultStore {
         let s = try current(session: token)
         if let existing = try committedTransfer(id, in: s) { return existing }
         let source = try incoming(s).appendingPathComponent(Self.incomingFile(id, "dat"))
+        // The bytes must stay the same, not the attribute time, which the system changes too.
         let stamp = try FileSystemSupport.Stamp(source), lease = lease(s)
         defer { retire(lease) }
         let size = try await BackgroundWork.run { () -> Int64 in
             try lease.read(source, id: id) { reader in
                 try reader.authenticate()
-                guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
+                guard try FileSystemSupport.Stamp(source).sameContent(as: stamp) else { throw FMError.conflict }
                 return Int64(reader.size)
             }
         }
         try requireOpen(s)
         if let existing = try committedTransfer(id, in: s) { return existing }
-        guard try FileSystemSupport.Stamp(source) == stamp else { throw FMError.conflict }
+        guard try FileSystemSupport.Stamp(source).sameContent(as: stamp) else { throw FMError.conflict }
         return try record(LibraryItem(id: id, parent: parent, name: name, size: size), uniquing: true, data: source, in: s)
     }
 
@@ -218,15 +225,14 @@ extension VaultStore {
     public func saveDownloadPart(_ id: UUID, part: String, data: Data, session token: UUID) throws {
         guard Self.validDownloadPart(part) else { throw FMError.invalidPath }
         let s = try current(session: token)
-        try writeMetadata(data, filename: Self.incomingFile(id, part), domain: Self.planDomain(id, part),
-                          limit: 4 * 1_048_576, in: s, directory: try incoming(s),
-                          protection: .completeFileProtectionUntilFirstUserAuthentication)
+        try writeOwned(data, filename: Self.incomingFile(id, part), domain: Self.planDomain(id, part),
+                       limit: 4 * 1_048_576, in: s, directory: try incoming(s))
     }
     public func readDownloadPart(_ id: UUID, part: String, session token: UUID) throws -> Data {
         guard Self.validDownloadPart(part) else { throw FMError.invalidPath }
         let s = try current(session: token)
-        guard let data = try readMetadata(Self.incomingFile(id, part), domain: Self.planDomain(id, part),
-                                         limit: 4 * 1_048_576, in: s, directory: try incoming(s, create: false)) else { throw FMError.invalidData }
+        guard let data = try readOwned(Self.incomingFile(id, part), domain: Self.planDomain(id, part),
+                                       limit: 4 * 1_048_576, in: s, directory: try incoming(s, create: false)) else { throw FMError.invalidData }
         return data
     }
     /// Called only after the small record durably points at its replacement manifest.

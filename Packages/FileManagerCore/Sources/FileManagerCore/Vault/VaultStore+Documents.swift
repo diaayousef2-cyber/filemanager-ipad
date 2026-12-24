@@ -57,8 +57,8 @@ extension VaultStore {
                 return nil
             }
             let data = try KeyDerivation.open(BoundedIO.read(url, limit: limit + 28), key: s.master, aad: domain)
-            guard data.count <= limit, try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
-            s.metadataRevisions[filename] = MetadataRevision(stamp: stamp, digest: Checksum.sha256(data))
+            guard data.count <= limit, let after = try FileSystemSupport.Stamp.existing(url), after.sameContent(as: stamp) else { throw FMError.conflict }
+            s.metadataRevisions[filename] = MetadataRevision(stamp: after, digest: Checksum.sha256(data))
             return data
         } catch {
             // An unreadable existing file is not equivalent to verified
@@ -70,6 +70,9 @@ extension VaultStore {
         }
     }
 
+    ///
+    /// The system also changes files here (it indexes the folder, keeps its own attributes): then only
+    /// the attribute time differs. That is not an edit: the same file with the same bytes is accepted.
     func writeMetadata(_ data: Data, filename: String, domain: Data, limit: Int, in s: Session,
                        directory: URL? = nil, protection: Data.WritingOptions = .completeFileProtection) throws {
         guard data.count <= limit else { throw FMError.tooLarge }
@@ -92,7 +95,12 @@ extension VaultStore {
             } else if previous.readFailed {
                 throw FMError.unsupported("Existing metadata could not be read. The original was kept; reopen the library before trying again.")
             } else {
-                guard stamp == previous.stamp else { throw FMError.conflict }
+                if stamp != previous.stamp {
+                    guard let now = stamp, let then = previous.stamp, now.sameContent(as: then),
+                          let present = try? KeyDerivation.open(BoundedIO.read(url, limit: limit + 28), key: s.master, aad: domain),
+                          Checksum.sha256(present) == previous.digest else { throw FMError.conflict }
+                    s.metadataRevisions[filename] = MetadataRevision(stamp: stamp, digest: previous.digest)
+                }
                 if previous.digest == digest { return }
             }
         }
@@ -100,8 +108,39 @@ extension VaultStore {
         try FileSystemSupport.publish(sealed, to: url, replacing: stamp != nil, durability: .ordered, protection: protection, validate: { [stamp] in
             guard try FileSystemSupport.Stamp.existing(url) == stamp else { throw FMError.conflict }
         })
-        try FileSystemSupport.synchronizeDirectory(parent)
-        s.metadataRevisions[filename] = MetadataRevision(stamp: try FileSystemSupport.Stamp(url), digest: digest)
+        try remember(filename, at: url, digest: digest, in: s)
+    }
+    /// The new file is in place, so its revision is known from here on, also when the flush after it
+    /// fails: a revision that is out of date would refuse every later change until the next unlock.
+    private func remember(_ filename: String, at url: URL, digest: Data, in s: Session) throws {
+        let stamp = try? FileSystemSupport.Stamp(url)
+        // Without a digest the next save writes again, whatever it holds.
+        s.metadataRevisions[filename] = stamp.map { MetadataRevision(stamp: $0, digest: nil) }
+        try FileSystemSupport.synchronizeDirectory(url.deletingLastPathComponent())
+        if let stamp { s.metadataRevisions[filename] = MetadataRevision(stamp: stamp, digest: digest) }
+    }
+
+    /// A record that only this app writes, of work that is in memory now (an unfinished download).
+    /// Memory is newer than whatever lies on disk, so nothing there is a reason to refuse: not a
+    /// changed stamp, not a read that failed or was cancelled earlier. It is written again.
+    func writeOwned(_ data: Data, filename: String, domain: Data, limit: Int, in s: Session, directory: URL) throws {
+        guard data.count <= limit else { throw FMError.tooLarge }
+        let url = directory.appendingPathComponent(filename), digest = Checksum.sha256(data)
+        if let known = s.metadataRevisions[filename], !known.readFailed, known.digest == digest, let stamp = known.stamp,
+           (try? FileSystemSupport.Stamp.existing(url)) == stamp { return }
+        let sealed = try KeyDerivation.seal(data, key: s.master, aad: domain)
+        try FileSystemSupport.publish(sealed, to: url, replacing: true, durability: .ordered,
+                                      protection: .completeFileProtectionUntilFirstUserAuthentication)
+        try remember(filename, at: url, digest: digest, in: s)
+    }
+    /// The same for reading: the seal says whether the bytes are right, whatever happens to the file's times.
+    func readOwned(_ filename: String, domain: Data, limit: Int, in s: Session, directory: URL) throws -> Data? {
+        let url = directory.appendingPathComponent(filename)
+        guard let stamp = try FileSystemSupport.Stamp.existing(url) else { return nil }
+        let data = try KeyDerivation.open(BoundedIO.read(url, limit: limit + 28), key: s.master, aad: domain)
+        guard data.count <= limit else { throw FMError.tooLarge }
+        s.metadataRevisions[filename] = MetadataRevision(stamp: stamp, digest: Checksum.sha256(data))
+        return data
     }
     func read(_ document: Document, in s: Session) throws -> Data? {
         try readMetadata(document.name, domain: document.domain, limit: document.limit, in: s)

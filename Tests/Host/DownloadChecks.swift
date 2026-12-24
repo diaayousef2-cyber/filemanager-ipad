@@ -94,6 +94,7 @@ final class Box<Value>: @unchecked Sendable {
         ("resume", { seed, _ in try await resumeChecks(seed: seed) }),
         ("center", { _, _ in try await centerChecks() }),
         ("streams", { _, _ in try await streamChecks() }),
+        ("saving", { _, _ in try await savingChecks() }),
         ("pages", { _, _ in try await pageChecks() }),
     ]
     static func main() async {

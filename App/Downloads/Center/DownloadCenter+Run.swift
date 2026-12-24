@@ -92,7 +92,7 @@ extension DownloadCenter {
                     case .saved(let result): saved = result
                     case .stream:
                         // A found file that turns out to be a playlist goes on as an ordinary stream.
-                        if record.extraction != nil, let address = record.file?.url { record.source = address; record.extraction = nil }
+                        if record.extraction != nil, let address = record.file?.url { record.asked = record.asked ?? record.extraction; record.source = address; record.extraction = nil }
                         record.kind = .stream; record.file = nil
                         commit(record)
                         update(id) { $0.stream = true }
@@ -124,7 +124,7 @@ extension DownloadCenter {
             live[id] = nil
             if records[id] != nil {
                 records[id] = Self.merge(record, into: records[id])
-                if let link = newLinks[id] { records[id]?.source = link; if record.kind == .file { records[id]?.file?.relink(link) } else { records[id]?.replan = true } }
+                if let link = newLinks[id] { records[id]?.asked = record.asked ?? record.source; records[id]?.source = link; if record.kind == .file { records[id]?.file?.relink(link) } else { records[id]?.replan = true } }
                 fail(id, error: error, progressed: after > before)
             }
         }
@@ -156,6 +156,8 @@ extension DownloadCenter {
     /// An address that ran out, once per run: another place that has the file, the page it was found on, or the
     /// page Advanced Detection reads. The bytes so far stay.
     private func renewed(_ record: inout DownloadRecord, id: UUID, error: Error, http: TransferHTTP) async throws -> Bool {
+        let before = record.source
+        defer { if record.source != before, record.asked == nil { record.asked = before } }
         if record.kind == .stream {
             // Its page may name the stream's new address; the pieces are compared before they are used again.
             guard record.extraction == nil, record.capture == nil, record.plan != nil, record.partial != true, renewedFiles.insert(id).inserted else { return false }
@@ -245,6 +247,22 @@ extension DownloadCenter {
     private func fail(_ id: UUID, error: Error, progressed: Bool) {
         guard var record = records[id] else { return }
         let cancelled = error is CancellationError || Task.isCancelled
+        let again = fromZero.contains(id), link = linkTries[id]
+        if !cancelled, let link, error is FileChanged {
+            // Not the same file after all: that download is as it was, and the new link is one of its own.
+            linkTries[id] = nil; fromZero.remove(id)
+            let old = link.record, row = Self.item(for: old, privately: index[id]?.item.isPrivate == true)
+            records[id] = old
+            update(id) { $0.state = row.state; $0.source = row.source; $0.detail = row.detail; $0.speed = 0; $0.connections = 0 }
+            save(id)
+            if add(link.request) != nil { notice = nil }
+            return
+        }
+        if !cancelled, again, error is FileChanged || error is MissingDownloadPayload || error is WrongChecksum {
+            // Asked for by its link: what is there cannot be used, so it begins from nothing.
+            restart(id)
+            return
+        }
         if cancelled, requeue.remove(id) != nil {
             update(id) { $0.state = .queued; $0.speed = 0; $0.connections = 0 }
         } else if cancelled {
@@ -272,6 +290,8 @@ extension DownloadCenter {
             let gone = error is StreamPieceMissing || error is CaptureIncomplete, sum = error is WrongChecksum
             update(id) { $0.state = .failed(message); $0.speed = 0; $0.connections = 0; $0.missingParts = gone; $0.wrongSum = sum }
         }
+        // Another try by itself, or going on after a stop, is still the same start.
+        if !cancelled, record.retryAt == nil { fromZero.remove(id); linkTries[id] = nil }
         records[id] = record
         guard let entry = index[id] else { return }
         // The last progress report may be older than what was saved.
@@ -294,6 +314,7 @@ extension DownloadCenter {
             blobURL = try await vault.incomingLocation(id, suffix: "dat", session: record.ownerSession)
             spoolKey = try await vault.spoolKey(id, session: DownloadScope.session)
             spoolURL = try await vault.incomingLocation(id, suffix: "t0", session: record.ownerSession)
+            if let spoolURL, checkpoint.blocks == nil, checkpoint.sequential > 0, !FileManager.default.fileExists(atPath: spoolURL.path) { throw MissingDownloadPayload() }
         } else {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }

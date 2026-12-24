@@ -306,7 +306,7 @@ public final class CryptoReader: @unchecked Sendable {
     private static func stage(size: UInt64, header: Data, at destination: URL, master: SymmetricKey, domain: String, replacing: Bool,
                               _ body: (FileHandle) throws -> Void) throws {
         try Task.checkCancellation()
-        guard replacing || !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
+        guard replacing || !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.nameTaken }
         let pending = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: pending) }
         try FileSystemSupport.requireSpace(size, near: pending)

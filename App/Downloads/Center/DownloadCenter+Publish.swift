@@ -3,19 +3,21 @@ import FileManagerCore
 
 // Saving a finished download where it belongs, once, whatever interrupts it.
 extension DownloadCenter {
-    /// A durable transition is only needed at publication boundaries, never
-    /// per network chunk or progress tick. A failed checkpoint keeps the spools.
+    /// Writes down where a download is before its file is put in its place, so that a crash in between is understood
+    /// at the next start. Needed at such boundaries only, never per network chunk or progress tick.
+    ///
+    /// It is a precaution, not a condition: a record that cannot be written stops no finished file. Everything
+    /// saved has an identity of its own (the download's id in the private library, the publication journal in the
+    /// public one), so nothing is saved twice even without it. The writer goes on trying, and the row keeps the reason.
     func sealBoundary(_ record: DownloadRecord, privately: Bool = true) async throws {
         guard records[record.id] != nil, !privately || vaultOpen else { throw CancellationError() }
         commit(record)
-        let failed = await writer.flush()
-        guard !failed.contains(.record(record.id, privately: privately, session: privately ? record.ownerSession : nil)) else {
-            throw FMError.unsupported("The download checkpoint could not be saved. Its partial data was kept; resume to retry.")
-        }
+        await writer.flush()
         try Task.checkCancellation()
     }
 
     func complete(_ id: UUID, record: inout DownloadRecord, saved: Saved, privately: Bool) async throws {
+        var listed = true
         if privately, record.terminalItem == nil, case .vaultItem(let output) = saved.location {
             record.terminalItem = output; record.terminalBytes = saved.size
             try await sealBoundary(record)
@@ -23,17 +25,19 @@ extension DownloadCenter {
         if !privately, case .publicPath(let path) = saved.location {
             // No temporary payload or publication intent is discarded until the
             // terminal receipt recording ALL selected outputs is on stable storage.
+            // The file itself is there: a receipt that has to wait is no failure.
             guard let identity = saved.publicIdentity, PublishedDownload.identity(at: try publicStore.fileURL(path)) == identity else {
                 throw FMError.unsupported("The saved output was moved or replaced before its download receipt could be recorded. Its remaining data was kept.")
             }
-            try await persistReceipt(DownloadReceipt(id: id, name: saved.name, path: path, date: Date(), size: saved.size,
+            listed = try await persistReceipt(DownloadReceipt(id: id, name: saved.name, path: path, date: Date(), size: saved.size,
                                                      source: record.extraction ?? record.lookup ?? record.source, identity: identity, page: record.page, verified: saved.verified))
         }
         let action = (records[id] ?? record).afterwards
         records[id] = nil
         requeue.remove(id); suspended.remove(id)
         forget(id)
-        if !(await writer.discard(id, privately: privately, session: record.ownerSession)) {
+        if !listed { discardOnceListed(id) }
+        else if !(await writer.discard(id, privately: privately, session: record.ownerSession)) {
             notice = "The download was saved. Some temporary files could not be removed yet."
         }
         update(id) { item in
@@ -92,15 +96,16 @@ extension DownloadCenter {
         try await publicStore.prepare()
         var current = ""
         for part in base.split(separator: "/").map(String.init) where !part.isEmpty {
-            let next = current.isEmpty ? part : current + "/" + part
-            let url = try publicStore.fileURL(next)
-            var directory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) {
-                guard directory.boolValue else { throw FMError.unsupported("“\(next)” is a file, not a folder. Choose another download folder in Settings.") }
-            } else {
-                _ = try await publicStore.createFolder(part, in: current)
+            // A file of that name is no obstacle: the folder is the next number, the same one each time.
+            let store = publicStore, parent = current, base = parent.isEmpty ? "" : parent + "/"
+            var there = false
+            let name = try FileNaming.unique(part, folder: true) { candidate in
+                var directory: ObjCBool = false
+                there = FileManager.default.fileExists(atPath: try store.fileURL(base + candidate).path, isDirectory: &directory)
+                return there && !directory.boolValue
             }
-            current = next
+            if !there { _ = try await publicStore.createFolder(name, in: parent) }
+            current = base + name
         }
         return current
     }

@@ -25,7 +25,7 @@ extension VaultStore {
             }
         }
         do { return (try Inventory(records: records, strictNames: uncertain), false) }
-        catch let error as FMError where error == .invalidData || error == .invalidPath || error == .conflict {
+        catch let error as FMError where error == .invalidData || error == .invalidPath || error == .nameTaken {
             let inventory = try Inventory(records: Inventory.repaired(records), strictNames: true)
             loaded.ledger.pending = .rewrite
             return (inventory, !uncertain)

@@ -94,7 +94,7 @@ enum ArchiveEngine {
         defer { try? FileManager.default.removeItem(at: staging) }
         let skipped = try walk(url: url, output: staging, progress: progress).skipped
         try Task.checkCancellation()
-        guard !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.conflict }
+        guard !FileManager.default.fileExists(atPath: destination.path) else { throw FMError.nameTaken }
         try FileManager.default.moveItem(at: staging, to: destination)
         return skipped
     }

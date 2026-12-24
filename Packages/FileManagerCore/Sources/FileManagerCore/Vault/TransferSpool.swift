@@ -35,9 +35,9 @@ public final class PlainSpool: TransferSpool, @unchecked Sendable {
         let original = try FileSystemSupport.Stamp(url), opened = try FileHandle(forWritingTo: url)
         do {
             #if canImport(Darwin) || canImport(Glibc)
-            guard try FileSystemSupport.Stamp(descriptor: opened.fileDescriptor) == original else { throw FMError.conflict }
+            guard try FileSystemSupport.Stamp(descriptor: opened.fileDescriptor).sameContent(as: original) else { throw FMError.conflict }
             #endif
-            guard try FileSystemSupport.Stamp(url) == original else { throw FMError.conflict }
+            guard try FileSystemSupport.Stamp(url).sameContent(as: original) else { throw FMError.conflict }
             let end = try opened.seekToEnd()
             guard end <= 1 << 40 else { throw FMError.tooLarge }
             written = Int64(end); handle = opened
@@ -121,9 +121,9 @@ public final class SealedSpool: TransferSpool, @unchecked Sendable {
         handle = opened
         do {
             #if canImport(Darwin) || canImport(Glibc)
-            guard try FileSystemSupport.Stamp(descriptor: opened.fileDescriptor) == original else { throw FMError.conflict }
+            guard try FileSystemSupport.Stamp(descriptor: opened.fileDescriptor).sameContent(as: original) else { throw FMError.conflict }
             #endif
-            guard try FileSystemSupport.Stamp(url) == original else { throw FMError.conflict }
+            guard try FileSystemSupport.Stamp(url).sameContent(as: original) else { throw FMError.conflict }
             let size = try opened.seekToEnd()
             guard size <= UInt64(Self.maximumLength / Int64(Self.block) + 1) * UInt64(Self.slot) else { throw FMError.tooLarge }
             if try FileSystemSupport.Stamp.existing(checkpoint) != nil {

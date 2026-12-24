@@ -39,15 +39,23 @@ actor DownloadPlanJournal {
         if let session = owner.session { try await vault.saveDownloadPart(owner.id, part: key, data: bytes, session: session); return }
         let dir = folder(owner), file = dir.appendingPathComponent(key)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: file.path) {
-            guard try BoundedIO.read(file, limit: Self.maxBytes) == bytes else { throw FMError.invalidData }
-        } else { try DurableMetadata.write(bytes, to: file) }
+        // Named after its contents: what lies there is right, or damaged and written again.
+        if (try? BoundedIO.read(file, limit: Self.maxBytes)) != bytes { try DurableMetadata.write(bytes, to: file) }
     }
     private func get(_ key: String, kind: UInt8, owner: Owner) async throws -> Data {
         guard Self.valid(key, kind: kind) else { throw FMError.invalidData }
-        let data: Data
-        if let session = owner.session { data = try await vault.readDownloadPart(owner.id, part: key, session: session) }
-        else { data = try BoundedIO.read(folder(owner).appendingPathComponent(key), limit: Self.maxBytes) }
+        var data = Data()
+        for attempt in 1...3 {
+            do {
+                if let session = owner.session { data = try await vault.readDownloadPart(owner.id, part: key, session: session) }
+                else { data = try BoundedIO.read(folder(owner).appendingPathComponent(key), limit: Self.maxBytes) }
+                break
+            } catch {
+                // Something else may hold the file for a moment. What is damaged or locked stays so.
+                guard attempt < 3, !(error is CancellationError), (error as? FMError).map({ $0 == .conflict }) ?? true else { throw error }
+                try await Task.sleep(for: .milliseconds(200 * attempt))
+            }
+        }
         guard Self.part(kind == 109 ? "m" : "p", data) == key else { throw FMError.invalidData }
         return data
     }
@@ -61,7 +69,7 @@ actor DownloadPlanJournal {
             result.planReference = cached.ref; return result
         }
         guard !plan.tracks.isEmpty, plan.tracks.count <= 256 else { throw FMError.invalidData }
-        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let encoder = RecordCoding.encoder
         let revision = plan.journalRevision ?? UUID()
         var header = plan, keys: [[String]] = [], counts: [Int] = [], total = 0
         var known = staged[owner]?.parts ?? [], keeping = Set<String>()
@@ -88,7 +96,7 @@ actor DownloadPlanJournal {
 
     func load(_ ref: DownloadPlanReference, owner: Owner) async throws -> StreamPlan {
         guard (0...Self.maxPieces).contains(ref.pieceCount) else { throw FMError.invalidData }
-        let decoder = JSONDecoder(), raw = try await get(ref.manifest, kind: 109, owner: owner)
+        let decoder = RecordCoding.decoder, raw = try await get(ref.manifest, kind: 109, owner: owner)
         let manifest = try decoder.decode(Manifest.self, from: raw)
         var plan = manifest.header
         guard (1...256).contains(plan.tracks.count), plan.journalRevision == ref.revision,

@@ -51,7 +51,14 @@ extension DownloadCenter {
             }
             return result
         }
-        if spools == nil { spools = try await makeSpools(id, progress: progress, privately: privately) }
+        if spools == nil {
+            do { spools = try await makeSpools(id, progress: progress, privately: privately) }
+            catch let missing as MissingDownloadPayload {
+                // The video is saved and its parts were being cleared away when the app stopped.
+                guard privately, let item = try await vault.completedTransferItem(id, session: DownloadScope.session) else { throw missing }
+                return Saved(location: .vaultItem(id), name: item.name, folder: await vaultFolderName(item.parent), size: item.size)
+            }
+        }
         guard let spools else { throw FMError.invalidData }
         let complete = zip(progress.tracks, plan.tracks).allSatisfy { $0.appended == $1.pieces.count } && !plan.live
         if record.finalForm != nil || record.partial == true || complete {
@@ -133,12 +140,18 @@ extension DownloadCenter {
         let count = progress.tracks.count
         guard (1...256).contains(count) else { throw FMError.invalidData }
         if privately {
+            for (track, state) in progress.tracks.enumerated() where state.length > 0 {
+                guard FileManager.default.fileExists(atPath: try await vault.incomingLocation(id, suffix: "t\(track)", session: DownloadScope.session).path) else { throw MissingDownloadPayload() }
+            }
             var result: [TransferSpool] = []
             for track in 0..<count { result.append(try await vault.sealedSpool(for: id, track: track, committedLength: progress.tracks[track].length, session: DownloadScope.session)) }
             return result
         }
         let folder = writer.folder(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (track, state) in progress.tracks.enumerated() where state.length > 0 {
+            guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("t\(track)").path) else { throw MissingDownloadPayload() }
+        }
         return try (0..<count).map { try PlainSpool(url: folder.appendingPathComponent("t\($0)")) }
     }
 
@@ -270,6 +283,10 @@ extension DownloadCenter {
             try await sealBoundary(record, privately: privately)
         }
         if privately {
+            // Saved by an earlier run whose record did not reach the disk.
+            if let item = try await vault.completedTransferItem(id, session: record.ownerSession) {
+                return (Saved(location: .vaultItem(id), name: item.name, folder: await vaultFolderName(item.parent), size: item.size), summary.regionShifts)
+            }
             let parent = try await vaultParent(for: record, name: name)
             try Self.requireSpace(summary.length, near: vault.root.appendingPathComponent("x"))
             let item = try await vault.importStream(length: summary.length, name: name, parent: parent, source: try muxer.value.reader(), itemID: id, session: record.ownerSession)

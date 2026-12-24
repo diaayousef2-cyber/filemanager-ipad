@@ -267,9 +267,9 @@ public final class Inventory {
         var incoming: [UUID?: Set<String>] = [:]
         for item in upserts.values where item.trashed == nil {
             let key = FileNaming.key(item.name)
-            guard incoming[item.parent, default: []].insert(key).inserted else { throw FMError.conflict }
+            guard incoming[item.parent, default: []].insert(key).inserted else { throw FMError.nameTaken }
             if let other = try names(in: item.parent, strict: false)[key], other != item.id, !changed.contains(other) {
-                throw FMError.conflict
+                throw FMError.nameTaken
             }
         }
     }

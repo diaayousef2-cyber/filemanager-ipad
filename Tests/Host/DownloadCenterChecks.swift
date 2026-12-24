@@ -65,8 +65,7 @@ func centerChecks() async throws {
         expect(bench.file("Images/Discs/disc.iso") == Server.bytes(mega, seed: 2) && bench.file("Chosen/Place/note.txt") == Server.bytes(5, seed: 3), "Rule and chosen folder \(center.items.map(\.location))")
         expect(Set(announced) == ["a.mp4", "disc.iso", "note.txt"] && after == [.open], "Told about it: \(announced) \(after)")
         expect(center.statistics.files == 3 && center.statistics.bytes == Int64(4 * mega + 5) && bench.leftovers.isEmpty && center.summary == DownloadSummary(), "Statistics \(center.statistics), left \(bench.leftovers)")
-        // The same address again is refused, and a copy gets a name of its own.
-        expect(center.enqueue(DownloadRequest(url: bench.item(ids[0])!.source!)) == nil && center.notice?.contains("a.mp4") == true, "Already downloaded")
+        // A copy gets a name of its own.
         center.downloadAgain(ids[0])
         let copy = center.entries.first { $0.id != ids[0] && $0.item.source == bench.item(ids[0])!.source }?.id
         try await bench.done(copy); expect(bench.file("Downloads/Videos/a (1).mp4") == Server.bytes(3 * mega), "Copy \(String(describing: bench.item(copy)?.location))")

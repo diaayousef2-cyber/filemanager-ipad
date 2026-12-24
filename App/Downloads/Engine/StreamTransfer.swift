@@ -187,11 +187,22 @@ final class StreamTransfer: @unchecked Sendable {
         var large: Bool, retry: Bool
     }
     enum PieceResult: Sendable { case ready(Data), needsRoom, appended }
+    private final class Arrivals: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [(Int, Int, PieceResult)] = []
+        func put(_ track: Int, _ index: Int, _ result: PieceResult) { lock.withLock { list.append((track, index, result)) } }
+        func take() -> (Int, Int, PieceResult)? { lock.withLock { list.isEmpty ? nil : list.removeFirst() } }
+    }
 
     func downloadAvailable() async throws {
-        try await withThrowingTaskGroup(of: (Ticket, PieceResult).self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             lock.withLock { running = 0; arriving = 0 }
+            // Pieces are left here, not returned by their tasks: an optimized build (seen with Swift 6.4.3 for
+            // Windows) handed such values back damaged, and a stream then ended one piece short.
+            let arrivals = Arrivals()
             var charged = 0, largeInFlight = false
+            // What each piece on its way was charged; nothing for a large one.
+            var charges: [[Int: Int]] = Array(repeating: [:], count: plan.tracks.count)
             var next = lock.withLock { progress.tracks.map(\.appended) }
             var waiting: [[Int: Data]] = Array(repeating: [:], count: next.count)
             var deferred: [Set<Int>] = Array(repeating: [], count: next.count)
@@ -222,7 +233,7 @@ final class StreamTransfer: @unchecked Sendable {
                     guard let ticket else { return }
                     if ticket.retry { deferred[ticket.track].remove(ticket.index) } else { next[ticket.track] += 1 }
                     lock.withLock { running += 1 }
-                    if ticket.large { largeInFlight = true } else { charged += ticket.bytes }
+                    if ticket.large { largeInFlight = true } else { charged += ticket.bytes; charges[ticket.track][ticket.index] = ticket.bytes }
                     group.addTask {
                         if ticket.large {
                             try await StreamOversizeLane.shared.perform {
@@ -230,22 +241,23 @@ final class StreamTransfer: @unchecked Sendable {
                                 try Task.checkCancellation()
                                 try self.append(data, track: ticket.track, at: ticket.index)
                             }
-                            return (ticket, .appended)
+                            arrivals.put(ticket.track, ticket.index, .appended)
+                            return
                         }
-                        do { return (ticket, .ready(try await self.piece(ticket.track, ticket.index, limit: ticket.bytes))) }
-                        catch is StreamBodyNeedsRoom { return (ticket, .needsRoom) }
+                        do { arrivals.put(ticket.track, ticket.index, .ready(try await self.piece(ticket.track, ticket.index, limit: ticket.bytes))) }
+                        catch is StreamBodyNeedsRoom { arrivals.put(ticket.track, ticket.index, .needsRoom) }
                     }
                 }
             }
             try schedule()
-            while let (ticket, result) = try await group.next() {
+            while try await group.next() != nil {
+                guard let (track, index, result) = arrivals.take() else { throw FMError.invalidData }
                 lock.withLock { running -= 1; quicken() }
-                let track = ticket.track
-                if ticket.large { largeInFlight = false } else { charged -= ticket.bytes }
+                if let held = charges[track].removeValue(forKey: index) { charged -= held } else { largeInFlight = false }
                 switch result {
-                case .needsRoom: deferred[track].insert(ticket.index)
+                case .needsRoom: deferred[track].insert(index)
                 case .ready(let data):
-                    waiting[track][ticket.index] = data; charged += data.count
+                    waiting[track][index] = data; charged += data.count
                 case .appended: break
                 }
                 while true {

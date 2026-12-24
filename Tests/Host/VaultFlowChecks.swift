@@ -382,7 +382,7 @@ extension VaultChecks {
               let note = await ok("import data", { try await store.importData(Data("hello".utf8), name: "note.txt", parent: trips.id) }) else { return }
         _ = await ok("poster") { try await store.setThumbnail(note.id, choice: .still(at: 4)) }
         _ = await ok("rename") { try await store.rename(note.id, name: "Note.txt") }
-        await expectError("name clash", { ($0 as? FMError) == .conflict }) { try await store.createFolder(name: "trips", parent: nil) }
+        await expectError("name clash", { ($0 as? FMError) == .nameTaken }) { try await store.createFolder(name: "trips", parent: nil) }
         let before = await records(store)
         await store.lock()
 

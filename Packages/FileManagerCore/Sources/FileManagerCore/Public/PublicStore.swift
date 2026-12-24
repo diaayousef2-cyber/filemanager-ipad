@@ -66,12 +66,12 @@ public actor PublicStore {
         for attempt in 0..<9 {
             let free = try FileNaming.unique(name, folder: isFolder, style: style) { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
             do { try FileSystemSupport.renameExclusively(item, to: directory.appendingPathComponent(free)) }
-            catch FMError.conflict where attempt < 8 { continue }
+            catch FMError.nameTaken where attempt < 8 { continue }
             try FileSystemSupport.synchronizeDirectory(directory)
             if parent.standardizedFileURL != directory.standardizedFileURL { try FileSystemSupport.synchronizeDirectory(parent) }
             return PublicPublication(path: Self.join(folder, free), identity: id)
         }
-        throw FMError.conflict
+        throw FMError.nameTaken
     }
 
     // MARK: Helpers

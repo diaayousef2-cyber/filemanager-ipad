@@ -7,7 +7,11 @@ import Glibc
 #endif
 
 public enum FMError: LocalizedError, Equatable {
-    case invalidPath, invalidData, locked, tooLarge, conflict, unsupported(String)
+    case invalidPath, invalidData, locked, tooLarge, unsupported(String)
+    /// The name is taken.
+    case nameTaken
+    /// Something is not what it was when the work on it began: replaced, moved or edited meanwhile.
+    case conflict
     case wrongPasscode
     case lockedOut(seconds: Int)
     public var errorDescription: String? {
@@ -16,7 +20,8 @@ public enum FMError: LocalizedError, Equatable {
         case .invalidData: return "The file is incomplete, damaged, or not a supported backup."
         case .locked: return "Open the library again to continue."
         case .tooLarge: return "This operation exceeds the safe memory or file size limit."
-        case .conflict: return "An item already uses that name."
+        case .nameTaken: return "An item already uses that name."
+        case .conflict: return "This item was changed or moved in the meantime. Try again."
         case .unsupported(let message): return message
         case .wrongPasscode: return "Incorrect passcode."
         case .lockedOut(let seconds): return "Too many incorrect attempts. Try again in " + FMError.duration(seconds) + "."
@@ -231,7 +236,7 @@ public enum FileNaming {
             let value = candidate(name, folder: folder, style: style, index: style == .copy ? index + 1 : index)
             if (try? PathPolicy.filename(value)) != nil, !(try taken(value)) { return value }
         }
-        throw FMError.conflict
+        throw FMError.nameTaken
     }
     private static let neutral = Locale(identifier: "en_US_POSIX")
     /// Case- and diacritic-insensitive comparison key, matching APFS and the vault. Plain names,

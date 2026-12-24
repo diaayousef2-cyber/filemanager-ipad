@@ -13,7 +13,7 @@ extension PublicStore {
         let directory = try folderURL(path)
         guard Self.isDirectory(directory) else { throw FMError.invalidPath }
         let destination = try PathPolicy.child(Self.join(path, name), of: root)
-        if !uniquing, FileManager.default.fileExists(atPath: destination.path) { throw FMError.conflict }
+        if !uniquing, FileManager.default.fileExists(atPath: destination.path) { throw FMError.nameTaken }
         let staged = try StagingArea.freshURL()
         try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
         defer { if Self.isDirectory(staged) { try? FileManager.default.removeItem(at: staged) } }

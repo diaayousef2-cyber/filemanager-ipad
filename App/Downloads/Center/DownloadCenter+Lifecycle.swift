@@ -80,7 +80,7 @@ extension DownloadCenter {
         // alongside every decoded plan could otherwise consume many gigabytes.
         let store = vault
         let restore = Task.detached(priority: .utility) { () -> [DownloadRecord] in
-            let decoder = JSONDecoder()
+            let decoder = RecordCoding.decoder
             var restored: [DownloadRecord] = []
             for id in index.ids {
                 guard !Task.isCancelled else { return [] }
@@ -95,7 +95,8 @@ extension DownloadCenter {
         guard privateEpoch == epoch, vaultOpen else { return }
         restoringPrivate = nil
         var rows: [DownloadItem] = []
-        for record in restored where records[record.id] == nil {
+        // One added since the library opened may have finished while the others were read.
+        for record in restored where records[record.id] == nil && entry(record.id) == nil {
             records[record.id] = record
             lastPlace = max(lastPlace, record.place)
             rows.append(Self.item(for: record, privately: true))
@@ -125,11 +126,10 @@ extension DownloadCenter {
         for task in stopping { await task.value }
         for task in removals { await task.value }
         if let restore { _ = await restore.value }
-        let unsaved = await writer.flush(endingPrivateSession: true)
-        if unsaved.contains(where: { $0.isPrivate }) {
-            notice = "Some download progress could not be saved before locking. Previously saved checkpoints were kept."
-        }
-        for id in privateIDs { externalOwners[id] = nil; records[id] = nil; initialCookies[id] = nil; limiters[id] = nil; forgetFound(id); suspended.remove(id); selections[id] = nil }
+        await writer.flush(endingPrivateSession: true)
+        // What was said about these downloads is not for the list that shows next.
+        notice = nil; shown = nil
+        for id in privateIDs { externalOwners[id] = nil; records[id] = nil; initialCookies[id] = nil; limiters[id] = nil; forgetFound(id); suspended.remove(id); selections[id] = nil; fromZero.remove(id); linkTries[id] = nil }
         drop(privateIDs)
         if let refreshing, privateIDs.contains(refreshing) { self.refreshing = nil }
         vaultFolder = nil

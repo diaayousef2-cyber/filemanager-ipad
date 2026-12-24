@@ -64,7 +64,8 @@ enum TransferProblem: Equatable {
         #if canImport(Darwin)
         if let posix = error as? POSIXError, [.ECONNRESET, .ETIMEDOUT, .ENETDOWN, .ENETUNREACH, .EPIPE].contains(posix.code) { return .transient(retryAfter: nil) }
         #endif
-        if error is TransferInterruption { return .transient(retryAfter: nil) }
+        // Something touched a file of the download while it was being saved: a moment later it holds still.
+        if error is TransferInterruption || error as? FMError == .conflict { return .transient(retryAfter: nil) }
         return .fatal
     }
 

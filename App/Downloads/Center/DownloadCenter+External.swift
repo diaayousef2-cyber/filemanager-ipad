@@ -10,10 +10,19 @@ extension DownloadCenter {
         var item = DownloadItem(id: id, name: name, state: .downloading, isPrivate: privately, source: source)
         item.external = true
         lastPlace = max(lastPlace + 0.001, item.created.timeIntervalSinceReferenceDate); item.order = lastPlace
+        // The same address failed here before: this one takes the place of that row.
+        if let source {
+            let failed = entries.filter { $0.isPrivate == privately && $0.phase == .stopped && $0.item.source == source && ($0.item.external || records[$0.id]?.webKitResponse == true) && !holdsResponse($0.id) }
+            if let first = failed.first { item.order = first.order; remove(failed.map(\.id)) }
+        }
         insert([item])
         if let cancel { externalCancels[id] = cancel }
         updateTicker()
         return id
+    }
+    /// A whole response of WebKit lies ready to be saved: that download can be finished without asking again.
+    func holdsResponse(_ id: UUID) -> Bool {
+        records[id]?.webKitResponse == true && FileManager.default.fileExists(atPath: writer.folder(id).appendingPathComponent("web-ready").path)
     }
     func externalProgress(_ id: UUID, received: Int64, total: Int64?) {
         guard let entry = index[id] else { return }
@@ -32,7 +41,8 @@ extension DownloadCenter {
         writer.save(record, privately: false)
         let unsaved = await writer.flush()
         guard records[id] != nil else { throw CancellationError() }
-        guard !unsaved.contains(.record(id, privately: false)) else { throw FMError.unsupported("The browser download could not be prepared for safe storage.") }
+        // Without the record the response is still kept; without its folder there is nowhere to put it.
+        if unsaved.contains(.record(id, privately: false)) { try FileManager.default.createDirectory(at: writer.folder(id), withIntermediateDirectories: true) }
         return try PathPolicy.child("web-receiving", of: writer.folder(id))
     }
 

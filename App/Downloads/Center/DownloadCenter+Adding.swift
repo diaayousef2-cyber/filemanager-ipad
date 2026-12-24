@@ -4,58 +4,170 @@ import FileManagerCore
 extension DownloadCenter {
     static let capacity = 5_000
 
-    /// Adds a download to the queue. Returns its id, or nil when it was refused (the reason is in `notice`).
+    /// Adds a download, or goes on with the one this link already has. Only the link decides (with its choices, profile
+    /// and library), never a name: names are numbered when files are saved.
+    ///
+    /// Stopped, failed or run out: that one starts again in its row. Waiting or running: that row, once.
+    /// Finished: another copy. Returns the id, or nil when it was refused (the reason is in `notice`).
     @discardableResult
     func enqueue(_ request: DownloadRequest, again: Bool = false) -> UUID? {
         guard HTTPPolicy.allowed(request.url) else { notice = "Enter a valid HTTP or HTTPS address."; return nil }
         guard !request.privately || vaultOpen else { notice = "Open the private library to download into it."; return nil }
-        switch known(request) {
-        case .unfinished(let existing):
-            notice = "“\(existing.name)” is already in Downloads."
-            if existing.state == .paused || existing.state.needsAttention { resume(existing.id) }
-            return existing.id
-        case .finished(let saved) where !again && !request.record:
-            notice = "Already downloaded as “\(saved.name)”. Use Download Again on it to fetch another copy."
-            return nil
-        default: break
+        notice = nil
+        let tap = (again ? "again\n" : "") + mark(request)
+        if let entry = unfinished(request, among: entries), continues(entry, with: request) {
+            shown = entry.id; remember(tap, entry.id)
+            drain()
+            return entry.id
         }
+        if let entry = signedAnew(request, among: entries) { goOn(entry, with: request); return entry.id }
+        if let twin = tapped(tap) { return twin }
+        guard let id = add(request) else { return nil }
+        remember(tap, id)
+        return id
+    }
+
+    /// Always a download of its own.
+    func add(_ request: DownloadRequest) -> UUID? {
         guard entries.count(where: { $0.phase != .finished }) < Self.capacity else { notice = "Downloads is full. Remove unfinished downloads first."; return nil }
         let (id, item) = make(request)
         insert([item])
-        notice = nil
         drain()
         return id
     }
 
-    /// Adds many at once, in their order. Returns the ids; known ones are left out and counted in `notice`.
+    /// Adds many at once, in their order, each as `enqueue` would. Returns the ids; what could not be added is
+    /// counted in `notice`.
     @discardableResult
     func enqueue(_ requests: [DownloadRequest]) -> [UUID] {
-        var ids: [UUID] = [], items: [DownloadItem] = [], left = 0, seen = Set<String>()
-        let room = Self.capacity - entries.count { $0.phase != .finished }
+        var ids: [UUID] = [], items: [DownloadItem] = [], unusable = 0, full = 0, seen = Set<String>(), first: UUID?
+        notice = nil
+        // Looked up by address: a list of thousands meets a queue of thousands.
+        var table: [URL: [DownloadEntry]] = [:]
+        for entry in entries where entry.phase != .finished { for url in addresses(entry) { table[url, default: []].append(entry) } }
+        let stopped = entries.filter { $0.phase == .stopped }
+        var room = Self.capacity - entries.count { $0.phase != .finished }
         for request in requests {
-            guard HTTPPolicy.allowed(request.url), !request.privately || vaultOpen, items.count < room,
-                  seen.insert(request.url.absoluteString + "\n" + key(request.selection)).inserted, known(request) == nil else { left += 1; continue }
+            guard HTTPPolicy.allowed(request.url), !request.privately || vaultOpen else { unusable += 1; continue }
+            let tap = mark(request)
+            // Twice in one list is once.
+            guard seen.insert(tap).inserted else { continue }
+            if let entry = unfinished(request, among: table[request.url] ?? []), continues(entry, with: request) { remember(tap, entry.id); first = first ?? entry.id; ids.append(entry.id); continue }
+            if let entry = signedAnew(request, among: stopped), !ids.contains(entry.id) { goOn(entry, with: request); ids.append(entry.id); continue }
+            if let twin = tapped(tap) { ids.append(twin); continue }
+            guard room > 0 else { full += 1; continue }
+            room -= 1
             let (id, item) = make(request)
+            remember(tap, id)
             ids.append(id); items.append(item)
         }
         insert(items)
-        notice = left == 0 ? nil : "\(left) of \(requests.count) left out: already in Downloads, or not a usable address."
+        if let first { shown = first }
+        if full > 0 { notice = "Downloads is full: \(full) of \(requests.count) left out. Remove unfinished downloads first." }
+        else if unusable > 0 { notice = "\(unusable) of \(requests.count) left out: not a usable address." }
         drain()
         return ids
     }
 
+    // MARK: The same link again
+
     enum Known: Equatable { case unfinished(DownloadItem), finished(DownloadItem) }
-    /// The same address with the same choices. Another browser profile (signed in elsewhere) is another download.
+    /// What the list has of this link, for telling the person before anything starts.
     func known(_ request: DownloadRequest) -> Known? {
-        var saved: DownloadItem?
-        for entry in entries where entry.item.source == request.url && entry.item.isPrivate == request.privately {
-            if entry.phase != .finished {
-                guard let record = records[entry.id], record.selection == request.selection, record.record == request.record, record.session == request.session else { continue }
-                return .unfinished(entry.item)
-            }
-            if saved == nil, records[entry.id] == nil, entry.item.selectionKey == key(request.selection) { saved = entry.item }
+        if let entry = unfinished(request, among: entries) { return .unfinished(entry.item) }
+        return entries.first { $0.phase == .finished && $0.isPrivate == request.privately && $0.item.source == request.url }.map { .finished($0.item) }
+    }
+
+    /// Every address an unfinished download goes by: the present one, its page, and the one first asked for.
+    private func addresses(_ entry: DownloadEntry) -> Set<URL> {
+        let record = records[entry.id]
+        return Set([entry.item.source, record?.source, record?.asked].compactMap { $0 })
+    }
+    /// The unfinished download of the same address with the same choices, one that is running before one that is not.
+    /// Another browser profile (signed in elsewhere) is another download.
+    private func unfinished(_ request: DownloadRequest, among entries: [DownloadEntry]) -> DownloadEntry? {
+        var stopped: DownloadEntry?
+        for entry in entries where entry.phase != .finished && entry.isPrivate == request.privately {
+            guard let record = records[entry.id], addresses(entry).contains(request.url), Self.fits(record, request) else { continue }
+            if entry.phase != .stopped { return entry }
+            stopped = stopped ?? entry
         }
-        return saved.map { .finished($0) }
+        return stopped
+    }
+    private static func fits(_ record: DownloadRecord, _ request: DownloadRequest) -> Bool {
+        guard record.record == request.record, record.session == request.session, (record.extraction != nil) == request.extracted,
+              !request.fromPlayer || record.capture != nil else { return false }
+        // Without a choice, the settings choose; what they chose is written in the record too.
+        return request.selection == nil ? record.picked != true : record.selection == request.selection
+    }
+
+    /// Goes on with a download that is there already. False: it cannot, and a new one takes its place.
+    private func continues(_ entry: DownloadEntry, with request: DownloadRequest) -> Bool {
+        let id = entry.id, item = entry.item
+        guard let record = records[id] else { return false }
+        if running[id] != nil { if record.paused, !request.paused { makeReady(id) }; return true }
+        if item.state.active { return true }
+        // What WebKit received cannot be asked for again, only saved. An unfinished answer is of no use.
+        if record.webKitResponse == true, !holdsResponse(id) { remove(id); return false }
+        guard !request.paused else { return true }
+        // Waiting in line is fine as it is; waiting for another try is over now.
+        if item.state == .queued { if record.retryAt != nil { makeReady(id) }; return true }
+        refresh(id, from: request)
+        let broken = record.file.map { !Self.validFileLayout($0) } ?? false
+        if item.state == .changed || item.wrongSum || broken, record.webKitResponse != true { restart(id); return true }
+        fromZero.insert(id)
+        makeReady(id)
+        return true
+    }
+    /// What came with the link now is newer than what the download began with.
+    private func refresh(_ id: UUID, from request: DownloadRequest) {
+        guard var record = records[id] else { return }
+        if let cookies = request.cookies { initialCookies[id] = cookies }
+        record.page = request.page ?? record.page; record.userAgent = request.userAgent ?? record.userAgent
+        if let headers = request.headers { record.headers = headers; record.headerOrigin = request.url }
+        if let video = request.found { found[id] = (video, Date()) }
+        record.destination = request.destination ?? record.destination
+        record.checksum = request.checksum ?? record.checksum
+        if request.speedLimit != nil { record.speedLimit = request.speedLimit }
+        if request.connections != nil { record.connections = request.connections }
+        if let secrets = request.secrets, !secrets.isEmpty {
+            record.secrets = secrets
+            if index[id]?.item.isPrivate != true { self.secrets.save(secrets, for: id) }
+        }
+        records[id] = record
+        if request.fixedName, let name = request.nameHint ?? request.title { rename(id, to: name) }
+    }
+
+    /// A stopped download of the same page whose address differs only in what makes a link run out. Only with bytes to
+    /// compare: the engine then sees whether it is the same file.
+    private func signedAnew(_ request: DownloadRequest, among entries: [DownloadEntry]) -> DownloadEntry? {
+        guard let page = request.page, !request.extracted, !request.lookup, !request.fromPlayer, !request.paused else { return nil }
+        return entries.first { entry in
+            guard entry.phase == .stopped, entry.isPrivate == request.privately, entry.item.state.needsAttention, entry.item.received > 0, running[entry.id] == nil,
+                  let record = records[entry.id], record.page == page, record.webKitResponse != true, record.capture == nil, Self.fits(record, request) else { return false }
+            return DownloadPolicy.sameUnsigned(record.source, request.url)
+        }
+    }
+    private func goOn(_ entry: DownloadEntry, with request: DownloadRequest) {
+        guard let before = records[entry.id] else { return }
+        refresh(entry.id, from: request)
+        shown = entry.id
+        linkTries[entry.id] = (before, request)
+        relink(entry.id, to: request.url)
+        notice = nil
+    }
+
+    private func mark(_ request: DownloadRequest) -> String {
+        [request.url.absoluteString, key(request.selection), request.session?.uuidString ?? "", "\(request.privately) \(request.record) \(request.extracted) \(request.fromPlayer)"].joined(separator: "\n")
+    }
+    private func tapped(_ tap: String) -> UUID? {
+        guard let last = recent[tap], RateLimiter.clock() - last.at < doubleTap, index[last.id] != nil else { return nil }
+        return last.id
+    }
+    private func remember(_ tap: String, _ id: UUID) {
+        let now = RateLimiter.clock()
+        if recent.count > 64 { recent = recent.filter { now - $0.value.at < doubleTap } }
+        recent[tap] = (id, now)
     }
 
     private func make(_ request: DownloadRequest) -> (UUID, DownloadItem) {
@@ -73,6 +185,7 @@ extension DownloadCenter {
         record.checksum = request.checksum; record.paused = request.paused
         if request.afterwards != .nothing { record.afterwards = request.afterwards }
         if request.fixedName { record.fixedName = true }
+        if request.selection != nil { record.picked = true }
         if let secrets = request.secrets, !secrets.isEmpty {
             record.secrets = secrets
             if !privately { self.secrets.save(secrets, for: id) }
@@ -114,6 +227,8 @@ extension DownloadCenter {
     /// Downloads a finished item again.
     func downloadAgain(_ id: UUID) {
         guard let item = index[id]?.item, let source = item.source else { return }
+        // One WebKit gave up on: the new one takes its row.
+        if item.state != .completed, records[id] == nil { remove(id) }
         // A saved stream's name ends with its quality ("Show (1080p)"); the new copy adds its own.
         var title = (item.name as NSString).deletingPathExtension
         if let quality = item.detail, title.hasSuffix(" (\(quality))") { title = String(title.dropLast(quality.count + 3)) }

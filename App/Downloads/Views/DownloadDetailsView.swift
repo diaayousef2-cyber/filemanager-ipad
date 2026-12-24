@@ -138,6 +138,13 @@ struct DownloadDetailsView: View {
             if item.state != .completed, let resumable = item.resumable ?? map.resumable {
                 LabeledContent("Can be continued", value: resumable ? "Yes" : "No, it starts over")
             }
+            if let issue = item.recordIssue {
+                VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                    Text(item.state == .completed ? "The file is saved. Its progress could not be written down on the way" : item.recordPending ? "Its progress cannot be written down at the moment. It is tried again by itself" : "Its progress could not be written down for a moment")
+                    Text(issue).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                .accessibilityElement(children: .combine).accessibilityIdentifier("download.recordIssue")
+            }
             if let verified = item.verified { LabeledContent("Checksum", value: verified + ", correct") }
             LabeledContent("Added", value: item.created.formatted(date: .abbreviated, time: .shortened))
             if let finished = item.finished, item.state == .completed { LabeledContent("Finished", value: finished.formatted(date: .abbreviated, time: .shortened)) }
