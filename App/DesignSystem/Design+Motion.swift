@@ -40,6 +40,8 @@ extension Design {
         static let progress = Animation.smooth(duration: 0.5)
         /// Something large and slow: a level rises, a chart grows out of nothing.
         static let fill = Animation.spring(duration: 0.9, bounce: 0.08)
+        /// A picture that drifts a little and then comes to rest by itself: alive when it arrives, no work afterwards.
+        static let drift = Animation.easeOut(duration: 16)
         /// Content gives way to other content without moving.
         static let fade = Animation.easeOut(duration: fadeDuration)
         static let fadeDuration = 0.18

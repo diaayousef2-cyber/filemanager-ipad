@@ -50,6 +50,12 @@ struct DownloadsView: View {
         .environment(\.insidePanel, true)
         .sheet(item: $sheet, onDismiss: { let next = afterSheet; afterSheet = nil; next?() }) { sheet in panel(sheet) }
         .fullScreenCover(isPresented: $dark) { DownloadNightView(center: center) }
+        // Links handed over by the browser (a pasted list, "Links on This Page"): the sheet that shows them comes by itself.
+        .task(id: center.pasted) {
+            guard center.pasted != nil, sheet == nil else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            if center.pasted != nil, sheet == nil { sheet = .add }
+        }
         .onChange(of: center.vaultOpen) { selecting = false; selection = []; path = []; sheet = nil }
     }
 

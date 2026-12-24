@@ -144,8 +144,8 @@ private extension UIView {
     static func keep(_ web: WKWebView, for item: WKBackForwardListItem) {
         guard web.window != nil, !web.isHidden, web.bounds.width > 40, web.bounds.height > 40 else { return }
         let format = UIGraphicsImageRendererFormat()
-        // A step below the screen's scale: half the memory, and it only shows while it moves.
-        format.scale = max(1, web.traitCollection.displayScale * 0.75)
+        // Well below the screen's scale: it is drawn on the main thread at every page change, and only shows while it moves.
+        format.scale = max(1, web.traitCollection.displayScale * 0.6)
         format.opaque = true
         let image = UIGraphicsImageRenderer(bounds: CGRect(origin: .zero, size: web.bounds.size), format: format).image { context in
             UIColor.systemBackground.resolvedColor(with: web.traitCollection).setFill()
@@ -217,6 +217,8 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
     private var animator: UIViewPropertyAnimator?
     private var reveal: Task<Void, Never>?
     private var known: WKBackForwardListItem?
+    /// When the page on screen came: one that is passed through within a second is not worth a picture.
+    private var arrived = ContinuousClock.now
     private var addresses: NSKeyValueObservation?
 
     init(area: @escaping () -> BrowserSwipeArea, focus: @escaping () -> Void, step: @escaping (Bool) -> PageStep?,
@@ -255,19 +257,21 @@ private final class PageSwipeRecognizer: UIPanGestureRecognizer {
     private func addressChanged(_ web: WKWebView) {
         let current = web.backForwardList.currentItem
         guard current !== known else { return }
-        if let known, !web.isLoading, phase == .idle { HistoryPictures.keep(web, for: known) }
-        known = current
+        if let known, !web.isLoading, phase == .idle, settled { HistoryPictures.keep(web, for: known) }
+        known = current; arrived = .now
     }
+
+    private var settled: Bool { ContinuousClock.now - arrived > .seconds(1) }
 
     /// The page on screen is about to be replaced.
     func leaving() { if phase == .idle { keepCurrent() } }
 
     private func keepCurrent() {
-        guard let web, let current = web.backForwardList.currentItem else { return }
+        guard settled, let web, let current = web.backForwardList.currentItem else { return }
         HistoryPictures.keep(web, for: current)
     }
 
-    func committed() { known = web?.backForwardList.currentItem }
+    func committed() { known = web?.backForwardList.currentItem; arrived = .now }
 
     private func makeIncoming(_ target: PageStep, in container: UIView) -> UIView {
         let page = UIView(frame: container.bounds)

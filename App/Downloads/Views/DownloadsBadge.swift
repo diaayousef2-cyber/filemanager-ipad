@@ -63,14 +63,24 @@ struct DownloadsPanelButton: View {
 struct DownloadChoiceSheets: ViewModifier {
     @ObservedObject var browser: BrowserModel
     let center: DownloadCenter
+    /// Only one view on screen may show them: a panel over the browser takes them from the browser beneath it.
+    var enabled = true
     var finished: () -> Void = {}
+    var dismissed: () -> Void = {}
     func body(content: Content) -> some View {
-        content
-            .sheet(item: Binding(get: { browser.streamRequest }, set: { if $0 == nil { browser.streamRequest = nil } })) { request in
-                StreamOptionsSheet(request: request, browser: browser, center: center, showDownloads: finished)
+        let profile = browser.selectedSession
+        let stream = enabled ? browser.streamRequest : nil, detection = enabled ? browser.detection : nil
+        return content
+            // A late answer of an earlier sheet must not close the one that shows now.
+            .sheet(item: Binding(get: { stream }, set: { if $0 == nil, let id = stream?.id, browser.streamRequest?.id == id { browser.streamRequest = nil } }), onDismiss: dismissed) { request in
+                StreamOptionsSheet(request: request, browser: browser, center: center) {
+                    if browser.browsingAvailable, browser.selectedSession == (request.session ?? profile) { finished() }
+                }
             }
-            .sheet(item: Binding(get: { browser.detection }, set: { if $0 == nil { browser.detection = nil } })) { request in
-                AdvancedDetectionView(request: request, model: browser, center: center, showDownloads: finished)
+            .sheet(item: Binding(get: { detection }, set: { if $0 == nil, let id = detection?.id, browser.detection?.id == id { browser.detection = nil } }), onDismiss: dismissed) { request in
+                AdvancedDetectionView(request: request, model: browser, center: center) {
+                    if browser.browsingAvailable, browser.selectedSession == request.session { finished() }
+                }
             }
     }
 }

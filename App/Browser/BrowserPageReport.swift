@@ -144,19 +144,18 @@ struct PageReportButton: View {
             }
         } label: {
             HStack {
-                Label("Save Page Report…", systemImage: "stethoscope")
-                Spacer()
-                if gather != nil { ProgressView().controlSize(.small) }
+                RowLabel("Save Page Report…", symbol: "stethoscope")
+                Spacer(minLength: 0)
+                if gather != nil { ProgressRing(size: 22) }
             }
         }
         .disabled(gather != nil)
-        .frame(minHeight: 44)
         .accessibilityHint("Saves a diagnostic report in Files. It includes page addresses; review it before sharing.")
         .accessibilityIdentifier("site.pageReport")
         .onChange(of: model.documentStamp(for: tab)) { _, _ in cancel() }
         .onChange(of: model.selectedTab) { _, _ in cancel() }
         .onDisappear { cancel() }
-        .fileExporter(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } }), document: file, contentType: .json, defaultFilename: name) { result in
+        .fileExporter(isPresented: .present($file), document: file, contentType: .json, defaultFilename: name) { result in
             if case .failure(let error) = result { model.error = "The report could not be saved: \(error.localizedDescription)" }
             file = nil
         }

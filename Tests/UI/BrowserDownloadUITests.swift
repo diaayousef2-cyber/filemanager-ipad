@@ -55,8 +55,14 @@ import XCTest
         let settings = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Browser Settings")).firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 6))
         settings.tap()
+        let search = app.buttons["browser.settings.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        attach("Browser settings", app: app)
+        search.tap()
         XCTAssertTrue(app.textFields["browser.homepage"].waitForExistence(timeout: 8))
         attach("Browser defaults", app: app)
+        app.navigationBars["Start and Search"].buttons.firstMatch.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 6))
         app.buttons["Done"].tap()
 
         app.descendants(matching: .any)["browser.sessions"].firstMatch.tap()

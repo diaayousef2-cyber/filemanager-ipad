@@ -23,6 +23,23 @@ import FileManagerCore
         XCTAssertEqual(room(CGRect(x: 40, y: 24, width: 984, height: 54), trailing: nil).leading, 28)
     }
 
+    /// The + of the browser stands at the end of a bar with these rooms, directly left of the lock and clear of it, and leaves room
+    /// for at least one tab at every width a window can have.
+    func testTheEndOfABarStandsLeftOfTheLockAtEveryWidth() {
+        for width in stride(from: CGFloat(320), through: 1376, by: 8) {
+            let bar = CGRect(x: 0, y: 24, width: width, height: 54), window = CGSize(width: width, height: 800)
+            let locked = CornerRoom.of(bar: bar, window: window, leading: 38, trailing: 38, middle: 51)
+            let end = width - max(Design.Space.m, locked.trailing), lock = width - 38 - Corners.size / 2
+            XCTAssertLessThanOrEqual(end, lock)
+            XCTAssertLessThanOrEqual(lock - end, 12, "beside the lock, not somewhere in the bar")
+            // Tabs, sessions, downloads and + as in the strip.
+            let others: CGFloat = width >= BrowserView.roomy ? 3 : width >= 400 ? 2 : 1, step = Design.Size.touch + Design.Space.xs
+            XCTAssertGreaterThanOrEqual(end - max(Design.Space.m, locked.leading) - others * step, 72)
+            let open = CornerRoom.of(bar: bar, window: window, leading: 38, trailing: nil, middle: 51)
+            XCTAssertEqual(open.trailing, 0, "without a lock it moves into the corner")
+        }
+    }
+
     func testPanelsWithUnsavedWorkAskBeforeACornerLeavesThem() {
         let registry = PanelRegistry()
         var asked: [String] = [], left: [String] = [], went = false

@@ -2,62 +2,30 @@ import SwiftUI
 import UIKit
 import FileManagerCore
 
-/// A tap does one thing, holding another: no list in between.
-struct HoldButton<Content: View>: View {
-    let label: String
-    let hint: String
-    var tap: () -> Void
-    var hold: () -> Void
-    @ViewBuilder var content: Content
-    /// The finger that lifts after a hold must not also tap.
-    @State private var heldAt: Date?
-
-    var body: some View {
-        Button {
-            if let heldAt, Date().timeIntervalSince(heldAt) < 5 { self.heldAt = nil } else { heldAt = nil; tap() }
-        } label: { content }
-        .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
-            heldAt = Date()
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            hold()
-        })
-        .accessibilityLabel(label).accessibilityHint(hint)
-        .accessibilityAction(named: Text(hint)) { hold() }
-    }
-}
-
-/// The tabs, all of one width. The strip always gives a little under the finger; tabs that do not fit
-/// wait in a pile at either end.
+/// The tabs, all of one width, between the window's corners. The strip always gives a little under the finger; tabs that
+/// do not fit wait in a pile at either end. The + at its end is `BrowserNewTabCorner`, which lies over the room kept here.
 struct BrowserTabStrip: View {
     static let inset: CGFloat = 3, height: CGFloat = 44
     @ObservedObject var model: BrowserModel
     @ObservedObject var lift: TabLift
     let style: BrowserPageBar.Style
     let context: BrowserBarContext
-    var showFiles: (() -> Void)?
     @State private var position = ScrollPosition(edge: .leading)
     @State private var middle = 0
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let showFiles {
-                Button(action: showFiles) { BrowserIcon(symbol: model.privateLibrary ? "lock.shield" : "folder") }
-                    .accessibilityLabel("Files").accessibilityIdentifier("browser.files")
-            }
+        CornerBar(spacing: Design.Space.xs) {
             GeometryReader { space in
                 strip(BrowserTabStripLayout(count: model.tabs.count, selected: model.tabs.firstIndex { $0.id == model.selectedTab }, viewport: space.size.width))
             }
             .frame(height: Self.height + Self.inset * 2)
-            if style != .wide { BrowserSessionMenu(model: model, compact: true, present: context.present) }
+            if style == .compact || style == .split { BrowserSessionMenu(model: model, compact: true, present: context.present) }
             if style == .split, let center = model.downloads {
                 DownloadsButton(center: center) { context.present(.downloads) }.modifier(BrowserPanelPopover(context: context, panel: .downloads, tab: model.selectedTab))
             }
-            HoldButton(label: "New tab", hint: "Show all tabs", tap: { model.newTab() }, hold: context.showOverview) { BrowserIcon(symbol: "plus", accented: true) }
-                .accessibilityValue("\(model.tabs.count) open").accessibilityIdentifier("browser.newTab")
-            VaultChromeButton(id: "browser.lock")
+            BrowserNewTabRoom()
         }
         .buttonStyle(.press)
-        .padding(.horizontal, 6)
     }
 
     private func strip(_ layout: BrowserTabStripLayout) -> some View {
@@ -101,7 +69,7 @@ struct BrowserTabStrip: View {
     /// One tab's place: its own in the row, unless that lies past an end and it waits in the pile there.
     private func slot(_ index: Int, tab: BrowserTab, carried: Int?, layout: BrowserTabStripLayout) -> some View {
         let depth: Double = tab.id == model.selectedTab ? 1_000 : Double(-abs(index - middle))
-        return BrowserTabChip(model: model, tab: tab) { lift.handle($0, model: model) }
+        return BrowserTabChip(model, tab: tab) { lift.handle($0, model: model) }
             .frame(width: layout.width, height: Self.height)
             .opacity(index == carried ? 0 : 1)
             .visualEffect { content, proxy in
@@ -111,7 +79,7 @@ struct BrowserTabStrip: View {
             }
             .offset(x: shift(index, carried: carried, layout: layout))
             .zIndex(depth)
-            .arrives(scale: 0.8)
+            .arrives(y: 10, scale: 0.8, anchor: .bottom)
     }
 
     /// The other tabs make room where the carried one would go.
@@ -122,43 +90,45 @@ struct BrowserTabStrip: View {
     }
 }
 
+/// One tab. Its place in the browser comes as values; what its page is doing it reads itself, so sound or loading in one
+/// tab redraws that tab alone.
 struct BrowserTabChip: View {
-    @ObservedObject var model: BrowserModel
-    let tab: BrowserTab
-    var hold: (TabHold) -> Bool = { _ in false }
+    private enum Side { case left, right }
+    private let model: BrowserModel
+    private let tab: BrowserTab
+    private let selected: Bool
+    private let visible: Bool
+    private let side: Side?
+    private let tint: Color?
+    private let hold: (TabHold) -> Bool
     @State private var hovering = false
 
-    private var selected: Bool { tab.id == model.selectedTab }
-    private var visible: Bool { model.visibleTabs.contains(tab.id) }
-    private var sounding: Bool { model.audibleTabs.contains(tab.id) || model.mutedTabs.contains(tab.id) }
+    init(_ model: BrowserModel, tab: BrowserTab, hold: @escaping (TabHold) -> Bool = { _ in false }) {
+        self.model = model; self.tab = tab; self.hold = hold
+        selected = tab.id == model.selectedTab
+        visible = model.visibleTabs.contains(tab.id)
+        side = visible ? model.split.map { $0.leading == tab.id ? .left : .right } : nil
+        tint = model.group(tab.group)?.tint.color
+    }
 
     var body: some View {
-        let tint = model.group(tab.group)?.tint.color
+        let page = model.page(tab.id), sounding = page.audible || page.muted
         HStack(spacing: 0) {
-            Button(action: choose) { face }
+            Button(action: choose) { face(loading: page.loading, tight: visible || hovering || sounding) }
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("browser.tab")
                 .accessibilityAction(named: "Close") { model.closeTab(tab.id) }
-                .overlay { touch.accessibilityHidden(true) }
-            if sounding { soundButton.arrives(scale: 0.5) }
+                .overlay { touch(sounding: sounding).accessibilityHidden(true) }
+            if sounding { soundButton(muted: page.muted).arrives(scale: 0.5) }
             if visible || hovering { closeButton.arrives(scale: 0.5) }
         }
         .buttonStyle(.press)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 12)
-            // Opaque: in a pile one tab lies on another.
-            ZStack {
-                shape.fill(Design.canvas)
-                shape.fill(Color(uiColor: .tertiarySystemFill)).opacity(visible ? 0 : 1)
-                shape.fill(Design.panel).opacity(visible ? 1 : 0)
-                shape.strokeBorder(selected ? Design.accent.opacity(0.4) : Color.primary.opacity(0.1), lineWidth: 1)
-            }
-        }
+        .background { TabPlate(tint: tint, selected: selected, visible: visible) }
         .overlay(alignment: .bottom) {
-            if let tint { Capsule().fill(tint).frame(height: 3).padding(.horizontal, 12).allowsHitTesting(false).transition(.opacity) }
+            if let tint { Capsule().fill(tint).frame(height: 3).padding(.horizontal, Design.Space.l).allowsHitTesting(false).transition(.opacity) }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(.rounded(Design.Radius.control))
         .motion(Design.Motion.quick, value: tint)
         .motion(Design.Motion.quick, value: selected)
         .motion(Design.Motion.quick, value: visible)
@@ -167,29 +137,29 @@ struct BrowserTabChip: View {
         .onHover { hovering = $0 }
     }
 
-    private var face: some View {
-        let loading = model.loadingTabs.contains(tab.id)
-        return HStack(spacing: 7) {
-            if let split = model.split, visible {
-                Image(systemName: split.leading == tab.id ? "rectangle.lefthalf.filled" : "rectangle.righthalf.filled")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(selected ? Design.accent : Color.secondary)
-                    .accessibilityLabel(split.leading == tab.id ? "Left pane" : "Right pane")
+    private func face(loading: Bool, tight: Bool) -> some View {
+        HStack(spacing: 7) {
+            if let side {
+                Image(systemName: side == .left ? "rectangle.lefthalf.filled" : "rectangle.righthalf.filled")
+                    .font(.caption.weight(.medium)).foregroundStyle(selected ? Design.accent : Color.secondary)
+                    .accessibilityLabel(side == .left ? "Left pane" : "Right pane")
             }
             ZStack {
-                if loading { ProgressView().controlSize(.mini).tint(Design.accent).transition(.opacity) }
-                else { SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 16).transition(.opacity) }
+                if loading { ProgressRing(size: 16).arrives(scale: 0.5) }
+                else { SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 16).arrives(scale: 0.5) }
             }
             .frame(width: 16, height: 16)
-            .motion(Design.Motion.fade, value: loading)
-            Text(tab.title).font(selected ? .subheadline.weight(.semibold) : .subheadline).lineLimit(1)
+            .motion(Design.Motion.quick, value: loading)
+            Text(tab.title).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(visible ? Color.primary : Color.secondary)
+                .lineLimit(1).contentTransition(.opacity)
         }
-        .padding(.leading, 12).padding(.trailing, visible || hovering || sounding ? 2 : 12)
+        .padding(.leading, Design.Space.m).padding(.trailing, tight ? 0 : Design.Space.m)
         .frame(maxWidth: .infinity, minHeight: BrowserTabStrip.height, alignment: .leading)
         .contentShape(Rectangle())
+        .motion(Design.Motion.fade, value: tab.title)
     }
 
-    private var touch: some View {
+    private func touch(sounding: Bool) -> some View {
         TabTouch(item: BrowserTabDrag(owner: model.tabDragToken, session: model.selectedSession, tab: tab.id), select: choose) { report in
             // The whole tab is picked up, not only the part with the title.
             var report = report
@@ -198,21 +168,19 @@ struct BrowserTabChip: View {
         }
     }
 
-    private static let soundWidth: CGFloat = 30, closeWidth: CGFloat = 34
+    private static let soundWidth: CGFloat = 36, closeWidth: CGFloat = 40
 
-    private var soundButton: some View {
-        let muted = model.mutedTabs.contains(tab.id)
-        return Button { model.toggleMute(tab.id) } label: {
-            Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 11, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace)).foregroundStyle(muted ? Color.secondary : Design.accent)
-                .frame(width: Self.soundWidth, height: BrowserTabStrip.height).contentShape(Rectangle())
+    private func soundButton(muted: Bool) -> some View {
+        Button { Haptics.select(); model.toggleMute(tab.id) } label: {
+            TabSoundSign(muted: muted).frame(width: Self.soundWidth, height: BrowserTabStrip.height).contentShape(Rectangle())
         }
         .accessibilityLabel(muted ? "Unmute \(tab.title)" : "Mute \(tab.title)").accessibilityIdentifier("browser.tab.sound")
     }
 
     private var closeButton: some View {
         Button { model.closeTab(tab.id) } label: {
-            Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
+            Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                .frame(width: 24, height: 24).background(Design.fill, in: Circle())
                 .frame(width: Self.closeWidth, height: BrowserTabStrip.height).contentShape(Rectangle())
         }
         .accessibilityLabel("Close \(tab.title)").accessibilityIdentifier("browser.tab.close")
@@ -220,4 +188,33 @@ struct BrowserTabChip: View {
 
     /// A tap on the open tab takes its page back to the top.
     private func choose() { if selected { model.scrollToTop(tab.id) } else { model.selectTab(tab.id) } }
+}
+
+/// A tab's surface. Opaque: in a pile one tab lies on another. A tab of a group carries its color, stronger while it is open.
+private struct TabPlate: View {
+    let tint: Color?
+    let selected: Bool
+    let visible: Bool
+    var body: some View {
+        let shape = RoundedRectangle.rounded(Design.Radius.control), wash = tint ?? (visible ? Design.accent : .clear)
+        ZStack {
+            shape.fill(Design.canvas)
+            shape.fill(Design.fill).opacity(visible ? 0 : 1)
+            shape.fill(Design.panel).opacity(visible ? 1 : 0)
+            shape.fill(LinearGradient(colors: [wash.opacity(visible ? 0.22 : 0.12), wash.opacity(0.03)], startPoint: .top, endPoint: .bottom))
+            shape.strokeBorder(selected ? (tint ?? Design.accent).opacity(0.55) : Design.border, lineWidth: selected ? 1.25 : 0.75)
+        }
+    }
+}
+
+/// The bars of a sound that plays; still while muted.
+private struct TabSoundSign: View {
+    let muted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Image(systemName: muted ? "speaker.slash.fill" : "waveform").font(.footnote.weight(.semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !muted && !reduceMotion && !EndlessMotion.still)
+            .foregroundStyle(muted ? Color.secondary : Design.accent)
+    }
 }

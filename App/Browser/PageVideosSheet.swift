@@ -22,7 +22,7 @@ struct PageVideosSheet: View {
         let shown = shown, all = !shown.isEmpty && shown.allSatisfy { chosen.contains($0.url) }
         PanelSheet("Videos on This Page", size: .large, close: .cancel,
                    confirm: PanelAction(chosen.isEmpty ? "Download" : "Download \(chosen.count)", enabled: !chosen.isEmpty, id: "pageVideos.download", action: start)) {
-            List {
+            CardList(tint: Design.Topic.videos.color) {
                 Section {
                     ForEach(shown) { video in
                         let selected = chosen.contains(video.url)
@@ -38,7 +38,7 @@ struct PageVideosSheet: View {
                         Spacer()
                         Button(all ? "Select None" : "Select All") {
                             Design.Motion.run(Design.Motion.quick) { if all { chosen.subtract(shown.map(\.url)) } else { chosen.formUnion(shown.map(\.url)) } }
-                        }.font(.subheadline).textCase(nil).accessibilityIdentifier("pageVideos.all")
+                        }.rowAction().textCase(nil).accessibilityIdentifier("pageVideos.all")
                     }
                 } footer: {
                     Text("Every video is looked for on its own page when its turn comes, and saved in this quality: \(center.settings.quality.rawValue.lowercased()).")
@@ -56,11 +56,12 @@ struct PageVideosSheet: View {
             PagePicture(url: video.picture, page: page, model: model).frame(width: 96, height: 54).clipShape(.rounded(Design.Radius.small)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Design.Space.xxs) {
                 Text(video.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                if let duration = video.duration { Text(Format.interval(duration)).font(.caption).foregroundStyle(.secondary) }
+                if let duration = video.duration { FactChip(Format.interval(duration), symbol: "clock", tint: Design.Topic.videos.color) }
             }
             Spacer(minLength: 0)
         }
         .frame(minHeight: 58).contentShape(Rectangle())
+        .listRowBackground(ZStack { Design.panel; Design.accent.opacity(selected ? 0.12 : 0) })
     }
 
     private func start() {
@@ -77,9 +78,9 @@ struct PagePicture: View {
     let model: BrowserModel
     @State private var picture: UIImage?
     var body: some View {
-        Design.accent.opacity(0.10).overlay {
+        Design.Topic.videos.color.opacity(0.14).overlay {
             if let picture { Image(uiImage: picture).resizable().scaledToFill().transition(.opacity) }
-            else { Image(systemName: "play.rectangle").foregroundStyle(.secondary) }
+            else { Image(systemName: "play.fill").foregroundStyle(Design.Topic.videos.color.opacity(0.7)) }
         }
         .task(id: url) {
             guard let url, let page, let data = try? await model.imageData(url, tab: model.selectedTab, page: page) else { return }

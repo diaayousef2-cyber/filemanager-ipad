@@ -28,6 +28,8 @@ import FileManagerCore
         table.dragInteractionEnabled = true
         table.keyboardDismissMode = .onDrag
         table.accessibilityIdentifier = "bookmarks.shelf"
+        // The page's light shows through; what an empty list says is drawn over it.
+        table.backgroundColor = .clear
         table.rowHeight = UITableView.automaticDimension
         table.estimatedRowHeight = 56
         context.coordinator.install(table)
@@ -89,13 +91,6 @@ import FileManagerCore
                 return .entry(record.id)
             })
             source?.apply(snapshot, animatingDifferences: animate)
-            if rows.isEmpty {
-                var empty = UIContentUnavailableConfiguration.empty()
-                empty.image = UIImage(systemName: parent.query.isEmpty ? "book" : "magnifyingglass")
-                empty.text = parent.query.isEmpty ? (parent.folder == nil ? "No bookmarks yet" : "This folder is empty") : "No matching bookmarks"
-                let background = UIContentUnavailableView(configuration: empty)
-                background.isUserInteractionEnabled = false; table.backgroundView = background
-            } else { table.backgroundView = nil }
         }
 
         private func configure(_ cell: UITableViewCell, row: Row) {
@@ -113,15 +108,18 @@ import FileManagerCore
                 content.text = item.title; content.textProperties.numberOfLines = 1
                 if item.isFolder {
                     content.image = UIImage(systemName: "folder.fill")
-                    content.secondaryText = AppModel.count(folderCounts[id, default: 0], "item")
+                    content.imageProperties.tintColor = Design.Palette.orange.uiColor
+                    content.secondaryText = Format.count(folderCounts[id, default: 0], "item")
                     cell.accessoryType = .disclosureIndicator
                     cell.accessibilityIdentifier = "bookmarks.folder"
                 } else {
                     content.image = (parent.model.icons.icon(for: item.address ?? "") ?? UIImage(systemName: "globe"))
                     content.imageProperties.maximumSize = CGSize(width: 26, height: 26)
+                    content.imageProperties.cornerRadius = Design.Radius.small
                     content.secondaryText = item.address.flatMap { URL(string: $0)?.host } ?? item.address
                 }
                 content.secondaryTextProperties.numberOfLines = 1
+                content.secondaryTextProperties.color = .secondaryLabel
             }
             content.imageProperties.reservedLayoutSize = CGSize(width: 28, height: 28)
             cell.contentConfiguration = content
@@ -209,9 +207,9 @@ import FileManagerCore
                 item.previewProvider = {
                     let preview = UIListContentView(configuration: config)
                     preview.frame = CGRect(origin: .zero, size: size)
-                    preview.backgroundColor = .secondarySystemGroupedBackground
+                    preview.backgroundColor = Design.uiPanel
                     let params = UIDragPreviewParameters()
-                    params.visiblePath = UIBezierPath(roundedRect: preview.bounds, cornerRadius: 12)
+                    params.visiblePath = UIBezierPath(roundedRect: preview.bounds, cornerRadius: Design.Radius.control)
                     return UIDragPreview(view: preview, parameters: params)
                 }
             }
@@ -320,7 +318,9 @@ import FileManagerCore
     override func updateConfiguration(using state: UICellConfigurationState) {
         super.updateConfiguration(using: state)
         var background = UIBackgroundConfiguration.listCell().updated(for: state)
-        if marked { background.backgroundColor = tintColor.withAlphaComponent(0.19) }
+        if marked {
+            background.backgroundColor = tintColor.withAlphaComponent(0.22); background.strokeColor = tintColor; background.strokeWidth = 2
+        } else if !state.isHighlighted, !state.isSelected { background.backgroundColor = Design.uiPanel }
         backgroundConfiguration = background
     }
     override func prepareForReuse() {

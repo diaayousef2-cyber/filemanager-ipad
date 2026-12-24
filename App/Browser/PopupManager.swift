@@ -6,6 +6,9 @@ import FileManagerCore
 struct PopupManager: View {
     @ObservedObject var model: BrowserModel
     var globalOnly = false
+    /// Off inside a panel that has the title already.
+    var titled = true
+    private static let tint = BrowserSettingsPage.popups.tint
     @State private var decision = PopupRule.Decision.block
     @State private var scope = Scope.website
     @State private var source = ""
@@ -14,6 +17,7 @@ struct PopupManager: View {
     @State private var filter = ""
     @State private var error: String?
     @State private var initialized = false
+    @State private var refused = 0
     private enum Scope: String, CaseIterable, Identifiable {
         case website = "Website", domain = "Domain", page = "Page"
         var id: Self { self }
@@ -27,74 +31,71 @@ struct PopupManager: View {
 
     var body: some View {
         let visibleRules = rules
-        Form {
-            if let opened = model.popupOrigin(model.selectedTab), !globalOnly {
-                Section("Opened Pop-up") {
-                    LabeledContent("First address") { Text(opened.initial.absoluteString).lineLimit(4).textSelection(.enabled) }
-                    if let final = model.currentPageURL, final != opened.initial {
-                        LabeledContent("Current address") { Text(final.absoluteString).lineLimit(3).foregroundStyle(.secondary) }
-                    }
-                    Button("Use First Address", systemImage: "arrow.down.circle") { apply(origin: opened.source, initial: opened.initial) }
-                }
-            }
-            Section("Add a Rule") {
-                Picker("Action", selection: $decision) {
-                    Text("Block").tag(PopupRule.Decision.block)
-                    Text("Allow").tag(PopupRule.Decision.allow)
-                }.pickerStyle(.segmented)
-                TextField("Initial pop-up URL", text: $target).keyboardType(.URL).textContentType(.URL)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Toggle("Match exact path", isOn: $exactPath)
-                if !globalOnly {
-                    Picker("Apply on", selection: $scope) { ForEach(Scope.allCases) { Text($0.rawValue).tag($0) } }
-                    TextField("Website opening it", text: $source).keyboardType(.URL).textContentType(.URL)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-                Button("Save Rule", systemImage: "checkmark.circle") { addRule() }
-                    .disabled(target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                Text("Query parameters and fragments are ignored. Turn off exact path to match the whole destination domain.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if temporary {
-                Section {
-                    Label("Incognito rules are kept in memory and disappear when its session closes.", systemImage: "eye.slash")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            ForEach(PopupRule.Decision.allCases, id: \.self) { action in
-                ruleSection(action, rules: visibleRules)
-            }
+        Group {
+            if titled { form(visibleRules).appNavigationTitle(globalOnly ? "Global Pop-up Rules" : "Website Pop-up Rules").navigationBarTitleDisplayMode(.inline) }
+            else { form(visibleRules) }
         }
-        .appNavigationTitle(globalOnly ? "Global Pop-up Rules" : "Website Pop-up Rules")
-        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filter, prompt: "Find rules")
-        .animation(Design.Motion.resolved(Design.Motion.quick), value: visibleRules)
-        .onAppear {
-            guard !initialized else { return }; initialized = true
-            guard !globalOnly else { return }
-            if let opened = model.popupOrigin(model.selectedTab) { apply(origin: opened.source, initial: opened.initial) }
-            else {
-                source = model.currentPageURL?.absoluteString ?? ""
-                if let blocked = model.currentShieldTab?.blocked.first?.url, HTTPPolicy.allowed(blocked) { target = blocked.absoluteString }
+        .motion(value: visibleRules)
+        .onAppear(perform: fill)
+    }
+
+    private func form(_ visibleRules: [PopupRule]) -> some View {
+        CardForm(tint: Self.tint) {
+            if let opened = model.popupOrigin(model.selectedTab), !globalOnly { openedSection(opened.source, opened.initial) }
+            editor
+            if temporary {
+                Section { NoticeBanner("Only for this Incognito session", detail: "These rules are kept in memory and disappear when the session closes.", symbol: "eye.slash.fill") }
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
+            ForEach(PopupRule.Decision.allCases, id: \.self) { action in ruleSection(action, rules: visibleRules) }
+        }
+        .environment(\.topicTint, Self.tint)
+    }
+
+    private func openedSection(_ origin: URL?, _ initial: URL) -> some View {
+        Section("Opened Pop-up") {
+            LabeledContent("First address") { Text(initial.absoluteString).lineLimit(4).textSelection(.enabled) }
+            if let final = model.currentPageURL, final != initial {
+                LabeledContent("Current address") { Text(final.absoluteString).lineLimit(3).foregroundStyle(.secondary) }
+            }
+            Button { apply(origin: origin, initial: initial) } label: { RowLabel("Use First Address", symbol: "arrow.down.circle") }
+        }
+    }
+
+    private var editor: some View {
+        Section {
+            FilterPills(options: [.init(value: PopupRule.Decision.block, title: "Block", symbol: "hand.raised.fill"), .init(value: .allow, title: "Allow", symbol: "checkmark.shield.fill")], selection: $decision)
+            TextField("Initial pop-up URL", text: $target).keyboardType(.URL).textContentType(.URL)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().frame(minHeight: Design.Size.touch)
+            SettingToggle("Match exact path", symbol: "scope", isOn: $exactPath)
+            if !globalOnly {
+                Picker(selection: $scope) { ForEach(Scope.allCases) { Text($0.rawValue).tag($0) } } label: { RowLabel("Apply on", symbol: "globe") }
+                TextField("Website opening it", text: $source).keyboardType(.URL).textContentType(.URL)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().frame(minHeight: Design.Size.touch)
+            }
+            Button("Save Rule", systemImage: "checkmark.circle", action: addRule).rowAction(prominent: true).shake(refused)
+                .disabled(target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let error { Label(error, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(Design.danger) }
+        } header: { Text("Add a Rule") } footer: { Text("Query parameters and fragments are ignored. Turn off exact path to match the whole destination domain.") }
+    }
+
+    private func fill() {
+        guard !initialized else { return }; initialized = true
+        guard !globalOnly else { return }
+        if let opened = model.popupOrigin(model.selectedTab) { apply(origin: opened.source, initial: opened.initial) }
+        else {
+            source = model.currentPageURL?.absoluteString ?? ""
+            if let blocked = model.currentShieldTab?.blocked.first?.url, HTTPPolicy.allowed(blocked) { target = blocked.absoluteString }
         }
     }
 
     private func ruleSection(_ action: PopupRule.Decision, rules: [PopupRule]) -> some View {
-        Section(action == .block ? "Blocked" : "Allowed") {
-            let matching = rules.filter { $0.decision == action }
+        let matching = rules.filter { $0.decision == action }
+        return Section {
             if matching.isEmpty { Text("No rules").foregroundStyle(.secondary) }
             ForEach(matching) { rule in
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: action == .block ? "hand.raised.fill" : "checkmark.shield.fill")
-                        .foregroundStyle(action == .block ? Color.red : Color.green)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(rule.targetLabel).font(.subheadline.weight(.medium))
-                        Text(rule.scopeLabel).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
+                RowLabel(rule.targetLabel, detail: rule.scopeLabel, symbol: action == .block ? "hand.raised.fill" : "checkmark.shield.fill", tint: action == .block ? Design.danger : Design.success)
                 .swipeActions {
                     Button("Delete", systemImage: "trash", role: .destructive) { model.removePopupRule(rule.id, temporary: temporary) }
                 }
@@ -106,6 +107,8 @@ struct PopupManager: View {
                     Button("Delete Rule", systemImage: "trash", role: .destructive) { model.removePopupRule(rule.id, temporary: temporary) }
                 }
             }
+        } header: {
+            HStack(spacing: Design.Space.s) { StatusDot(tint: action == .block ? Design.danger : Design.success); Text(action == .block ? "Blocked" : "Allowed"); RollingText(matching.count).foregroundStyle(.tertiary) }
         }
     }
 
@@ -116,7 +119,7 @@ struct PopupManager: View {
             updated.decision = allow ? .allow : .block
             if !model.setPopupRule(updated, temporary: temporary) { error = model.error }
         }
-        .tint(allow ? Color.green : Color.orange)
+        .tint(allow ? Design.success : Design.warning)
     }
 
     private func apply(origin: URL?, initial: URL) {
@@ -130,20 +133,19 @@ struct PopupManager: View {
         return url
     }
     private func addRule() {
-        guard let destination = url(target) else { error = "Enter a valid HTTP or HTTPS destination."; return }
+        if let problem = save() { error = problem; refused += 1; Haptics.failure() } else { error = nil; target = ""; Haptics.success() }
+    }
+    /// What stands against the rule, or nil when it was saved.
+    private func save() -> String? {
+        guard let destination = url(target) else { return "Enter a valid HTTP or HTTPS destination." }
         var opener: ShieldScope?
         if !globalOnly {
-            guard let address = url(source), let scopes = ShieldScope.scopes(for: address, sites: model.shield.suffixes) else {
-                error = "Enter the address of the website opening the pop-up."; return
-            }
+            guard let address = url(source), let scopes = ShieldScope.scopes(for: address, sites: model.shield.suffixes) else { return "Enter the address of the website opening the pop-up." }
             let rank = scope == .website ? 0 : (scope == .domain ? 1 : 2)
-            guard let match = scopes.first(where: { $0.rank == rank }) else { error = "This page cannot be named."; return }
+            guard let match = scopes.first(where: { $0.rank == rank }) else { return "This page cannot be named." }
             opener = match
         }
-        guard let rule = PopupRule(decision: decision, openerScope: opener, destination: destination, matchPath: exactPath) else {
-            error = "This address cannot be used as a rule."; return
-        }
-        guard model.setPopupRule(rule, temporary: temporary) else { error = model.error; return }
-        error = nil; target = ""
+        guard let rule = PopupRule(decision: decision, openerScope: opener, destination: destination, matchPath: exactPath) else { return "This address cannot be used as a rule." }
+        return model.setPopupRule(rule, temporary: temporary) ? nil : model.error ?? "The rule could not be saved."
     }
 }

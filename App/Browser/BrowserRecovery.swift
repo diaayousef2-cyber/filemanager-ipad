@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import Combine
 import FileManagerCore
 
 /// Only ciphertext survives a private lock. The plaintext document and its verified
@@ -93,52 +94,4 @@ struct BrowserLockDrafts {
 
     func acknowledgeWarning(owner: UUID) { failed.remove(owner) }
     func reset() { items = [:]; failed = [] }
-}
-
-struct BrowserRecoverySection: View {
-    @ObservedObject var memory: BrowserDraftMemory
-    @ObservedObject var model: BrowserModel
-    let owner: UUID
-    let vault: VaultStore
-    @State private var working: UUID?
-    @State private var discard: BrowserDraftMemory.Entry?
-    @State private var report: String?
-
-    var body: some View {
-        let entries = memory.items[owner] ?? []
-        if !entries.isEmpty || memory.failed.contains(owner) {
-            Section {
-                if memory.failed.contains(owner) {
-                    Label("Some changes could not be kept in recovery memory. Check the saved browser data and your backup.", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.secondary)
-                    Button("Dismiss Warning") { memory.acknowledgeWarning(owner: owner) }
-                }
-                ForEach(entries) { entry in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(entry.part.rawValue.capitalized).font(.headline)
-                        Button("Save a Separate Copy in Private Files", systemImage: "doc.on.doc") {
-                            guard working == nil else { return }
-                            working = entry.id
-                            Task {
-                                defer { working = nil }
-                                do {
-                                    let name = try await memory.keepCopy(entry, owner: owner, vault: vault)
-                                    if model.browsingAvailable { report = "Saved " + name + " in the private library." }
-                                } catch { if model.browsingAvailable { report = error.localizedDescription } }
-                            }
-                        }.disabled(working != nil)
-                        Button("Discard Temporary Copy", role: .destructive) { discard = entry }
-                            .disabled(working != nil)
-                    }.padding(.vertical, 4)
-                }
-                if let report { Text(report).font(.footnote).foregroundStyle(.secondary) }
-            } header: { Text("Unsaved Browser Changes") } footer: {
-                Text("A saved document could not be safely replaced. Edits are held in encrypted memory until the app closes. Saving a separate copy leaves the original untouched.")
-            }
-            .confirmationDialog("Discard the only temporary copy?", isPresented: Binding(get: { discard != nil }, set: { if !$0 { discard = nil } }),
-                                titleVisibility: .visible, presenting: discard) { entry in
-                Button("Discard Temporary Copy", role: .destructive) { memory.remove(entry.id, owner: owner) }
-            }
-        }
-    }
 }

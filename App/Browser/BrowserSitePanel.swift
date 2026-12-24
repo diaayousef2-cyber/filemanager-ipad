@@ -9,20 +9,19 @@ struct BrowserSitePanel: View {
     @State private var tabOnly = false
 
     var body: some View {
-        NavigationStack {
-            Form {
+        PanelSheet("Site Controls", size: .popover, onClose: close) {
+            CardForm(tint: model.currentShieldEffective.shields ? Design.Topic.security.color : Design.Topic.calm.color) {
                 BrowserPanelError(model: model)
                 ShieldSiteSection(model: model, close: close)
                 if let key = model.siteKey(for: model.controlPageURL) {
                     websiteSection(key)
                     permissionSection(key)
                 } else {
-                    Section { Text("Open a website to change its settings.").foregroundStyle(.secondary) }
+                    EmptyState("No website is open", symbol: "globe", message: "Open a website to change its settings.", tint: Design.Topic.web.color)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
             }
-            .appNavigationTitle("Site Controls")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done", action: close) } }
+            .environment(\.topicTint, Design.Topic.web.color)
         }
     }
 
@@ -30,47 +29,40 @@ struct BrowserSitePanel: View {
         let resolved = model.resolvedOptions
         let privately = model.incognito
         return Section {
-            Picker("Apply to", selection: $tabOnly) {
+            Picker("Apply to", selection: $tabOnly.animation(Design.Motion.resolved(Design.Motion.move))) {
                 Text("Website").tag(false)
                 Text("This Tab").tag(true)
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("site.scope")
-            Picker("Website version", selection: binding(\.websiteMode, site: \.websiteMode, key: key)) {
+            Picker(selection: binding(\.websiteMode, site: \.websiteMode, key: key)) {
                 Text("Default (\(model.preferences.websiteMode.rawValue))").tag(BrowserWebsiteMode?.none)
                 ForEach(BrowserWebsiteMode.allCases) { Text($0.rawValue).tag(Optional($0)) }
-            }.accessibilityIdentifier("browser.tabWebsiteMode")
-            Picker("Appearance", selection: binding(\.appearance, site: \.appearance, key: key)) {
+            } label: { RowLabel("Website version", symbol: "desktopcomputer") }.accessibilityIdentifier("browser.tabWebsiteMode")
+            Picker(selection: binding(\.appearance, site: \.appearance, key: key)) {
                 Text("Default (\(model.preferences.appearance.rawValue))").tag(BrowserAppearance?.none)
                 ForEach(BrowserAppearance.allCases) { Text($0.rawValue).tag(Optional($0)) }
-            }.accessibilityIdentifier("browser.tabAppearance")
+            } label: { RowLabel("Appearance", symbol: "circle.lefthalf.filled") }.accessibilityIdentifier("browser.tabAppearance")
             if !tabOnly {
                 let site = model.siteSettings(key, privately: privately)
                 BrowserAgentField(defaultName: model.preferences.agent.rawValue, choice: site?.agent, custom: site?.customAgent ?? "",
                                   choose: { value in model.changeSite(key) { $0.agent = value; if value != .custom { $0.customAgent = nil } } },
                                   useCustom: { text in model.changeSite(key) { $0.agent = .custom; $0.customAgent = text } })
             }
-            HStack {
-                LabeledContent("Page zoom", value: "\(resolved.zoom)%")
-                Spacer()
-                Button { set(zoom: BrowserZoom.step(resolved.zoom, larger: false), key: key) } label: { Image(systemName: "minus").frame(width: 44, height: 36) }
-                    .buttonStyle(.bordered).disabled(resolved.zoom <= BrowserZoom.range.lowerBound).accessibilityLabel("Zoom out")
-                Button { set(zoom: BrowserZoom.step(resolved.zoom, larger: true), key: key) } label: { Image(systemName: "plus").frame(width: 44, height: 36) }
-                    .buttonStyle(.bordered).disabled(resolved.zoom >= BrowserZoom.range.upperBound).accessibilityLabel("Zoom in")
-            }
-            Toggle("Allow JavaScript", isOn: Binding(get: { resolved.allowJavaScript }, set: { value in
+            ZoomRow(zoom: resolved.zoom) { set(zoom: $0, key: key) }
+            SettingToggle("Allow JavaScript", symbol: "curlybraces", isOn: Binding(get: { resolved.allowJavaScript }, set: { value in
                 if tabOnly { model.setTabOption(\.allowJavaScript, to: value) }
                 else { model.changeSite(key) { $0.allowJavaScript = value ? nil : false } }
             }))
             if !tabOnly {
                 SiteBehaviorToggles(model: model, key: key, privately: privately)
-                Toggle("Open articles in Reader", isOn: Binding(get: { model.siteSettings(key, privately: privately)?.reader == true },
-                                                               set: { value in model.changeSite(key) { $0.reader = value } }))
+                SettingToggle("Open articles in Reader", symbol: "doc.plaintext.fill", isOn: Binding(get: { model.siteSettings(key, privately: privately)?.reader == true },
+                                                                                                   set: { value in model.changeSite(key) { $0.reader = value } }))
             }
             if tabOnly, model.activeTab.options != nil {
-                Button("Use Website Settings for This Tab") { model.setTabOptions(nil) }.frame(minHeight: 44)
+                Button { model.setTabOptions(nil) } label: { RowLabel("Use Website Settings for This Tab", symbol: "arrow.uturn.backward") }
             } else if !tabOnly, model.siteSettings(key, privately: privately).map({ !$0.isEmpty }) == true {
-                Button("Reset Website Settings", role: .destructive) { model.resetSite(key) }.frame(minHeight: 44)
+                Button(role: .destructive) { model.resetSite(key) } label: { RowLabel("Reset Website Settings", symbol: "arrow.counterclockwise", destructive: true) }
             }
             if !tabOnly { PageReportButton(model: model, tab: model.selectedTab) }
         } header: {
@@ -85,10 +77,8 @@ struct BrowserSitePanel: View {
         let privately = model.incognito
         return Section {
             ForEach(BrowserPermissionKind.allCases) { kind in
-                Picker(selection: Binding(get: { model.siteSettings(key, privately: privately)?[keyPath: kind.setting] ?? .ask },
-                                          set: { value in model.changeSite(key) { $0[keyPath: kind.setting] = value } })) {
-                    ForEach(SitePermission.allCases) { Text($0.rawValue).tag($0) }
-                } label: { Label(kind.title, systemImage: kind.symbol) }
+                PermissionRow(kind: kind, selection: Binding(get: { model.siteSettings(key, privately: privately)?[keyPath: kind.setting] ?? .ask },
+                                                             set: { value in model.changeSite(key) { $0[keyPath: kind.setting] = value } }))
             }
         } header: { Text("Permissions") } footer: {
             Text("Websites ask before using these. Pop-ups are part of Shields above.")
@@ -109,6 +99,38 @@ struct BrowserSitePanel: View {
     }
 }
 
+/// Smaller, the zoom itself, larger: the letter grows with it, and a tap on the number goes back to 100 %.
+private struct ZoomRow: View {
+    let zoom: Int
+    let set: (Int) -> Void
+    var body: some View {
+        HStack(spacing: 0) {
+            RowLabel("Page zoom", symbol: "textformat.size")
+            Spacer(minLength: Design.Space.s)
+            IconButton("Zoom out", symbol: "minus") { step(false) }.disabled(zoom <= BrowserZoom.range.lowerBound)
+            Button { Haptics.select(); set(100) } label: {
+                RollingText("\(zoom)%", value: Double(zoom)).font(Design.Typography.readout.weight(.semibold)).foregroundStyle(zoom == 100 ? Color.secondary : Design.accent)
+                    .frame(minWidth: 52, minHeight: Design.Size.touch).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Page zoom").accessibilityValue("\(zoom) percent").accessibilityHint("Sets it back to 100 percent")
+            IconButton("Zoom in", symbol: "plus") { step(true) }.disabled(zoom >= BrowserZoom.range.upperBound)
+        }
+        .buttonStyle(.press)
+    }
+    private func step(_ larger: Bool) { Haptics.select(); set(BrowserZoom.step(zoom, larger: larger)) }
+}
+
+private struct PermissionRow: View {
+    let kind: BrowserPermissionKind
+    @Binding var selection: SitePermission
+    var body: some View {
+        Picker(selection: $selection) { ForEach(SitePermission.allCases) { Text($0.rawValue).tag($0) } } label: {
+            RowLabel(kind.title, symbol: kind.symbol, tint: selection == .allow ? Design.success : selection == .deny ? Design.danger : Design.Topic.calm.color)
+        }
+        .motion(Design.Motion.quick, value: selection)
+    }
+}
+
 /// A website's own choice for loading the next page and pulling to refresh. Saved only while it
 /// differs from the browser's setting, so a website without one keeps following that setting.
 private struct SiteBehaviorToggles: View {
@@ -117,18 +139,18 @@ private struct SiteBehaviorToggles: View {
     let privately: Bool
 
     var body: some View {
-        Picker("Load next page", selection: Binding(get: { model.siteSettings(key, privately: privately)?.paging },
-                                                    set: { value in model.changeSite(key, privately: privately) { $0.paging = value } })) {
+        Picker(selection: Binding(get: { model.siteSettings(key, privately: privately)?.paging },
+                                  set: { value in model.changeSite(key, privately: privately) { $0.paging = value } })) {
             Text("Default (\(model.preferences.paging.rawValue))").tag(BrowserPagingMode?.none)
             ForEach(BrowserPagingMode.allCases) { Text($0.rawValue).tag(Optional($0)) }
-        }.accessibilityIdentifier("site.paging")
-        toggle("Pull down to refresh", \.pullToRefresh, standard: model.preferences.pullToRefresh).accessibilityIdentifier("site.pullToRefresh")
-        toggle("Offer passkey sign-in", \.passkeys, standard: model.preferences.passkeys).accessibilityIdentifier("site.passkeys")
+        } label: { RowLabel("Load next page", symbol: "arrow.down.to.line") }.accessibilityIdentifier("site.paging")
+        toggle("Pull down to refresh", "arrow.clockwise", \.pullToRefresh, standard: model.preferences.pullToRefresh).accessibilityIdentifier("site.pullToRefresh")
+        toggle("Offer passkey sign-in", "person.badge.key.fill", \.passkeys, standard: model.preferences.passkeys).accessibilityIdentifier("site.passkeys")
     }
 
-    private func toggle(_ title: String, _ path: WritableKeyPath<BrowserSiteSettings, Bool?>, standard: Bool) -> some View {
-        Toggle(title, isOn: Binding(get: { model.siteSettings(key, privately: privately)?[keyPath: path] ?? standard },
-                                    set: { value in model.changeSite(key, privately: privately) { $0[keyPath: path] = value == standard ? nil : value } }))
+    private func toggle(_ title: String, _ symbol: String, _ path: WritableKeyPath<BrowserSiteSettings, Bool?>, standard: Bool) -> some View {
+        SettingToggle(title, symbol: symbol, isOn: Binding(get: { model.siteSettings(key, privately: privately)?[keyPath: path] ?? standard },
+                                                           set: { value in model.changeSite(key, privately: privately) { $0[keyPath: path] = value == standard ? nil : value } }))
     }
 }
 
@@ -139,24 +161,23 @@ struct WebsiteSettingsList: View {
 
     var body: some View {
         let keys = model.siteSettings.keys.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.sorted()
-        List {
+        CardList(tint: Design.Topic.web.color) {
             ForEach(keys, id: \.self) { key in
                 NavigationLink { WebsiteSettingsDetail(model: model, key: key) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(key).font(.body.weight(.medium))
-                        Text(Self.summary(model.siteSettings[key] ?? BrowserSiteSettings())).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }.frame(minHeight: 44)
+                    SiteRow(icons: model.icons, address: "https://" + key, title: key, detail: Self.summary(model.siteSettings[key] ?? BrowserSiteSettings()))
                 }
                 .swipeActions { Button("Reset", systemImage: "arrow.counterclockwise", role: .destructive) { model.resetSite(key, privately: false) } }
             }
         }
+        .motion(value: keys)
         .overlay {
             if model.siteSettings.isEmpty {
-                ContentUnavailableView("No website settings", systemImage: "globe", description: Text("Websites where you change the version, zoom, JavaScript or a permission appear here."))
-            }
+                EmptyState("No website settings", symbol: "globe", message: "Websites where you change the version, zoom, JavaScript or a permission appear here.", tint: Design.Topic.web.color)
+            } else if keys.isEmpty { NoResults(query: query) }
         }
         .searchable(text: $query, prompt: "Find a website")
         .appNavigationTitle("Website Settings")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     static func summary(_ settings: BrowserSiteSettings) -> String {
@@ -188,36 +209,31 @@ private struct WebsiteSettingsDetail: View {
     let key: String
 
     var body: some View {
-        Form {
+        BrowserSettingsForm(key, tint: Design.Topic.web.color) {
             Section {
-                Picker("Website version", selection: field(\.websiteMode)) {
+                Picker(selection: field(\.websiteMode)) {
                     Text("Default").tag(BrowserWebsiteMode?.none)
                     ForEach(BrowserWebsiteMode.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                }
-                Picker("Appearance", selection: field(\.appearance)) {
+                } label: { RowLabel("Website version", symbol: "desktopcomputer") }
+                Picker(selection: field(\.appearance)) {
                     Text("Default").tag(BrowserAppearance?.none)
                     ForEach(BrowserAppearance.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                }
-                Picker("Page zoom", selection: Binding(get: { model.siteSettings[key]?.zoom ?? 100 }, set: { value in model.changeSite(key, privately: false) { $0.zoom = value } })) {
-                    ForEach(BrowserZoom.levels, id: \.self) { Text("\($0)%").tag($0) }
-                }
-                Toggle("Allow JavaScript", isOn: Binding(get: { model.siteSettings[key]?.allowJavaScript ?? true },
-                                                         set: { value in model.changeSite(key, privately: false) { $0.allowJavaScript = value ? nil : false } }))
+                } label: { RowLabel("Appearance", symbol: "circle.lefthalf.filled") }
+                ZoomRow(zoom: model.siteSettings[key]?.zoom ?? 100) { value in model.changeSite(key, privately: false) { $0.zoom = value } }
+                SettingToggle("Allow JavaScript", symbol: "curlybraces", isOn: Binding(get: { model.siteSettings[key]?.allowJavaScript ?? true },
+                                                                                    set: { value in model.changeSite(key, privately: false) { $0.allowJavaScript = value ? nil : false } }))
                 SiteBehaviorToggles(model: model, key: key, privately: false)
-                Toggle("Open articles in Reader", isOn: Binding(get: { model.siteSettings[key]?.reader == true },
-                                                                set: { value in model.changeSite(key, privately: false) { $0.reader = value } }))
+                SettingToggle("Open articles in Reader", symbol: "doc.plaintext.fill", isOn: Binding(get: { model.siteSettings[key]?.reader == true },
+                                                                                                   set: { value in model.changeSite(key, privately: false) { $0.reader = value } }))
             }
             Section("Permissions") {
                 ForEach(BrowserPermissionKind.allCases) { kind in
-                    Picker(selection: Binding(get: { model.siteSettings[key]?[keyPath: kind.setting] ?? .ask },
-                                              set: { value in model.changeSite(key, privately: false) { $0[keyPath: kind.setting] = value } })) {
-                        ForEach(SitePermission.allCases) { Text($0.rawValue).tag($0) }
-                    } label: { Label(kind.title, systemImage: kind.symbol) }
+                    PermissionRow(kind: kind, selection: Binding(get: { model.siteSettings[key]?[keyPath: kind.setting] ?? .ask },
+                                                                 set: { value in model.changeSite(key, privately: false) { $0[keyPath: kind.setting] = value } }))
                 }
             }
-            Section { Button("Reset Website", role: .destructive) { model.resetSite(key, privately: false) }.frame(minHeight: 44) }
+            Section { Button(role: .destructive) { model.resetSite(key, privately: false) } label: { RowLabel("Reset Website", symbol: "arrow.counterclockwise", destructive: true) } }
         }
-        .appNavigationTitle(key)
     }
 
     private func field<Value>(_ path: WritableKeyPath<BrowserSiteSettings, Value?>) -> Binding<Value?> {

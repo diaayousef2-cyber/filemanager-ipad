@@ -27,6 +27,7 @@ import XCTest
         let collapsed = NSPredicate { _, _ in !reader.isHittable || reader.frame.maxY <= viewport.minY }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: collapsed, object: nil)], timeout: 6), .completed)
         XCTAssertFalse(app.buttons["browser.collapsedBar"].exists)
+        XCTAssertTrue(app.buttons["browser.newTab"].isHittable, "the + stays in its corner while the bars are away")
         XCTAssertGreaterThan(page.frame.height / app.windows.firstMatch.frame.height, 0.9, "the page uses more than 90% of the height")
         XCTAssertEqual(page.frame.minY, viewport.minY, accuracy: 1, "the web view stays anchored during chrome changes")
         XCTAssertEqual(page.frame.height, viewport.height, accuracy: 1, "the web view keeps a stable viewport")

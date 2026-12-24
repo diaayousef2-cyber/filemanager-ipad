@@ -265,7 +265,7 @@ struct TabTouch: UIViewRepresentable {
             motion.frame = frame; motion.raised = false
             held = Held(item: hold.item, frame: frame, start: hold.point)
         }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Haptics.lift()
         Design.Motion.run(Design.Motion.lift) { motion.raised = true }
         if hold.phase == .began, !hold.item.fromAddress { showMenu() }
     }
@@ -292,7 +292,7 @@ struct TabTouch: UIViewRepresentable {
             }
         }
         guard slot != next || leading != side else { return }
-        if leading != side, side != nil { UISelectionFeedbackGenerator().selectionChanged() }
+        if leading != side, side != nil { Haptics.select() }
         Design.Motion.run { slot = next; leading = side }
     }
 
@@ -377,10 +377,9 @@ struct TabLiftOverlay: View {
             ScrollView { actions(tab) }
         }
         .frame(width: width)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Design.Radius.panel))
-        .clipShape(RoundedRectangle(cornerRadius: Design.Radius.panel))
-        .overlay { RoundedRectangle(cornerRadius: Design.Radius.panel).strokeBorder(.quaternary).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.22), radius: 20, y: 8)
+        .clipShape(.rounded(Design.Radius.panel))
+        .floatingGlass(in: .rounded(Design.Radius.panel))
+        .elevation(.lifted)
         .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal).accessibilityIdentifier("browser.tabMenu")
         .accessibilityAction(.escape) { lift.closeMenu() }
         .frame(maxHeight: max(120, bounds.height - y - 12), alignment: .top)
@@ -389,14 +388,8 @@ struct TabLiftOverlay: View {
 
     private func actions(_ tab: BrowserTab) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(tab.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                    if let host = URL(string: tab.address)?.host { Text(host).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            SiteRow(icons: model.icons, address: tab.address, title: tab.title, detail: tab.address == "about:blank" ? "Start Page" : nil)
+                .padding(.horizontal, Design.Space.m).padding(.vertical, Design.Space.xs)
             Divider()
             BrowserTabActions(model: model, tab: tab, roomy: bounds.width >= 610, newGroup: { newGroup(tab.id) }, done: { lift.closeMenu() })
                 .buttonStyle(MenuRowStyle())
@@ -406,7 +399,7 @@ struct TabLiftOverlay: View {
 }
 
 private struct HeldTab: View {
-    @ObservedObject var model: BrowserModel
+    let model: BrowserModel
     @ObservedObject var motion: TabLift.Motion
     let tab: BrowserTab
     let origin: CGPoint
@@ -415,10 +408,10 @@ private struct HeldTab: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        BrowserTabChip(model: model, tab: tab)
+        BrowserTabChip(model, tab: tab)
             .frame(width: motion.frame.width, height: motion.frame.height)
             .scaleEffect(reduceMotion || !motion.raised ? 1 : over ? 0.94 : 1.05)
-            .shadow(color: .black.opacity(motion.raised ? 0.25 : 0), radius: 14, y: 7)
+            .elevation(motion.raised ? .lifted : .flat)
             .offset(x: motion.frame.minX - origin.x, y: motion.frame.minY - origin.y)
             .allowsHitTesting(false).accessibilityHidden(true)
             .motion(Design.Motion.quick, value: over)
@@ -495,7 +488,7 @@ private struct MenuRowStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.labelStyle(Line()).font(.body)
-            .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+            .foregroundStyle(configuration.role == .destructive ? Design.danger : Color.primary)
             .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .background(Color.primary.opacity(configuration.isPressed ? 0.1 : 0))
             .opacity(enabled ? 1 : 0.35)

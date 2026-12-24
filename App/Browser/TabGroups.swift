@@ -40,43 +40,43 @@ struct TabGroupEditor: View {
     @FocusState private var naming: Bool
     @State private var failure: String?
 
+    private var untitled: String { "Group \(model.groups.count + 1)" }
+    private var changed: Bool {
+        guard let existing = draft.existing, let group = model.group(existing) else { return false }
+        return draft.name != group.name || draft.tint != group.tint || draft.members != draft.originalMembers
+    }
+
     var body: some View {
-        NavigationStack {
-            Form {
+        PanelSheet(draft.existing == nil ? "New Tab Group" : "Edit Group", size: .small, close: .cancel, unsaved: changed,
+                   confirm: PanelAction(draft.existing == nil ? "Create" : "Save", id: "group.save", action: save), onClose: close) {
+            CardForm(tint: draft.tint.color) {
                 Section {
-                    TextField("Group \(model.groups.count + 1)", text: $draft.name).focused($naming).submitLabel(.done).onSubmit(save)
-                        .frame(minHeight: 44).accessibilityIdentifier("group.name")
+                    HStack(spacing: Design.Space.m) {
+                        SymbolTile(symbol: "square.on.square", tint: draft.tint.color, filled: true, scale: 1.2)
+                        TextField(untitled, text: $draft.name).font(.headline).focused($naming).submitLabel(.done).onSubmit(save)
+                            .frame(minHeight: Design.Size.touch).accessibilityIdentifier("group.name")
+                        if !draft.members.isEmpty { FactChip(Format.count(draft.members.count, "tab"), tint: draft.tint.color, value: Double(draft.members.count)) }
+                    }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 6)], spacing: 6) {
                         ForEach(BrowserTabGroup.Tint.allCases) { tint in swatch(tint) }
                     }
-                    .motion(Design.Motion.quick, value: draft.tint)
                 }
                 Section {
                     ForEach(model.tabs) { tab in row(tab) }
                 } header: { Text("Tabs in This Group") } footer: {
                     if draft.existing == nil, draft.members.isEmpty { Text("Choose tabs to put in it, or create it empty: it then opens with a new tab.") }
                 }
-                .motion(Design.Motion.quick, value: draft.members)
             }
-            .appNavigationTitle(draft.existing == nil ? "New Tab Group" : "Edit Group")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(draft.existing == nil ? "Create" : "Save", action: save).accessibilityIdentifier("group.save")
-                }
-            }
+            .motion(Design.Motion.quick, value: draft.tint)
+            .motion(Design.Motion.quick, value: draft.members)
             .onAppear { if draft.existing == nil { naming = true } }
-            .alert("Couldn’t Save Tab Group", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-                Button("OK") { failure = nil }
-            } message: { Text(failure ?? "") }
+            .message("Couldn’t Save Tab Group", $failure)
         }
-        .presentationDetents([.medium, .large])
     }
 
     private func swatch(_ tint: BrowserTabGroup.Tint) -> some View {
         let chosen = draft.tint == tint
-        return Button { draft.tint = tint } label: {
+        return Button { Haptics.select(); draft.tint = tint } label: {
             Circle().fill(tint.color).frame(width: 30, height: 30)
                 .overlay { if chosen { Image(systemName: "checkmark").font(.footnote.weight(.bold)).foregroundStyle(.white).arrives(scale: 0.4) } }
                 .padding(4)
@@ -89,14 +89,8 @@ struct TabGroupEditor: View {
 
     private func row(_ tab: BrowserTab) -> some View {
         let member = draft.members.contains(tab.id)
-        return Button { if member { draft.members.remove(tab.id) } else { draft.members.insert(tab.id) } } label: {
-            HStack(spacing: 12) {
-                SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 22)
-                Text(tab.title).lineLimit(1)
-                Spacer(minLength: 0)
-                SelectionMark(selected: member)
-            }
-            .frame(minHeight: 44).contentShape(Rectangle())
+        return Button { Haptics.select(); if member { draft.members.remove(tab.id) } else { draft.members.insert(tab.id) } } label: {
+            SiteRow(icons: model.icons, address: tab.address, title: tab.title) { SelectionMark(selected: member) }
         }
         .buttonStyle(.pressCard)
         .accessibilityAddTraits(member ? .isSelected : [])

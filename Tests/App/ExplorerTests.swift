@@ -231,16 +231,10 @@ import FileManagerCore
         let cold = try XCTUnwrap(model.folderBackPages.page(key))
         XCTAssertEqual(Set(cold.map(\.name)), Set(warm.map(\.name)))
         XCTAssertTrue(cold.contains { $0.id == AppModel.publicMirrorID })
-        let oldLock = try XCTUnwrap(model.vaultLockCommand)
         model.lock()
         XCTAssertNil(model.folderBackPages.page(key))
         await model.prepareParentPage(key)
         XCTAssertNil(model.folderBackPages.page(key))
-        XCTAssertNil(model.vaultLockCommand)
-        try await model.unlock("2468")
-        oldLock()
-        XCTAssertTrue(model.inVault, "An old sheet must not lock a subsequent session")
-        model.lock()
     }
 
     func testPreviousDirectoryCannotPublishOrReceiveTapsAfterNavigation() async throws {

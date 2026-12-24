@@ -3,7 +3,8 @@ import FileManagerCore
 
 /// Every tab of the session as a card with a picture of its page: search, filter by group, drag a card
 /// to reorder or onto a group, swipe it sideways (or tap ✕) to close, and recently closed tabs at the end.
-/// The page shrinks into its card when the overview opens, and the chosen card grows back into a page.
+/// A search also finds tabs of other sessions. The page shrinks into its card when the overview opens, and the chosen
+/// card grows back into a page.
 struct TabOverview: View {
     @ObservedObject var model: BrowserModel
     @ObservedObject private var snapshots: BrowserSnapshotCache
@@ -18,6 +19,7 @@ struct TabOverview: View {
     @State private var shown = false
     @State private var closing = false
     @State private var frames = CardFrames()
+    @State private var added = 0
     @FocusState private var searching: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -61,7 +63,7 @@ struct TabOverview: View {
             grid
         }
         .opacity(shown ? 1 : 0)
-        .background { Design.canvas.ignoresSafeArea().opacity(shown ? 1 : 0) }
+        .background { PageBackground(tint: model.group(filter)?.tint.color ?? model.tint).opacity(shown ? 1 : 0) }
         .overlay(alignment: .topLeading) { if let hero { heroView(hero) } }
         .sheet(item: $draft) { draft in
             TabGroupEditor(model: model, draft: draft) { self.draft = nil }
@@ -84,8 +86,8 @@ struct TabOverview: View {
             }
         }
         .frame(width: width, height: height, alignment: .top)
-        .clipShape(RoundedRectangle(cornerRadius: hero.corner))
-        .shadow(color: .black.opacity(hero.corner > 0 ? 0.18 : 0), radius: 14, y: 5)
+        .clipShape(.rounded(hero.corner))
+        .elevation(hero.corner > 0 ? .floating : .flat)
         .offset(x: hero.frame.minX, y: hero.frame.minY)
         .allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -147,54 +149,64 @@ struct TabOverview: View {
 
     // MARK: Header
 
+    /// Between the window's corners. The + stands where it stands over the page, so the finger finds it without looking.
     private var header: some View {
-        HStack(spacing: Design.Space.xs) {
-            Text(model.sessions[model.sessionIndex].name).font(.headline).lineLimit(1).padding(.leading, Design.Space.m)
-                .accessibilityAddTraits(.isHeader)
-            searchField
-            Button(action: openNew) { BrowserIcon(symbol: "plus", accented: true) }
-                .accessibilityLabel(model.group(filter).map { "New tab in \($0.name)" } ?? "New tab").disabled(model.tabs.count >= BrowserModel.tabLimit)
-            .accessibilityIdentifier("overview.add")
-            Menu {
-                Button("Group Tabs by Website", systemImage: "rectangle.3.group") { Design.Motion.run { model.groupTabsByWebsite() } }
-                    .disabled(model.tabs.count < 2)
-                Button("Close Duplicate Tabs", systemImage: "square.on.square.dashed") { model.closeDuplicateTabs() }
-                    .disabled(model.duplicateTabs.isEmpty)
-                if model.tabs.count > 1 {
-                    Button("Close Other Tabs", systemImage: "rectangle.on.rectangle.slash", role: .destructive) { model.closeTabs(named: model.selectedTab, scope: .others) }
-                    Button("Close All Tabs", systemImage: "xmark.square", role: .destructive) { model.closeTabs(named: model.selectedTab, scope: .all) }
+        VStack(spacing: 0) {
+            CornerBar(spacing: Design.Space.xs) {
+                if sizeClass != .compact { searchField } else { title; Spacer(minLength: 0) }
+                menu
+                Button(action: finish) {
+                    Image(systemName: "checkmark").font(.body.weight(.bold)).foregroundStyle(Design.onAccent)
+                        .frame(width: 36, height: 36).background(Design.accent, in: Circle())
+                        .frame(width: Design.Size.touch, height: Design.Size.touch).contentShape(Rectangle()).contentShape(.hoverEffect, Circle()).hoverEffect(.lift)
                 }
-            } label: { BrowserIcon(symbol: "ellipsis.circle") }
-                .accessibilityLabel("Tab overview actions")
-            Button(action: finish) {
-                Text("Done").font(.body.weight(.semibold)).foregroundStyle(Design.accent).frame(minWidth: 64, minHeight: 46).contentShape(Rectangle())
+                .help("Done").accessibilityLabel("Done")
+                .keyboardShortcut(.cancelAction).accessibilityIdentifier("overview.done")
+                Button { added += 1; openNew() } label: { BrowserNewTabFace(turns: added) }
+                    .accessibilityLabel(model.group(filter).map { "New tab in \($0.name)" } ?? "New tab").disabled(model.tabs.count >= BrowserModel.tabLimit)
+                    .accessibilityIdentifier("overview.add")
             }
-            .keyboardShortcut(.cancelAction).accessibilityIdentifier("overview.done")
-            VaultChromeButton(id: "browser.lock")
+            if sizeClass == .compact { searchField.padding(.horizontal, Design.Space.l).padding(.top, Design.Space.xs) }
         }
         .buttonStyle(.press)
-        .padding(.horizontal, Design.Space.s).padding(.vertical, Design.Space.xs)
-        .background(.bar)
+    }
+
+    private var title: some View {
+        HStack(spacing: Design.Space.s) {
+            Image(systemName: model.sessionSymbol).foregroundStyle(model.tint).accessibilityHidden(true)
+            Text(model.sessionName).font(Design.Typography.panel).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+
+    private var menu: some View {
+        Menu {
+            Button("Group Tabs by Website", systemImage: "rectangle.3.group") { Design.Motion.run { model.groupTabsByWebsite() } }
+                .disabled(model.tabs.count < 2)
+            Button("Close Duplicate Tabs", systemImage: "square.on.square.dashed") { Design.Motion.run { model.closeDuplicateTabs() } }
+                .disabled(model.duplicateTabs.isEmpty)
+            if model.tabs.count > 1 {
+                Button("Close Other Tabs", systemImage: "rectangle.on.rectangle.slash", role: .destructive) { Design.Motion.run { model.closeTabs(named: model.selectedTab, scope: .others) } }
+                Button("Close All Tabs", systemImage: "xmark.square", role: .destructive) { model.closeTabs(named: model.selectedTab, scope: .all) }
+            }
+        } label: { IconLabel(symbol: "ellipsis") }
+            .accessibilityLabel("Tab overview actions")
     }
 
     private var searchField: some View {
         HStack(spacing: Design.Space.s) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("Search tabs", text: $query).focused($searching).submitLabel(.search)
+            TextField("Search tabs in “\(model.sessionName)” and other sessions", text: $query).focused($searching).submitLabel(.search)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .onSubmit { if cards.count == 1, let only = cards.first { open(only.id) } }
-                .accessibilityIdentifier("overview.search")
-            if !query.isEmpty {
-                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 36, height: 44).contentShape(Rectangle()) }
-                    .accessibilityLabel("Clear search").arrives(scale: 0.6)
-            }
+                .accessibilityLabel("Search tabs").accessibilityIdentifier("overview.search")
+            if !query.isEmpty { IconButton("Clear search", symbol: "xmark.circle.fill", tint: .secondary) { query = "" }.arrives(scale: 0.6) }
         }
-        .padding(.leading, Design.Space.m)
-        .frame(maxWidth: 460, minHeight: 44)
-        .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.tile))
+        .padding(.leading, Design.Space.l)
+        .frame(minHeight: Design.Size.touch)
+        .cardSurface(radius: Design.Size.touch / 2)
         .motion(Design.Motion.quick, value: query.isEmpty)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, Design.Space.s)
     }
 
     // MARK: Groups
@@ -204,7 +216,7 @@ struct TabOverview: View {
     private var groupBar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: Design.Space.s) {
-                chip("All Tabs", tint: Design.accent, count: model.tabs.count, selected: filter == nil) { show(group: nil) }
+                chip("All Tabs", tint: model.tint, count: model.tabs.count, selected: filter == nil) { show(group: nil) }
                 ForEach(model.groups) { group in
                     chip(group.name, tint: group.tint.color, count: model.tabs.count { $0.group == group.id }, selected: filter == group.id) { show(group: group.id) }
                         .contextMenu {
@@ -221,33 +233,33 @@ struct TabOverview: View {
                 }
                 Button { draft = TabGroupDraft(model) } label: {
                     Label("New Group", systemImage: "plus").font(.subheadline.weight(.semibold)).foregroundStyle(Design.accent)
-                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .padding(.horizontal, Design.Space.l).frame(minHeight: Design.Size.touch)
                         .overlay { Capsule().strokeBorder(Design.accent.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])) }
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.pressCard).disabled(model.groups.count >= BrowserTabGroup.maximum)
                 .accessibilityIdentifier("overview.newGroup")
             }
-            .padding(.horizontal, 20).padding(.top, Design.Space.m)
+            .padding(.horizontal, Design.Space.l).padding(.top, Design.Space.m).padding(.bottom, Design.Space.xs)
         }
         .scrollIndicators(.hidden)
         .motion(value: model.groups)
     }
 
     private func chip(_ title: String, tint: Color, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button { if !selected { Haptics.select() }; action() } label: {
             HStack(spacing: 7) {
-                Circle().fill(tint).frame(width: 9, height: 9)
+                StatusDot(tint: tint, size: selected ? 10 : 8)
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(count.formatted()).font(.caption.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
-                    .contentTransition(.numericText(value: Double(count)))
+                RollingText(count).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14).frame(minWidth: 112, minHeight: 44)
-            .background(selected ? tint.opacity(0.18) : Color(uiColor: .tertiarySystemFill), in: Capsule())
-            .overlay { Capsule().strokeBorder(tint.opacity(selected ? 0.6 : 0), lineWidth: 1.5) }
+            .padding(.horizontal, Design.Space.l).frame(minWidth: 112, minHeight: Design.Size.touch)
+            .background(selected ? tint.opacity(0.22) : Design.fill, in: Capsule())
+            .overlay { Capsule().strokeBorder(tint.opacity(selected ? 0.7 : 0), lineWidth: 1.5) }
             .contentShape(Capsule())
         }
-        .buttonStyle(.pressCard)
+        .buttonStyle(.pressCard).hovers(radius: Design.Size.touch / 2)
+        .motion(Design.Motion.quick, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("overview.group")
     }
@@ -257,8 +269,8 @@ struct TabOverview: View {
     private var grid: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: sizeClass == .compact ? 150 : 210, maximum: 340), spacing: 16)], spacing: 18) {
+                VStack(alignment: .leading, spacing: Design.Space.xl) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: sizeClass == .compact ? 150 : 210, maximum: 340), spacing: Design.Space.l)], spacing: Design.Space.l) {
                         ForEach(cards) { tab in
                             TabCard(model: model, snapshots: snapshots, tab: tab, hidden: hero != nil && hero?.tab == tab.id, open: { open(tab.id) }, newGroup: { draft = TabGroupDraft(model, members: [tab.id]) })
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("browserDrag")) } action: { frames.cards[tab.id] = $0 }
@@ -267,10 +279,12 @@ struct TabOverview: View {
                         }
                         if query.isEmpty { newTabCard.arrives(scale: 0.8) }
                     }
-                    if cards.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query).arrives(scale: 0.96) }
+                    let elsewhere = query.isEmpty ? [] : model.findTabs(query).filter { $0.session.id != model.selectedSession }
+                    if !elsewhere.isEmpty { otherSessions(elsewhere).arrives(y: 16) }
+                    if cards.isEmpty, elsewhere.isEmpty, !query.isEmpty { NoResults(query: query).arrives(scale: 0.96) }
                     if query.isEmpty, filter == nil, !model.recentlyClosedTabs.isEmpty { recentlyClosed.arrives(y: 16) }
                 }
-                .padding(20)
+                .padding(Design.Space.l)
                 .motion(value: cards.map(\.id))
                 .motion(value: model.recentlyClosedTabs.map(\.id))
             }
@@ -281,191 +295,53 @@ struct TabOverview: View {
 
     /// The same card as a tab's, so it lines up with the others at every width.
     private var newTabCard: some View {
-        Button(action: openNew) {
+        let shape = RoundedRectangle.rounded()
+        return Button(action: openNew) {
             CardShell(fill: Design.accent.opacity(0.08)) { Color.clear } picture: { Color.clear }
                 .overlay {
-                    VStack(spacing: 10) {
-                        Image(systemName: "plus").font(.system(size: 30, weight: .medium))
+                    VStack(spacing: Design.Space.s) {
+                        Image(systemName: "plus").font(.title.weight(.medium))
                         Text("New Tab").font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(Design.accent)
                 }
-                .overlay {
-                    RoundedRectangle(cornerRadius: Design.Radius.tile)
-                        .strokeBorder(Design.accent.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                }
-                .contentShape(RoundedRectangle(cornerRadius: Design.Radius.tile))
+                .overlay { shape.strokeBorder(Design.accent.opacity(0.4), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])) }
+                .contentShape(shape)
         }
-        .buttonStyle(.pressCard).accessibilityLabel("New tab")
+        .buttonStyle(.pressCard).hovers(.lift, radius: Design.Radius.tile).accessibilityLabel("New tab")
         .disabled(model.tabs.count >= BrowserModel.tabLimit)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("browserDrag")) } action: { frames.newTab = $0 }
         .accessibilityIdentifier("overview.newTab")
     }
 
-    // MARK: Recently closed
+    // MARK: Elsewhere and before
+
+    /// Tabs of the other sessions that fit the search; opening one changes to its session.
+    private func otherSessions(_ matches: [BrowserTabMatch]) -> some View {
+        Card("In Other Sessions", symbol: "person.2.fill", tint: model.tint) {
+            VStack(spacing: 0) {
+                ForEach(matches.prefix(20)) { match in
+                    Button { leave(from: nil, to: nil) { model.open(match) } } label: {
+                        SiteRow(icons: model.icons, address: match.tab.address, title: match.tab.title) { FactChip(match.session.name, symbol: "person.fill", tint: model.tint) }
+                    }
+                    .buttonStyle(.pressCard).accessibilityIdentifier("overview.otherSession")
+                }
+            }
+        }
+        .frame(maxWidth: Design.Size.column)
+    }
 
     private var recentlyClosed: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Recently Closed").font(.headline)
-            ForEach(model.recentlyClosedTabs.prefix(8)) { closed in
-                let tab = closed.tab
-                Button { leave(from: nil, to: nil) { model.reopen(closed) } } label: {
-                    HStack(spacing: 10) {
-                        SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tab.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                            Text(URL(string: tab.address)?.host ?? tab.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "arrow.uturn.backward").foregroundStyle(.secondary)
+        Card("Recently Closed", symbol: "arrow.uturn.backward", tint: model.tint) {
+            VStack(spacing: 0) {
+                ForEach(model.recentlyClosedTabs.prefix(8)) { closed in
+                    Button { leave(from: nil, to: nil) { model.reopen(closed) } } label: {
+                        SiteRow(icons: model.icons, address: closed.tab.address, title: closed.tab.title) { RowSign("arrow.uturn.backward") }
                     }
-                    .padding(.horizontal, 12).frame(minHeight: 48)
-                    .background(Design.panel, in: RoundedRectangle(cornerRadius: Design.Radius.control))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.pressCard)
-                .arrives(y: -10)
-            }
-        }
-        .frame(maxWidth: 640, alignment: .leading)
-    }
-}
-
-/// The measures every card of the overview shares.
-private enum CardMetrics {
-    static let inset: CGFloat = 2, title: CGFloat = 40
-    static let corner = Design.Radius.tile - inset
-
-    /// The picture's part of a card.
-    static func picture(in card: CGRect) -> CGRect {
-        CGRect(x: card.minX + inset, y: card.minY + inset + title, width: card.width - inset * 2, height: max(0, card.height - title - inset * 2))
-    }
-}
-
-/// A title row over a 4:3 picture.
-private struct CardShell<Title: View, Picture: View>: View {
-    var fill: Color
-    @ViewBuilder var title: Title
-    @ViewBuilder var picture: Picture
-
-    var body: some View {
-        VStack(spacing: 0) {
-            title.frame(maxWidth: .infinity).frame(height: CardMetrics.title)
-            Color.clear.aspectRatio(4 / 3, contentMode: .fit)
-                .overlay(alignment: .top) { picture }
-                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: CardMetrics.corner, bottomTrailingRadius: CardMetrics.corner))
-        }
-        .padding(CardMetrics.inset)
-        .background(fill, in: RoundedRectangle(cornerRadius: Design.Radius.tile))
-    }
-}
-
-/// What a tab shows, from its last picture, or its icon and name when there is none.
-struct TabPicture: View {
-    @ObservedObject var model: BrowserModel
-    @ObservedObject var snapshots: BrowserSnapshotCache
-    let tab: BrowserTab
-    var full = true
-
-    var body: some View {
-        GeometryReader { space in
-            ZStack(alignment: .top) {
-                Color(uiColor: .systemBackground)
-                if let image = full ? snapshots.full(tab.id) : snapshots.images[tab.id] {
-                    Image(uiImage: image).resizable().scaledToFill()
-                        .frame(width: space.size.width, height: space.size.height, alignment: .top).clipped()
-                } else {
-                    VStack(spacing: 8) {
-                        SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 44)
-                        Text(URL(string: tab.address)?.host ?? "New Tab").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    .frame(width: space.size.width, height: space.size.height)
+                    .buttonStyle(.pressCard).arrives(y: -10)
                 }
             }
         }
-    }
-}
-
-/// One tab: its picture, icon, title, actions menu and close button. Drag to reorder; swipe sideways to close.
-/// (Actions are a menu button, not a long-press menu, so the long-press stays free for dragging.)
-private struct TabCard: View {
-    @ObservedObject var model: BrowserModel
-    @ObservedObject var snapshots: BrowserSnapshotCache
-    let tab: BrowserTab
-    /// Its page is still on the way into the card.
-    let hidden: Bool
-    var open: () -> Void
-    var newGroup: () -> Void
-    @State private var swipe: CGFloat = 0
-    @State private var target = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let selected = tab.id == model.selectedTab
-        let tint = model.group(tab.group)?.tint.color
-        CardShell(fill: tint?.opacity(0.18) ?? Design.panel) { title } picture: { picture(selected) }
-            .overlay {
-                RoundedRectangle(cornerRadius: Design.Radius.tile)
-                    .strokeBorder(target || selected ? Design.accent.opacity(target ? 1 : 0.9) : Color.primary.opacity(0.08), lineWidth: selected || target ? 3 : 1)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
-            .scaleEffect(target && !reduceMotion ? 1.03 : 1)
-            .motion(Design.Motion.quick, value: target)
-            .motion(Design.Motion.quick, value: selected)
-            .offset(x: swipe)
-            .rotationEffect(.degrees(reduceMotion ? 0 : Double(swipe) / 60), anchor: .bottom)
-            .opacity(1 - min(0.7, abs(swipe) / 300))
-            .simultaneousGesture(DragGesture(minimumDistance: 24).onChanged { value in
-                guard abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
-                swipe = value.translation.width
-            }.onEnded { value in
-                if swipe != 0, abs(swipe) > 120 || abs(value.predictedEndTranslation.width) > 280 {
-                    Design.Motion.run(Design.Motion.quick) { swipe = swipe < 0 ? -600 : 600 } then: { model.closeTab(tab.id) }
-                } else {
-                    Design.Motion.run(Design.Motion.lift) { swipe = 0 }
-                }
-            })
-            .draggable(BrowserTabDrag(owner: model.tabDragToken, session: model.selectedSession, tab: tab.id)) {
-                Label(tab.title, systemImage: "globe").padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            }
-            .dropDestination(for: BrowserTabDrag.self) { payload, point in
-                guard payload.count == 1, let item = payload.first, model.ownsDrag(item), !item.fromAddress else { return false }
-                return model.moveTab(item.tab, beside: tab.id, after: point.x > 100)
-            } isTargeted: { target = $0 }
-            .accessibilityAction(named: "Close") { model.closeTab(tab.id) }
-    }
-
-    private var title: some View {
-        HStack(spacing: 8) {
-            SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 18)
-            Text(tab.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Spacer(minLength: 0)
-            Menu { BrowserTabActions(model: model, tab: tab, newGroup: newGroup) } label: {
-                Image(systemName: "ellipsis").font(.system(size: 13, weight: .bold)).foregroundStyle(.secondary)
-                    .frame(width: 36, height: 40).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Actions for \(tab.title)").accessibilityIdentifier("overview.actions")
-            Button { model.closeTab(tab.id) } label: {
-                Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.secondary)
-                    .frame(width: 40, height: 40).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Close \(tab.title)").accessibilityIdentifier("overview.close")
-        }
-        .buttonStyle(.press)
-        .padding(.leading, 12)
-    }
-
-    private func picture(_ selected: Bool) -> some View {
-        Button(action: open) {
-            TabPicture(model: model, snapshots: snapshots, tab: tab, full: false)
-                .opacity(hidden ? 0 : 1)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.pressCard)
-        .accessibilityLabel(tab.title)
-        .accessibilityHint("Opens the tab")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("overview.card")
+        .frame(maxWidth: Design.Size.column)
     }
 }

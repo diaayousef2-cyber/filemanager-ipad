@@ -18,7 +18,6 @@ private struct AppRoot: View {
     var body: some View {
         RootView().id(model.presentationID)
             .environmentObject(model)
-            .environment(\.vaultLock, model.vaultLockCommand)
             .modifier(StatusBarClearance())
             .focusedSceneObject(model)
             .modifier(AppTint())

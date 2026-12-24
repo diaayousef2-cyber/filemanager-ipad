@@ -48,14 +48,14 @@ extension BrowserModel {
     func openJoinedPage(_ tab: UUID) {
         guard case .joined(_, let address) = pagingOffers.buttons[tab] else { return }
         pagingOffers.clear(tab)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.tap()
         loadPage(address, in: tab)
     }
 
     /// The button was pressed: this page joins its next pages until it is loaded again.
     /// Keep the offer retryable if fetching fails. Only a page actually appended earns a number.
     func allowPaging(_ tab: UUID) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.tap()
         views[tab]?.callAsyncJavaScript("return (await globalThis.fmPagingAllow?.()) ?? false", arguments: [:], in: nil, in: BrowserPagination.world) { [weak self] result in
             if (try? result.get() as? Bool) == true { self?.pagingOffers.offer(tab, false) }
         }
@@ -85,7 +85,7 @@ extension BrowserModel {
 /// next pages; once they join it shows the last one's number, and a tap opens that page. Held still it
 /// lists Hide, Always and Never; dragged it moves to either side.
 struct PagingBubble: View {
-    static let size: CGFloat = 46
+    static let size: CGFloat = 48
     @ObservedObject var offers: BrowserPagingOffers
     let model: BrowserModel
     let tab: UUID
@@ -129,7 +129,7 @@ struct PagingBubble: View {
         return PagingBubbleFace(page: page, dragging: dragging)
             .overlay { touch }
             .position(x: rest.x + drag.width, y: rest.y + drag.height)
-            .transition(.scale(scale: 0.4).combined(with: .opacity))
+            .arrives(scale: 0.4, anchor: UnitPoint(x: rest.x / max(1, size.width), y: rest.y / max(1, size.height)))
             .modifier(PagingBubbleAccessibility(page: page, tap: { tap(page) }, choose: choose))
     }
 
@@ -169,6 +169,8 @@ private struct PagingBubbleFace: View {
     /// The last joined page's number, or nil for the offer.
     let page: Int?
     let dragging: Bool
+    /// The offer hops once as it comes.
+    @State private var noticed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -179,18 +181,16 @@ private struct PagingBubbleFace: View {
                     .minimumScaleFactor(0.6).lineLimit(1)
                     .contentTransition(.numericText(value: Double(page)))
             } else {
-                Image(systemName: "arrow.down.to.line").font(.system(size: 17, weight: .semibold))
+                Image(systemName: "arrow.down.to.line").font(.system(size: 17, weight: .semibold)).symbolEffect(.bounce.down, value: noticed).onAppear { noticed = true }
             }
         }
             .foregroundStyle(Design.accent)
             .padding(.horizontal, 6)
             .motion(Design.Motion.quick, value: page)
             .frame(width: PagingBubble.size, height: PagingBubble.size)
-            .background(.ultraThinMaterial.opacity(0.92), in: Circle())
-            .overlay { Circle().strokeBorder(Color.primary.opacity(0.12)).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(dragging ? 0.28 : 0.16), radius: dragging ? 14 : 8, y: dragging ? 7 : 3)
+            .floatingGlass(in: Circle())
+            .elevation(dragging ? .lifted : .flat)
             .scaleEffect(dragging && !reduceMotion ? 1.12 : 1)
-            .opacity(dragging ? 1 : 0.9)
     }
 }
 

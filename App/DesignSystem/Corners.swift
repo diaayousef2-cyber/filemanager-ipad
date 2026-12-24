@@ -329,10 +329,15 @@ private struct BarRoomReader: UIViewRepresentable {
 struct CornerBar<Content: View>: View {
     private let spacing: CGFloat
     private let content: Content
-    @State private var room = CornerRoom(leading: 68, trailing: 0)
+    @State private var room: CornerRoom
     @State private var height: CGFloat = 54
 
-    init(spacing: CGFloat = Design.Space.s, @ViewBuilder content: () -> Content) { self.spacing = spacing; self.content = content() }
+    init(spacing: CGFloat = Design.Space.s, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing; self.content = content()
+        // Until it is measured, as across the whole window: what stands at its ends must not slide in from under the corners.
+        let corners = Corners.shared, beside = Corners.size / 2 + Design.Space.s
+        _room = State(initialValue: CornerRoom(leading: corners.leading + beside, trailing: corners.lock ? corners.trailing + beside : 0))
+    }
     var body: some View {
         // Read here so the bar moves over the moment a corner comes or goes.
         let corners = Corners.shared
@@ -341,7 +346,8 @@ struct CornerBar<Content: View>: View {
             .padding(.leading, max(Design.Space.m, room.leading)).padding(.trailing, max(Design.Space.m, room.trailing))
             .frame(maxWidth: .infinity)
             .frame(height: height < 90 ? height : 54)
-            .background { BarRoomReader { room = $0; height = $1 } }
+            // Only measures: never takes a touch from what lies under the bar.
+            .background { BarRoomReader { room = $0; height = $1 }.allowsHitTesting(false).accessibilityHidden(true) }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .motion(Design.Motion.quick, value: room)
     }
