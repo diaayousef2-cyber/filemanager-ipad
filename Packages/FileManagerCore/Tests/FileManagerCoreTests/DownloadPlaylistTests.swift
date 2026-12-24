@@ -25,7 +25,7 @@ final class DownloadPlaylistTests: XCTestCase {
         let sorted = Array(album.entries.reversed())
         XCTAssertTrue(album.reorder([refs[0]], before: sorted.first, basis: sorted))
         XCTAssertEqual(album.display.order, .manual)
-        XCTAssertEqual(album.display.resolvedTint, .teal)
+        XCTAssertEqual(album.display.tint, .teal)
         XCTAssertEqual(album.entries.first, refs[0])
         try FileAlbum.validate([album], privateMode: false)
         XCTAssertEqual(try JSONDecoder().decode(FileAlbum.self, from: JSONEncoder().encode(album)), album)
@@ -104,10 +104,8 @@ final class DownloadPlaylistTests: XCTestCase {
         }
     }
 
-    func testRangeBoundariesAndSeededFuzz() throws {
+    func testContentRangesAndSeededFuzz() throws {
         XCTAssertEqual(DownloadPolicy.connections(Int.min), 1); XCTAssertEqual(DownloadPolicy.connections(Int.max), 32)
-        XCTAssertThrowsError(try DownloadPolicy.range(index: Int.max, total: 1 << 40))
-        XCTAssertThrowsError(try DownloadPolicy.range(index: 0, total: 0))
         XCTAssertNil(DownloadPolicy.strongETag("W/\"weak\"")); XCTAssertNil(DownloadPolicy.strongETag("\"bad\r\n\""))
         XCTAssertEqual(DownloadPolicy.filename("get.php", mime: "video/mp4"), "get.php.mp4")
         XCTAssertEqual(DownloadPolicy.filename("song.m4a", mime: "application/mp4"), "song.m4a")
@@ -118,10 +116,7 @@ final class DownloadPlaylistTests: XCTestCase {
         for _ in 0..<100_000 {
             seed = seed &* 6364136223846793005 &+ 1
             let total = Int64(seed % UInt64(DownloadPolicy.maximum)) + 1
-            let count = (total + DownloadPolicy.chunk - 1) / DownloadPolicy.chunk
-            let index = Int((seed >> 19) % UInt64(count)), range = try DownloadPolicy.range(index: index, total: total)
-            XCTAssertGreaterThan(range.count, 0); XCTAssertLessThanOrEqual(Int64(range.count), DownloadPolicy.chunk)
-            XCTAssertGreaterThanOrEqual(range.lowerBound, 0); XCTAssertLessThanOrEqual(range.upperBound, total)
+            let lower = Int64((seed >> 19) % UInt64(total)), range = lower..<min(total, lower + 1 + Int64(seed >> 43))
             let header = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(total)"
             XCTAssertTrue(DownloadPolicy.contentRange(header, expected: range, total: total))
             XCTAssertFalse(DownloadPolicy.contentRange(header, expected: range, total: total + 1))

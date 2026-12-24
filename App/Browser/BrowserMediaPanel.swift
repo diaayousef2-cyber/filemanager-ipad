@@ -1,17 +1,32 @@
 import SwiftUI
 import FileManagerCore
 
-/// Media found on the page: streams (with every quality), files, and page media held in memory.
+/// Media found on the page: streams (with every quality), videos as files in the sizes the page offers, sound,
+/// what only the page's player can load, and the videos the page links to.
 struct BrowserMediaPanel: View {
     @ObservedObject var model: BrowserModel
     var showDownloads: () -> Void
+    @State private var related: [PageVideoLink] = []
+    @State private var choosing = false
 
     private var groups: [(title: String, links: [MediaLink])] {
         let media = model.media
-        let streams = media.filter { $0.kind.isManifest }
-        let videos = media.filter { $0.kind == .video || $0.kind == .media || $0.kind == .blob }
-        let audio = media.filter { $0.kind == .audio }
-        return [("Streams", streams), ("Videos", videos), ("Audio", audio)].filter { !$0.1.isEmpty }
+        return [("Streams", media.filter { $0.kind.isManifest }), ("In Memory", media.filter { $0.kind == .blob }), ("Audio", media.filter { $0.kind == .audio })].filter { !$0.1.isEmpty }
+    }
+    private var videos: [PageVideoFiles] { PageVideoFiles.grouped(model.media.filter { $0.kind == .video || $0.kind == .media }.map(\.item)) }
+    /// Nothing else shows where the video comes from.
+    private var onlyPlayer: Bool { model.hasPlayerStream && !model.media.contains { $0.kind.isManifest } }
+
+    /// What the page says about its video. Asked again a moment later: many pages fill it in late.
+    private func read() async {
+        let tab = model.selectedTab
+        for pause in [0.0, 2.5] {
+            if pause > 0 { do { try await Task.sleep(for: .seconds(pause)) } catch { return } }
+            guard model.selectedTab == tab, model.currentPageURL != nil else { return }
+            let view = model.currentView, facts = await PageFacts.read(view), found = await PageFacts.related(view)
+            guard !Task.isCancelled, model.selectedTab == tab else { return }
+            Design.Motion.run { model.page(tab).facts = facts; related = found }
+        }
     }
 
     var body: some View {
@@ -48,13 +63,22 @@ struct BrowserMediaPanel: View {
                         .buttonStyle(.pressCard).accessibilityIdentifier("browser.media.advanced")
                     }
                 }
-                if model.media.isEmpty {
-                    ContentUnavailableView("No media found yet", systemImage: "play.rectangle", description: Text(
-                        model.hasPlayerStream
-                        ? "This player builds the video in memory. Play it for a few seconds, then tap Rescan; most players reveal their stream once playback starts."
-                        : "Start playback on the page, then tap Rescan. Videos inside embedded players are found too."
-                    ))
+                if onlyPlayer { fromPlayer }
+                if model.media.isEmpty, !onlyPlayer {
+                    EmptyState("No media found yet", symbol: "play.rectangle", message: "Start playback on the page, then tap Rescan. Videos inside embedded players are found too.").listRowBackground(Color.clear)
                 } else {
+                    let videos = videos
+                    if !videos.isEmpty {
+                        Section {
+                            ForEach(videos) { video in fileRow(video) }
+                        } header: {
+                            HStack {
+                                Text("Videos")
+                                Spacer()
+                                if videos.count > 1 { Button("Download All") { for video in videos { model.downloadFiles(video) }; showDownloads() }.font(.subheadline).textCase(nil) }
+                            }
+                        }
+                    }
                     ForEach(groups, id: \.title) { group in
                         Section {
                             ForEach(group.links) { link in row(link) }
@@ -72,6 +96,14 @@ struct BrowserMediaPanel: View {
                         }
                     }
                 }
+                if related.count > 1 {
+                    Section {
+                        Button { choosing = true } label: {
+                            RowLabel("Videos on This Page", detail: "Choose several and save them one after another", symbol: "rectangle.stack", tint: .indigo, value: related.count.formatted()).contentShape(Rectangle())
+                        }
+                        .foregroundStyle(.primary).accessibilityIdentifier("browser.media.related")
+                    }
+                }
                 Section {
                     DownloadLinkEntry(model: model, afterSubmit: showDownloads)
                 } footer: { Text("Paste the address of a page with a video, a file, or an HLS or DASH stream.") }
@@ -79,6 +111,53 @@ struct BrowserMediaPanel: View {
             .listStyle(.insetGrouped)
             .motion(value: model.media.map(\.id))
             .scrollContentBackground(.hidden)
+        }
+        .task(id: model.currentPageURL) { related = []; await read() }
+        .sheet(isPresented: $choosing) {
+            if let center = model.downloads {
+                PageVideosSheet(videos: related, title: model.page(model.selectedTab).facts?.title ?? model.activeTab.title, page: model.currentPageURL, model: model, center: center, showDownloads: showDownloads)
+            }
+        }
+    }
+
+    private func asks(_ link: MediaLink) -> Bool { link.kind.isManifest && model.downloads?.settings.askQuality == true }
+
+    /// The page is opened once more, out of sight, and its player hands over what it loads.
+    private var fromPlayer: some View {
+        let facts = model.page(model.selectedTab).facts
+        return Section {
+            HStack(spacing: Design.Space.m) {
+                PagePicture(url: facts?.picture, page: model.currentPageURL, model: model).frame(width: 96, height: 54).clipShape(.rounded(Design.Radius.small)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                    Text(facts?.title ?? model.activeTab.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    if let duration = facts?.duration { Text(Format.interval(duration)).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: Design.Space.xs)
+                IconButton("Save from the Player", symbol: "arrow.down", tint: Design.accent) { model.downloadFromPlayer(facts ?? PageFacts()); showDownloads() }
+                    .accessibilityIdentifier("browser.media.player")
+            }
+        } header: { Text("From the Player") } footer: {
+            Text("This player builds its video in memory. The app opens the page once more, without sound, and saves what the player loads, as fast as the network allows. Keep the app open meanwhile. The quality is the one the player picks; a quality you chose on the page is usually remembered.")
+        }
+    }
+
+    /// One video in the sizes the page offers: a tap saves the size the settings ask for.
+    private func fileRow(_ video: PageVideoFiles) -> some View {
+        let file = video.pick(maximumHeight: model.downloads?.settings.quality.height), several = video.files.count > 1
+        func text(_ file: PageMediaItem) -> String { [file.height.map { "\($0)p" }, file.size.map(Format.bytes)].compactMap { $0 }.joined(separator: " · ") }
+        return HStack(spacing: Design.Space.m) {
+            SymbolTile(symbol: "play.rectangle", tint: Design.accent, filled: false).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                Text(file.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text([text(file), file.url.host ?? "", several ? "\(video.files.count) sizes" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: Design.Space.xs)
+            IconButton("Download \(file.title)", symbol: "arrow.down", tint: Design.accent) { model.downloadFiles(video); showDownloads() }.accessibilityIdentifier("browser.media.download")
+            Menu {
+                if several { Section("Size") { ForEach(video.files, id: \.url) { size in Button(text(size)) { model.downloadFiles(video, height: size.height); showDownloads() } } } }
+                Button("Open in New Tab", systemImage: "plus.square.on.square") { model.openInNewTab(file.url, background: true) }
+                if !model.privateLibrary { Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = file.url } }
+            } label: { IconLabel(symbol: "ellipsis") }.accessibilityLabel("Options for \(file.title)")
         }
     }
 
@@ -97,11 +176,11 @@ struct BrowserMediaPanel: View {
             }
             Spacer(minLength: 4)
             Button { model.downloadMedia(link); if !link.kind.isManifest || model.streamRequest == nil { showDownloads() } } label: {
-                BrowserIcon(symbol: link.kind.isManifest ? "arrow.down.to.line.circle" : "arrow.down", accented: true)
+                BrowserIcon(symbol: asks(link) ? "slider.horizontal.3" : "arrow.down", accented: true)
                     .background(Design.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.control))
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(link.kind.isManifest ? "Choose quality and download \(link.title)" : "Download \(link.title)")
+            .accessibilityLabel(asks(link) ? "Choose quality and download \(link.title)" : "Download \(link.title)")
             .accessibilityIdentifier("browser.media.download")
             if link.kind != .blob {
                 Menu {

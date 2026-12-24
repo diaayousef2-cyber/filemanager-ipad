@@ -384,7 +384,9 @@ import FileManagerCore
         let projects = try XCTUnwrap(model.entries.first { $0.name == "Projects" })
         model.openFolder(projects); try await settle(model)
         XCTAssertTrue(model.inPublicMirror)
-        model.openAlbumEntry(folder, album: album, queue: [])
+        var row = folder
+        row.albumRef = try XCTUnwrap(album.entries.first); row.presentationAlbumID = album.id; row.albumBound = true
+        model.openOriginalFolder(row)
         try await settle(model)
         XCTAssertFalse(model.inPublicMirror)
         XCTAssertEqual(model.breadcrumbs.map(\.id), [folder.id])

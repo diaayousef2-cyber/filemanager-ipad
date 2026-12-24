@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import UIKit
 import ImageIO
@@ -166,35 +167,12 @@ import FileManagerCore
         XCTAssertTrue(AppModel.firstDockPosters(in: members, deferred: []).isEmpty)
     }
 
-    func testOneFingerPreviewHitBelongsToScrollAndOnlyEditorRegistersTwoTouchRecognizers() throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 650))
-        let controller = UIViewController(); window.rootViewController = controller; window.isHidden = false
-        defer { window.isHidden = true }
-        let scroll = UIScrollView(frame: window.bounds); controller.view.addSubview(scroll)
-        scroll.contentSize = CGSize(width: 400, height: 1300)
-        let content = UIView(frame: CGRect(origin: .zero, size: scroll.contentSize)); scroll.addSubview(content)
-        let stage = CropStageView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
-        content.addSubview(stage)
-        let limit = scroll.panGestureRecognizer.maximumNumberOfTouches
-        func set(_ interactive: Bool) { stage.configure(pictures: nil, aspect: 1, placement: CropPlacement(), matte: .adaptive, interactive: interactive) }
-        for _ in 0..<3 {
-            set(true)
-            let crop = try XCTUnwrap(scroll.gestureRecognizers?.compactMap { $0 as? CropTransformGesture }.first)
-            XCTAssertTrue(scroll.hitTest(CGPoint(x: 160, y: 180), with: nil) === content)
-            XCTAssertFalse(crop.canPrevent(scroll.panGestureRecognizer))
-            XCTAssertFalse(crop.canBePrevented(by: scroll.panGestureRecognizer))
-            XCTAssertTrue(stage.gestureRecognizers?.isEmpty ?? true, "The preview must not own or delay the one-finger stream")
-            XCTAssertEqual(scroll.panGestureRecognizer.maximumNumberOfTouches, limit)
-            set(false)
-            XCTAssertFalse(scroll.gestureRecognizers?.contains(where: { $0 is CropTransformGesture }) == true)
-        }
-        set(true); stage.removeFromSuperview()
-        XCTAssertFalse(scroll.gestureRecognizers?.contains(where: { $0 is CropTransformGesture }) == true)
-        XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)
-    }
-
-    func testEditorCropBoxAndSavedPixelsAgreeForHorizontalAndVerticalMatte() throws {
-        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+    /// The window of the editor and the thumbnail made from it show the same pixels, bars included.
+    func testEditorWindowAndSavedPixelsAgreeForHorizontalAndVerticalMatte() async throws {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.preferredRange = .standard
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene), window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 200, height: 200); window.windowLevel = .alert + 1; window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
         func rgb(_ frame: CGImage, _ x: Int, _ y: Int) throws -> [Int] {
             let sample = try XCTUnwrap(frame.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
             let ctx = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -211,20 +189,20 @@ import FileManagerCore
                 UIColor.blue.setFill(); ctx.fill(horizontal ? CGRect(x: 0, y: 30, width: 80, height: 10) : CGRect(x: 30, y: 0, width: 10, height: 80))
             }.cgImage)
             let aspect = size.width / size.height, placement = CropPlacement(zoom: CropPlacement.minimumZoom(aspect: aspect))
-            let raw = try XCTUnwrap(EditorPictures([source]))
             for matte: ThumbnailCrop.Matte in [.adaptive, .black] {
-                let crop = placement.crop(aspect: aspect, matte: matte)
-                let frame = try XCTUnwrap(SquareRenderer.render(source, crop: crop, side: 168))
-                let stage = CropStageView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
-                stage.configure(pictures: raw, aspect: aspect, placement: placement, matte: matte, interactive: false); stage.layoutIfNeeded()
-                let preview = try XCTUnwrap(UIGraphicsImageRenderer(size: stage.bounds.size, format: format).image {
-                    stage.layer.render(in: $0.cgContext)
+                let frame = try XCTUnwrap(SquareRenderer.render(source, crop: placement.crop(aspect: aspect, matte: matte), side: 180))
+                let stage = FramingStage(aspect: aspect, placement: .constant(placement), matte: matte, edges: ThumbnailEdges(source)) { Image(decorative: source, scale: 1).resizable() }
+                let host = UIHostingController(rootView: stage.frame(width: 200, height: 200)); host.safeAreaRegions = []
+                window.rootViewController = host; host.view.frame = CGRect(x: 0, y: 0, width: 200, height: 200); host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(150))
+                let preview = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 200, height: 200), format: format).image { _ in
+                    host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
                 }.cgImage)
-                for (distance, channel) in [(10, 0), (84, 1), (157, 2)] {
-                    let x = horizontal ? 84 : distance, y = horizontal ? distance : 84
-                    let saved = try rgb(frame, x, y), shown = try rgb(preview, x + 16, y + 16)
-                    for n in 0..<3 { XCTAssertLessThanOrEqual(abs(shown[n] - saved[n]), 8, "The box must match the actual thumbnail") }
-                    if matte == .adaptive || distance == 84 { XCTAssertGreaterThan(saved[channel], 200) }
+                for (distance, channel) in [(10, 0), (90, 1), (169, 2)] {
+                    let x = horizontal ? 95 : distance, y = horizontal ? distance : 95
+                    let saved = try rgb(frame, x, y), shown = try rgb(preview, x + 10, y + 10)
+                    for n in 0..<3 { XCTAssertLessThanOrEqual(abs(shown[n] - saved[n]), 12, "The window must match the actual thumbnail") }
+                    if matte == .adaptive || distance == 90 { XCTAssertGreaterThan(saved[channel], 200) }
                     else { XCTAssertLessThan(saved.max() ?? 255, 10, "Black bars must be opaque black") }
                 }
             }

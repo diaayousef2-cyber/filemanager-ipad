@@ -7,7 +7,7 @@ extension AppModel {
     /// results fall back to import order).
     var effectiveSort: SortKey {
         let wanted = display.sort
-        return wanted == .manual && !source.abilities.contains(.arrange) ? .imported : wanted
+        return wanted == .manual && !source.sortKeys.contains(.manual) ? .imported : wanted
     }
     /// Called when the folders' sort key changed.
     func sortChanged() {

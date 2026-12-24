@@ -29,6 +29,10 @@ import FileManagerCore
 
     // Media found on the page
     var media: [MediaLink]?
+    /// Subtitles the page offers for its video.
+    var captions: [ExtractedSubtitle] = []
+    /// What the page says about its video, read when its media are looked at.
+    var facts: PageFacts?
     /// A player builds its video in memory.
     var playbackOnly = false
     /// The DRM system its player asked for.

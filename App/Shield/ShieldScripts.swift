@@ -46,6 +46,12 @@ import FileManagerCore
         return script(body)
     }
 
+    /// The native downloader's part of a page it opened itself (`PageVisitor`): never in a tab.
+    static func player(capture: Bool, from: Double) -> WKUserScript {
+        struct Configuration: Encodable { let capture: Bool; let from: Double }
+        return script("const kit=(" + kit + ")();(" + BundledScript.text("PagePlayer") + ")(kit," + BundledScript.literal(Configuration(capture: capture, from: from)) + ");")
+    }
+
     /// Page fixes for a frame that appeared after its page's script was made. Other frames skip it at once.
     static func frameScriptlets(_ host: String, _ calls: [ShieldScriptletCall]) -> WKUserScript? {
         let calls = rules([host: calls])

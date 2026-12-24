@@ -33,6 +33,7 @@ import Foundation
         playlists(streams, seed: seed, cases: cases)
         try extracted(seed: seed, cases: cases)
         captions()
+        try capture(streams, seed: seed, cases: cases)
         print("MEDIA_CHECKS \(failures == 0 ? "passed" : "FAILED") checks=\(checks) failures=\(failures)")
         exit(failures == 0 ? 0 : 1)
     }

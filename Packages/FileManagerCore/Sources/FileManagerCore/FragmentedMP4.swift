@@ -539,10 +539,3 @@ func advanced(_ time: Int64, by step: Int64) throws -> Int64 {
     guard !overflow, sum <= fragmentTimeLimit else { throw FMError.invalidData }
     return sum
 }
-
-/// `value × scale` as ticks, refusing results an Int64 cannot hold (damaged or hostile input).
-func scaled(_ value: Int64, _ scale: Double) throws -> Int64 {
-    let result = (Double(value) * scale).rounded()
-    guard result.isFinite, abs(result) < 9.0e18 else { throw FMError.invalidData }
-    return Int64(result)
-}

@@ -19,7 +19,6 @@ struct CommandPalette: View {
             id = "palette.item." + entry.id; title = entry.name; symbol = entry.kind.symbol; self.entry = entry
             detail = entry.location.map { $0.isEmpty ? model.rootName : $0 }
             run = {
-                if model.albumBrowserVisible { model.closeAlbums() }
                 model.openedFrom = nil
                 if entry.folder { model.openFolder(entry) } else { model.openItem(entry) }
             }
@@ -127,6 +126,7 @@ struct CommandPalette: View {
             list += ItemActions.forSelection(m).flatMap(\.actions).map { Self(id: $0.id, title: $0.title, symbol: $0.symbol, detail: count, run: $0.run) }
         }
         if m.destination.explorer { list += ItemActions.adding(m).flatMap(\.actions).map { Self(id: $0.id, title: $0.title, symbol: $0.symbol, detail: $0.id.hasPrefix("import") ? m.importTargetName : nil, run: $0.run) } }
+        if m.destination.explorer { list += m.source.ownActions().flatMap(\.actions).map { Self(id: "place." + $0.id, title: $0.title, symbol: $0.symbol, detail: m.title, suggested: false, run: $0.run) } }
         if let title = m.undoTitle { list.append(Self(id: "undo", title: title, symbol: "arrow.uturn.backward", detail: "⌘Z") { m.undo() }) }
         if let title = m.redoTitle { list.append(Self(id: "redo", title: title, symbol: "arrow.uturn.forward", detail: "⇧⌘Z") { m.redo() }) }
         list += places(m)
@@ -165,7 +165,7 @@ struct CommandPalette: View {
         if source.abilities.contains(.group) {
             list.append(Self(id: "group", title: display.grouped ? "Stop Grouping by Kind" : "Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2", suggested: false) { m.display.grouped.toggle() })
         }
-        list += source.sortKeys.map { key in Self(id: "sort." + key.rawValue, title: "Sort by " + key.rawValue, symbol: key.symbol, suggested: false) { m.display.sort = key } }
+        list += source.sortKeys.map { key in Self(id: "sort." + key.rawValue, title: "Sort by " + source.sortTitle(key), symbol: key.symbol, suggested: false) { m.display.sort = key } }
         return list
     }
 }

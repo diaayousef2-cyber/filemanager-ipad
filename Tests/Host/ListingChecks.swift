@@ -6,6 +6,7 @@ import Foundation
 
 enum ListingChecks {
     static func run(seed: UInt64, cases: Int) {
+        AlbumChecks.run(seed: seed &+ 40)
         typedLetters(seed: seed &+ 3, cases: max(2_000, cases / 5))
         keyTable(seed: seed, cases: max(400, cases / 100))
         changeExamples()

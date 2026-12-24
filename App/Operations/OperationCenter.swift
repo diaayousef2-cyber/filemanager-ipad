@@ -281,15 +281,21 @@ final class ProgressSink: @unchecked Sendable {
             return finished > Self.keptFinished
         }
     }
-    /// Jobs keep running for the time iPadOS grants after leaving the app (about 30 seconds
-    /// under LiveContainer, where continued-processing tasks are not available).
+    /// Jobs go on after the app is left, as long as `BackgroundKeeper` finds a way; the half minute iPadOS
+    /// always gives is held as well. Beyond it a job stands still and goes on when the app returns.
     private func holdBackgroundTime() {
+        BackgroundKeeper.shared.begin(.files) { [weak self] in
+            // The system's panel is public: only public work is described.
+            guard let self, !inFlight.values.contains(where: \.privateLibrary), let job = inFlight.values.first else { return nil }
+            return .init(title: inFlight.count == 1 ? job.title : "Working on \(inFlight.count) tasks", detail: "File Manager", fraction: inFlight.count == 1 ? job.fraction : nil)
+        } lost: {}
         guard backgroundTime == .invalid else { return }
         backgroundTime = UIApplication.shared.beginBackgroundTask(withName: "File operations") { [weak self] in
             MainActor.assumeIsolated { self?.releaseBackgroundTime() }
         }
     }
     private func releaseBackgroundTime() {
+        if !hasActive { BackgroundKeeper.shared.end(.files) }
         guard backgroundTime != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTime)
         backgroundTime = .invalid

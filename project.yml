@@ -37,7 +37,10 @@ targets:
         CFBundleVersion: '10'
         UILaunchScreen: {}
         # Public audio and Picture in Picture keep playing in the background (A07).
-        UIBackgroundModes: [audio]
+        # Transfers go on after the app is left: the system's continued-processing task first, silent sound
+        # second (App/Support/BackgroundKeeper.swift). LiveContainer passes on identifiers listed here.
+        UIBackgroundModes: [audio, processing]
+        BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).work"]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UISupportsDocumentBrowser: false

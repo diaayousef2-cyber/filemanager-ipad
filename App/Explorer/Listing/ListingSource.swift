@@ -32,6 +32,7 @@ import FileManagerCore
     /// Setting it stores the choice where this place keeps it.
     var display: ListingDisplay { get nonmutating set }
     var sortKeys: [SortKey] { get }
+    func sortTitle(_ key: SortKey) -> String
     /// The places given by hand, by row identifier (for `SortKey.manual`).
     func ranks(for entries: [ExplorerEntry]) async -> [String: Int]
     /// Keeps `order` (every row of the place) as arranged by hand.
@@ -47,8 +48,10 @@ import FileManagerCore
     var removal: Removal { get }
     func remove(_ entries: [ExplorerEntry])
     func rename(_ entry: ExplorerEntry)
-    /// Actions on the open place itself, for its ⋯ menu, Add menu and the command palette.
+    /// What can be added here besides files and folders, for the Add menu, a press on empty space and the palette.
     func placeActions() -> [ItemActionGroup]
+    /// Actions on the open place itself, for its ⋯ menu and the palette.
+    func ownActions() -> [ItemActionGroup]
     /// May change, add or drop the usual actions on rows (`ItemActions.standard`).
     func actions(for entries: [ExplorerEntry], standard: [ItemActionGroup]) -> [ItemActionGroup]
 }
@@ -130,6 +133,7 @@ extension ListingSource {
     var watched: URL? { nil }
     var target: DropTarget? { path.last?.target }
     var sortKeys: [SortKey] { SortKey.allCases.filter { $0 != .manual || abilities.contains(.arrange) } }
+    func sortTitle(_ key: SortKey) -> String { key.rawValue }
     var removal: Removal { Removal(title: "Delete", symbol: "trash") }
     func sectionTitle(_ kind: FileKind) -> String? { nil }
     func lost() async -> Bool { false }
@@ -140,6 +144,7 @@ extension ListingSource {
     func remove(_ entries: [ExplorerEntry]) { model.delete(entries) }
     func rename(_ entry: ExplorerEntry) { model.prompt = .rename(entry) }
     func placeActions() -> [ItemActionGroup] { [] }
+    func ownActions() -> [ItemActionGroup] { [] }
     func actions(for entries: [ExplorerEntry], standard: [ItemActionGroup]) -> [ItemActionGroup] { standard }
     /// The choices folders and Recently Deleted share, kept in the app's settings.
     var display: ListingDisplay {

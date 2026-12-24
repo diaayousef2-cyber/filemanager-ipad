@@ -82,11 +82,15 @@ private struct ExplorerChrome: ViewModifier {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 let adding = ItemActions.adding(model)
                 if !adding.isEmpty { AddMenu(groups: adding) }
+                let own = model.source.ownActions()
+                if !own.isEmpty { PlaceActionsMenu(title: model.title, groups: own) }
                 ViewOptionsButton()
                 Button("Select", systemImage: "checkmark.circle") { Design.Motion.run { model.selecting = true } }
                     .disabled(model.visible.isEmpty).accessibilityIdentifier("explorer.select")
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            // Only while something downloads or needs a look.
+            if model.downloads.badged { ToolbarItem(placement: .topBarTrailing) { DownloadsPanelButton() } }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 AlbumToolbarButton()
                 PictureGroupsToolbarButton()
@@ -152,6 +156,16 @@ private struct AddMenu: View {
     var body: some View {
         Menu { ItemActionMenu(groups: groups) } label: { Label("Add", systemImage: "plus") }
             .accessibilityLabel("Add").accessibilityIdentifier("explorer.add")
+    }
+}
+
+/// What can be done with the open place itself.
+private struct PlaceActionsMenu: View {
+    let title: String
+    let groups: [ItemActionGroup]
+    var body: some View {
+        Menu { ItemActionMenu(groups: groups) } label: { Label("Album Options", systemImage: "ellipsis") }
+            .accessibilityLabel("Options for " + title).accessibilityIdentifier("album.options")
     }
 }
 

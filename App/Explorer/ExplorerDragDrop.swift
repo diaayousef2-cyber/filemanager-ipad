@@ -93,18 +93,15 @@ extension AppModel {
         }
     }
     private func put(_ rows: [ExplorerEntry], in album: UUID?, copy: Bool) {
-        for id in rows.compactMap(\.albumID) { moveAlbum(id, to: album) }
-        let items = rows.filter { $0.albumID == nil }
-        guard let album, !items.isEmpty else { return }
-        let name = playlists.first { $0.id == album }?.name ?? "the album"
-        // Between albums, items take the name and picture they were given along.
-        var moved = false
-        if let source = items.first?.presentationAlbumID, source != album, items.allSatisfy({ $0.presentationAlbumID == source && $0.albumRef != nil }) {
-            moved = !copy
-            transferAlbumShortcuts(Set(items.compactMap(\.albumRef)), from: source, to: album, move: moved)
-        } else { addToAlbum(items, id: album) }
+        let albums = rows.compactMap(\.albumID), items = rows.filter { $0.albumID == nil }
+        if !albums.isEmpty { if copy { duplicateAlbums(albums, to: album) } else { moveAlbums(albums, to: album) } }
+        if let album, !items.isEmpty {
+            // Between albums, items take the name and picture they were given along.
+            if let source = items.first?.presentationAlbumID, source != album, items.allSatisfy({ $0.presentationAlbumID == source && $0.albumRef != nil }) {
+                transferAlbumShortcuts(Set(items.compactMap(\.albumRef)), from: source, to: album, move: !copy)
+            } else { addToAlbum(items, id: album) }
+        }
         selecting = false
-        showToast((moved ? "Moved " : "Added ") + Format.count(items.count, "item") + " to “" + name + "”", symbol: "rectangle.stack.fill")
     }
 }
 

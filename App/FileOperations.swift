@@ -935,7 +935,7 @@ extension AppModel {
     /// UIKit may validate Paste before the user ever asks to paste. Decide only
     /// whether the destination accepts it; don't even inspect clipboard types here.
     var acceptsExplorerPaste: Bool {
-        canImport && !obscured && !unlockPrompt && !settingsShown && !albumBrowserVisible && opened == nil && stage.fullItem == nil
+        canImport && !obscured && !unlockPrompt && !settingsShown && opened == nil && stage.fullItem == nil
     }
 
     // MARK: Metadata

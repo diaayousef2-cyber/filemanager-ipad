@@ -168,7 +168,8 @@ struct PlayerMoreMenu: View {
     }
     private func showInFolder() {
         let entry = item.file.entry
-        stage.close(item.id); model.closeAlbums(); model.show(.files); model.reveal(entry)
+        stage.close(item.id); model.settingsShown = false
+        if entry.albumBound { model.revealOriginal(entry) } else { model.reveal(entry) }
     }
 }
 

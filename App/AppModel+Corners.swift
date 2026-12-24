@@ -14,11 +14,10 @@ extension AppModel {
     /// document (with its unsaved draft) waits in Files.
     func openBrowser() {
         guard !unlockPrompt else { return }
-        if let id = stage.state.expanded?.id { stage.collapse(); stage.bringToFront(id) }
-        if let id = stage.state.main?.id { stage.toPicture(id) }
+        stepPlayerAside()
         parkDocument()
         closePresented()
-        if destination == .browser { if albumBrowserVisible { closeAlbums() } } else { show(.browser) }
+        if destination != .browser { show(.browser) }
     }
     /// Files again, as they were left, with the document that was open.
     func leaveBrowser() {
@@ -33,7 +32,7 @@ extension AppModel {
     }
 
     private func closePresented() {
-        sheet = nil; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; playlistCandidate = nil
+        sheet = nil; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; playlistCandidate = nil; albumSheet = nil
         operations.shown = false; pictureGroupsShown = false
     }
     private func parkDocument() {

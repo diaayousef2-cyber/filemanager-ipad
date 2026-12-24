@@ -82,10 +82,13 @@ public final class MP4Muxer {
     private var order: [UInt8] = []
     private var header = Data()
     private var mediaBytes: Int64 = 0
+    /// Subtitles, title and picture, made once the timeline is known (`MP4Extras.swift`).
+    private let makeExtras: (([Int: Double]) throws -> MP4Extras)?
+    private var extras = MP4Extras(), texts: [MP4TextSamples] = []
     private(set) public var summary: Summary?
 
-    public init(inputs: [Input]) {
-        self.inputs = inputs
+    public init(inputs: [Input], extras: (([Int: Double]) throws -> MP4Extras)? = nil) {
+        self.inputs = inputs; makeExtras = extras
     }
 
     /// The first pass. Returns the length of the file `reader()` will produce.
@@ -141,12 +144,14 @@ public final class MP4Muxer {
             Dictionary(uniqueKeysWithValues: routing[input].keys.map { ($0, tracks[$0]) })
         }
         let shifts = try normalize()
+        extras = try makeExtras?(shifts) ?? MP4Extras()
+        texts = extras.texts.map(MP4TextSamples.init).filter { !$0.runs.isEmpty }
         layout()
         let video = outputs.first { $0.kind == .video }
         let duration = outputs.map { track -> Double in
             Double(track.leadIn + max(0, track.presentationEnd - track.mediaStart)) / Double(track.timescale)
         }.max() ?? 0
-        let result = Summary(length: Int64(header.count) + mediaBytes, duration: duration,
+        let result = Summary(length: Int64(header.count) + mediaBytes + texts.reduce(0) { $0 + Int64($1.data.count) }, duration: duration,
                              videoCodec: video.map { MediaTrack(kind: .video, timescale: 1, descriptions: $0.descriptions).codec },
                              audioCodecs: outputs.filter { $0.kind == .audio }.map { MediaTrack(kind: .audio, timescale: 1, descriptions: $0.descriptions).codec },
                              width: video?.width ?? 0, height: video?.height ?? 0, regionShifts: shifts)
@@ -155,7 +160,7 @@ public final class MP4Muxer {
     }
 
     private func resetPlan() {
-        summary = nil; records = []; routing = []; sourceFormats = []; outputs = []; order = []; header = Data(); mediaBytes = 0
+        summary = nil; records = []; routing = []; sourceFormats = []; outputs = []; order = []; header = Data(); mediaBytes = 0; extras = MP4Extras(); texts = []
     }
 
     // MARK: Timeline
@@ -354,7 +359,7 @@ public final class MP4Muxer {
         let draft = moov(base: 0)
         let base = Int64(ftyp.count + draft.count + 16)
         var writer = BoxWriter()
-        writer.u32(1); writer.fourCC("mdat"); writer.u64(UInt64(16 + mediaBytes))
+        writer.u32(1); writer.fourCC("mdat"); writer.u64(UInt64(16 + mediaBytes) + texts.reduce(0) { $0 + UInt64($1.data.count) })
         header = ftyp + moov(base: base) + writer.data
     }
 
@@ -386,9 +391,15 @@ public final class MP4Muxer {
             box.u64(0); box.u64(0); box.u32(movieScale); box.u64(UInt64(movieDuration))
             box.u32(0x0001_0000); box.u16(0x0100); box.zeros(10)
             Self.matrix(&box)
-            box.zeros(24); box.u32(UInt32(outputs.count + 1))
+            box.zeros(24); box.u32(UInt32(outputs.count + texts.count + 1))
         }
-        return BoxWriter.box("moov", mvhd + traks)
+        // The text of all subtitle tracks follows the pictures and the sound.
+        var position = base + mediaBytes
+        for (index, text) in texts.enumerated() {
+            traks.append(text.trak(id: UInt32(outputs.count + index + 1), offset: position, movieDuration: movieDuration))
+            position += Int64(text.data.count)
+        }
+        return BoxWriter.box("moov", mvhd + traks + extras.metadata)
     }
 
     private static func matrix(_ box: inout BoxWriter) {
@@ -476,11 +487,13 @@ public final class MP4Muxer {
     public func reader() throws -> MediaByteSource {
         guard summary != nil else { throw FMError.invalidData }
         let sources = try inputs.map { try $0.open() }
-        return Writer(header: header, order: order, sources: sources, inputs: inputs, records: records, formats: sourceFormats)
+        return Writer(header: header, tail: texts.reduce(Data()) { $0 + $1.data }, order: order, sources: sources, inputs: inputs, records: records, formats: sourceFormats)
     }
 
     private final class Writer: MediaByteSource {
         private var buffer: Data
+        /// Subtitles, after the last sample.
+        private var tail: Data
         private var head = 0
         private var position = 0
         private let order: [UInt8]
@@ -492,8 +505,8 @@ public final class MP4Muxer {
         private var failure: Error?
         private static var changed: FMError { .unsupported("The downloaded media changed while it was being saved. Try saving it again.") }
 
-        init(header: Data, order: [UInt8], sources: [MediaSampleSource], inputs: [Input], records: [[Record]], formats: [[Int: MediaTrack]]) {
-            buffer = header; self.order = order; self.sources = sources; self.inputs = inputs; self.records = records; self.formats = formats
+        init(header: Data, tail: Data, order: [UInt8], sources: [MediaSampleSource], inputs: [Input], records: [[Record]], formats: [[Int: MediaTrack]]) {
+            buffer = header; self.tail = tail; self.order = order; self.sources = sources; self.inputs = inputs; self.records = records; self.formats = formats
             consumed = Array(repeating: 0, count: sources.count)
         }
 
@@ -505,7 +518,11 @@ public final class MP4Muxer {
             while result.count < count {
                 if head >= buffer.count {
                     buffer = Data(); head = 0
-                    guard position < order.count else { break }
+                    guard position < order.count else {
+                        guard !tail.isEmpty else { break }
+                        buffer = tail; tail = Data()
+                        continue
+                    }
                     do {
                         if position & 1023 == 0 { try Task.checkCancellation() }
                         let input = Int(order[position])

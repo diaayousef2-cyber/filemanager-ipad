@@ -36,7 +36,9 @@ final class SmartAlbumSelectionTests: XCTestCase {
                 let baseline = allowed.sorted { i, j in
                     switch sort {
                     case .name:
-                        let cmp = rows[i].name.localizedStandardCompare(rows[j].name)
+                        // As folders sort: "Tríp 3" and "Trip 3" count as the same name.
+                        func plain(_ name: String) -> String { name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+                        let cmp = plain(rows[i].name).localizedStandardCompare(plain(rows[j].name))
                         return cmp == .orderedSame ? i < j : cmp == .orderedAscending
                     case .largest: return rows[i].size == rows[j].size ? i < j : rows[i].size > rows[j].size
                     case .oldest: return rows[i].modified == rows[j].modified ? i < j : rows[i].modified < rows[j].modified

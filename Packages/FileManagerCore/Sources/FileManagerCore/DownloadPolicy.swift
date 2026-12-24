@@ -1,14 +1,8 @@
 import Foundation
 
 public enum DownloadPolicy {
-    public static let chunk: Int64 = 2 * 1_048_576
     public static let maximum: Int64 = 1 << 40
     public static func connections(_ requested: Int) -> Int { min(32, max(1, requested)) }
-    public static func range(index: Int, total: Int64) throws -> Range<Int64> {
-        guard total > 0, total <= maximum, index >= 0, Int64(index) < (total + chunk - 1) / chunk else { throw FMError.invalidData }
-        let start = Int64(index) * chunk
-        return start..<min(total, start + chunk)
-    }
     /// Whole resource size from a valid 206 Content-Range, not the range's
     /// own Content-Length. Unknown or impossible totals remain unknown.
     public static func resourceLength(contentRange text: String) -> Int64? {

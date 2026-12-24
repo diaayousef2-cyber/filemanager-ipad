@@ -7,6 +7,8 @@ public enum BrowserMediaKind: String, Codable, Sendable {
     public static func from(url: URL) -> Self {
         if url.scheme == "blob" { return .blob }
         if let kind = extensionKinds[url.pathExtension.lowercased()] { return kind }
+        // Smooth Streaming: read like DASH.
+        if url.path.range(of: #"\.isml?/manifest(\([^/]*\))?$"#, options: [.regularExpression, .caseInsensitive]) != nil { return .dash }
         if let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
             for item in items where ["format", "type", "ext", "filename", "file", "mime", "mime_type"].contains(item.name.lowercased()) {
                 guard let value = item.value, value.utf8.count < 512 else { continue }
@@ -23,7 +25,7 @@ public enum BrowserMediaKind: String, Codable, Sendable {
     public static func from(mime: String?) -> Self {
         let type = mime?.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         if type.contains("mpegurl") { return .hls }
-        if type == "application/dash+xml" { return .dash }
+        if type == "application/dash+xml" || type == "application/vnd.ms-sstr+xml" { return .dash }
         if type.hasPrefix("video/") { return .video }
         if type.hasPrefix("audio/") { return .audio }
         if ["application/ogg", "application/x-matroska", "application/mp4", "application/webm",
@@ -37,6 +39,7 @@ public enum BrowserMediaKind: String, Codable, Sendable {
         if text.hasPrefix("\u{FEFF}") { text = text.dropFirst() }
         text = text.drop(while: \.isWhitespace)
         if text.hasPrefix("#EXTM3U"), text.contains("#EXT-X-") { return .hls }
+        if SmoothManifest.looksLike(prefix) { return .dash }
         // Permit an XML declaration, namespace prefix, or leading comment.
         if text.hasPrefix("<"), let range = text.range(of: #"<(?:[A-Za-z_][\w.-]*:)?MPD(?:\s|>)"#, options: .regularExpression),
            !text[..<range.lowerBound].contains("<html"), !text[..<range.lowerBound].contains("<!DOCTYPE") { return .dash }

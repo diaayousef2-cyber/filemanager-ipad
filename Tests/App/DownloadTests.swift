@@ -58,7 +58,6 @@ private final class DownloadBlockProbe: BlockStore, @unchecked Sendable {
     func synchronize() throws {
         lock.withLock { syncs += 1 }; if fault == .synchronize { throw DownloadIOFault.injected }
     }
-    func reset() throws {}
     func close() {}
 }
 
@@ -128,7 +127,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         let plan = StreamPlan(format: .files, source: tracks[0].pieces[0].url, tracks: tracks, keys: [], live: false, duration: 8, quality: nil)
         let http = TransferHTTP(identity: .init(cookies: [], context: .init())); defer { http.close() }
         let engine = StreamTransfer(plan: plan, progress: .init(tracks: tracks.count), http: http, spools: spools, connections: 12, recording: nil,
-                                    limits: .init(piece: 64, pool: 128, exceptional: 256), refresh: { _, _ in nil }, persist: { _, _ in }, report: { _, _, _, _ in })
+                                    limits: .init(piece: 64, pool: 128, exceptional: 256), refresh: { _, _ in nil }, persist: { _, _ in }, report: { _ in })
         let (_, end) = try await engine.run()
         XCTAssertEqual(end.tracks.map(\.appended), [8, 8, 8])
         for (index, spool) in spools.enumerated() {
@@ -146,9 +145,9 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         let http = TransferHTTP(identity: .init(cookies: [], context: .init())); defer { http.close() }
         let spool = DownloadSpoolProbe(fails: false)
         let engine = StreamTransfer(plan: plan, progress: .init(tracks: 1), http: http, spools: [spool], connections: 1, recording: nil,
-                                    refresh: { _, _ in nil }, persist: { _, _ in }, report: { _, _, _, _ in })
+                                    refresh: { _, _ in nil }, persist: { _, _ in }, report: { _ in })
         do { _ = try await engine.run(); XCTFail("A fixed download must never complete with a missing segment") }
-        catch { XCTAssertTrue(error is StreamExpired, String(describing: error)) }
+        catch { XCTAssertTrue(error is StreamPieceMissing, String(describing: error)) }
         XCTAssertEqual(engine.snapshot.1.tracks[0].appended, 1); XCTAssertNil(engine.snapshot.1.missing)
     }
 
@@ -253,7 +252,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         checkpoint.blocks = BlockMap(total: Int64(size)); checkpoint.blocks?.insert(0); checkpoint.blocks?.insert(2)
         let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext())); defer { http.close() }
         let transfer = FileTransfer(checkpoint: checkpoint, http: http, connections: 8, mediaIntent: false, nameHint: nil,
-                                    makeStore: { _ in try PlainBlockStore(url: local) }, persist: { _ in }, progress: { _, _, _ in })
+                                    makeStore: { _ in try PlainBlockStore(url: local) }, persist: { _ in }, progress: { _ in })
         do { _ = try await transfer.run(); XCTFail("A matching first block cannot establish a matching sparse tail") }
         catch { XCTAssertTrue(error is FileChanged, String(describing: error)) }
         XCTAssertEqual(transfer.checkpoint.blocks?.done, 2); XCTAssertFalse(transfer.checkpoint.blocks?.contains(1) ?? true)
@@ -268,7 +267,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
             let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext())); defer { http.close() }
             let transfer = FileTransfer(checkpoint: previous, http: http, connections: 1, mediaIntent: true, nameHint: nil,
                                         makeStore: { _ in XCTFail("A changed header must not open the partial"); throw FMError.invalidData },
-                                        persist: { _ in XCTFail("The replacement cannot rewrite the checkpoint") }, progress: { _, _, _ in })
+                                        persist: { _ in XCTFail("The replacement cannot rewrite the checkpoint") }, progress: { _ in })
             do { _ = try await transfer.run(); XCTFail("A resumed binary was replaced by a different download") }
             catch { XCTAssertTrue(error is FileChanged, String(describing: error)) }
             XCTAssertEqual(transfer.checkpoint.name, "kept.bin")
@@ -283,7 +282,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
             let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext(page: nil, userAgent: nil)))
             defer { http.close() }
             let transfer = FileTransfer(checkpoint: FileCheckpoint(url: url, name: "sample.bin"), http: http, connections: 1,
-                                        mediaIntent: false, nameHint: nil, checkpointInterval: .seconds(3600), makeStore: { _ in store }, persist: { _ in }, progress: { _, _, _ in })
+                                        mediaIntent: false, nameHint: nil, checkpointInterval: .seconds(3600), makeStore: { _ in store }, persist: { _ in }, progress: { _ in })
             do {
                 let result = try await transfer.run()
                 guard fault == .none, case .completed(let state) = result else { return XCTFail("A failed store was reported as completed") }
@@ -312,7 +311,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         let first = DownloadSpoolProbe(fails: false), second = DownloadSpoolProbe(fails: true)
         let engine = StreamTransfer(plan: plan, progress: StreamProgress(tracks: 2), http: http, spools: [first, second], connections: 2,
                                     recording: nil, checkpointInterval: .seconds(3600), refresh: { _, _ in nil }, persist: { _, _ in XCTFail("Partial storage commit was published") },
-                                    report: { _, _, _, _ in })
+                                    report: { _ in })
         do { _ = try await engine.run(); XCTFail("A storage failure must fail the transfer") }
         catch DownloadIOFault.injected { }
         XCTAssertGreaterThan(first.length, 0); XCTAssertGreaterThan(second.length, 0)
@@ -330,7 +329,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         let engine = StreamTransfer(plan: plan, progress: StreamProgress(tracks: 1), http: http, spools: [DownloadSpoolProbe(fails: false)], connections: 1,
                                     recording: nil, refresh: { _, _ in
                                         renewing.fulfill(); try await Task.sleep(for: .seconds(30)); return nil
-                                    }, persist: { _, _ in }, report: { _, _, _, _ in })
+                                    }, persist: { _, _ in }, report: { _ in })
         let work = Task {
             defer { ended.fulfill() }
             do { _ = try await engine.run(); XCTFail("Cancellation must stop the stream") }
@@ -838,7 +837,7 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
     }
 
     /// A master playlist with two qualities, separate audio and subtitles, served with expiring
-    /// tokens and segments disguised as pictures: one MP4 (best quality, sound) with subtitles beside it.
+    /// tokens and segments disguised as pictures: one MP4 (best quality, sound, subtitles) that Apple's own player reads.
     func testStreamWithQualitiesAudioAndSubtitlesBecomesOneMP4() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -858,8 +857,11 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         XCTAssertEqual(video.count, 1); XCTAssertEqual(audio.count, 1)
         let size = try await video[0].load(.naturalSize)
         XCTAssertEqual(size.height, 90)
-        let subtitles = try String(contentsOf: root.appendingPathComponent("Public/Downloads/Harbour Episode 1 (90p).en.vtt"), encoding: .utf8)
-        XCTAssertTrue(subtitles.contains("Line 0") && subtitles.contains("Line 1"))
+        let group = try await asset.loadMediaSelectionGroup(for: .legible)
+        XCTAssertEqual(group?.options.count, 1); XCTAssertEqual(group?.options.first?.extendedLanguageTag, "en")
+        let title = try await asset.load(.commonMetadata).first { $0.commonKey == .commonKeyTitle }?.load(.stringValue)
+        XCTAssertEqual(title, "Harbour Episode 1")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Public/Downloads/Harbour Episode 1 (90p).en.vtt").path), "One file, unless asked for two")
     }
 
     /// Downloads made while the private library is open stay in it: encrypted while unfinished,

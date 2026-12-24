@@ -56,6 +56,8 @@ function fmMediaAddresses(text, files = false) {
       if (full()) return;
     }
   }
+  // Smooth Streaming names its playlist after a folder: "film.ism/Manifest".
+  for (const match of plain(raw).matchAll(/https?:\/\/[^\s"'<>()\\`{}|^]{4,2000}?\.isml?\/manifest(?:\([^\s"'<>()]{0,200}\))?(?:\?[^\s"'<>()\\`]{0,4000})?/gi)) add(match[0]);
   for (const body of packedPlayers(raw)) collect(body);
   if (!full()) collect(plain(raw));
   // "aHR0c" is how base64 writes "http": players hide their source this way.

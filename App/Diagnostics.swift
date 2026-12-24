@@ -67,6 +67,12 @@ struct CapabilityCheck: Identifiable, Sendable {
         add("Background", "Background audio", modes.contains("audio") ? "Declared" : "Not declared", modes.contains("audio") ? .available : .unavailable)
         let tasks = info["BGTaskSchedulerPermittedIdentifiers"] as? [String] ?? []
         add("Background", "Background task identifiers", tasks.isEmpty ? "None" : tasks.joined(separator: ", "), tasks.isEmpty ? .unavailable : .available)
+        let keeper = BackgroundKeeper.shared
+        add("Background", "Keeps working after you leave", keeper.summary, keeper.taskWorked || keeper.soundWorked ? .available : (keeper.enabled ? .info : .limited))
+        if let refusal = keeper.refusal {
+            add("Background", "System task", refusal + (guest ? " In LiveContainer, open this app’s settings and turn on the fix for background task identifiers." : ""), .limited)
+        }
+        add("Background", "Silent sound", BackgroundKeeper.soundAllowed ? "Allowed by the installed app" : "The installed app does not declare background audio", BackgroundKeeper.soundAllowed ? .available : .unavailable)
         add("Background", "Multiple windows", UIApplication.shared.supportsMultipleScenes ? "Supported" : "Single window", UIApplication.shared.supportsMultipleScenes ? .available : .limited)
         let schemes = ["mailto:", "tel:", "maps:"].filter { UIApplication.shared.canOpenURL(URL(string: $0 + "x")!) }
         add("Background", "Opens other apps", schemes.isEmpty ? "None reported" : schemes.joined(separator: " "), schemes.isEmpty ? .limited : .available)

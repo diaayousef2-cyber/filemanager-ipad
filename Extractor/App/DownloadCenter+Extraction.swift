@@ -38,6 +38,7 @@ extension DownloadCenter {
         record.selection = selection
         record.extractedID = video.id
         record.title = record.title ?? video.title
+        record.artwork = video.thumbnail ?? record.artwork; record.author = video.author ?? record.author
         record.headers = main.headers; record.headerOrigin = main.url
         record.captions = picks.subtitles.isEmpty ? nil : picks.subtitles
         if let file = picks.file {
@@ -45,13 +46,12 @@ extension DownloadCenter {
             let stem = Self.streamName(record.title ?? video.title) + (quality.map { " (\($0))" } ?? "")
             record.kind = .file; record.mediaIntent = true; record.plan = nil; record.planReference = nil; record.stream = nil
             record.name = DownloadPolicy.filename(stem + "." + file.ext, mime: nil)
-            if record.file == nil { record.file = FileCheckpoint(url: file.url, name: record.name) } else { record.file?.url = file.url }
+            if record.file == nil { record.file = FileCheckpoint(url: file.url, name: record.name) } else { record.file?.relink(file.url) }
             record.replan = false
             let name = record.name
             update(id) { $0.name = name; $0.detail = quality; $0.stream = false }
         } else { record.kind = .stream; record.file = nil }
-        records[id] = merge(record, into: records[id])
-        save(id)
+        commit(record)
         return (video, picks)
     }
 

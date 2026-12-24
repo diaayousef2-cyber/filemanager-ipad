@@ -229,32 +229,33 @@ import FileManagerCore
         let movieRef = try XCTUnwrap(model.albumReference(movie)), textRef = try XCTUnwrap(model.albumReference(text))
         model.createAlbum("My collection", parent: nil, adding: [movie, text])
         let id = try XCTUnwrap(model.playlists.first?.id)
-        model.showAlbums(); model.navigateToAlbum(id)
-        XCTAssertTrue(model.playlistLibrary); XCTAssertEqual(model.albumNavigationPath, [id])
+        model.navigateToAlbum(id); try await settle(model)
+        XCTAssertEqual(model.destination, .albums); XCTAssertEqual(model.breadcrumbs.map(\.albumID), [id])
         let sources = try await model.resolveAlbumReferences([movieRef, textRef])
         let album = try XCTUnwrap(model.playlists.first)
-        let initial = try AlbumRow.build(album: album, sources: sources, matches: [], query: "")
+        let initial = try AlbumRow.build(album: album, sources: sources)
         XCTAssertEqual(initial.first?.title, movie.name)
         XCTAssertEqual(initial.first?.image?.thumbnail, choice, "public library poster must be inherited")
         model.renameAlbumItem(movieRef, in: id, to: "My movie")
         let editedChoice = ThumbnailChoice.still(at: 8)
         model.changeAlbum(id) { $0.setStyle(AlbumShortcutStyle(source: movieRef, alias: "My movie", thumbnail: editedChoice)) }
-        model.reorderAlbumItems([textRef], in: id, before: movieRef, basis: [movieRef, textRef])
+        model.moveAlbumItems([textRef], in: id, toFront: true)
         await model.playlistSave?.value
         let updated = try XCTUnwrap(model.playlists.first)
         XCTAssertEqual(updated.entries, [textRef, movieRef])
-        let rows = try AlbumRow.build(album: updated, sources: sources, matches: [], query: "")
+        let rows = try AlbumRow.build(album: updated, sources: sources)
         XCTAssertEqual(rows.last?.title, "My movie")
         XCTAssertEqual(rows.last?.image?.thumbnail, editedChoice)
         XCTAssertNotEqual(rows.last?.image?.thumbnailIdentity, sources[movieRef]?.thumbnailIdentity)
         XCTAssertEqual(PublicStore.thumbnail(at: url), choice, "album edit never writes the original xattr")
         let queue = try await model.playlistEntries(updated)
         XCTAssertEqual(queue.first?.displayedName, "My movie")
-        model.openAlbumEntry(try XCTUnwrap(rows.last?.playableEntry), album: updated, queue: rows.compactMap(\.playableEntry))
+        await model.refresh(); try await settle(model)
+        model.navigate(try XCTUnwrap(model.visible.first { $0.albumRef == movieRef }))
         try await settle(model)
         XCTAssertEqual(model.stage.mainItem?.name, "My movie")
         model.stage.closeAll()
-        XCTAssertTrue(model.playlistLibrary); XCTAssertEqual(model.albumNavigationPath, [id], "closing a player returns to the same album")
+        XCTAssertEqual(model.breadcrumbs.map(\.albumID), [id], "closing a player returns to the same album")
         model.removeAlbumItems([movieRef], from: id); await model.playlistSave?.value
         XCTAssertEqual(model.playlists.first?.entries, [textRef])
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
@@ -262,8 +263,8 @@ import FileManagerCore
         let undo = try XCTUnwrap(model.toast?.action); undo(); await model.playlistSave?.value
         XCTAssertEqual(model.playlists.first?.entries, [textRef, movieRef])
         XCTAssertEqual(model.playlists.first?.style(for: movieRef)?.thumbnail, editedChoice)
-        model.closeAlbums()
-        XCTAssertFalse(model.playlistLibrary); XCTAssertTrue(model.albumNavigationPath.isEmpty)
+        model.show(.files); try await settle(model)
+        XCTAssertEqual(model.destination, .files); XCTAssertTrue(model.breadcrumbs.isEmpty)
     }
 
     func testMixedPlaylistNavigationPersistenceAndRename() async throws {
@@ -278,12 +279,12 @@ import FileManagerCore
             let item = try XCTUnwrap(items.first { $0.name == name })
             return ExplorerEntry(id: item.id, name: item.name, kind: item.kind, size: item.size, modified: item.modified, publicPath: item.path)
         }
-        model.createPlaylist("Mixed collection"); try await settle(model)
+        model.createAlbum("Mixed collection", parent: nil); try await settle(model)
         let id = try XCTUnwrap(model.playlists.first?.id)
-        for item in queue { model.addToPlaylist(item, id: id); try await settle(model) }
+        for item in queue { model.addToAlbum([item], id: id); try await settle(model) }
         var list = try XCTUnwrap(model.playlists.first); list.mode = .repeatAll
         model.savePlaylists([list]); try await settle(model)
-        model.playPlaylist(id); try await settle(model)
+        model.playAlbum(id); try await settle(model)
         let stage = model.stage
         XCTAssertEqual(stage.mainItem?.file.entry.name, "first.png")
         for name in ["middle.mp4", "last.png", "first.png"] {

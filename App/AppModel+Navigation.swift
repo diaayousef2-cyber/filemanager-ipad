@@ -31,7 +31,7 @@ extension AppModel {
         previewWorkspace = PreviewWorkspace()
         let origin = fileInteractionSession, request = UUID(); navigationRequest = request
         attempt {
-            let file = try await self.open(entry)
+            let file = try await (entry.albumBound ? self.openOriginal(entry) : self.open(entry))
             guard origin == self.fileInteractionSession, request == self.navigationRequest else { if let reader = file.reader { await self.vault.release(reader) }; return }
             show(file)
         }
@@ -123,13 +123,11 @@ extension AppModel {
     /// Shows a nested album, or any other.
     func openAlbum(_ entry: ExplorerEntry) {
         guard let id = entry.albumID, !unlockPrompt else { return }
-        let albums = Dictionary(playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var chain: [FileAlbum] = [], next: UUID? = id
-        while let current = next, let album = albums[current], chain.count < 128 { chain.append(album); next = album.parentID }
+        let chain = FileAlbum.chain(to: id, in: playlists)
         guard !chain.isEmpty else { return }
         remember()
         navigationRequest = UUID(); highlighted = nil; clearSearch(); selecting = false
-        breadcrumbs = chain.reversed().map { AlbumSource.row($0, in: $0.parentID) }; destination = .albums
+        breadcrumbs = chain.map { AlbumSource.row($0, in: $0.parentID) }; destination = .albums
         Task { await refresh() }
     }
     /// The open folder is gone: the nearest one that is still there opens, and Back does not lead to the lost one.
@@ -247,7 +245,6 @@ extension AppModel {
     /// coming back keeps the open folder; showing the current place again goes to the top.
     func show(_ value: Destination) {
         navigationRequest = UUID()
-        if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         selecting = false; settingsShown = false
         guard value != destination else { if value == .files { goRoot() }; return }
         if value == .browser {
@@ -257,7 +254,7 @@ extension AppModel {
             destination = breadcrumbs.first?.albumID != nil ? .albums : behindBrowser ?? .files
             behindBrowser = nil
         } else {
-            if destination.explorer { remember() }
+            if destination.explorer { remember() } else { behindBrowser = nil }
             breadcrumbs = []; destination = value
         }
         if destination.explorer { Task { await refresh() } }
@@ -266,7 +263,6 @@ extension AppModel {
     func openSettings() {
         guard !unlockPrompt else { return }
         navigationRequest = UUID()
-        if albumBrowserVisible || albumBrowserModal { closeAlbums() }
         selecting = false
         if destination == .browser { destination = .files; Task { await refresh() } }
         settingsShown = true
@@ -306,12 +302,55 @@ extension AppModel {
             if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) { return privateBrowser.startWebKitDownload(request, session: session, media: media) }
             return self.browser.startWebKitDownload(request, session: session, media: media)
         }
+        downloads.pageReader = { [weak self] visit in
+            guard let browser = visit.privately ? self?.privateBrowser : self?.browser else { throw FMError.locked }
+            return try await PageVisitor.read(visit, in: browser)
+        }
+        downloads.pagePlayer = { [weak self] visit, from, collector in
+            guard let browser = visit.privately ? self?.privateBrowser : self?.browser else { throw FMError.locked }
+            try await PageVisitor.play(visit, from: from, into: collector, in: browser)
+        }
+        downloads.connectSystem()
+        downloads.holdLost = { [weak self] in self?.backgroundHoldLost() }
+        downloads.follower = { [weak self] item, action in self?.followDownload(item, action) }
         downloads.opener = { [weak self] item in self?.openDownload(item) }
         downloads.revealer = { [weak self] item in self?.revealDownload(item) }
         downloads.pageOpener = { [weak self] page in
             guard let self else { return }
             let browser = self.activeBrowser
+            if self.destination != .browser { self.openBrowser() }
             if browser.usesStartPage { browser.loadPage(page) } else { browser.newTab(url: page) }
+        }
+    }
+
+    /// What was asked for once a file is there. Only in front, and only in the library it was saved to.
+    private func followDownload(_ item: DownloadItem, _ action: DownloadAfterwards) {
+        guard item.isPrivate == inVault, inactiveSince == nil else { return }
+        switch action {
+        case .nothing: break
+        case .open: openDownload(item)
+        case .extract: extractDownload(item)
+        }
+    }
+    /// Extracts a finished archive into a folder beside it.
+    func extractDownload(_ item: DownloadItem) {
+        guard item.isPrivate == inVault else { return }
+        attempt { if let entry = try await self.entry(for: item), entry.kind == .archive { self.extract(entry) } }
+    }
+    func addDownload(_ item: DownloadItem, toAlbum id: UUID) {
+        guard item.isPrivate == inVault else { return }
+        attempt { if let entry = try await self.entry(for: item) { self.addToAlbum([entry], id: id); self.showToast("Added to album") } }
+    }
+    /// A finished download as an item of its library.
+    private func entry(for item: DownloadItem) async throws -> ExplorerEntry? {
+        switch item.location {
+        case .publicPath(let path)?:
+            let url = try publicStore.fileURL(path)
+            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+            return ExplorerEntry(id: path, name: url.lastPathComponent, kind: values.isDirectory == true ? .folder : FileKind(extension: url.pathExtension),
+                                 size: Int64(values.fileSize ?? 0), modified: values.contentModificationDate ?? .distantPast, publicPath: path)
+        case .vaultItem(let id)?: return Self.entry(try await vault.item(id))
+        case nil: return nil
         }
     }
 

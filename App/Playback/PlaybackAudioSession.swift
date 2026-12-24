@@ -6,6 +6,8 @@ actor PlaybackAudioSession {
     static let shared = PlaybackAudioSession()
     private var active = false
     private var suspended = false
+    /// Work goes on in the background behind silent sound (`BackgroundKeeper`).
+    private var held = false
     private var epoch: UInt64 = 0
     private var sequence: UInt64 = 0
 
@@ -37,10 +39,22 @@ actor PlaybackAudioSession {
         }
         if !active { try session.setActive(true); active = true }
     }
+    /// Keeps the session on for silence that mixes with everything. A player of this app always goes first: it
+    /// sets the session up its own way, and silence neither changes nor ends that.
+    func hold(_ on: Bool) throws {
+        held = on
+        guard !active else { return }
+        let session = AVAudioSession.sharedInstance()
+        if on {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        } else { try? session.setActive(false, options: [.notifyOthersOnDeactivation]) }
+    }
     /// After the last player closes, other apps may resume their audio.
     private func deactivate() {
         guard active else { return }
         active = false
+        if held { try? hold(true); return }
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 }

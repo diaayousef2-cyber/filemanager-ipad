@@ -13,7 +13,6 @@ private final class OwnershipStore: BlockStore, @unchecked Sendable {
     func write(block: Int, _ data: Data) throws { lock.withLock { blocks[block] = data } }
     func read(block: Int, length: Int) throws -> Data? { lock.withLock { blocks[block] } }
     func synchronize() throws {}
-    func reset() throws { lock.withLock { blocks.removeAll() } }
     func close() {}
 }
 
@@ -88,7 +87,7 @@ private actor OwnershipTransport: FileTransferTransport {
     private func engine(_ http: OwnershipTransport, _ storage: OwnershipStore) -> FileTransfer {
         FileTransfer(checkpoint: FileCheckpoint(url: OwnershipTransport.url, name: "blocks.bin"), http: http,
                      connections: 2, mediaIntent: false, nameHint: nil, checkpointInterval: .zero,
-                     makeStore: { _ in storage }, persist: { _ in }, progress: { _, _, _ in })
+                     makeStore: { _ in storage }, persist: { _ in }, progress: { _ in })
     }
     func testDecodedProgressIsValidatedBeforeRenderingOrResuming() throws {
         let url = OwnershipTransport.url

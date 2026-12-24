@@ -155,7 +155,7 @@ extension AppModel {
         try await verify()
         // The passcode screen gives way once there is something to see; everything else follows.
         if found == nil { await refresh(); try await verify(); unlockPrompt = false }
-        albumNavigationPath = []; await loadPlaylists()
+        await loadPlaylists()
         try await verify()
         forgetPictureGroups()
         await ResumeCenter.shared.openPrivate(vault: vault, session: session)
@@ -191,6 +191,7 @@ extension AppModel {
             }
             do { try await verify() }
             catch { if let reader = resumed?.reader { await vault.release(reader) }; throw error }
+            if let album = snapshot.album { folders = FileAlbum.chain(to: album, in: playlists).map { AlbumSource.row($0, in: $0.parentID) } }
             breadcrumbs = folders; destination = snapshot.destination; search = snapshot.query
             await refresh()
             do { try await verify() }
@@ -258,7 +259,7 @@ extension AppModel {
         if inVault && !restoringWorkspace {
             // A document parked behind the browser is sealed like an open one, so its draft is not lost.
             let parked = opened == nil ? parkedDocument : nil
-            let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), destination: destination, query: search,
+            let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), album: breadcrumbs.last?.albumID, destination: destination, query: search,
                                           opened: opened?.entry.vaultID ?? parked?.entry.vaultID,
                                           preview: opened == nil ? parked?.preview : previewWorkspace, media: stage.snapshot())
             workspace = try? JSONEncoder().encode(snapshot)
@@ -274,7 +275,7 @@ extension AppModel {
         closingBrowser?.beginVaultLock()
         privateBrowser = nil
         let pendingAlbums = playlistSave, pendingPictures = pictureGroupSave, pendingOrders = folderOrder.pendingWrite
-        playlistGeneration = UUID(); privateAlbumSession = nil; albumSourceRevisions = [:]; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; playlistLibrary = false; albumBrowserModal = false; albumNavigationPath = []
+        playlistGeneration = UUID(); privateAlbumSession = nil; albumSourceRevisions = [:]; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; albumSheet = nil; albumMissing = nil
         forgetPictureGroups()
         destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; question = nil; textQuestion = nil; listingFailure = nil; entriesArtwork = [:]; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
         if clipboard?.vault == true { clipboard = nil }
@@ -388,6 +389,7 @@ extension AppModel {
         stage.enteredBackground()
         ResumeCenter.shared.flush()
         browser.suspend(); privateBrowser?.suspend()
+        BackgroundKeeper.shared.left()
         downloads.enteredBackground()
         downloads.askForNotifications()
         beginBackgroundDownloads()
@@ -405,6 +407,7 @@ extension AppModel {
     /// May be called twice as well: only the newest call uncovers, and what a return needs is remembered until one does.
     func becomeActive() async {
         let activation = UUID(); lifecycleID = activation
+        BackgroundKeeper.shared.returned()
         endBackgroundDownloads()
         privacyTimer?.cancel(); privacyTimer = nil
         if let start = inactiveSince, inVault, privacyTimeout.expired(since: start, now: MonotonicTime.now) { lock() }
@@ -447,24 +450,42 @@ extension AppModel {
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Downloads") { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.downloadLease == lease else { return }
+                // This half minute is over, but another way keeps the app running: downloads go on.
+                if BackgroundKeeper.shared.holds { self.releaseDownloadLease(); return }
                 // No waiting inside UIKit's expiration callback. Normal
                 // checkpoints and the early drain retain the last durable state.
                 self.downloads.suspend(); self.endBackgroundDownloads()
             }
         }
-        guard backgroundTask != .invalid else { downloadLease = nil; downloads.suspend(); return }
+        guard backgroundTask != .invalid else { downloadLease = nil; if !BackgroundKeeper.shared.holds { downloads.suspend() }; return }
         downloads.onBackgroundIdle = { [weak self] in
             guard let self, self.downloadLease == lease else { return }
             self.endBackgroundDownloads()
         }
-        let delay = DownloadCenter.backgroundCheckpointDelay(UIApplication.shared.backgroundTimeRemaining)
         downloadCheckpointTimer = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)); try Task.checkCancellation() } catch { return }
-            guard let self, self.downloadLease == lease else { return }
+            repeat {
+                let delay = DownloadCenter.backgroundCheckpointDelay(UIApplication.shared.backgroundTimeRemaining)
+                do { try await Task.sleep(for: .seconds(delay)); try Task.checkCancellation() } catch { return }
+                guard let self, self.downloadLease == lease else { return }
+                // While something else keeps the app running, nothing has to stop; look again later.
+            } while BackgroundKeeper.shared.holds
+            guard let self else { return }
             await self.downloads.checkpointForBackground()
             guard !Task.isCancelled, self.downloadLease == lease, !self.downloads.hasBackgroundWork else { return }
             self.endBackgroundDownloads()
         }
+    }
+    /// The keeper lost its hold while downloads were running: save where everything is within the time left.
+    func backgroundHoldLost() {
+        guard inactiveSince != nil, downloads.hasBackgroundWork else { return }
+        releaseDownloadLease()
+        beginBackgroundDownloads()
+    }
+    /// Gives UIKit's background task back; the downloads and the way they are kept alive stay as they are.
+    private func releaseDownloadLease() {
+        guard backgroundTask != .invalid else { return }
+        let finished = backgroundTask; backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(finished)
     }
     private func endBackgroundDownloads() {
         downloadCheckpointTimer?.cancel(); downloadCheckpointTimer = nil; downloadLease = nil; downloads.onBackgroundIdle = nil

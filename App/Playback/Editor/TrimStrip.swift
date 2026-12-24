@@ -62,13 +62,7 @@ struct TrimStrip: View {
             }
             .background(Design.fill)
         } else {
-            HStack(spacing: 0) {
-                ForEach(frames.indices, id: \.self) { index in
-                    Color.clear.overlay { if let image = frames[index] { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) } }.clipped()
-                }
-            }
-            .motion(Design.Motion.fade, value: frames.compactMap { $0 }.count)
-            .background(Design.fill)
+            FilmRow(frames: frames)
         }
     }
 
@@ -127,6 +121,20 @@ struct TrimStrip: View {
         hold = nil
         if held.part != .playhead { trim(span, true) }
         show(held.part == .start ? span.start : held.part == .end ? span.end : held.time, true)
+    }
+}
+
+/// Frames beside each other; the ones still being read stay empty.
+struct FilmRow: View {
+    let frames: [UIImage?]
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(frames.indices, id: \.self) { index in
+                Color.clear.overlay { if let image = frames[index] { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) } }.clipped()
+            }
+        }
+        .motion(Design.Motion.fade, value: frames.count { $0 != nil })
+        .background(Design.fill)
     }
 }
 

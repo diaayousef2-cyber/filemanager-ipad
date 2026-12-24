@@ -138,7 +138,9 @@ public enum SmartPlaylistEngine {
             let before: (Int, Int) -> Bool
             switch rules.sort {
             case .name:
-                before = { i, j in let c = candidates[i].name.localizedStandardCompare(candidates[j].name); return c == .orderedSame ? i < j : c == .orderedAscending }
+                // The order folders have, by keys made once instead of asking the system for every pair.
+                let keys = try candidates.indices.map { index -> NaturalKey in if index & 1023 == 0 { try checkpoint() }; return NaturalKey(candidates[index].name) }
+                before = { i, j in let c = NaturalKey.compare(keys[i], keys[j]); return c == 0 ? i < j : c < 0 }
             case .oldest:
                 before = { i, j in let a = candidates[i].modified, b = candidates[j].modified; return a == b ? i < j : a < b }
             case .newest:

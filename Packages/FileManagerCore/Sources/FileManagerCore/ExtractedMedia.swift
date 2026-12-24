@@ -92,6 +92,8 @@ public struct ExtractedSubtitle: Codable, Hashable, Sendable {
     public var automatic: Bool
     public var id: String { "sub|\(language)|\(automatic)" }
 
+    public init(language: String, name: String, url: URL, automatic: Bool = false) { self.language = language; self.name = name; self.url = url; self.automatic = automatic }
+
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         language = String(try values.decode(String.self, forKey: .language).prefix(40))

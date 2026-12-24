@@ -1,6 +1,9 @@
 import Foundation
 #if canImport(CommonCrypto)
 import CommonCrypto
+#elseif FM_HOST_CRYPTO
+import Crypto
+import _CryptoExtras
 #endif
 
 /// Which 1 MiB blocks of a file are written, as a bitmap.
@@ -31,7 +34,6 @@ public struct BlockMap: Codable, Equatable, Sendable {
         done += 1; highest = max(highest, block)
         if block == firstMissing { firstMissing = nextBit(from: block + 1, before: count, present: false) }
     }
-    public mutating func removeAll() { bits = Array(repeating: 0, count: bits.count); done = 0; firstMissing = 0; highest = -1 }
     /// Index of the next matching bit. A 200 GiB file has only 3,200 words to visit even
     /// in its worst case. Masking the first word also handles an unaligned seek without a loop.
     private func nextBit(from start: Int, before limit: Int, present: Bool) -> Int {
@@ -58,6 +60,30 @@ public struct BlockMap: Codable, Equatable, Sendable {
     }
     /// Highest block the durable bitmap claims, without inspecting every potential empty block.
     public var lastPresent: Int? { highest >= 0 ? highest : nil }
+    /// How many blocks of a range are written.
+    public func count(in range: Range<Int>) -> Int {
+        let start = max(0, range.lowerBound), end = min(count, range.upperBound)
+        guard start < end else { return 0 }
+        var total = 0, word = start >> 6
+        let last = (end - 1) >> 6
+        while word <= last {
+            var value = bits[word]
+            if word == start >> 6 { value &= UInt64.max << UInt64(start & 63) }
+            if word == last, end & 63 != 0 { value &= (1 << UInt64(end & 63)) - 1 }
+            total += value.nonzeroBitCount
+            word += 1
+        }
+        return total
+    }
+    /// The written share of each of `cells` equal parts of the file, for drawing it.
+    public func shares(cells: Int) -> [Float] {
+        guard count > 0, cells > 0 else { return [] }
+        let cells = min(cells, count)
+        return (0..<cells).map { cell in
+            let from = cell * count / cells, to = (cell + 1) * count / cells
+            return Float(count(in: from..<to)) / Float(max(1, to - from))
+        }
+    }
     /// Runs of missing blocks, in order.
     public var gaps: [Range<Int>] {
         var result: [Range<Int>] = []
@@ -137,6 +163,29 @@ public enum RegionPlanner {
         let middle = largest.cursor + largest.remaining / 2
         return (Region(cursor: middle, end: largest.end), index)
     }
+
+    /// The same for connections whose speeds are known (`rates`, bytes a second, zero while unknown). The run
+    /// that would finish last is shared, in the ratio of the speeds, so that both parts end together: a slow
+    /// connection keeps little. `starts` are blocks a run should begin with (parts of them are saved already).
+    public static func next(map: BlockMap, active: [Region], rates: [Double], starts: [Int] = []) -> (region: Region, shrinks: Int?)? {
+        if let free = next(map: map, active: active, minimum: .max) {
+            let stop = starts.filter { $0 > free.region.cursor && $0 < free.region.end }.min() ?? free.region.end
+            return (Region(cursor: free.region.cursor, end: stop), nil)
+        }
+        let known = rates.filter { $0 > 0 }
+        let usual = known.isEmpty ? 1 : known.reduce(0, +) / Double(known.count)
+        var best: (index: Int, wait: Double)?
+        for (index, worker) in active.enumerated() where worker.cursor >= 0 && worker.end <= map.count && worker.remaining >= 2 {
+            let rate = rates.indices.contains(index) && rates[index] > 0 ? rates[index] : usual
+            let wait = Double(worker.remaining) / rate
+            if best == nil || wait > best!.wait { best = (index, wait) }
+        }
+        guard let best else { return nil }
+        let owner = active[best.index], rate = rates.indices.contains(best.index) && rates[best.index] > 0 ? rates[best.index] : usual
+        // The block it is reading stays with it.
+        let kept = min(owner.remaining - 1, max(1, Int((Double(owner.remaining) * rate / (rate + usual)).rounded())))
+        return (Region(cursor: owner.cursor + kept, end: owner.end), best.index)
+    }
 }
 
 /// What a downloaded piece of a stream contains, and where its real data starts.
@@ -208,6 +257,11 @@ public enum HLSDecryption {
         guard status == kCCSuccess else { throw FMError.unsupported("A stream segment could not be decrypted with its key. The download will try it again.") }
         output.removeSubrange(moved..<output.count)
         return output
+        #elseif FM_HOST_CRYPTO
+        // The checks that run off Apple's systems.
+        guard key.count == 16, iv.count == 16, !data.isEmpty, data.count % 16 == 0 else { throw FMError.unsupported("A stream segment is not correctly encrypted. The download will try it again.") }
+        do { return try AES._CBC.decrypt(data, using: SymmetricKey(data: key), iv: AES._CBC.IV(ivBytes: iv)) }
+        catch { throw FMError.unsupported("A stream segment could not be decrypted with its key. The download will try it again.") }
         #else
         throw FMError.unsupported("Encrypted streams need Apple's crypto library.")
         #endif

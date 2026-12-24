@@ -55,7 +55,7 @@ struct PlayerScreen: View {
         .persistentSystemOverlays(controlsVisible ? .automatic : .hidden)
         .background(VolumeHost())
         .background {
-            if keys, sheet == nil, !flattening, model.playlistCandidate == nil, !model.albumBrowserModal {
+            if keys, sheet == nil, !flattening, model.playlistCandidate == nil {
                 PlayerShortcuts(stage: stage, live: live, item: item, expanded: expanded, close: touch.close)
             }
         }

@@ -36,6 +36,8 @@ struct PreviewWorkspace: Codable {
 /// draft) and its media windows. Sealed inside the library; dropped if it cannot be read.
 struct VaultWorkspace: Codable {
     var folders: [UUID]
+    /// The open album, when one was open instead of a folder.
+    var album: UUID? = nil
     var destination: Destination
     var query: String
     var opened: UUID?

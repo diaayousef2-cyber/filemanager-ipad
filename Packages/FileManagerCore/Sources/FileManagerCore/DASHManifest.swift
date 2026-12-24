@@ -58,6 +58,10 @@ public struct DASHPresentation: Sendable {
 
     public func plan(_ id: String) -> DASHTrackPlan? { plans[id] }
 
+    init(isLive: Bool, duration: Double?, representations: [DASHRepresentation], plans: [String: DASHTrackPlan]) {
+        self.isLive = isLive; self.duration = duration; self.representations = representations; periodCount = 1; self.plans = plans
+    }
+
     public init(data: Data, base: URL, at clock: Date = Date()) throws {
         guard HTTPPolicy.allowed(base) else { throw FMError.invalidData }
         let root = try DASHXML.parse(data)

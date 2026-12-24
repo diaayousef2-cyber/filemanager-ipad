@@ -1,0 +1,221 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import FileManagerCore
+
+/// Adding downloads: one address or many, a numbered pattern, a list in a file, or the links of a page. Shows what
+/// is behind each before anything is downloaded.
+struct AddDownloadsView: View {
+    let center: DownloadCenter
+    let browser: BrowserModel
+    /// Runs something once this sheet is gone (the quality picker opens over the same screen).
+    let afterwards: (@escaping () -> Void) -> Void
+    @State private var model: AddDownloadsModel
+    @State private var choosing = false
+    @State private var importing = false
+    @State private var advanced = false
+    @EnvironmentObject private var app: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var typing: Bool
+
+    init(center: DownloadCenter, browser: BrowserModel, afterwards: @escaping (@escaping () -> Void) -> Void) {
+        self.center = center; self.browser = browser; self.afterwards = afterwards
+        _model = State(initialValue: AddDownloadsModel(center: center))
+    }
+    private var session: UUID { browser.selectedSession }
+    private var userAgent: String? { browser.userAgents[browser.selectedTab] }
+
+    var body: some View {
+        PanelSheet("Add Downloads", size: .large, close: .cancel,
+                   confirm: PanelAction(model.selected.count > 1 ? "Add \(model.selected.count)" : "Download", enabled: !model.selected.isEmpty && !model.checksumWrong, id: "downloads.add.confirm") { start() }) {
+            Form {
+                source
+                if !model.links.isEmpty {
+                    found
+                    if let url = model.single { single(url) }
+                    options
+                    more
+                }
+            }
+            .motion(value: model.links)
+            .motion(value: model.begin)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .onAppear {
+            if let pasted = center.pasted { center.pasted = nil; model.text = pasted } else { typing = true }
+        }
+        .task(id: model.links) { await model.look(session: session, userAgent: userAgent) }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .html, .commaSeparatedText, .data]) { result in load(result) }
+        .sheet(isPresented: $choosing) {
+            DestinationPicker(request: DestinationRequest(items: [], mode: .choose) { target in
+                switch target {
+                case .publicFolder(let path): model.destination = .publicFolder(path); model.destinationName = path.isEmpty ? "My Files" : (path as NSString).lastPathComponent
+                case .vaultFolder(let id): model.destination = .vaultFolder(id); Task { model.destinationName = await center.vaultFolderName(id) }
+                }
+            }, model: app)
+        }
+        .message("Links", $model.problem)
+    }
+
+    private func load(_ result: Result<URL, Error>) {
+        guard case .success(let url) = result else { return }
+        Task {
+            let text: String? = await BackgroundWork.runOrEmpty {
+                let open = url.startAccessingSecurityScopedResource()
+                defer { if open { url.stopAccessingSecurityScopedResource() } }
+                return (try? BoundedIO.read(url, limit: 4 * 1_048_576)).map { String(decoding: $0, as: UTF8.self) }
+            }
+            if let text { model.text = text } else { model.problem = "This file could not be read." }
+        }
+    }
+
+    private func start() {
+        let others = model.start(privately: browser.privateLibrary, session: session, userAgent: userAgent, page: browser.currentPageURL)
+        if let first = others.first { let browser = browser; afterwards { browser.downloadLink(first.absoluteString) } }
+        Haptics.success()
+        dismiss()
+    }
+
+    // MARK: Sections
+
+    private var source: some View {
+        Section {
+            TextField("https://example.com/file[01-20].jpg", text: $model.text, axis: .vertical)
+                .lineLimit(2...8).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .focused($typing).accessibilityIdentifier("downloads.add.text")
+            HStack(spacing: Design.Space.s) {
+                PasteButton(payloadType: String.self) { texts in
+                    let pasted = texts.joined(separator: "\n")
+                    Task { @MainActor in model.text = model.text.isEmpty ? pasted : model.text + "\n" + pasted }
+                }
+                .buttonBorderShape(.capsule).tint(Design.accent)
+                Button("From a File…", systemImage: "doc.text") { importing = true }.rowAction()
+                if let page = model.single ?? browser.currentPageURL {
+                    Button(model.single == nil ? "Links of This Page" : "Links on It", systemImage: "link") { model.grab(page, session: session, userAgent: userAgent) }.rowAction()
+                }
+                if model.loading { ProgressRing(size: 22) }
+            }
+        } header: { Text("Addresses") } footer: {
+            Text("One or many, each on its own line or inside other text. [01-20] stands for a row of numbers, [a-f] for letters.")
+        }
+    }
+
+    private var found: some View {
+        Section {
+            ForEach(model.links, id: \.self) { url in
+                Button { if model.chosen.contains(url) { model.chosen.remove(url) } else { model.chosen.insert(url) } } label: { LinkRow(url: url, title: model.titles[url], look: model.looks[url], chosen: model.chosen.contains(url), known: known(url)) }
+                    .buttonStyle(.pressCard).accessibilityAddTraits(model.chosen.contains(url) ? .isSelected : [])
+            }
+        } header: {
+            HStack {
+                Text(Format.count(model.links.count, "link") + (model.size > 0 ? " · " + Format.bytes(model.size) : ""))
+                Spacer()
+                if model.links.count > 1 {
+                    Button(model.chosen.count == model.links.count ? "Select None" : "Select All") { model.chosen = model.chosen.count == model.links.count ? [] : Set(model.links) }
+                        .font(.subheadline).textCase(nil)
+                }
+            }
+        } footer: { if model.truncated { Text("Only the first \(LinkBatch.limit.formatted()) are shown.") } }
+    }
+    private func known(_ url: URL) -> String? {
+        switch center.known(DownloadRequest(url: url, session: session, privately: browser.privateLibrary)) {
+        case .unfinished: "Already in the list"
+        case .finished: "Downloaded before"
+        case nil: nil
+        }
+    }
+
+    @ViewBuilder private func single(_ url: URL) -> some View {
+        if case .file(let file)? = model.looks[url] {
+            Section {
+                TextField("Name", text: $model.name).accessibilityIdentifier("downloads.add.name")
+                LabeledContent("Size", value: file.size.map(Format.bytes) ?? "Not said")
+                LabeledContent("Can be continued", value: file.resumable ? "Yes" : "No, a stop starts it over")
+                if let sum = file.checksum { LabeledContent("Checked with", value: sum.algorithm.rawValue + " from the server") }
+            } header: { Text("File") }
+        }
+    }
+
+    private var options: some View {
+        Section("Download") {
+            Button { choosing = true } label: {
+                LabeledContent("Save to") { Text(model.destinationName ?? folder).foregroundStyle(.secondary) }.contentShape(Rectangle())
+            }.foregroundStyle(.primary).accessibilityIdentifier("downloads.add.folder")
+            Picker("Start", selection: $model.begin) { ForEach(AddDownloadsModel.Begin.allCases) { Text($0.rawValue).tag($0) } }
+            if model.begin == .later { DatePicker("At", selection: $model.startAt, in: Date()..., displayedComponents: [.date, .hourAndMinute]) }
+            Picker("Priority", selection: $model.priority) { ForEach(DownloadPriority.allCases.reversed()) { Text($0.title).tag($0) } }
+            if model.selected.count == 1 { AfterwardsPicker(value: model.afterwards) { model.afterwards = $0 } }
+        }
+    }
+    private var folder: String {
+        if center.vaultOpen { return center.vaultFolder?.name ?? "Downloads" }
+        return (center.settings.publicFolder as NSString).lastPathComponent + (center.settings.organizeByKind ? ", by kind" : "")
+    }
+
+    private var more: some View {
+        Section {
+            DisclosureGroup("More Options", isExpanded: $advanced) {
+                Picker("Speed limit", selection: $model.speedLimit) {
+                    Text("None").tag(Int64(0))
+                    ForEach(DownloadSettings.limits, id: \.self) { Text(Format.rate(Double($0))).tag($0) }
+                }
+                ConnectionsStepper(value: model.connections ?? center.settings.connections) { model.connections = $0 }
+                field("User name", $model.user).textContentType(.username)
+                SecureField("Password", text: $model.password).textContentType(.password).onSubmit(model.lookAgain)
+                field("Address of the page it is on", $model.referrer).keyboardType(.URL)
+                field("Browser name (User-Agent)", $model.agent)
+                TextField("Headers, one on each line: Name: value", text: $model.headers, axis: .vertical).lineLimit(1...5)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().font(.body.monospaced())
+                if model.selected.count == 1 {
+                    field("Checksum (MD5, SHA-1, SHA-256 or SHA-512)", $model.checksum)
+                    if model.checksumWrong { Text("This is not a checksum.").font(.footnote).foregroundStyle(Design.warning) }
+                    TextField("Other addresses of the same file", text: $model.mirrors, axis: .vertical).lineLimit(1...4).keyboardType(.URL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+            }
+            .accessibilityIdentifier("downloads.add.more")
+        } footer: { if advanced { Text("Names and passwords go only to the server of the link and are forgotten when the download is done. Other addresses are used when the first one stops working.") } }
+    }
+    private func field(_ title: String, _ text: Binding<String>) -> some View {
+        TextField(title, text: text).textInputAutocapitalization(.never).autocorrectionDisabled()
+    }
+}
+
+private struct LinkRow: View {
+    let url: URL
+    let title: String?
+    let look: AddDownloadsModel.Look?
+    let chosen: Bool
+    let known: String?
+    var body: some View {
+        HStack(spacing: Design.Space.m) {
+            SelectionMark(selected: chosen)
+            VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2).truncationMode(.middle)
+                Text(detail).font(.caption).foregroundStyle(problem ? Design.warning : Color.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if look == .asking { ProgressRing(size: 20) }
+        }
+        .frame(minHeight: Design.Size.touch).contentShape(Rectangle())
+    }
+    private var name: String {
+        if case .file(let file)? = look { return file.name }
+        if let title, !title.isEmpty { return title }
+        let last = url.lastPathComponent
+        return last.isEmpty || last == "/" ? url.host ?? url.absoluteString : last
+    }
+    private var problem: Bool { if case .problem? = look { return true }; return false }
+    private var detail: String {
+        var parts: [String] = []
+        if let known { parts.append(known) }
+        switch look {
+        case .file(let file)?: parts.append([file.size.map(Format.bytes) ?? "Size unknown", file.resumable ? nil : "cannot be continued"].compactMap { $0 }.joined(separator: ", "))
+        case .stream?: parts.append("Video stream: its quality is chosen next")
+        case .page?: parts.append("Web page: looks for a video on it")
+        case .problem(let text)?: parts.append(text)
+        case .asking?, nil: break
+        }
+        parts.append(url.host ?? "")
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}

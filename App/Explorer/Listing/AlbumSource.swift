@@ -9,7 +9,8 @@ struct AlbumSource: ListingSource {
 
     var id: UUID? { model.breadcrumbs.last?.albumID }
     var album: FileAlbum? { id.flatMap { id in model.playlists.first { $0.id == id } } }
-    private var writable: Bool { album.map { !$0.smart } ?? false }
+    /// Holds what was put into it, rather than what fits its rules.
+    var writable: Bool { album.map { !$0.smart } ?? false }
 
     var title: String { album?.name ?? "Albums" }
     var path: [PathStep] {
@@ -17,14 +18,20 @@ struct AlbumSource: ListingSource {
             + model.breadcrumbs.enumerated().map { index, step in PathStep(index: index + 1, title: name(of: step), target: .album(step.albumID)) }
     }
     private func name(of step: ExplorerEntry) -> String { model.playlists.first { $0.id == step.albumID }?.name ?? step.name }
-    var note: String? { album?.smart == true ? "Fills itself by its rules" : nil }
+    var note: String? {
+        guard let album else { return nil }
+        if album.smart { return "Fills itself by its rules" }
+        guard let missing = model.albumMissing, missing.id == album.id, missing.count > 0 else { return nil }
+        return Format.count(missing.count, "original") + (missing.count == 1 ? " is" : " are") + " in Recently Deleted or can’t be found"
+    }
     var empty: EmptyNote {
         if id == nil { return EmptyNote(title: "No albums", symbol: "rectangle.stack.badge.plus", message: "Collect files and folders without copying the originals.") }
         return album?.smart == true ? EmptyNote(title: "Nothing fits the rules", symbol: "sparkles", message: "Files that match them appear here by themselves.")
             : EmptyNote(title: "Empty album", symbol: "rectangle.stack", message: "Add files or folders, or drop them here. The originals stay where they are.")
     }
     var abilities: ListingAbilities {
-        if id == nil { return [] }
+        // The top level takes albums only.
+        if id == nil { return model.clipboard?.entries.prefix(200).contains { $0.albumID != nil } == true ? [.paste] : [] }
         return writable ? [.paste, .arrange, .group] : [.group]
     }
     var target: DropTarget? { id == nil || writable ? .album(id) : nil }
@@ -33,18 +40,22 @@ struct AlbumSource: ListingSource {
     // MARK: Contents
 
     func load() async throws -> ListingRows {
+        // Still being read: `look` changes when they are there, and the place is read then.
+        guard !model.loadingPlaylists else { throw CancellationError() }
+        if model.playlistLoadFailed, ProcessInfo.processInfo.systemUptime - model.albumsRead > 2 { await model.loadPlaylists() }
+        guard !model.playlistLoadFailed else { throw FMError.unsupported("The saved albums could not be read. Nothing was overwritten.") }
         let albums = model.playlists, open = album, inside = id
         guard inside == nil || open != nil else { throw FMError.unsupported("This album was removed.") }
         let nested = albums.filter { $0.parentID == inside }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         // Originals, chosen item pictures and covers, looked up together.
         var wanted = open.map { $0.smart ? [] : $0.entries } ?? []
         wanted += open?.shortcutStyles?.compactMap { $0.artwork?.source } ?? []
-        for album in nested { wanted += album.cover.map { [$0.source] } ?? Array(album.entries.prefix(12)) }
+        for album in nested { wanted += Self.coverSources(of: album) }
         let sources = try await model.resolveAlbumReferences(wanted)
         var matches: [ExplorerEntry] = []
         if let open { if open.smart { matches = try await model.albumEntries(open) } else { reconnect(open, sources) } }
         let found = matches
-        return try await BackgroundWork.run {
+        let rows = try await BackgroundWork.run {
             var rows = ListingRows(entries: [])
             for album in nested {
                 let row = Self.row(album, in: inside)
@@ -54,7 +65,7 @@ struct AlbumSource: ListingSource {
             guard var open else { return rows }
             // The explorer sorts; here the album's own order counts.
             var plain = open.display; plain.order = .manual; open.appearance = plain
-            for item in try AlbumRow.build(album: open, sources: sources, matches: found, query: "") {
+            for item in try AlbumRow.build(album: open, sources: sources, matches: found) {
                 var entry = item.playableEntry
                 entry.albumRef = item.ref
                 rows.entries.append(entry)
@@ -62,15 +73,18 @@ struct AlbumSource: ListingSource {
             }
             return rows
         }
+        if let open, !open.smart { model.albumMissing = (open.id, open.entries.count - (rows.entries.count - nested.count)) }
+        return rows
     }
     nonisolated static func row(_ album: FileAlbum, in parent: UUID?) -> ExplorerEntry {
         var entry = ExplorerEntry(id: "album:" + album.id.uuidString, name: album.name, kind: .folder, size: 0, modified: .distantPast, childCount: album.smart ? nil : album.entries.count)
         entry.albumID = album.id; entry.presentationAlbumID = parent
         return entry
     }
+    nonisolated static func coverSources(of album: FileAlbum) -> [PlaylistReference] { album.cover.map { [$0.source] } ?? Array(album.entries.prefix(12)) }
     /// The chosen cover, or the first picture or video among the first items.
-    private nonisolated static func cover(of album: FileAlbum, _ sources: [PlaylistReference: ExplorerEntry]) -> ExplorerEntry? {
-        guard let cover = album.cover else { return album.entries.prefix(12).lazy.compactMap { sources[$0] }.first { $0.kind == .image || $0.kind == .video } }
+    nonisolated static func cover(of album: FileAlbum, _ sources: [PlaylistReference: ExplorerEntry]) -> ExplorerEntry? {
+        guard let cover = album.cover else { return coverSources(of: album).lazy.compactMap { sources[$0] }.first { $0.kind == .image || $0.kind == .video } }
         guard var picture = sources[cover.source], picture.kind == .image || picture.kind == .video else { return nil }
         if cover.thumbnail != nil || cover.automaticThumbnail == true {
             picture.thumbnail = cover.effectiveThumbnail(original: picture.thumbnail); picture.thumbnailIdentity = album.coverCacheIdentity
@@ -108,19 +122,20 @@ struct AlbumSource: ListingSource {
     var display: ListingDisplay {
         get {
             var display = model.folderDisplay
-            guard let album else { display.sort = .name; display.grouped = false; return display }
+            guard let album else { display.sort = .name; display.ascending = true; display.grouped = false; return display }
             let own = album.display
             display.layout = own.layout == .grid ? .grid : .list
             display.tileSize = own.tileSize; display.hideNames = own.hideNames; display.showExtensions = own.showExtensions; display.liveThumbnails = own.liveThumbnails
-            display.sort = Self.keys.first { $0.1 == own.order }?.0 ?? .manual
-            display.ascending = own.ascending
+            display.sort = own.order.key; display.ascending = own.ascending
+            display.grouped = own.grouped ?? display.grouped; display.largeVideos = own.largeVideos ?? display.largeVideos
+            display.tint = own.tint?.color
             return display
         }
         nonmutating set {
             guard let album else {
                 // All albums look like the folders, but sort by name whatever the folders do.
                 var shared = model.folderDisplay
-                shared.layout = newValue.layout; shared.tileSize = newValue.tileSize; shared.showExtensions = newValue.showExtensions
+                shared.layout = newValue.layout; shared.tileSize = newValue.tileSize; shared.showExtensions = newValue.showExtensions; shared.hideNames = newValue.hideNames
                 model.folderDisplay = shared
                 return
             }
@@ -129,16 +144,16 @@ struct AlbumSource: ListingSource {
             own.layout = newValue.layout == .grid ? .grid : .list
             own.tileSize = min(320, max(100, newValue.tileSize)); own.hideNames = newValue.hideNames; own.showExtensions = newValue.showExtensions
             own.liveThumbnails = newValue.liveThumbnails; own.ascending = newValue.ascending
-            if let order = Self.keys.first(where: { $0.0 == newValue.sort })?.1 { own.order = order }
+            own.order = AlbumAppearance.Order(newValue.sort)
+            if newValue.grouped != old.grouped { own.grouped = newValue.grouped }
+            if newValue.largeVideos != old.largeVideos { own.largeVideos = newValue.largeVideos }
             if own != album.display { model.changeAlbum(album.id) { $0.appearance = own } }
-            // Not kept by an album yet: shared with the folders.
-            if model.groupByKind != newValue.grouped { model.groupByKind = newValue.grouped }
-            if model.largeVideoTiles != newValue.largeVideos { model.largeVideoTiles = newValue.largeVideos }
             if !newValue.arranges(like: old) { model.sortChanged() }
         }
     }
-    private static let keys: [(SortKey, AlbumAppearance.Order)] = [(.manual, .manual), (.name, .name), (.date, .modified), (.size, .size), (.kind, .kind)]
-    var sortKeys: [SortKey] { id == nil ? [.name] : Self.keys.map(\.0).filter { $0 != .manual || writable } }
+    var sortKeys: [SortKey] { id == nil ? [.name] : SortKey.allCases }
+    /// A smart album's own order is the one its rules ask for.
+    func sortTitle(_ key: SortKey) -> String { key == .manual && album?.smart == true ? "Its Rules" : key.rawValue }
 
     /// The album's own order is the order its items are loaded in.
     func ranks(for entries: [ExplorerEntry]) async -> [String: Int] {
@@ -164,20 +179,16 @@ struct AlbumSource: ListingSource {
 
     func open(_ entry: ExplorerEntry) {
         if entry.albumID != nil { model.openAlbum(entry); return }
-        // The original folder opens in Files; Back returns here.
-        if entry.folder { model.openFolder(entry); return }
+        if entry.folder { model.openOriginalFolder(entry); return }
         guard let album else { return }
         let queue = entry.kind.media ? model.visible.filter { $0.kind.media } : []
-        var state = PreviewWorkspace()
-        state.repeatMode = album.mode == .repeatOne ? .one : (album.mode == .once ? .off : .all)
-        state.shuffle = album.mode == .shuffle
         model.openInPlace(entry) { [model] file in
-            if MediaStage.supported(file.entry) { model.stage.open(file, queue: queue, playlist: album.id, state: state) } else { model.presentPreview(file) }
+            if MediaStage.supported(file.entry) { model.stage.open(file, queue: queue, playlist: album.id, state: AppModel.playback(of: album)) } else { model.presentPreview(file) }
         }
     }
     func paste() {
-        guard let id, let clipboard = model.clipboard, clipboard.vault == model.inVault else { return }
-        model.drop(clipboard.entries, on: .album(id), copy: clipboard.copy)
+        guard let clipboard = model.clipboard, clipboard.vault == model.inVault, let target else { return }
+        model.drop(id == nil ? clipboard.entries.filter { $0.albumID != nil } : clipboard.entries, on: target, copy: clipboard.copy)
         if !clipboard.copy { model.clipboard = nil }
     }
     var removal: Removal {
@@ -186,53 +197,29 @@ struct AlbumSource: ListingSource {
     func remove(_ entries: [ExplorerEntry]) {
         let refs = Set(entries.compactMap(\.albumRef)), albums = entries.compactMap(\.albumID)
         if let id, !refs.isEmpty { model.removeAlbumItems(refs, from: id); model.selecting = false }
-        guard !albums.isEmpty else { return }
-        let names = entries.filter { $0.albumID != nil }
-        model.question = Confirmation(albums.count == 1 ? "Delete “" + names[0].name + "”?" : "Delete " + Format.count(albums.count, "album") + "?",
-                                      message: "Albums inside go too. The files and folders in them stay where they are.",
-                                      action: albums.count == 1 ? "Delete Album" : "Delete Albums") { [model] in
-            for album in albums { model.removeAlbum(album) }
-            model.selecting = false
-        }
+        if !albums.isEmpty { deleteAlbums(albums) }
     }
     func rename(_ entry: ExplorerEntry) {
-        if let album = entry.albumID {
-            model.textQuestion = TextQuestion("Rename album", message: "Enter a new name for “" + entry.name + "”.", placeholder: "Name", initial: entry.name, action: "Save") { [model] in model.renameAlbum(album, name: $0) }
-        } else if let id, let ref = entry.albumRef {
+        if let album = entry.albumID { renameAlbum(album) } else if let id, let ref = entry.albumRef, writable {
             model.textQuestion = TextQuestion("Name in this album", message: "The file keeps its own name, “" + entry.name + "”. Leave the field empty to use it.", placeholder: entry.name,
                                               initial: entry.displayedName, action: "Save") { [model] in
                 let name = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                 model.renameAlbumItem(ref, in: id, to: name.isEmpty || name == entry.name ? nil : name)
             }
-        }
+        } else { model.prompt = .rename(entry) }
     }
-    func placeActions() -> [ItemActionGroup] {
-        guard id == nil || album != nil else { return [] }
-        let parent = id
-        return [ItemActionGroup("album", [ItemAction("newAlbum", "New Album", "rectangle.stack.badge.plus") { [model] in
-            model.textQuestion = TextQuestion("New album", message: "Collects files and folders without copying them.", placeholder: "Album name", action: "Create") { model.createAlbum($0, parent: parent) }
-        }])]
-    }
-    /// Files keep every action that works on the original. What would act on the album instead says so.
-    func actions(for entries: [ExplorerEntry], standard: [ItemActionGroup]) -> [ItemActionGroup] {
-        let albums = entries.contains { $0.albumID != nil }
-        var groups: [ItemActionGroup] = []
-        if entries.count == 1, let entry = entries.first {
-            var first = [ItemAction("open", "Open", entry.folder ? "folder" : "arrow.up.forward.app") { [model] in model.navigate(entry) }]
-            if !albums { first.append(ItemAction("reveal", "Show in Folder", "folder") { [model] in model.reveal(entry) }) }
-            first.append(ItemAction("rename", "Rename", "pencil") { rename(entry) })
-            groups.append(ItemActionGroup("open", first))
+}
+
+extension AlbumAppearance.Tint {
+    var color: Color {
+        switch self {
+        case .indigo: .indigo
+        case .teal: .teal
+        case .purple: .purple
+        case .orange: .orange
+        case .pink: .pink
+        case .blue: .blue
+        case .green: .green
         }
-        if !albums {
-            // Renaming or copying the originals in place, and moving them, belongs to their folder.
-            groups += standard.map { group in ItemActionGroup(group.id, group.actions.filter { !["open", "reveal", "rename", "batchRename", "duplicate", "group", "delete"].contains($0.id) }) }
-        }
-        if id == nil || writable || albums {
-            groups.append(ItemActionGroup("remove", [ItemAction("remove", removal.title, removal.symbol, role: removal.destructive ? .destructive : .normal) { remove(entries) }]))
-        }
-        if !albums, entries.allSatisfy({ !$0.anchor }) {
-            groups.append(ItemActionGroup("delete", [ItemAction("delete", entries.count == 1 ? "Delete Original" : "Delete Originals", "trash", role: .destructive) { [model] in model.delete(entries) }]))
-        }
-        return groups.filter { !$0.actions.isEmpty }
     }
 }

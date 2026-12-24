@@ -92,7 +92,23 @@ public enum SlideshowTransition: String, Codable, CaseIterable, Sendable {
 /// Presentation belongs to the album, not the folder or the underlying files.
 public struct AlbumAppearance: Codable, Equatable, Sendable {
     public enum Layout: String, Codable, CaseIterable, Sendable { case grid, list }
-    public enum Order: String, Codable, CaseIterable, Sendable { case manual, name, modified, size, kind }
+    /// Stored by name. A folder can be sorted in the same ways.
+    public enum Order: String, Codable, CaseIterable, Sendable {
+        case manual, name, imported, created, modified, size, length, kind
+        public var key: SortKey {
+            switch self {
+            case .manual: return .manual
+            case .name: return .name
+            case .imported: return .imported
+            case .created: return .created
+            case .modified: return .date
+            case .size: return .size
+            case .length: return .length
+            case .kind: return .kind
+            }
+        }
+        public init(_ key: SortKey) { self = Self.allCases.first { $0.key == key } ?? .manual }
+    }
     public var layout: Layout = .grid
     public var order: Order = .manual
     public var ascending = true
@@ -104,8 +120,11 @@ public struct AlbumAppearance: Codable, Equatable, Sendable {
         case indigo, teal, purple, orange, pink, blue, green
         public var title: String { rawValue.capitalized }
     }
+    /// Nil: the app's accent.
     public var tint: Tint?
-    public var resolvedTint: Tint { tint ?? .indigo }
+    /// Sections by kind and wide videos; nil: as the folders do.
+    public var grouped: Bool?
+    public var largeVideos: Bool?
     public init() {}
     public var valid: Bool { tileSize.isFinite && (100...320).contains(tileSize) }
 }

@@ -26,7 +26,7 @@ private struct ViewOptionsPanel: View {
                     }
                 }
                 Section("Sort By") {
-                    ForEach(source.sortKeys, id: \.self) { key in SortRow(key: key, chosen: model.effectiveSort == key, display: $model.display) }
+                    ForEach(source.sortKeys, id: \.self) { key in SortRow(key: key, title: source.sortTitle(key), chosen: model.effectiveSort == key, display: $model.display) }
                 }
                 if source.abilities.contains(.group) {
                     Section("Sections") {
@@ -52,6 +52,7 @@ private struct ViewOptionsPanel: View {
 /// Chooses a sort; the chosen one turns its direction around.
 private struct SortRow: View {
     let key: SortKey
+    let title: String
     /// The sort in effect, which is not the stored one where nothing can be arranged by hand.
     let chosen: Bool
     @Binding var display: ListingDisplay
@@ -61,7 +62,7 @@ private struct SortRow: View {
             if !chosen { display.sort = key } else if key != .manual { display.ascending.toggle() }
         } label: {
             HStack(spacing: Design.Space.m) {
-                Label(key.rawValue, systemImage: key.symbol).fontWeight(chosen ? .semibold : .regular)
+                Label(title, systemImage: key.symbol).fontWeight(chosen ? .semibold : .regular)
                 Spacer(minLength: Design.Space.s)
                 if chosen, key != .manual {
                     Text(display.ascending ? key.ascendingTitle : key.descendingTitle).font(.subheadline).foregroundStyle(.secondary)
@@ -74,7 +75,7 @@ private struct SortRow: View {
         .buttonStyle(.plain)
         .motion(Design.Motion.quick, value: chosen).motion(Design.Motion.quick, value: display.ascending)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(key.rawValue).accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+        .accessibilityLabel(title).accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
         .accessibilityValue(chosen ? (display.ascending ? key.ascendingTitle : key.descendingTitle) : "")
         .accessibilityHint(chosen && key != .manual ? "Turns the order around." : "")
     }

@@ -1,7 +1,7 @@
 import PhotosUI
 import SwiftUI
 
-/// The window: the explorer (with Settings pushed over it), the browser or the albums; a document over them;
+/// The window: the explorer (with Settings pushed over it) or the browser; a document over them;
 /// the media stage over that (the full-screen player, floating and docked pictures, the shelf); and the
 /// passcode screen over everything. The browser and lock buttons stand in windows of their own (Corners.swift).
 struct RootView: View {
@@ -19,14 +19,12 @@ struct RootView: View {
     }
 }
 
-/// Explorer, browser or albums. They change in place, the one ahead coming closer.
+/// Explorer or browser. They change in place, the one ahead coming closer.
 private struct CurrentScreen: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
         ZStack {
-            if model.playlistLibrary {
-                AlbumLibraryView().screenChange(scale: 1.04)
-            } else if model.destination == .browser {
+            if model.destination == .browser {
                 NavigationStack {
                     BrowserView(model: model.activeBrowser, showFiles: { model.leaveBrowser() }).id(model.inVault)
                 }
@@ -76,13 +74,12 @@ private struct WindowPresentations: ViewModifier {
             .modifier(ExplorerDialogs())
             .photosPicker(isPresented: $model.importingPhotos, selection: $model.pickedPhotos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
             .sheet(item: $model.thumbnailCandidate) { entry in
-                if entry.folder { FolderThumbnailEditor(folder: entry) }
-                else if entry.kind == .image { ImageThumbnailEditor(entry: entry) { model.setThumbnail(entry, choice: $0) } }
-                else { ThumbnailEditor(entry: entry) }
+                if entry.folder { FolderThumbnailEditor(folder: entry) } else { ThumbnailEditor(entry: entry) }
             }
             .sheet(item: $model.descriptionCandidate) { entry in FileDescriptionEditor(entry: entry) }
             .sheet(isPresented: $model.paletteShown) { CommandPalette() }
-            .fullScreenCover(isPresented: $model.albumBrowserModal) { AlbumLibraryView(modal: true) }
-            .sheet(item: $model.playlistCandidate) { request in AlbumDestinationPicker(request: request) }
+            .sheet(isPresented: $model.pictureGroupsShown) { PictureGroupsPanel() }
+            .sheet(item: $model.playlistCandidate) { request in AlbumPicker(adding: request.entries, model: model) }
+            .sheet(item: $model.albumSheet) { sheet in AlbumPanel(sheet: sheet) }
     }
 }

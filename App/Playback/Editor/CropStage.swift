@@ -30,7 +30,7 @@ struct CropStage: View {
             ZStack(alignment: .topLeading) {
                 CropShade(hole: frame).fill(.black.opacity(start == nil ? 0.6 : 0.4), style: FillStyle(eoFill: true)).frame(width: geometry.size.width, height: geometry.size.height)
                 CropLines(frame: frame, grid: start != nil)
-                CropSurface(one: { one($0, $1, $2, picture) }, two: { two($0, $1, $2, picture) })
+                CropSurface(one: { one($0, $1, $2, picture) }, two: { phase, scale, travel, _ in two(phase, scale, travel, picture) })
             }
         }
         .motion(Design.Motion.quick, value: start == nil)
@@ -78,7 +78,7 @@ struct CropStage: View {
 }
 
 /// Everything but the hole.
-private struct CropShade: Shape {
+struct CropShade: Shape {
     let hole: CGRect
     func path(in rect: CGRect) -> Path { var path = Path(rect); path.addRect(hole); return path }
 }
@@ -111,10 +111,14 @@ private struct CropLines: View {
     }
 }
 
-/// One finger and two, told apart at once (SwiftUI's drag would follow either).
-private struct CropSurface: UIViewRepresentable {
+/// One finger and two, told apart at once (SwiftUI's drag would follow either). `two` also gets the point between
+/// the fingers where they went down.
+struct CropSurface: UIViewRepresentable {
     let one: (UIGestureRecognizer.State, CGPoint, CGSize) -> Void
-    let two: (UIGestureRecognizer.State, CGFloat, CGSize) -> Void
+    let two: (UIGestureRecognizer.State, CGFloat, CGSize, CGPoint) -> Void
+    var tap: (() -> Void)?
+    /// Two taps with two fingers.
+    var reset: (() -> Void)?
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UIView {
         let view = UIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true
@@ -123,6 +127,11 @@ private struct CropSurface: UIViewRepresentable {
         pan.delegate = context.coordinator; pair.delegate = context.coordinator
         context.coordinator.panRecognizer = pan
         view.addGestureRecognizer(pan); view.addGestureRecognizer(pair)
+        if tap != nil { view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))) }
+        if reset != nil {
+            let twice = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.reset(_:)))
+            twice.numberOfTapsRequired = 2; twice.numberOfTouchesRequired = 2; view.addGestureRecognizer(twice)
+        }
         return view
     }
     func updateUIView(_ view: UIView, context: Context) { context.coordinator.parent = self }
@@ -145,8 +154,10 @@ private struct CropSurface: UIViewRepresentable {
         @objc func pair(_ sender: TwoFingerGesture) {
             // Two fingers take over from one.
             if sender.state == .began, let pan = panRecognizer { active = false; pan.isEnabled = false; pan.isEnabled = true }
-            parent.two(sender.state, sender.scale, sender.translation)
+            parent.two(sender.state, sender.scale, sender.translation, sender.start)
         }
+        @objc func tap(_ sender: UITapGestureRecognizer) { parent.tap?() }
+        @objc func reset(_ sender: UITapGestureRecognizer) { parent.reset?() }
         func gestureRecognizer(_ first: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith second: UIGestureRecognizer) -> Bool {
             (first is TwoFingerGesture && second === panRecognizer) || (first === panRecognizer && second is TwoFingerGesture)
         }

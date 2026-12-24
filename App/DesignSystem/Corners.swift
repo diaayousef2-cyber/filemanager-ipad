@@ -110,7 +110,7 @@ struct CornerRoom: Equatable {
         withObservationTracking {
             shown = !model.unlockPrompt && !model.obscured
             library = model.inVault
-            inBrowser = model.destination == .browser && model.opened == nil && !model.albumBrowserVisible
+            inBrowser = model.destination == .browser && model.opened == nil
         } onChange: { [weak self, weak model] in
             Task { @MainActor [weak self, weak model] in if let model { self?.watch(model) } }
         }

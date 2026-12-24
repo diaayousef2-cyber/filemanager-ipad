@@ -69,8 +69,8 @@ extension BrowserModel {
 /// playlist, and the pictures of a gallery. Runs when opened, stops when closed.
 struct AdvancedDetectionView: View {
     let request: DetectionRequest
-    @ObservedObject var model: BrowserModel
-    @ObservedObject var center: DownloadCenter
+    let model: BrowserModel
+    let center: DownloadCenter
     var showDownloads: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var page: ExtractedPage?
@@ -87,19 +87,17 @@ struct AdvancedDetectionView: View {
     private var found: Bool { page != nil || gallery?.files.isEmpty == false }
 
     var body: some View {
-        NavigationStack {
+        PanelSheet("Advanced Detection", size: .large, close: .close, closeID: "detection.done") {
             List {
                 if let page { videos(page); entries(page) }
                 if let gallery, !gallery.files.isEmpty { pictures(gallery) }
                 if looking {
-                    Section { HStack(spacing: Design.Space.m) { ProgressView(); Text(step).foregroundStyle(.secondary).lineLimit(2) }.frame(minHeight: Design.Size.touch) }
+                    Section { HStack(spacing: Design.Space.m) { ProgressRing(size: 24); Text(step).foregroundStyle(.secondary).lineLimit(2).contentTransition(.opacity) }.frame(minHeight: Design.Size.touch) }
+                        .motion(Design.Motion.fade, value: step)
                         .accessibilityIdentifier("detection.progress")
                 } else if !found { nothing }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Advanced Detection")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("detection.done") } }
             .motion(value: found)
             .motion(value: looking)
             .sheet(item: $choice) { request in
@@ -148,17 +146,15 @@ struct AdvancedDetectionView: View {
 
     @ViewBuilder private var nothing: some View {
         Section {
-            ContentUnavailableView {
-                Label("Nothing found", systemImage: failure?.needsSignIn == true ? "person.crop.circle.badge.exclamationmark" : "sparkle.magnifyingglass")
-            } description: {
-                Text(failure?.errorDescription ?? "Nothing to download was found on this page.")
-                if failure?.needsSignIn == true { Text("Sign in to the site in this browser, then try again. Your sign-in is used for the download.") }
-            }
+            EmptyState("Nothing found", symbol: failure?.needsSignIn == true ? "person.crop.circle.badge.exclamationmark" : "sparkle.magnifyingglass",
+                       message: (failure?.errorDescription ?? "Nothing to download was found on this page.")
+                           + (failure?.needsSignIn == true ? "\nSign in to the site in this browser, then try again. Your sign-in is used for the download." : ""))
         }
+        .listRowBackground(Color.clear)
         Section {
             Button("Try Again", systemImage: "arrow.clockwise") { attempt += 1 }.frame(minHeight: Design.Size.touch)
             Button(action: updateAndRetry) {
-                HStack { Label("Update Detection and Try Again", systemImage: "arrow.down.circle"); if updating { Spacer(); ProgressView() } }
+                HStack { Label("Update Detection and Try Again", systemImage: "arrow.down.circle"); if updating { Spacer(); ProgressRing(size: 22) } }
             }
             .frame(minHeight: Design.Size.touch).disabled(updating)
             if request.pasted {
@@ -203,9 +199,8 @@ struct AdvancedDetectionView: View {
         if !page.entries.isEmpty {
             Section {
                 Button(chosen.isEmpty ? "Choose videos below" : "Download \(chosen.count) \(chosen.count == 1 ? "Video" : "Videos")", systemImage: "arrow.down.circle.fill") {
-                    // The queue takes the last one added first: adding them backwards keeps the list's order.
                     var queued = 0
-                    for entry in page.entries.reversed() where chosen.contains(entry.page) {
+                    for entry in page.entries where chosen.contains(entry.page) {
                         if model.downloadFound(entry.page, title: entry.title, session: request.session, userAgent: request.userAgent) { queued += 1 }
                     }
                     if queued > 0 { finish() }
@@ -229,7 +224,7 @@ struct AdvancedDetectionView: View {
     private func pictures(_ gallery: ExtractedGallery) -> some View {
         Section {
             Button(pictures.isEmpty ? "Choose pictures below" : "Download \(pictures.count) \(pictures.count == 1 ? "File" : "Files")", systemImage: "arrow.down.circle.fill") {
-                if model.downloadGallery(gallery.files.reversed().filter { pictures.contains($0.url) }, title: gallery.title.isEmpty ? request.title ?? "Pictures" : gallery.title, page: request.url, session: request.session, userAgent: request.userAgent) > 0 { finish() }
+                if model.downloadGallery(gallery.files.filter { pictures.contains($0.url) }, title: gallery.title.isEmpty ? request.title ?? "Pictures" : gallery.title, page: request.url, session: request.session, userAgent: request.userAgent) > 0 { finish() }
             }
             .font(.headline).frame(minHeight: Design.Size.touch).disabled(pictures.isEmpty).accessibilityIdentifier("detection.pictures.download")
             ForEach(gallery.files) { file in
@@ -263,7 +258,7 @@ struct AdvancedDetectionView: View {
         HStack(spacing: Design.Space.m) {
             if let selected { SelectionMark(selected: selected) }
             DetectionThumbnail(model: model, url: thumbnail, page: request.url, tab: request.tab)
-                .frame(width: 96, height: 54).background(Design.accent.opacity(0.10)).clipShape(RoundedRectangle(cornerRadius: Design.Radius.small)).accessibilityHidden(true)
+                .frame(width: 96, height: 54).background(Design.accent.opacity(0.10)).clipShape(.rounded(Design.Radius.small)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
                 if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }

@@ -45,7 +45,7 @@ extension MediaStage {
         guard let app, app.fileInteractionSession == session, !item.stopped,
               items[item.id] === item, state.window(item.id) != nil, !covers(item),
               !item.privateMedia || app.inVault, !app.unlockPrompt, !app.restoringWorkspace,
-              !live.modalOpen, !app.albumBrowserModal, !app.paletteShown, !app.importingPhotos,
+              !live.modalOpen, !app.paletteShown, !app.importingPhotos,
               app.sheet == nil, app.prompt == nil, app.confirmation == nil, app.notice == nil,
               app.playlistCandidate == nil, app.descriptionCandidate == nil, app.thumbnailCandidate == nil else { return false }
         apply { next in

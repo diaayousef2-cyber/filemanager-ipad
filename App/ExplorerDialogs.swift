@@ -90,9 +90,3 @@ struct OperationsPresenter: ViewModifier {
         content.sheet(isPresented: $center.shown) { OperationCenterView(center: center) }
     }
 }
-
-/// Toasts and running operations over a cover, which hides the window's own.
-struct FeedbackOverlay: View {
-    @EnvironmentObject private var model: AppModel
-    var body: some View { ToastHost(model.toasts) { OperationCapsule(center: model.operations) } }
-}

@@ -200,7 +200,7 @@ public enum PictureGroups {
                       member.frame.finite, member.opacity.isFinite, member.viewport.zoom.isFinite, member.viewport.x.isFinite, member.viewport.y.isFinite else { throw FMError.invalidData }
                 for entry in member.queue { try reference(entry) }
                 let playback = member.playback
-                guard playback.seconds.isFinite, playback.seconds >= 0, playback.rate.isFinite, (0.25...3).contains(playback.rate) else { throw FMError.invalidData }
+                guard playback.seconds.isFinite, playback.seconds >= 0, playback.rate.isFinite, PlaybackSpeed.range.contains(playback.rate) else { throw FMError.invalidData }
                 if let loop = playback.loop {
                     guard loop.start.isFinite, loop.start >= 0, loop.end.map({ $0.isFinite && $0 >= 0 }) ?? true else { throw FMError.invalidData }
                 }
@@ -215,7 +215,7 @@ public enum PictureGroups {
             result.members[index].frame = StageState.sanitized(result.members[index].frame)
             result.members[index].opacity = MediaGeometry.bound(result.members[index].opacity, StageState.opacityRange, fallback: 1)
             result.members[index].viewport = result.members[index].viewport.bounded
-            result.members[index].playback.rate = MediaGeometry.bound(result.members[index].playback.rate, 0.25...3, fallback: 1)
+            result.members[index].playback.rate = MediaGeometry.bound(result.members[index].playback.rate, PlaybackSpeed.range, fallback: 1)
         }
         return result
     }

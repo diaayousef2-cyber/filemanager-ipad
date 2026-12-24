@@ -229,7 +229,8 @@ extension PublicStore {
         init() { values.countLimit = 2_048 }
     }
     private static let childCounts = ChildCounts()
-    static func visibleChildren(_ url: URL, identity: PublicFileIdentity? = nil, modified: Date? = nil) -> Int? {
+    /// How many items a folder shows, counted once per state of the folder.
+    public static func visibleChildren(_ url: URL, identity: PublicFileIdentity? = nil, modified: Date? = nil) -> Int? {
         let key: NSString? = identity.flatMap { identity in
             modified.map { "\(identity.device):\(identity.inode):\(identity.created.timeIntervalSinceReferenceDate):\($0.timeIntervalSinceReferenceDate)" as NSString }
         }

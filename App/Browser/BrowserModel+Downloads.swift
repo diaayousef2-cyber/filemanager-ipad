@@ -16,7 +16,11 @@ struct MediaLink: Identifiable {
     var size: Int64?
     var priority = 0
     var userAgent: String?
+    /// Lines of the picture, and which addresses the page lists together.
+    var height: Int?
+    var group: String?
     var host: String { url.host ?? page?.host ?? "" }
+    var item: PageMediaItem { PageMediaItem(url: url, kind: kind, title: title, height: height, size: size, group: group, priority: priority, page: page, userAgent: userAgent) }
 }
 
 /// A stream waiting for the person to choose its quality.
@@ -46,6 +50,7 @@ struct WebTransfer {
 extension BrowserModel {
     func clearMedia(in tab: UUID) {
         discovered[tab] = nil
+        page(tab).captions = []; page(tab).facts = nil
         playbackOnlyTabs.remove(tab)
         protectedTabs[tab] = nil
     }
@@ -56,32 +61,49 @@ extension BrowserModel {
         if let playing = batch["playing"] as? Bool, let frame = batch["frame"] as? String, frame.utf8.count <= 40 { notePlaying(playing, frame: frame, tab: tab) }
         if batch["playbackOnly"] as? Bool == true, !playbackOnlyTabs.contains(tab) { playbackOnlyTabs.insert(tab) }
         if let system = batch["drm"] as? String, protectedTabs[tab] == nil { protectedTabs[tab] = Self.keySystemName(String(system.prefix(80))) }
-        let frame = message.frameInfo
+        let subtitles = Self.captions(batch)
+        if !subtitles.isEmpty {
+            let known = page(tab).captions, new = subtitles.filter { caption in !known.contains { $0.url == caption.url } }
+            if !new.isEmpty { page(tab).captions = Array((known + new).prefix(60)) }
+        }
+        var list = discovered[tab] ?? []
+        var changed = false
+        for link in Self.mediaLinks(batch, frame: message.frameInfo, page: view.url, title: view.title) { changed = Self.insert(link, into: &list) || changed }
+        if changed { discovered[tab] = list }
+    }
+
+    static func captions(_ batch: [String: Any]) -> [ExtractedSubtitle] {
+        (batch["captions"] as? [[String: Any]] ?? []).prefix(60).compactMap { item in
+            guard let raw = item["url"] as? String, raw.utf8.count <= 8192, let url = URL(string: raw), allowed(url) else { return nil }
+            let language = String((item["language"] as? String ?? "").prefix(20)), label = String((item["label"] as? String ?? "").prefix(80))
+            return ExtractedSubtitle(language: language, name: label.isEmpty ? language : label, url: url)
+        }
+    }
+
+    /// The media addresses in a report of the page's script. `page`: the tab's page, for frames without an address.
+    static func mediaLinks(_ batch: [String: Any], frame: WKFrameInfo, page main: URL?, title pageTitle: String?) -> [MediaLink] {
         let frameURL = frame.request.url.flatMap { Self.allowed($0) ? $0 : nil }
-        let page = frameURL ?? view.url
+        let page = frameURL ?? main
         let frameAgent = frame.request.value(forHTTPHeaderField: "User-Agent") ?? batch["userAgent"] as? String
         let agent = frameAgent.flatMap { value in
             value.utf8.count <= 2048 && !value.contains("\r") && !value.contains("\n") ? value : nil
         }
-        var list = discovered[tab] ?? []
-        var changed = false
-        for item in (batch["items"] as? [[String: Any]] ?? []).prefix(64) {
+        return (batch["items"] as? [[String: Any]] ?? []).prefix(64).compactMap { item in
             guard let raw = item["url"] as? String, raw.utf8.count <= 8192, let url = URL(string: raw),
-                  let kind = (item["kind"] as? String).flatMap(BrowserMediaKind.init(rawValue:)), kind != .other else { continue }
+                  let kind = (item["kind"] as? String).flatMap(BrowserMediaKind.init(rawValue:)), kind != .other else { return nil }
             if kind == .blob {
-                guard url.scheme == "blob", Self.sameBlobOrigin(url, as: frame.request.url) else { continue }
-            } else if !Self.allowed(url) { continue }
+                guard url.scheme == "blob", Self.sameBlobOrigin(url, as: frame.request.url) else { return nil }
+            } else if !Self.allowed(url) { return nil }
             let origin = item["origin"] as? String
             let priority = (kind.isManifest ? 18 : kind == .blob ? 12 : 0) + (origin == "element" ? 8 : origin == "metadata" ? 4 : origin == "script" ? 3 : 1)
             let mime = (item["mime"] as? String).map { String($0.prefix(120)) }
             let size = (item["size"] as? NSNumber)?.int64Value
             let title = (item["title"] as? String).map(Self.boundedTitle)
-            let link = MediaLink(url: url, kind: kind, title: Self.mediaTitle(title, url: url, kind: kind, page: view.title),
-                                 page: page, frame: kind == .blob ? frame : nil, mime: mime,
-                                 size: size.flatMap { (1...DownloadPolicy.maximum).contains($0) ? $0 : nil }, priority: priority, userAgent: agent)
-            changed = Self.insert(link, into: &list) || changed
+            return MediaLink(url: url, kind: kind, title: Self.mediaTitle(title, url: url, kind: kind, page: pageTitle),
+                             page: page, frame: kind == .blob ? frame : nil, mime: mime,
+                             size: size.flatMap { (1...DownloadPolicy.maximum).contains($0) ? $0 : nil }, priority: priority, userAgent: agent,
+                             height: (item["height"] as? NSNumber).map(\.intValue).flatMap { (100...8_640).contains($0) ? $0 : nil }, group: (item["group"] as? String).map { String($0.prefix(20)) })
         }
-        if changed { discovered[tab] = list }
     }
 
     static func keySystemName(_ value: String) -> String {
@@ -136,15 +158,17 @@ extension BrowserModel {
         if let index = list.firstIndex(where: { $0.id == link.id }) {
             let current = list[index]
             guard link.priority > current.priority || (link.size != nil && current.size == nil) ||
-                  (link.mime != nil && current.mime == nil) || (link.userAgent != nil && current.userAgent == nil) else { return false }
+                  (link.mime != nil && current.mime == nil) || (link.userAgent != nil && current.userAgent == nil) || (link.height != nil && current.height == nil) else { return false }
             if link.priority > current.priority {
                 var enhanced = link
                 enhanced.size = link.size ?? current.size; enhanced.mime = link.mime ?? current.mime
                 enhanced.userAgent = link.userAgent ?? current.userAgent; enhanced.page = link.page ?? current.page
+                enhanced.height = link.height ?? current.height; enhanced.group = link.group ?? current.group
                 list[index] = enhanced
             } else {
                 list[index].size = current.size ?? link.size; list[index].mime = current.mime ?? link.mime
                 list[index].userAgent = current.userAgent ?? link.userAgent
+                list[index].height = current.height ?? link.height; list[index].group = current.group ?? link.group
             }
         } else {
             if list.count >= 200 {
@@ -197,9 +221,26 @@ extension BrowserModel {
         if let refreshed = downloads.consumeRefresh(url, page: page, userAgent: agent, session: session, privately: privateLibrary) { return refreshed }
         let request = DownloadRequest(url: url, page: page, session: session, userAgent: agent, title: title, kind: kind, mediaIntent: mediaIntent,
                                       destination: destination, selection: selection, record: record, nameHint: nameHint, webFallback: webFallback, privately: privateLibrary)
-        let id = downloads.enqueue(request)
+        var described = request
+        if kind == .stream, let facts = self.page(tab ?? selectedTab).facts { described.artwork = facts.picture; described.author = facts.author }
+        let id = downloads.enqueue(described)
         if id == nil, let notice = downloads.notice { error = notice }
         return id
+    }
+
+    /// One video of the page as a file, in the size asked for or the one the settings say, named like its page.
+    func downloadFiles(_ video: PageVideoFiles, height: Int? = nil) {
+        guard browsingAvailable, let downloads else { error = "Downloads are not available."; return }
+        let state = page(selectedTab), file = height.flatMap { wanted in video.files.first { $0.height == wanted } } ?? video.pick(maximumHeight: downloads.settings.quality.height)
+        if downloads.consumeRefresh(file.url, page: file.page ?? currentPageURL, userAgent: file.userAgent ?? userAgents[selectedTab], session: selectedSession, privately: privateLibrary) != nil { return }
+        var request = DownloadRequest(url: file.url, page: file.page ?? currentPageURL, session: selectedSession, userAgent: file.userAgent ?? userAgents[selectedTab], mediaIntent: true, webFallback: true, privately: privateLibrary)
+        // Only the page's own video has the page's name; a player's address rarely says anything.
+        if video.files.contains(where: { $0.priority >= 8 }), let title = state.facts?.title ?? tab(selectedTab)?.title, !title.isEmpty {
+            let ending = BrowserMediaKind.from(fileExtension: file.url.pathExtension) == .other ? "mp4" : file.url.pathExtension.lowercased()
+            request.nameHint = DownloadCenter.streamName(title) + (file.height.map { " (\($0)p)" } ?? "") + "." + ending; request.fixedName = true
+            request.captions = state.captions; request.artwork = state.facts?.picture; request.author = state.facts?.author
+        } else if file.title.contains(".") { request.nameHint = file.title }
+        if downloads.enqueue(request) == nil, let notice = downloads.notice { error = notice }
     }
 
     /// A typed or pasted address: streams may show the quality picker.
@@ -207,8 +248,33 @@ extension BrowserModel {
         guard let url = BrowserPreferences.address(input) else { error = "Enter a valid HTTP or HTTPS download link."; return }
         let kind = BrowserMediaKind.from(url: url)
         if kind.isManifest { chooseStream(url, page: currentPageURL, title: activeTab.title, tab: selectedTab, record: false); return }
-        if !asFile, kind == .other, Self.looksLikePage(url) { detection = detectionRequest(url: url, pasted: true); return }
+        if !asFile, kind == .other, Self.looksLikePage(url) { downloadPages([PageVideoLink(url: url, title: "", picture: nil, duration: nil)]); return }
         startDownload(url, page: currentPageURL, tab: selectedTab, mediaIntent: mediaOnly)
+    }
+
+    /// Pages whose video the app looks for itself, each when its turn comes.
+    @discardableResult
+    func downloadPages(_ pages: [PageVideoLink]) -> Int {
+        guard browsingAvailable, let downloads else { error = "Downloads are not available."; return 0 }
+        let requests = pages.map { page in
+            var request = DownloadRequest(url: page.url, session: selectedSession, userAgent: userAgents[selectedTab], title: page.title.isEmpty ? nil : page.title, kind: .stream, mediaIntent: true, privately: privateLibrary)
+            request.lookup = true; request.artwork = page.picture
+            return request
+        }
+        if requests.count == 1 { let id = downloads.enqueue(requests[0]); if let notice = downloads.notice { error = notice }; return id == nil ? 0 : 1 }
+        let count = downloads.enqueue(requests).count
+        if let notice = downloads.notice { error = notice }
+        return count
+    }
+
+    /// The video the page's player builds in memory: the page is opened once more, out of sight, and its player
+    /// hands over what it loads.
+    func downloadFromPlayer(_ facts: PageFacts) {
+        guard browsingAvailable, let downloads, let url = currentPageURL else { return }
+        var request = DownloadRequest(url: url, session: selectedSession, userAgent: userAgents[selectedTab], title: facts.title ?? activeTab.title, kind: .stream, mediaIntent: true, privately: privateLibrary)
+        request.fromPlayer = true; request.artwork = facts.picture; request.author = facts.author; request.duration = facts.duration
+        request.captions = page(selectedTab).captions
+        if downloads.enqueue(request) == nil, let notice = downloads.notice { error = notice }
     }
 
     func downloadMedia(_ link: MediaLink, recordLive: Bool = false, ask: Bool? = nil) {

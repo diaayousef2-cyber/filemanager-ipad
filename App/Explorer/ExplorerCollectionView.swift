@@ -110,7 +110,7 @@ extension AppModel {
     /// Whether the open place takes a Paste command now. UIKit asks this again and again, long before anyone pastes:
     /// never look into the system clipboard here.
     var takesPaste: Bool {
-        (canImport || pasteReady) && !obscured && !unlockPrompt && !settingsShown && !albumBrowserVisible && opened == nil && stage.fullItem == nil
+        (canImport || pasteReady) && !obscured && !unlockPrompt && !settingsShown && opened == nil && stage.fullItem == nil
     }
 }
 

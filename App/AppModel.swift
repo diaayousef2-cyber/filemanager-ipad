@@ -78,11 +78,13 @@ final class AppModel: ObservableObject {
     var playlists: [FileAlbum] = []
     var playlistLoadFailed = false
     var loadingPlaylists = true
-    var playlistLibrary = false
-    var albumBrowserModal = false
-    var albumBrowserVisible: Bool { playlistLibrary || albumBrowserModal }
-    var albumNavigationPath: [UUID] = []
     var playlistCandidate: AlbumDestinationRequest?
+    /// The album panel on screen: settings, pickers, rules, crop.
+    var albumSheet: AlbumSheet?
+    /// How many items of the album read last have no original now. Read with its rows.
+    @ObservationIgnored var albumMissing: (id: UUID, count: Int)?
+    /// When the albums were read last, so that a list that cannot be read is not tried over and over.
+    @ObservationIgnored var albumsRead = 0.0
     /// Saved picture groups of the open library, read the first time they are needed.
     var pictureGroups: [PictureGroup] = []
     var pictureGroupsState = PictureGroupsState.unread
@@ -178,10 +180,7 @@ final class AppModel: ObservableObject {
     var selecting = false { didSet { if !selecting { selection = [] } } }
     /// Identifiers in the open listing. A listing that no longer holds the same item drops its selection (`updateVisible`).
     var selection: Set<String> = []
-    @ObservationIgnored var albumOpenTask: Task<Void, Never>?
-    @ObservationIgnored var navigationRequest = UUID() {
-        didSet { if oldValue != navigationRequest { albumOpenTask?.cancel(); albumOpenTask = nil } }
-    }
+    @ObservationIgnored var navigationRequest = UUID()
     @ObservationIgnored var exportPresentation = UUID()
     @ObservationIgnored var searchRequest = UUID()
     var clipboard: FileClipboard?
@@ -260,8 +259,10 @@ final class AppModel: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("--workspace-ui-fixture") { fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Workspace-UI-" + UUID().uuidString) }
         if ProcessInfo.processInfo.arguments.contains("--browser-ui-fixture") {
             fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-UI-" + UUID().uuidString)
-            // UI tests start from the default download choices, whatever earlier runs saved.
-            DownloadSettings().save()
+            // UI tests start from the same download choices, whatever earlier runs saved.
+            var choices = DownloadSettings()
+            choices.askQuality = true
+            choices.save()
         }
         #endif
         let shared = fixtureRoot ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
