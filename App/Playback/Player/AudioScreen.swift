@@ -78,12 +78,11 @@ struct AudioArtwork: View {
         ZStack {
             if let cover { Image(uiImage: cover).resizable().scaledToFill() }
             else {
-                Color.white.opacity(0.08)
-                Image(systemName: "music.note").resizable().scaledToFit().fontWeight(.light).foregroundStyle(.white.opacity(0.85)).frame(width: side * 0.36, height: side * 0.36)
+                RecordDisc(turning: playing)
             }
         }
         .frame(width: side, height: side)
-        .clipShape(.rounded(min(Design.Radius.panel, side * 0.08)))
+        .clipShape(.rounded(cover == nil ? side / 2 : min(Design.Radius.panel, side * 0.08)))
         .elevation(.lifted)
         // At rest the cover steps back a little.
         .scaleEffect(insets == nil || playing ? 1 : 0.9)
@@ -127,6 +126,35 @@ struct AudioArtwork: View {
             let light = 0.299 * red + 0.587 * green + 0.114 * blue, scale = light > 0.45 ? 0.45 / light : 1
             return Color(.sRGB, red: red * scale, green: green * scale, blue: blue * scale)
         }
+    }
+}
+
+/// A song without a cover: a record that turns while it plays.
+private struct RecordDisc: View {
+    let turning: Bool
+    var body: some View {
+        let tint = Design.color(.audio)
+        GeometryReader { bounds in
+            let side = min(bounds.size.width, bounds.size.height)
+            Ambient(active: turning) { time in
+                ZStack {
+                    Circle().fill(Color(white: 0.09))
+                    ForEach(0..<7, id: \.self) { ring in
+                        Circle().strokeBorder(.white.opacity(0.07), lineWidth: 1).padding(side * (0.04 + 0.04 * CGFloat(ring)))
+                    }
+                    // Light on the grooves stands still; the label turns.
+                    Circle().fill(AngularGradient(colors: [.white.opacity(0.16), .clear, .clear, .white.opacity(0.12), .clear, .clear, .white.opacity(0.16)], center: .center))
+                    ZStack {
+                        Circle().fill(LinearGradient(colors: [tint.mix(with: .white, by: 0.3), tint], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        Image(systemName: "music.note").font(.system(size: side * 0.12, weight: .semibold)).foregroundStyle(.white).offset(y: -side * 0.07)
+                        Circle().fill(Color(white: 0.09)).frame(width: side * 0.04, height: side * 0.04)
+                    }
+                    .frame(width: side * 0.4, height: side * 0.4)
+                    .rotationEffect(.degrees(time * 60))
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

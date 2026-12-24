@@ -3,37 +3,27 @@ import FileManagerCore
 
 /// Changing albums. Nothing here touches a file: albums only refer to them.
 extension AppModel {
-    /// Every change goes through here. With `said` it is announced with Undo, which puts back only what this
-    /// change did (`AlbumEdit`). False when nothing changed.
+    /// Every change goes through here and can be undone, except another look and what the app does by itself
+    /// (`undoable`). With `said` it is announced with Undo, which puts back only what this change did
+    /// (`AlbumEdit`). False when nothing changed.
     @discardableResult
-    func editAlbums(_ said: String? = nil, symbol: String = "rectangle.stack.fill", _ edit: (inout [FileAlbum]) -> Void) -> Bool {
+    func editAlbums(_ said: String? = nil, symbol: String = "rectangle.stack.fill", undoable: Bool = true, _ edit: (inout [FileAlbum]) -> Void) -> Bool {
         let old = playlists
         var next = old
         edit(&next)
         guard next != old else { return false }
         savePlaylists(next)
         guard playlists == next else { return false }
+        let step = undoable ? recordUndo("Album Change", privateLibrary: inVault, [.albums(AlbumEdit.between(old, next).filter { !$0.lookOnly })]) : nil
         if let said {
-            let edits = AlbumEdit.between(old, next), origin = fileInteractionSession
-            showToast(said, symbol: symbol, actionTitle: "Undo") { [weak self] in
-                guard let self, origin == self.fileInteractionSession else { return }
-                self.undoAlbums(edits)
-            }
+            if let step { showToast(said, symbol: symbol, actionTitle: "Undo") { [weak self] in self?.undo(step: step) } }
+            else { showToast(said, symbol: symbol) }
         }
         return true
     }
-    @discardableResult
-    func undoAlbums(_ edits: [AlbumEdit]) -> Bool {
-        guard let back = AlbumEdit.undoing(edits, in: playlists) else {
-            showToast("The album was changed again since, so nothing was undone.", symbol: "exclamationmark.triangle")
-            return false
-        }
-        savePlaylists(back)
-        return playlists == back
-    }
-    func changeAlbum(_ id: UUID, _ edit: (inout FileAlbum) -> Void) { changeAlbum(id, said: nil, edit) }
-    func changeAlbum(_ id: UUID, said: String?, symbol: String = "rectangle.stack.fill", _ edit: (inout FileAlbum) -> Void) {
-        editAlbums(said, symbol: symbol) { albums in if let index = albums.firstIndex(where: { $0.id == id }) { edit(&albums[index]) } }
+    func changeAlbum(_ id: UUID, undoable: Bool = true, _ edit: (inout FileAlbum) -> Void) { changeAlbum(id, said: nil, undoable: undoable, edit) }
+    func changeAlbum(_ id: UUID, said: String?, symbol: String = "rectangle.stack.fill", undoable: Bool = true, _ edit: (inout FileAlbum) -> Void) {
+        editAlbums(said, symbol: symbol, undoable: undoable) { albums in if let index = albums.firstIndex(where: { $0.id == id }) { edit(&albums[index]) } }
     }
 
     // MARK: Albums
@@ -137,6 +127,21 @@ extension AppModel {
         let added = filled.entries.count - album.entries.count
         guard added > 0 else { if notice == nil { showToast("Already in “" + album.name + "”", symbol: "rectangle.stack.fill") }; return }
         changeAlbum(id, said: "Added " + Format.count(added, "item") + " to “" + album.name + "”") { $0 = filled }
+    }
+    /// Puts what a job just made into an album, by path or private identifier. Returns the change for the job's Undo.
+    func joinAlbum(_ ids: [String], _ id: UUID) async -> [ReversibleChange] {
+        let origin = fileInteractionSession, store = publicStore, privately = inVault
+        let refs = (try? await BackgroundWork.run {
+            ids.compactMap { id -> PlaylistReference? in
+                if privately { return UUID(uuidString: id).map { PlaylistReference(item: $0) } }
+                guard let url = try? store.fileURL(id), let identity = PublicFileIdentity.read(url) else { return nil }
+                return PlaylistReference(path: id, identity: identity)
+            }
+        }) ?? []
+        guard origin == fileInteractionSession, !refs.isEmpty else { return [] }
+        let old = playlists
+        editAlbums(undoable: false) { albums in if let place = albums.firstIndex(where: { $0.id == id }) { albums[place].add(refs) } }
+        return playlists == old ? [] : [.albums(AlbumEdit.between(old, playlists))]
     }
     func renameAlbumItem(_ ref: PlaylistReference, in id: UUID, to name: String?) {
         let value = name?.trimmingCharacters(in: .whitespacesAndNewlines)

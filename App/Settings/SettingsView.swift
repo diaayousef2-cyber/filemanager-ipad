@@ -1,69 +1,88 @@
 import SwiftUI
 import FileManagerCore
 
-/// Settings: a page of groups, each row saying what is chosen, and a search over every setting.
+/// Settings: a tile for every page, each showing in a small living picture what is chosen or going on there, and a
+/// search over every setting.
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var query = ""
-    private let appearance = AppearanceStore.shared
+    @Namespace private var space
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
-        Form {
-            if query.trimmingCharacters(in: .whitespaces).isEmpty { groups } else { results }
+        @Bindable var model = model
+        ZStack {
+            if searching { SettingsResults(query: query).transition(.opacity) } else { tiles.transition(.opacity) }
         }
-        .readableColumn()
-        .motion(value: query)
+        .motion(Design.Motion.fade, value: searching)
+        .pageBackground()
         .scrollDismissesKeyboard(.immediately)
         .appNavigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search Settings")
+        .navigationDestination(item: $model.settingsPage) { page in SettingsPageView(page: page).zooms(from: page, in: space) }
     }
 
-    @ViewBuilder private var groups: some View {
-        @Bindable var model = model
-        Section {
-            link(.appearance, value: appearance.mode == .system ? appearance.accent.title : appearance.mode.title + ", " + appearance.accent.title)
-            link(.files, value: "\(Int(model.tileSize)) pt")
-        }
-        Section {
-            link(.playback, value: model.muteAllMedia ? "Muted" : nil)
-            link(.downloads, value: nil)
-        }
-        Section {
-            link(.storage, value: nil)
-            link(.duplicates, value: nil)
-        }
-        if model.inVault, model.privateAlbumSession != nil {
-            Section("Private Library") {
-                link(.security, value: model.privacyTimeout.title)
-                link(.backup, value: nil)
+    private var tiles: some View {
+        ScrollView {
+            VStack(spacing: Design.Space.m) {
+                FilledGrid(minimum: 250) { group([.appearance, .files, .playback, .downloads, .storage, .duplicates], from: 0) }
+                if model.inVault, model.privateAlbumSession != nil {
+                    CardHeading("Private Library", symbol: "lock.fill").frame(maxWidth: .infinity, alignment: .leading).padding(.top, Design.Space.s).entrance(6)
+                    FilledGrid(minimum: 250) { group([.security, .backup], from: 6) }
+                }
+                device.entrance(8)
+                Text("File Manager " + AppVersion.text).font(.footnote).foregroundStyle(.secondary).padding(.top, Design.Space.l)
             }
+            .padding(.horizontal, Design.Space.l).padding(.top, Design.Space.s).padding(.bottom, Design.Space.xxl)
+            .frame(maxWidth: 1060).frame(maxWidth: .infinity)
         }
-        Section {
+    }
+    private func group(_ pages: [SettingsPage], from first: Int) -> some View {
+        ForEach(Array(pages.enumerated()), id: \.element) { index, page in
+            Button { model.settingsPage = page } label: { SettingsTile(page: page) }
+                .buttonStyle(.pressCard).hovers(.lift, radius: Design.Radius.card)
+                .zoomSource(page, in: space, radius: Design.Radius.card)
+                .accessibilityIdentifier("settings." + page.rawValue)
+                .entrance(first + index)
+        }
+    }
+    private var device: some View {
+        @Bindable var model = model
+        return Card {
             Toggle(isOn: $model.hardwareMonitor) {
-                RowLabel("Show Hardware Monitor", detail: "Processor, memory and heat in a corner of the screen.", symbol: "gauge.with.dots.needle.33percent", tint: .cyan)
+                RowLabel("Hardware Monitor", detail: "Processor, memory and heat in a corner of the screen.", symbol: "gauge.with.dots.needle.33percent", tint: Design.Topic.web.color)
             }
             .accessibilityIdentifier("settings.monitor")
-            link(.device, value: nil)
-        } footer: {
-            Text("File Manager " + AppVersion.text).frame(maxWidth: .infinity).padding(.top, Design.Space.l)
+            Divider()
+            Button { model.settingsPage = .device } label: {
+                HStack {
+                    RowLabel(SettingsPage.device.title, symbol: SettingsPage.device.symbol, tint: SettingsPage.device.tint)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressCard).accessibilityIdentifier("settings.diagnostics")
         }
     }
-    private func link(_ page: SettingsPage, value: String?) -> some View {
-        NavigationLink { SettingsPageView(page: page) } label: { RowLabel(page.title, symbol: page.symbol, tint: page.tint, value: value) }
-            .accessibilityIdentifier(page == .device ? "settings.diagnostics" : "settings." + page.rawValue)
-    }
+}
 
-    @ViewBuilder private var results: some View {
+private struct SettingsResults: View {
+    @EnvironmentObject private var model: AppModel
+    let query: String
+    var body: some View {
         let found = SettingsEntry.search(query, inLibrary: model.inVault)
-        if found.isEmpty { NoResults(query: query).listRowBackground(Color.clear) }
+        if found.isEmpty { NoResults(query: query) }
         else {
-            Section {
+            CardList {
                 ForEach(found) { entry in
                     NavigationLink { SettingsPageView(page: entry.page).environment(\.soughtSetting, entry.id) } label: {
                         RowLabel(entry.title, detail: entry.page.title == entry.title ? nil : entry.page.title, symbol: entry.page.symbol, tint: entry.page.tint)
                     }
                 }
             }
+            .readableColumn()
         }
     }
 }
@@ -116,10 +135,13 @@ struct SettingsForm<Content: View>: View {
     private let title: String
     private let content: Content
     @Environment(\.soughtSetting) private var sought
+    /// The page's light takes the color of its topic.
+    private var tint: Color? { SettingsPage.allCases.first { $0.title == title }?.tint }
     init(_ title: String, @ViewBuilder content: () -> Content) { self.title = title; self.content = content() }
     var body: some View {
         ScrollViewReader { reader in
-            Form { content }
+            CardForm(tint: tint) { content }
+                .environment(\.topicTint, tint)
                 .readableColumn()
                 .task {
                     guard let sought else { return }

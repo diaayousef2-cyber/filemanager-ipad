@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The confirming button of a panel.
+/// The confirming button of a panel: always the last thing at the right edge, search and everything else left of it.
+/// What adds, saves or chooses is a round check mark (VoiceOver says the title); what deletes, moves or copies keeps its word.
 struct PanelAction {
     var title: String
     var destructive = false
@@ -9,6 +10,9 @@ struct PanelAction {
     var busy = false
     var id: String? = nil
     let action: () -> Void
+    /// The check mark says enough.
+    var marked: Bool { !destructive && Self.checked.contains(String(title.prefix { $0 != " " })) }
+    private static let checked: Set<String> = ["Add", "Save", "Set", "Create", "Choose", "Rename", "Continue", "Done", "Use"]
 
     init(_ title: String, destructive: Bool = false, enabled: Bool = true, busy: Bool = false, id: String? = nil, action: @escaping () -> Void) {
         self.title = title; self.destructive = destructive; self.enabled = enabled; self.busy = busy; self.id = id; self.action = action
@@ -91,9 +95,10 @@ struct PanelSheet<Content: View>: View {
 
     @ToolbarContentBuilder private var closing: some ToolbarContent {
         if close != .none {
-            ToolbarItem(placement: close == .done ? .confirmationAction : .topBarLeading) {
+            ToolbarItem(placement: close == .done ? .topBarPinnedTrailing : .topBarLeading) {
                 Button(action: tryToLeave) { Label(close.title, systemImage: close == .done ? "checkmark" : "xmark") }
                     .labelStyle(.iconOnly)
+                    .modifier(RoundCheck(active: close == .done))
                     .keyboardShortcut(close == .done ? .defaultAction : .cancelAction)
                     .disabled(confirm?.busy == true && close != .cancel)
                     .accessibilityIdentifier(closeID ?? "panel." + close.title.lowercased())
@@ -102,9 +107,14 @@ struct PanelSheet<Content: View>: View {
     }
     @ToolbarContentBuilder private var confirming: some ToolbarContent {
         if let confirm {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(action: confirm.action) { if confirm.busy { ProgressView().controlSize(.small) } else { Text(confirm.title) } }
+            ToolbarItem(placement: .topBarPinnedTrailing) {
+                Button(action: confirm.action) {
+                    if confirm.busy { ProgressView().controlSize(.small) }
+                    else if confirm.marked { Image(systemName: "checkmark") }
+                    else { Text(confirm.title) }
+                }
                     .fontWeight(.semibold)
+                    .modifier(RoundCheck(active: confirm.marked))
                     .tint(confirm.destructive ? Design.danger : Design.accent)
                     .disabled(!confirm.enabled || confirm.busy)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -112,6 +122,14 @@ struct PanelSheet<Content: View>: View {
                     .accessibilityIdentifier(confirm.id ?? "panel.confirm")
             }
         }
+    }
+}
+
+/// The round accent button with a check mark; without `active` the bar's prominent button with a word.
+private struct RoundCheck: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        if active { content.buttonStyle(.glassProminent).buttonBorderShape(.circle) } else { content }
     }
 }
 

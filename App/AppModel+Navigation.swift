@@ -238,6 +238,11 @@ extension AppModel {
         breadcrumbs = target.breadcrumbs; destination = target.destination
         Task { await refresh() }
     }
+    /// Back to the folder albums were opened from, however deep in albums; the top level when there is none.
+    func leaveAlbums() {
+        if let place = backStack.last(where: { $0.destination != .albums }) { rememberFolderPage(); forwardStack = []; apply(place) }
+        else { goRoot() }
+    }
     /// History never crosses a lock or a change of library.
     func forgetHistory() { backStack = []; forwardStack = []; behindBrowser = nil; folderBackPages.forget() }
 
@@ -260,8 +265,10 @@ extension AppModel {
         if destination.explorer { Task { await refresh() } }
     }
     /// Settings, pushed over the explorer from anywhere.
-    func openSettings() {
+    /// Settings, or one of its pages with Settings behind it.
+    func openSettings(_ page: SettingsPage? = nil) {
         guard !unlockPrompt else { return }
+        settingsPage = page
         navigationRequest = UUID()
         selecting = false
         if destination == .browser { destination = .files; Task { await refresh() } }
@@ -406,7 +413,12 @@ extension AppModel {
     }
     /// Shows a document (PDF, text, web page, archive, Office file) over the app, under the pictures.
     func presentPreview(_ file: OpenFile, state: PreviewWorkspace = PreviewWorkspace()) {
-        if let reader = opened?.reader, opened?.id != file.id { reader.revoke(); Task { await vault.release(reader) } }
+        if let old = opened, old.id != file.id {
+            if let reader = old.reader { reader.revoke(); Task { await vault.release(reader) } }
+            // Another document took its place, perhaps sent by another app: what was typed is not lost.
+            let draft = previewWorkspace
+            if draft.note != nil { attempt { try await self.rescueDraft(draft, of: old.entry, because: "was closed") } }
+        }
         previewWorkspace = state
         opened = file
     }

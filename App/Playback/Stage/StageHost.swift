@@ -51,9 +51,9 @@ struct StageHost<Content: View, Preview: View>: View {
             .animation(pending.state == nil ? Design.Motion.resolved(Design.Motion.move) : nil, value: layout.content)
             // Always there, so that the first window can grow out of what was tapped too. Empty, it is nothing.
             MediaStageView(stage: stage, live: stage.live, layout: layout, base: base, full: full, safe: safe)
-            if let side = pending.dropZone { DropZoneHint(side: side, area: layout.content).allowsHitTesting(false) }
-        }
-        .motion(Design.Motion.quick, value: pending.dropZone) }
+            DropZoneHint(side: pending.dropZone, area: layout.content, full: full)
+            DragRefusalView(content: layout.content.cgRect, safe: safe.cgRect, full: full.cgRect)
+        } }
         .background {
             GeometryReader { proxy in
                 Color.clear

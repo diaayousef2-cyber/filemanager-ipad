@@ -1,0 +1,170 @@
+import SwiftUI
+import FileManagerCore
+
+/// A document over the whole window: PDF, text, web page, archive or Office file.
+struct FilePreview: View {
+    @EnvironmentObject private var model: AppModel
+    let file: OpenFile
+    @State private var draft: TextDraft
+    @State private var finding = 0
+    @State private var question: Confirmation?
+    init(file: OpenFile) { self.file = file; _draft = State(initialValue: TextDraft(file)) }
+
+    var body: some View {
+        NavigationStack {
+            page
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .pageBackground(Design.color(file.entry.kind))
+                .appNavigationTitle(file.entry.displayedName) { items }
+                .navigationBarTitleDisplayMode(.inline)
+        }
+        .confirmation($question)
+        .message("Not Saved", $draft.problem)
+        .onDisappear { model.previewDisappeared(file) }
+    }
+
+    @ViewBuilder private var page: some View {
+        switch file.entry.kind {
+        case .text: TextPage(draft: draft)
+        case .pdf: PDFPage(file: file, finding: finding)
+        case .html: WebPageFile(file: file)
+        case .archive: ArchiveView(file: file)
+        default: OfficePage(file: file)
+        }
+    }
+    @ToolbarContentBuilder private var items: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Done", action: close).disabled(draft.saving).accessibilityIdentifier("preview.done")
+        }
+        if let note = file.entry.annotation?.note {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(file.entry.displayedName).font(.headline).lineLimit(1)
+                    FileDescriptionLine(text: note)
+                }
+                .frame(maxWidth: 320)
+            }
+        }
+        if file.entry.kind == .text, !file.entry.inTrash {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Save") { draft.save(model) }.fontWeight(.semibold).keyboardShortcut("s").disabled(!draft.savable).accessibilityIdentifier("preview.save")
+            }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if file.entry.kind == .pdf { Button("Find", systemImage: "magnifyingglass") { finding += 1 }.keyboardShortcut("f").disabled(large) }
+            Menu("More", systemImage: "ellipsis") {
+                ShareOpenedFileButton(entry: file.entry)
+                Button("Get Info", systemImage: "info.circle") { model.sheet = .info([file.entry]) }
+            }
+            .accessibilityIdentifier("preview.more")
+        }
+    }
+    /// Read page by page, without the system's search.
+    private var large: Bool { file.reader.map { $0.size > SeekablePrivatePDF.nativePrivateLimit } ?? false }
+    private func close() {
+        guard draft.unsaved else { model.closePreview(); return }
+        question = Confirmation("Discard your changes?", message: "What you typed in “" + file.entry.displayedName + "” was not saved.", action: "Discard Changes") { model.closePreview() }
+    }
+}
+
+private struct TextPage: View {
+    @EnvironmentObject private var model: AppModel
+    @Bindable var draft: TextDraft
+    var body: some View {
+        if draft.loaded {
+            TextEditor(text: $draft.text)
+                .font(.body.monospaced()).scrollContentBackground(.hidden)
+                .contentMargins(.horizontal, Design.Space.m, for: .scrollContent)
+                .disabled(draft.file.entry.inTrash)
+                .accessibilityIdentifier("editor.text")
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let encoding = draft.encoding, !draft.file.entry.inTrash {
+                        NoticeBanner("Read as " + encoding, detail: "Saving writes the file as UTF-8, which every current app reads.") { EmptyView() }.padding(Design.Space.s)
+                    }
+                }
+        } else if let failure = draft.failure {
+            FailureState("Couldn’t open the text", message: failure) { Task { await draft.load(model) } }
+        } else { LoadingState("Opening…").task { await draft.load(model) } }
+    }
+}
+
+/// Reads something of the open document and shows it, a wait or why it failed.
+struct FileContents<Value: Sendable, Content: View>: View {
+    @EnvironmentObject private var model: AppModel
+    let file: OpenFile
+    let read: @Sendable (OpenFile) async throws -> Value
+    @ViewBuilder let content: (Value) -> Content
+    @State private var value: Value?
+    @State private var failure: String?
+    @State private var attempt = 0
+    var body: some View {
+        if let value { content(value) }
+        else if let failure { FailureState("Couldn’t open the file", message: failure) { self.failure = nil; attempt += 1 } }
+        else { LoadingState("Opening…").task(id: attempt) { await load() } }
+    }
+    private func load() async {
+        let scope = ExplorerPresentationScope.current(model)
+        do {
+            if file.reader != nil, model.privateAlbumSession == nil { throw FMError.locked }
+            let made = try await read(file)
+            guard !Task.isCancelled, scope == ExplorerPresentationScope.current(model), model.opened?.id == file.id else { return }
+            value = made
+        } catch is CancellationError {} catch { if model.opened?.id == file.id { failure = FileJob.message(error) } }
+    }
+}
+
+private struct PDFPage: View {
+    let file: OpenFile
+    let finding: Int
+    var body: some View {
+        FileContents(file: file, read: { try await PDFPresentation.open($0) }) { document in
+            switch document {
+            case .paged(let document): PrivatePDFReader(document: document)
+            case .native(let opened): PDFReader(document: opened.document, finding: finding)
+            }
+        }
+    }
+}
+
+private struct WebPageFile: View {
+    let file: OpenFile
+    var body: some View {
+        FileContents(file: file, read: { file in try await BackgroundWork.run { try file.data(limit: DeviceBudget.documentBytes) } }) { OfflineHTML(data: $0).ignoresSafeArea(.container, edges: .bottom) }
+    }
+}
+
+/// Office and other documents, drawn by Quick Look. It needs a file: for a private one that is a readable copy in
+/// protected temporary storage, made only when asked for and gone with this view.
+private struct OfficePage: View {
+    @EnvironmentObject private var model: AppModel
+    let file: OpenFile
+    @State private var copy: ProtectedPreviewFile?
+    @State private var making = false
+    @State private var failure: String?
+    @State private var task: Task<Void, Never>?
+    var body: some View {
+        if let url = file.url ?? copy?.url { QuickLookView(url: url).ignoresSafeArea(.container, edges: .bottom) }
+        else if let failure { FailureState("Couldn’t open the preview", message: failure) { make() } }
+        else if making { LoadingState("Preparing the preview…").onDisappear { if copy == nil { task?.cancel() } } }
+        else {
+            EmptyState("Preview needs a readable copy", symbol: file.entry.kind.symbol,
+                       message: "iPadOS draws this kind of file from an ordinary file only. The copy lies in protected temporary storage and is removed when you close the preview or the library locks.") {
+                Button("Open Preview", systemImage: "eye", action: make).primaryAction().accessibilityIdentifier("preview.system")
+            }
+        }
+    }
+    private func make() {
+        guard !making, copy == nil, model.inVault, model.opened?.id == file.id else { return }
+        let session = model.presentationID
+        making = true; failure = nil
+        task = Task {
+            defer { making = false }
+            do {
+                let made = try await ProtectedPreviewFile.make(file)
+                // Closed, locked or another file by now: letting go of the copy removes it.
+                guard !Task.isCancelled, model.inVault, session == model.presentationID, model.opened?.id == file.id else { return }
+                copy = made
+            } catch is CancellationError {} catch { if model.opened?.id == file.id { failure = FileJob.message(error) } }
+        }
+    }
+}

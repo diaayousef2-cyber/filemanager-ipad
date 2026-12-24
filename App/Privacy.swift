@@ -11,7 +11,7 @@ import SwiftUI
         for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) where !windows.contains(where: { $0.windowScene === scene }) {
             let window = UIWindow(windowScene: scene)
             window.windowLevel = .alert + 2
-            window.backgroundColor = .systemGroupedBackground
+            window.backgroundColor = Design.uiCanvas
             window.rootViewController = UIHostingController(rootView: SwitcherCover())
             AppearanceStore.shared.dress(window)
             window.isHidden = false

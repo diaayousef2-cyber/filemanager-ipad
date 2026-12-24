@@ -75,7 +75,9 @@ struct PhotoImportContext {
     let target: FolderTarget
     let origin: FileInteractionSession
     let session: UUID?
-    @MainActor init(model: AppModel) { target = model.creationTarget; origin = model.fileInteractionSession; session = model.privateAlbumSession }
+    /// Puts the pictures into the album that was open.
+    let arrival: JobReceiver?
+    @MainActor init(model: AppModel) { arrival = model.arrival(in: model.creationAlbum); target = model.creationTarget; origin = model.fileInteractionSession; session = model.privateAlbumSession }
     @MainActor func check(_ model: AppModel) throws {
         try Task.checkCancellation()
         guard model.fileInteractionSession == origin else { throw CancellationError() }
@@ -105,13 +107,14 @@ extension AppModel {
         guard !items.isEmpty, (try? context.check(self)) != nil else { return }
         startJob("Importing from Photos", symbol: "photo.on.rectangle") { job in
             var pending: [PickedPrivateMedia] = [], used = 0, done = 0, lastID: String?
-            let receipts = ImportReceipts()
-            var recorded = false
-            @MainActor func record(_ published: (vault: [UUID], files: [PublicPublication])) -> UUID? {
-                guard self.fileInteractionSession == context.origin else { return nil }
-                let ids = Dictionary(published.files.map { ($0.path, $0.identity) }, uniquingKeysWith: { _, last in last })
-                return self.recordUndo("Import from Photos", privateLibrary: context.origin.privateMode,
-                    [.vaultAdded(published.vault), .publicAdded(published.files.map(\.path))], publicIdentities: ids)
+            let receipts = ImportReceipts(), ledger = UndoLedger(self, "Import from Photos")
+            @MainActor func finish() async -> (undo: UUID?, text: String) {
+                ledger.added(receipts)
+                let published = receipts.snapshot(), ids = published.vault.map(\.uuidString) + published.files.map(\.path)
+                let end = await self.settle(ledger, arrived: ids, context.arrival)
+                let text = ids.isEmpty ? "Nothing was imported from Photos" : "Imported " + Format.count(ids.count, "item") + " from Photos" + (end.kept ? " into the album" : "")
+                job.outcome = text
+                return (end.undo, text)
             }
             @MainActor func flush(_ parent: UUID?) async throws {
                 guard !pending.isEmpty else { return }
@@ -128,11 +131,6 @@ extension AppModel {
                 if let last = result.items.last { lastID = last.id.uuidString }
                 job.report(done, items.count)
             }
-            defer {
-                let published = receipts.snapshot()
-                if !recorded { _ = record(published) }
-                job.outcome = "Imported " + Self.count(published.vault.count + published.files.count, "item") + " from Photos"
-            }
             @MainActor func receive<T: Transferable>(_ item: PhotosPickerItem, as type: T.Type, index: Int) async throws -> T? {
                 do {
                     guard let picked = try await item.loadTransferable(type: type) else {
@@ -145,40 +143,40 @@ extension AppModel {
                     done += 1; job.report(done, items.count); return nil
                 }
             }
-            for (index, item) in items.enumerated() {
-                try context.check(self)
-                switch context.target {
-                case .publicFolder(let folder):
-                    guard let picked = try await receive(item, as: PickedMedia.self, index: index) else { continue }
-                    defer { withExtendedLifetime(picked) {} }
+            do {
+                for (index, item) in items.enumerated() {
                     try context.check(self)
-                    job.step(picked.url.lastPathComponent, done: done, of: items.count)
-                    do {
-                        guard let identity = PublicFileIdentity.read(picked.url) else { throw FMError.conflict }
-                        let receipt = try await self.publicStore.importPublication(picked.url, in: folder, consumingCopy: identity)
-                        receipts.published(receipt); lastID = receipt.path
-                    } catch { if Self.stopsJob(error) { throw error }; job.fail(picked.url.lastPathComponent, error) }
-                    done += 1; job.report(done, items.count)
-                case .vaultFolder(let parent):
-                    // Leave room for the next provider snapshot before asking Photos
-                    // for it, not after both it and the previous batch are resident.
-                    if used > PhotoBatchBudget.bytes - VaultImportSource.memoryLimit { try await flush(parent) }
-                    guard let picked = try await receive(item, as: PickedPrivateMedia.self, index: index) else { continue }
-                    try context.check(self)
-                    job.step(picked.source.name, done: done, of: items.count)
-                    // Batch publication/capacity errors are terminal, not a failed provider item.
-                    if PhotoBatchBudget.mustFlush(pending: pending.count, used: used, incoming: picked.bytes) { try await flush(parent) }
-                    pending.append(picked); used += picked.bytes
-                    if used >= PhotoBatchBudget.bytes || pending.count >= PhotoBatchBudget.count { try await flush(parent) }
+                    switch context.target {
+                    case .publicFolder(let folder):
+                        guard let picked = try await receive(item, as: PickedMedia.self, index: index) else { continue }
+                        defer { withExtendedLifetime(picked) {} }
+                        try context.check(self)
+                        job.step(picked.url.lastPathComponent, done: done, of: items.count)
+                        do {
+                            guard let identity = PublicFileIdentity.read(picked.url) else { throw FMError.conflict }
+                            let receipt = try await self.publicStore.importPublication(picked.url, in: folder, consumingCopy: identity)
+                            receipts.published(receipt); lastID = receipt.path
+                        } catch { if Self.stopsJob(error) { throw error }; job.fail(picked.url.lastPathComponent, error) }
+                        done += 1; job.report(done, items.count)
+                    case .vaultFolder(let parent):
+                        // Leave room for the next provider snapshot before asking Photos
+                        // for it, not after both it and the previous batch are resident.
+                        if used > PhotoBatchBudget.bytes - VaultImportSource.memoryLimit { try await flush(parent) }
+                        guard let picked = try await receive(item, as: PickedPrivateMedia.self, index: index) else { continue }
+                        try context.check(self)
+                        job.step(picked.source.name, done: done, of: items.count)
+                        // Batch publication/capacity errors are terminal, not a failed provider item.
+                        if PhotoBatchBudget.mustFlush(pending: pending.count, used: used, incoming: picked.bytes) { try await flush(parent) }
+                        pending.append(picked); used += picked.bytes
+                        if used >= PhotoBatchBudget.bytes || pending.count >= PhotoBatchBudget.count { try await flush(parent) }
+                    }
                 }
-            }
-            if case .vaultFolder(let parent) = context.target { try await flush(parent) }
-            try context.check(self)
-            if self.openFolderTarget == context.target { self.highlighted = lastID }
-            let published = receipts.snapshot(), undo = record(published)
-            recorded = true
-            self.announce(job, "Imported " + Self.count(published.vault.count + published.files.count, "item") + " from Photos",
-                          symbol: "photo.on.rectangle", undo: undo)
+                if case .vaultFolder(let parent) = context.target { try await flush(parent) }
+            } catch { _ = await finish(); throw error }
+            let end = await finish()
+            guard self.fileInteractionSession == context.origin else { return }
+            if self.creationTarget == context.target { self.reveal(lastID, of: job) }
+            self.announce(job, end.text, symbol: "photo.on.rectangle", undo: end.undo)
         }
     }
 
@@ -195,7 +193,7 @@ extension AppModel {
                 throw FMError.unsupported("File Manager may not add to Photos. Allow it in Settings → Privacy & Security → Photos.")
             }
             var saved = 0
-            defer { job.outcome = "Saved " + Self.count(saved, "item") + " to Photos" }
+            defer { job.outcome = "Saved " + Format.count(saved, "item") + " to Photos" }
             for (index, item) in items.enumerated() {
                 try Task.checkCancellation()
                 guard self.fileInteractionSession == origin else { throw CancellationError() }
@@ -206,7 +204,7 @@ extension AppModel {
             }
             guard self.fileInteractionSession == origin else { return }
             self.selecting = false
-            self.announce(job, "Saved " + Self.count(saved, "item") + " to Photos", symbol: "photo.badge.checkmark", undo: nil)
+            self.announce(job, "Saved " + Format.count(saved, "item") + " to Photos", symbol: "photo.badge.checkmark", undo: nil)
         }
     }
 

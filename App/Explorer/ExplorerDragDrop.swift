@@ -27,6 +27,8 @@ struct ExplorerDragIndex {
 private struct ExplorerDragContext {
     let session: FileInteractionSession
     let entries: [ExplorerEntry]
+    /// The listing they were picked up in.
+    let context: String
     let id = UUID()
 }
 
@@ -113,7 +115,7 @@ extension AppModel {
 ///   or Export, which ask first.
 /// - Dropping in-app items on a folder or album (or a spring-loaded one, or the open place) puts them there.
 /// - Dropping items of the open place between other items arranges them by hand (Manual order).
-/// - Dropping from other apps imports into the folder under the finger or the open folder.
+/// - Dropping from other apps imports into the folder or album under the finger, or the open one.
 extension ExplorerCoordinator: UICollectionViewDragDelegate {
     /// More rows than this travel as one, inside the app only: making a hundred thousand drag items would freeze it,
     /// and another app would get them only in part.
@@ -123,7 +125,7 @@ extension ExplorerCoordinator: UICollectionViewDragDelegate {
         guard let entry = entry(at: indexPath), !entry.anchor, !entry.inTrash else { return [] }
         let entries = model.selection.contains(entry.id) ? model.selectedEntries.filter { !$0.anchor } : [entry]
         // The model hears of the rows when the drag really starts, not at every lift that becomes a menu.
-        session.localContext = ExplorerDragContext(session: model.fileInteractionSession, entries: entries)
+        session.localContext = ExplorerDragContext(session: model.fileInteractionSession, entries: entries, context: model.listingContext)
         guard entries.count <= Self.itemLimit else { return [dragItem(entry, travels: false, count: entries.count)] }
         return entries.map { dragItem($0) }
     }
@@ -137,8 +139,11 @@ extension ExplorerCoordinator: UICollectionViewDragDelegate {
         guard let origin = session.localContext as? ExplorerDragContext, origin.session == model.fileInteractionSession else { return }
         model.activeExplorerDrag = origin.id
         model.draggedEntries = origin.entries
+        lift(true)
     }
     func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+        // However it ended, nothing stays lifted, refused or pointed at.
+        defer { endDrop(); lift(false) }
         guard let origin = session.localContext as? ExplorerDragContext, model.activeExplorerDrag == origin.id else { return }
         model.activeExplorerDrag = nil; model.draggedEntries = []
     }
@@ -182,17 +187,29 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
     func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
         guard currentRows else { return false }
         if session.localDragSession != nil { return true }
-        return takesFiles && session.hasItemsConforming(toTypeIdentifiers: [UTType.item.identifier])
+        // The list of all albums takes files on an album only.
+        return (takesFiles || model.destination == .albums) && session.hasItemsConforming(toTypeIdentifiers: [UTType.item.identifier])
     }
     func collectionView(_ collectionView: UICollectionView, dropSessionDidEnter session: UIDropSession) { dropActive = true }
     func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: UIDropSession) { endDrop() }
     func collectionView(_ collectionView: UICollectionView, dropSessionDidEnd session: UIDropSession) { endDrop() }
-    private func endDrop() { dropActive = false; point(at: nil); setDock(nil) }
+    private func endDrop() {
+        dropActive = false; point(at: nil); setDock(nil); refuse(nil)
+        if !gapSettling { setGap(nil) }
+    }
+    /// Shows that letting go here cancels: around the row under the finger, or with the words alone.
+    private func refuse(_ spot: IndexPath?, shown refused: Bool = false) {
+        let id = refused ? spot.flatMap(shownEntry)?.id : nil
+        model.refuseDrag(refused ? .place : nil)
+        guard refusedSpot != id else { return }
+        refusedSpot = id; reconfigureVisible()
+    }
 
-    /// Files from other apps land in a folder: not in Recently Deleted, an album or search results.
-    private var takesFiles: Bool { if case .folder = model.source.target { return model.canImport } else { return false } }
+    /// Files from other apps land in a folder or an album: not in Recently Deleted or search results.
+    private var takesFiles: Bool { model.canImport && model.source.target != nil }
     /// The folder or album under dragged rows opens a little and is outlined.
     private func point(at id: String?) {
+        if id != nil { refuse(nil) }
         guard dropSpot != id else { return }
         if id != nil { Haptics.select() }
         dropSpot = id
@@ -204,7 +221,8 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
     /// as a picture that plays it over and over.
     private func edgeDock(_ session: UIDropSession, in collectionView: UICollectionView) -> (entry: ExplorerEntry, side: StageDockSide)? {
         guard isOwn(session), let entry = model.dockableDrag else { return nil }
-        let point = session.location(in: collectionView), visible = collectionView.bounds
+        // Below the bar: over the bar itself a drag cancels.
+        let point = session.location(in: collectionView), visible = collectionView.bounds.inset(by: UIEdgeInsets(top: collectionView.adjustedContentInset.top, left: 0, bottom: 0, right: 0))
         guard let side = StageSnap.dockZone(x: point.x, y: point.y, bounds: StageRect(visible), edge: 56) else { return nil }
         return (entry, side)
     }
@@ -214,7 +232,7 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
     }
     /// The folder or album under the finger, when it is not one of the dragged rows.
     private func container(at session: UIDropSession, in collectionView: UICollectionView) -> (id: String, target: DropTarget)? {
-        guard let indexPath = collectionView.indexPathForItem(at: session.location(in: collectionView)),
+        guard let indexPath = drawnRow(at: session.location(in: collectionView)),
               let entry = entry(at: indexPath), let target = AppModel.dropTarget(of: entry), model.ofOpenLibrary(entry), !model.dragging.contains(entry.id) else { return nil }
         if case .album(let id?) = target, model.playlists.first(where: { $0.id == id })?.smart != false { return nil }
         return (entry.id, target)
@@ -225,46 +243,59 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
         guard currentRows else { endDrop(); dropActive = true; return UICollectionViewDropProposal(operation: .forbidden) }
         let dock = edgeDock(session, in: collectionView)
         setDock(dock?.side)
-        if dock != nil { point(at: nil); return UICollectionViewDropProposal(operation: .copy, intent: .unspecified) }
+        // Always the same kind of answer, never "between the rows": the list makes that room itself.
+        if dock != nil { point(at: nil); refuse(nil); setGap(nil); return UICollectionViewDropProposal(operation: .move, intent: .unspecified) }
         let pointed = container(at: session, in: collectionView)
-        let into: UICollectionViewDropProposal.Intent = pointed == nil ? .unspecified : .insertIntoDestinationIndexPath
         if session.localDragSession != nil {
-            let effect = isOwn(session) ? effect(pointed?.target) : .none
+            let own = isOwn(session), effect = own ? effect(pointed?.target) : .none, finger = session.location(in: collectionView)
             switch effect {
-            case .none: point(at: nil); return UICollectionViewDropProposal(operation: .forbidden)
-            case .arrange: point(at: nil); return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
-            case .move: point(at: pointed?.id); return UICollectionViewDropProposal(operation: .move, intent: into)
-            case .copy: point(at: pointed?.id); return UICollectionViewDropProposal(operation: .copy, intent: into)
+            case .none:
+                point(at: nil); setGap(nil)
+                // Back in the place it was picked up in, letting go just puts it back: nothing to warn about.
+                let under = drawnRow(at: finger), home = (session.localDragSession?.localContext as? ExplorerDragContext)?.context == model.listingContext
+                let container = under.flatMap(shownEntry).map { $0.folder && !model.dragging.contains($0.id) } ?? false
+                refuse(container ? under : nil, shown: own && (!home || container))
+                return UICollectionViewDropProposal(operation: .cancel, intent: .unspecified)
+            case .arrange:
+                point(at: nil); refuse(nil); openGap(at: finger)
+                return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
+            case .move: point(at: pointed?.id); refuse(nil); return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
+            case .copy: point(at: pointed?.id); refuse(nil); return UICollectionViewDropProposal(operation: .copy, intent: .unspecified)
             }
         }
+        let into: UICollectionViewDropProposal.Intent = pointed == nil ? .unspecified : .insertIntoDestinationIndexPath
         // Files from elsewhere.
-        let folder = pointed.flatMap { if case .folder = $0.target { return $0.id } else { return nil } }
-        guard folder != nil || takesFiles else { point(at: nil); return UICollectionViewDropProposal(operation: .forbidden) }
-        point(at: folder)
-        return UICollectionViewDropProposal(operation: .copy, intent: folder == nil ? .unspecified : .insertIntoDestinationIndexPath)
+        guard pointed != nil || takesFiles else { point(at: nil); return UICollectionViewDropProposal(operation: .forbidden) }
+        point(at: pointed?.id)
+        return UICollectionViewDropProposal(operation: .copy, intent: into)
     }
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
         let session = coordinator.session
         let dock = edgeDock(session, in: collectionView), pointed = container(at: session, in: collectionView)
-        endDrop()
-        guard currentRows else { return }
+        let gapped = gap != nil
+        if !gapped { endDrop() } else { point(at: nil); setDock(nil); refuse(nil) }
+        guard currentRows else { endDrop(); return }
         if session.localDragSession != nil {
-            guard isOwn(session) else { return }
-            if let dock { model.openLoopingPicture(dock.entry, dock: dock.side); return }
+            guard isOwn(session) else { endDrop(); return }
+            if let dock { endDrop(); model.openLoopingPicture(dock.entry, dock: dock.side); return }
             let rows = model.draggedEntries
             let effect = effect(pointed?.target)
             switch effect {
-            case .none: return
-            case .arrange: arrange(rows, at: coordinator.destinationIndexPath)
-            case .move(let target): land(coordinator, on: pointed?.id); model.drop(rows, on: target, copy: false)
-            case .copy(let target): land(coordinator, on: pointed?.id); model.drop(rows, on: target, copy: true)
+            case .none: endDrop()
+            case .arrange: dropIntoGap(rows, coordinator)
+            case .move(let target): land(coordinator, on: pointed?.id); endDrop(); model.drop(rows, on: target, copy: false)
+            case .copy(let target): land(coordinator, on: pointed?.id); endDrop(); model.drop(rows, on: target, copy: true)
             }
             return
         }
-        let target = pointed?.target ?? model.source.target
-        guard case .folder(let folder)? = target else { return }
+        guard let target = pointed?.target ?? (takesFiles ? model.source.target : nil) else { return }
         land(coordinator, on: pointed?.id)
-        importDropped(coordinator.items.map(\.dragItem.itemProvider), into: folder)
+        let files = coordinator.items.map(\.dragItem.itemProvider)
+        switch target {
+        case .folder(let folder): importDropped(files, into: folder, arrival: nil)
+        case .album(let album?): importDropped(files, into: model.creationTarget, arrival: model.arrival(in: album))
+        case .album(nil), .trash: return
+        }
     }
     /// The dragged pictures sink into the folder they were dropped on.
     private func land(_ coordinator: UICollectionViewDropCoordinator, on id: String?) {
@@ -272,17 +303,9 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
         let rect = pictureRect(cell).insetBy(dx: cell.bounds.width * 0.3, dy: cell.bounds.height * 0.3)
         for item in coordinator.items.prefix(20) { coordinator.drop(item.dragItem, intoItemAt: path, rect: rect) }
     }
-    /// Places the dragged items before the item now at `indexPath` (or after the section's last
-    /// item), switching the place to Manual order with an Undo.
-    private func arrange(_ items: [ExplorerEntry], at indexPath: IndexPath?) {
-        let target = indexPath.flatMap { shown.map.position(atOrAfter: .init(section: $0.section, item: $0.item)) }.map { shown.listing.items[$0].id }
-        let moving = items.map(\.id)
-        if let target, moving.contains(target) { return }
-        model.reorder(moving, before: target)
-    }
     /// Takes each dropped file into its own staging folder inside the load callback (the
     /// system deletes its copy afterwards), then imports them all and removes the staging.
-    private func importDropped(_ providers: [NSItemProvider], into target: FolderTarget) {
+    private func importDropped(_ providers: [NSItemProvider], into target: FolderTarget, arrival: JobReceiver?) {
         let origin = model.fileInteractionSession
         let collector = DropCollector()
         let group = DispatchGroup()
@@ -319,7 +342,7 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
                     self.model.notice = failure.map(FileJob.message) ?? "These items hold no file that can be saved here."
                     return
                 }
-                self.model.importURLs(urls, into: target, cleanup: urls.map { $0.deletingLastPathComponent() }, startedIn: origin)
+                self.model.importURLs(urls, into: target, cleanup: urls.map { $0.deletingLastPathComponent() }, startedIn: origin, completed: arrival)
                 if let failure { self.model.notice = "Some dropped items could not be read: " + FileJob.message(failure) }
             }
         }

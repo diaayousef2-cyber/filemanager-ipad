@@ -17,14 +17,14 @@ struct NewLinkSheet: View {
             if mirror { center.addMirror(url, to: id) } else { center.relink(id, to: url) }
             dismiss()
         }) {
-            Form {
+            CardForm {
                 Section {
                     TextField("https://…", text: $text, axis: .vertical).lineLimit(1...4).focused($typing)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("download.newLink")
                     PasteButton(payloadType: String.self) { texts in
                         let first = texts.first ?? ""
                         Task { @MainActor in text = LinkBatch.links(in: first).links.first?.absoluteString ?? first }
-                    }.buttonBorderShape(.capsule).tint(Design.accent)
+                    }.buttonBorderShape(.capsule).tint(Design.accent).fixedSize()
                     if center.records[id]?.kind == .file { Toggle("Keep the present link and use this one when it fails", isOn: $mirror) }
                 } footer: {
                     Text("What is already there is compared with the new place first. If it is another file, nothing is overwritten.")
@@ -48,7 +48,7 @@ struct DownloadLoginSheet: View {
             center.signIn(DownloadLogin(user: user, password: password), for: id)
             dismiss()
         }) {
-            Form {
+            CardForm {
                 Section {
                     TextField("User name", text: $user).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Password", text: $password).textContentType(.password)
@@ -72,7 +72,7 @@ struct RenameDownloadSheet: View {
             center.rename(id, to: trimmed)
             dismiss()
         }) {
-            Form { Section { TextField("Name", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled() } footer: { Text("The finished file gets this name.") } }
+            CardForm { Section { TextField("Name", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled() } footer: { Text("The finished file gets this name.") } }
         }
         .onAppear { original = center.entry(id)?.name ?? ""; name = original }
     }
@@ -90,7 +90,7 @@ struct StartLaterSheet: View {
             for id in ids { center.schedule(id, at: date) }
             done(); dismiss()
         }) {
-            Form {
+            CardForm {
                 Section { DatePicker("Start", selection: $date, in: Date()..., displayedComponents: [.date, .hourAndMinute]).datePickerStyle(.graphical) } footer: {
                     Text("The app has to be open then, or still at work in the background. Otherwise it starts when you open it.")
                 }
@@ -109,7 +109,7 @@ struct DownloadStatisticsView: View {
     var body: some View {
         let numbers = center.statistics, days = recent(numbers), week = days.suffix(7).reduce(0) { $0 + $1.bytes }
         PanelSheet("Statistics", size: .standard, close: .close) {
-            List {
+            CardList {
                 Section {
                     TileGrid {
                         StatTile("Today", text: Format.bytes(numbers.bytes(on: Date())), value: Double(numbers.bytes(on: Date())), symbol: "sun.max")

@@ -139,9 +139,9 @@ struct KindOrderEditor: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
         @Bindable var model = model
-        List {
+        CardList(tint: Design.Topic.text.color) {
             Section {
-                Toggle("Group by Kind", isOn: $model.groupByKind)
+                SettingToggle("Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2", isOn: $model.groupByKind)
             } footer: {
                 Text("Folders and files appear in sections by kind, in the order below. Tap a section header in a folder to fold it.")
             }

@@ -66,7 +66,7 @@ struct PictureGroupsPanel: View {
     private func askName() { name = PictureGroups.suggestedName(model.pictureGroups); naming = true }
 
     private var list: some View {
-        List {
+        CardList {
             if query.isEmpty {
                 Section {
                     Button { askName() } label: {

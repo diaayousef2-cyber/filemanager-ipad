@@ -158,13 +158,4 @@ public enum ExportPlanning {
         guard value > 0 else { return 0 }
         return value < Double(Int64.max) ? Int64(value) : .max
     }
-
-    // Kept while the encoder migrates to the lazy plan in the next change.
-    public static func gifTimes(duration: Double, settings: GIFExportSettings) -> [Double] {
-        GIFFramePlan(duration: duration, settings: settings)?.map(\.sourceTime) ?? []
-    }
-    public static func gifDelay(settings: GIFExportSettings) -> Double {
-        let fps = min(50, max(1, settings.frameRate.isFinite ? settings.frameRate : 15))
-        return (100 / fps).rounded() / 100
-    }
 }

@@ -69,7 +69,7 @@ extension ExplorerCoordinator {
     static func outline(of cell: ExplorerTileCell) -> UIPreviewParameters {
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(roundedRect: cell.contentView.bounds, cornerRadius: cell.shown?.style.gallery == true ? Design.Radius.small : Design.Radius.tile + 6)
+        parameters.visiblePath = UIBezierPath(roundedRect: cell.contentView.bounds, cornerRadius: cell.shown?.style.gallery == true ? Design.Radius.small : Design.Radius.card)
         return parameters
     }
 

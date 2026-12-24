@@ -142,7 +142,7 @@ extension AppModel {
             return (id, path)
         }, uniquingKeysWith: { first, _ in first })
         guard !Task.isCancelled, token == epoch, !inVault else { throw FMError.locked }
-        if !locations.isEmpty { changeAlbum(id) { $0.reconnect(locations) }; await playlistSave?.value }
+        if !locations.isEmpty { changeAlbum(id, undoable: false) { $0.reconnect(locations) }; await playlistSave?.value }
         return locations.count
     }
 

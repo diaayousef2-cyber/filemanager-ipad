@@ -38,6 +38,8 @@ extension Design {
         static let track = Animation.interactiveSpring(duration: 0.14)
         /// A bar or ring reaches its next value.
         static let progress = Animation.smooth(duration: 0.5)
+        /// Something large and slow: a level rises, a chart grows out of nothing.
+        static let fill = Animation.spring(duration: 0.9, bounce: 0.08)
         /// Content gives way to other content without moving.
         static let fade = Animation.easeOut(duration: fadeDuration)
         static let fadeDuration = 0.18
@@ -101,9 +103,10 @@ private struct Entrance: ViewModifier {
         content
             .opacity(shown ? 1 : 0)
             .offset(y: shown || reduceMotion ? 0 : y)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.97)
             .onAppear {
                 guard !shown else { return }
-                let delay = Double(min(max(0, index), 8)) * Design.Motion.step
+                let delay = Double(min(max(0, index), 12)) * Design.Motion.step
                 withAnimation((reduceMotion ? Design.Motion.fade : Design.Motion.move).delay(reduceMotion ? 0 : delay)) { shown = true }
             }
     }

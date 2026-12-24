@@ -22,11 +22,11 @@ extension ThumbnailLoader {
     static func supports(_ entry: ExplorerEntry) -> Bool {
         switch entry.kind {
         case .image, .video: return true
-        // Office and other documents use Quick Look in the public library; the private library
-        // renders PDFs itself. Text and web pages keep their icon: their Quick Look posters are
+        // Quick Look draws public documents; private ones, which it cannot read, show the picture or the
+        // first lines inside the file. Text and web pages keep their icon: their Quick Look posters are
         // mostly blank at tile size.
         case .pdf: return true
-        case .document: return entry.vaultID == nil
+        case .document: return entry.vaultID == nil || OfficePicture.supports(entry.ext)
         case .folder, .audio, .archive, .text, .html: return false
         }
     }

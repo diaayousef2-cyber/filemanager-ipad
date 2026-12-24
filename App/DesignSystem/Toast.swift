@@ -95,16 +95,16 @@ private struct ToastCapsule: View {
         HStack(spacing: Design.Space.m) {
             if let progress = toast.progress { ProgressRing(value: progress, size: 22) }
             else {
-                Image(systemName: toast.symbol).font(.body.weight(.semibold)).foregroundStyle(toast.tone.color).accessibilityHidden(true)
+                ToastBadge(symbol: toast.symbol, tint: toast.tone.color)
             }
             Text(toast.text).font(.subheadline.weight(.medium)).lineLimit(3).multilineTextAlignment(.leading)
             if let title = toast.actionTitle, let action = toast.action {
                 Button(title) { center.dismiss(toast.id); action() }.rowAction(prominent: true).accessibilityIdentifier("toast.action")
             }
         }
-        .padding(.leading, 18).padding(.trailing, toast.actionTitle == nil ? 18 : 8).padding(.vertical, toast.actionTitle == nil ? 14 : 4)
+        .padding(.leading, toast.progress == nil ? 9 : 16).padding(.trailing, toast.actionTitle == nil ? 20 : 8).padding(.vertical, toast.actionTitle == nil ? 8 : 4)
         .frame(minHeight: 50)
-        .floatingGlass(in: .rounded(25))
+        .floatingGlass(in: .rounded(26))
         .offset(pull)
         .gesture(
             DragGesture(minimumDistance: 6)
@@ -121,6 +121,21 @@ private struct ToastCapsule: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Dismiss") { center.dismiss(toast.id) }
+    }
+}
+
+/// The symbol lands with a small bounce as the toast arrives; a refusal shakes.
+private struct ToastBadge: View {
+    let symbol: String
+    let tint: Color
+    @State private var landed = 0
+    var body: some View {
+        Image(systemName: symbol).font(.callout.weight(.bold)).foregroundStyle(tint)
+            .symbolEffect(.bounce, value: landed)
+            .frame(width: 34, height: 34).background(tint.opacity(0.18), in: Circle())
+            .shake(tint == Design.accent ? 0 : landed)
+            .task { try? await Task.sleep(for: .milliseconds(220)); landed += 1 }
+            .accessibilityHidden(true)
     }
 }
 
@@ -144,12 +159,12 @@ struct NoticeBanner<Actions: View>: View {
                 .floatingGlass(in: .rounded(Design.Radius.panel))
         } else {
             row.padding(.horizontal, Design.Space.m).padding(.vertical, Design.Space.xs)
-                .background(tone.color.opacity(0.12), in: .rounded(Design.Radius.control))
+                .cardSurface(radius: Design.Radius.tile, tint: tone.color)
         }
     }
     private var row: some View {
         HStack(spacing: Design.Space.m) {
-            Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(tone.color).accessibilityHidden(true)
+            SymbolTile(symbol: symbol, tint: tone.color)
             VStack(alignment: .leading, spacing: Design.Space.xxs) {
                 Text(text).font(.subheadline.weight(.medium))
                 if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }

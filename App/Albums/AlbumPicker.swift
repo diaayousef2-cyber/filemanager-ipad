@@ -82,7 +82,7 @@ struct AlbumPicker: View {
     private var canCreate: Bool { if case .moveAlbums = purpose { return false } else { return true } }
 
     private func list(_ rows: [Row]) -> some View {
-        List {
+        CardList {
             Section {
                 if canCreate { Button { ask() } label: { RowLabel("New Album…", symbol: "plus") }.accessibilityIdentifier("album.destination.new") }
                 else { Button { choose(nil) } label: { RowLabel("Albums", detail: "The top level", symbol: "rectangle.stack") }.accessibilityIdentifier("album.destination.top") }
@@ -113,6 +113,7 @@ struct AlbumPicker: View {
             }
             .padding(Design.Space.l)
         }
+        .pageBackground()
         .safeAreaInset(edge: .bottom) {
             Group {
                 if canCreate { Button("New Album", systemImage: "plus") { ask() }.primaryAction().accessibilityIdentifier("album.destination.new") }
@@ -128,7 +129,8 @@ struct AlbumPicker: View {
                 Text(row.album.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
                 Text(detail(row)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            .contentShape(Rectangle())
+            .padding(Design.Space.m)
+            .cardSurface(tint: holdsAll(row.album) ? Design.success : row.album.display.tint?.color ?? Design.accent)
         }
         .buttonStyle(.pressCard).disabled(blocked(row.album))
         .accessibilityElement(children: .combine).accessibilityIdentifier("album.destination." + row.album.id.uuidString)

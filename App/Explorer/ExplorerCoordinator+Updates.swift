@@ -30,6 +30,7 @@ extension ExplorerCoordinator {
         // already cleared its picks, and is not changed during a view update.
         if !new.holdPicks, holding { endHold(clearingPicks: false) }
 
+        if elsewhere || boundary { gap = nil; gapSettling = false; refusedSpot = nil }
         if elsewhere {
             // The new title shows at once, its rows when they are read.
             shown = Shown(context: new.context, layout: new.layout, collapsed: new.collapsed)
@@ -94,7 +95,7 @@ extension ExplorerCoordinator {
     /// The picture's place in a cell.
     func pictureRect(_ cell: UICollectionViewCell) -> CGRect {
         guard let tile = cell as? ExplorerTileCell else {
-            let side: CGFloat = 44, x = Design.Space.l, rightToLeft = cell.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let side: CGFloat = 46, x = Design.Space.l, rightToLeft = cell.effectiveUserInterfaceLayoutDirection == .rightToLeft
             return CGRect(x: rightToLeft ? cell.bounds.width - x - side : x, y: (cell.bounds.height - side) / 2, width: side, height: side)
         }
         if tile.shown?.style.gallery == true { return cell.bounds }
@@ -154,6 +155,16 @@ extension ExplorerCoordinator {
 
         let map = relisted || folded ? listing.map(folded: state.collapsed) : shown.map
         let next = Shown(listing: listing, map: map, context: state.context, layout: state.layout, collapsed: state.collapsed, arrived: true)
+        if gap != nil {
+            // Dropped into the gap, the new order looks as the rows already stand. Anything else that changes closes it.
+            let settled = gapSettling && relisted
+            gapArrived()
+            if settled, !resized, !relaid {
+                shown = next
+                UIView.performWithoutAnimation { collectionView.reloadData(); collectionView.layoutIfNeeded() }
+                reconfigureHeaders(); return
+            }
+        }
         if !resized, !relaid {
             var step: ListingChange?
             if !relisted { step = ListingChange.folding(shown.map, map) }

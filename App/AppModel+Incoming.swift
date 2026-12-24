@@ -9,7 +9,8 @@ extension AppModel {
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path
         let privateRoot = vault.root.standardizedFileURL.resolvingSymlinksInPath().path
         guard path != privateRoot, !path.hasPrefix(privateRoot + "/") else { return }
-        guard path.hasPrefix(root) else { importURLs([url]); return }
+        // A copy iPadOS left in the inbox is removed once it is in the library; an original elsewhere never is.
+        guard path.hasPrefix(root) else { importURLs([url], cleanup: [url], completed: arrival(in: creationAlbum)); return }
         let relative = String(path.dropFirst(root.count))
         guard !inVault, !unlockPrompt, (try? PathPolicy.validate(relative)) != nil else { return }
         // Revealing a parent and opening its child is one navigation intent. Starting a

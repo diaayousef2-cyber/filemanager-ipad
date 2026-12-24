@@ -29,7 +29,7 @@ struct CommandPalette: View {
         let text = query.trimmingCharacters(in: .whitespaces), commands = matches(text), items = found.map { Row($0, model) }, rows = commands + items
         PanelSheet("Command Palette", size: .small, close: .close) {
             ScrollViewReader { reader in
-                List {
+                CardList {
                     if rows.isEmpty { NoResults(query: text).listRowBackground(Color.clear) }
                     if !commands.isEmpty { section(items.isEmpty ? nil : "Actions", commands, rows) }
                     if !items.isEmpty { section("Files & Folders", items, rows) }
@@ -99,7 +99,7 @@ struct CommandPalette: View {
         guard text.count > 1 else { found = []; return }
         do {
             try await Task.sleep(for: .milliseconds(160))
-            let entries = try await SearchSource.find(ItemQuery(text: text), privately: model.listsVault, vault: model.vault, store: model.publicStore)
+            let entries = try await SearchSource.find(ItemQuery(text: text), privately: model.listsVault, vault: model.vault, store: model.publicStore, hidden: model.showHiddenFiles)
             let best = try await BackgroundWork.run {
                 entries.compactMap { entry in FuzzyMatch.score(entry.name, text).map { (entry, $0 + (entry.folder ? 40 : 0)) } }.sorted { $0.1 > $1.1 }.prefix(20).map(\.0)
             }

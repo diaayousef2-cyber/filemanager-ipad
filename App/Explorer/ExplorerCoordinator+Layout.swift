@@ -18,7 +18,7 @@ extension ExplorerCoordinator {
         }
         configuration.boundarySupplementaryItems = [item(ExplorerHeader.height(traits: traits, levels: model.source.path.count), Self.titleKind, .top)]
         if state.isLibraryRoot {
-            configuration.boundarySupplementaryItems.append(item(state.layout == .list ? 92 : state.style.tileSize + 60, Self.rootFooterKind, .bottom))
+            configuration.boundarySupplementaryItems.append(item(150, Self.rootFooterKind, .bottom))
         }
         return configuration
     }
@@ -30,14 +30,30 @@ extension ExplorerCoordinator {
         let kind = info?.kind, width = environment.container.effectiveContentSize.width
         if state.gallery, let kind, kind == .image || kind == .video { return gallerySection(kind: kind, titled: titled, width: width) }
 
-        let fit = TileFit(width: width, wanted: state.style.tileSize, spacing: TileMetrics.spacing, inset: TileMetrics.inset)
-        tileSide = fit.side
+        let fit = Self.fit(shown.map.sections[index].rows.count, width: width, wanted: state.style.tileSize)
+        tileSides[state.gallery ? kind : nil] = fit.side
         // Folders by themselves are lower: they are drawn wider than high.
         let height = TileMetrics.tileHeight(side: fit.side, folders: state.gallery && kind == .folder, style: state.style, traits: environment.traitCollection)
         let section = grid(columns: fit.columns, width: fit.side, height: height, gap: TileMetrics.spacing)
-        section.contentInsets = NSDirectionalEdgeInsets(top: titled ? 0 : Design.Space.s, leading: TileMetrics.inset, bottom: Design.Space.l, trailing: TileMetrics.inset)
-        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader()] }
+        // Room for a selected or pointed tile, which is a little larger than its frame.
+        section.contentInsets = NSDirectionalEdgeInsets(top: titled ? 6 : Design.Space.s, leading: TileMetrics.inset, bottom: Design.Space.l, trailing: TileMetrics.inset)
+        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader(Self.headerScale(state.style.tileSize))] }
         return section
+    }
+    /// A few tiles take the whole width, up to about half as large again as wanted: a page with four folders is no empty page.
+    static func fit(_ count: Int, width: CGFloat, wanted: Double) -> TileFit {
+        let usual = TileFit(width: width, wanted: wanted, spacing: TileMetrics.spacing, inset: TileMetrics.inset)
+        guard count > 0, count < usual.columns else { return usual }
+        let largest = min(340, max(wanted, 150) * 1.6)
+        var best = usual
+        while best.columns > max(2, count) {
+            let room = width - TileMetrics.inset * 2, columns = best.columns - 1
+            let side = (room - TileMetrics.spacing * CGFloat(columns - 1)) / CGFloat(columns)
+            guard side <= largest else { break }
+            best = TileFit(width: width, wanted: side - 0.5, spacing: TileMetrics.spacing, inset: TileMetrics.inset)
+            if best.columns > columns { break }
+        }
+        return best
     }
     /// Photos, GIFs and videos: square pictures fill their cells and almost touch.
     /// With large video tiles, videos are about one and a half times as large.
@@ -48,7 +64,7 @@ extension ExplorerCoordinator {
         gallerySides[kind] = side
         let section = grid(columns: fit.columns, width: fit.side, height: side, gap: gap)
         section.contentInsets = NSDirectionalEdgeInsets(top: titled ? gap : gap * 2, leading: gap * 2, bottom: Design.Space.l, trailing: gap * 2)
-        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader()] }
+        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader(Self.headerScale(state.style.tileSize))] }
         return section
     }
     private func grid(columns: Int, width: CGFloat, height: CGFloat, gap: CGFloat) -> NSCollectionLayoutSection {
@@ -66,13 +82,13 @@ extension ExplorerCoordinator {
         list.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeActions(indexPath, leading: false) }
         list.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeActions(indexPath, leading: true) }
         // Lines start where the names do.
-        list.separatorConfiguration.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: Design.Space.l + 58, bottom: 0, trailing: 0)
+        list.separatorConfiguration.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: Design.Space.l + 62, bottom: 0, trailing: 0)
         let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
         if !titled { section.contentInsets.top = first ? Design.Space.s : 0 }
         return section
     }
-    private static func pinnedHeader() -> NSCollectionLayoutBoundarySupplementaryItem {
-        let item = NSCollectionLayoutBoundarySupplementaryItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .estimated(52)),
+    private static func pinnedHeader(_ scale: CGFloat = 1) -> NSCollectionLayoutBoundarySupplementaryItem {
+        let item = NSCollectionLayoutBoundarySupplementaryItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .estimated(48 * scale)),
                                                                elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
         item.pinToVisibleBounds = true
         return item

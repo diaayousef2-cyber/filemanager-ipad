@@ -129,7 +129,9 @@ struct AlbumCoverImage: View {
 struct AlbumToolbarButton: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        Button { model.showAlbums() } label: { Label("Albums", systemImage: "rectangle.stack") }
-            .accessibilityLabel("Albums").accessibilityIdentifier("playlists.open")
+        let shown = model.destination == .albums
+        Button { Haptics.select(); model.toggleAlbums() } label: { Label("Albums", systemImage: shown ? "rectangle.stack.fill" : "rectangle.stack").contentTransition(.symbolEffect(.replace)) }
+            .tint(shown ? Design.accent : nil)
+            .accessibilityLabel(shown ? "Close albums" : "Albums").accessibilityAddTraits(shown ? .isSelected : []).accessibilityIdentifier("playlists.open")
     }
 }

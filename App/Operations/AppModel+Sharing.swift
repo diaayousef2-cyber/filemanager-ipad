@@ -1,99 +1,8 @@
-import SwiftUI
-import UniformTypeIdentifiers
+import Foundation
 import FileManagerCore
 
-/// Archives, sharing and decrypted exports, as jobs.
+/// Sharing, and readable copies of private files for it.
 extension AppModel {
-    // MARK: Archives
-
-    func compress(_ entries: [ExplorerEntry], name: String) {
-        let items = entries.filter { !$0.inTrash && $0.id != Self.publicMirrorID }
-        guard let first = items.first else { return }
-        guard items.allSatisfy({ ($0.vaultID != nil) == (first.vaultID != nil) }) else {
-            notice = "Choose items from a single library to make an archive."; return
-        }
-        var archive = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if archive.isEmpty { archive = items.count == 1 ? items[0].name : "Archive" }
-        if ExplorerArrangement.pathExtension(archive) != "zip" { archive += ".zip" }
-        do { try PathPolicy.filename(archive); try PathPolicy.filename((archive as NSString).deletingPathExtension) }
-        catch { notice = FileJob.message(error); return }
-        let privateMode = inVault, encrypted = first.vaultID != nil, parent = first.parentID, name = archive, session = privateAlbumSession
-        startJob("Compressing " + Self.count(items.count, "item"), symbol: "archivebox") { job in
-            var witnesses: [String: PublicFileIdentity] = [:]
-            let change: ReversibleChange
-            if encrypted {
-                guard let session else { throw FMError.locked }
-                // Plaintext exists only in protected, app-private staging for the
-                // duration of the zip, then the archive is encrypted into the library.
-                let staging = try StagingArea.freshURL()
-                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-                defer { try? FileManager.default.removeItem(at: staging) }
-                let stem = (name as NSString).deletingPathExtension
-                let container = staging.appendingPathComponent(stem.isEmpty ? "Archive" : stem, isDirectory: true)
-                try FileManager.default.createDirectory(at: container, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-                try await self.materializeVault(items, into: container, session: session)
-                let zip = try await BackgroundWork.run { try PublicStore.zip(container, into: staging) }
-                let made = try await self.vault.importFile(zip, name: name, parent: parent, session: session)
-                change = .vaultAdded([made.id]); self.reveal(made.id.uuidString, of: job)
-            } else {
-                let paths = try items.map { entry -> String in
-                    _ = try self.publicExportURL(entry); guard let path = entry.publicPath else { throw FMError.invalidPath }; return path
-                }
-                guard let first = paths.first else { throw FMError.invalidPath }
-                let receipt = try await self.publicStore.compressPublication(paths, in: PublicStore.parent(of: first), name: name), made = receipt.path
-                witnesses[made] = receipt.identity
-                change = .publicAdded([made]); self.reveal(made, of: job)
-            }
-            if job.privateLibrary == self.inVault { self.selecting = false }
-            let undo = self.recordUndo("Compress", privateLibrary: privateMode, [change], publicIdentities: witnesses)
-            self.announce(job, "Created “" + name + "”", symbol: "archivebox.fill", undo: undo)
-        }
-    }
-    /// Extracts an archive into a new folder beside it, or into `target`.
-    func extract(_ entry: ExplorerEntry, into target: FolderTarget? = nil) {
-        guard entry.kind == .archive, !entry.inTrash else { return }
-        let stem = (entry.name as NSString).deletingPathExtension
-        let name = stem.isEmpty ? "Archive" : stem, privateMode = inVault, session = privateAlbumSession
-        do { try PathPolicy.filename(name) } catch { notice = FileJob.message(error); return }
-        startJob("Extracting “" + entry.name + "”", symbol: "archivebox") { job in
-            var witnesses: [String: PublicFileIdentity] = [:]
-            let change: ReversibleChange
-            if let id = entry.vaultID {
-                guard let session else { throw FMError.locked }
-                let staging = try StagingArea.freshURL()
-                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-                defer { try? FileManager.default.removeItem(at: staging) }
-                let source = staging.appendingPathComponent("Source." + entry.ext)
-                let reader = try await self.vault.reader(for: id, session: session, expectedStorage: entry.storage)
-                do { try await BackgroundWork.run { try Self.write(reader, to: source) } }
-                catch { await self.vault.release(reader); throw error }
-                await self.vault.release(reader)
-                let output = staging.appendingPathComponent(name, isDirectory: true)
-                try await BackgroundWork.run { try ArchiveEngine.extract(url: source, destination: output) }
-                var parent = entry.parentID
-                if case .vaultFolder(let chosen)? = target { parent = chosen }
-                let folder = try await self.importVaultFolder(output, parent: parent, session: session)
-                change = .vaultAdded(UUID(uuidString: folder).map { [$0] } ?? []); self.reveal(folder, of: job)
-            } else if let path = entry.publicPath {
-                let url = try self.publicExportURL(entry)
-                var folder = PublicStore.parent(of: path)
-                if case .publicFolder(let chosen)? = target { folder = chosen }
-                let staging = try StagingArea.freshURL()
-                defer { try? FileManager.default.removeItem(at: staging) }
-                let output = staging.appendingPathComponent(name, isDirectory: true)
-                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-                try await BackgroundWork.run { try ArchiveEngine.extract(url: url, destination: output) }
-                let receipt = try await self.publicStore.adoptPublication(output, named: name, in: folder), made = receipt.path
-                witnesses[made] = receipt.identity
-                change = .publicAdded([made]); self.reveal(made, of: job)
-            } else { return }
-            let undo = self.recordUndo("Extract", privateLibrary: privateMode, [change], publicIdentities: witnesses)
-            self.announce(job, "Extracted “" + entry.name + "”", symbol: "archivebox", undo: undo)
-        }
-    }
-
-    // MARK: Sharing and exporting
-
     /// Resolve a visible original, not a virtual mirror or a Finder replacement
     /// now occupying a previously selected public path.
     func publicExportURL(_ entry: ExplorerEntry) throws -> URL {
@@ -115,7 +24,7 @@ extension AppModel {
                 let urls = try items.map(publicExportURL)
                 sheet = .share(urls)
             }
-            catch { notice = error.localizedDescription }
+            catch { notice = FileJob.message(error) }
             return
         }
         prepareShare(items, stripMetadata: true)
@@ -189,22 +98,30 @@ extension AppModel {
             self.sheet = .share(urls); published = true
         }
     }
-    /// Exports decrypted copies of private items into My Files → Downloads.
+    /// Exports decrypted copies of private items into My Files → Downloads. Each one appears there when it is complete.
     func exportDecrypted(_ entries: [ExplorerEntry]) {
         let items = entries.filter { $0.vaultID != nil && !$0.inTrash }
         guard !items.isEmpty, let session = privateAlbumSession else { return }
         let origin = fileInteractionSession
-        startJob("Exporting " + Self.count(items.count, "item"), symbol: "lock.open") { job in
-            let staging = try StagingArea.freshURL()
-            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-            defer { try? FileManager.default.removeItem(at: staging) }
-            for url in try await self.materializeVault(items, into: staging, session: session, durable: true) {
+        startJob("Exporting " + Format.count(items.count, "item"), symbol: "lock.open") { job in
+            let ledger = UndoLedger(self, "Export")
+            defer { ledger.record() }
+            var done = 0
+            for (index, item) in items.enumerated() {
                 try Task.checkCancellation()
                 guard self.fileInteractionSession == origin else { throw CancellationError() }
-                try await self.publicStore.adopt(url, named: url.lastPathComponent, in: "Downloads")
+                job.step(item.name, done: index, of: items.count)
+                let staging = try StagingArea.freshURL()
+                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+                defer { try? FileManager.default.removeItem(at: staging) }
+                do {
+                    guard let url = try await self.materializeVault([item], into: staging, session: session, durable: true).first else { throw FMError.invalidData }
+                    guard self.fileInteractionSession == origin else { throw CancellationError() }
+                    ledger.added(try await self.publicStore.adoptPublication(url, named: url.lastPathComponent, in: "Downloads")); done += 1
+                } catch { if Self.stopsJob(error) { throw error }; job.fail(item.name, error) }
             }
             if job.privateLibrary == self.inVault { self.selecting = false }
-            self.announce(job, "Exported " + Self.count(items.count, "item") + " to My Files → Downloads", symbol: "square.and.arrow.up.fill", undo: nil)
+            self.announce(job, "Exported " + Format.count(done, "item") + " to My Files → Downloads", symbol: "square.and.arrow.up.fill", undo: ledger.record())
         }
     }
     /// Writes decrypted copies of private items (and folder contents) into `directory`.

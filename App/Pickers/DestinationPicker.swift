@@ -41,7 +41,7 @@ struct DestinationPicker: View {
                 }
                 folders
             }
-            .background(Design.canvas)
+            .pageBackground()
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search folders")
             .safeAreaInset(edge: .bottom) { footer }
             .alert("New folder", isPresented: $naming) {
@@ -66,7 +66,7 @@ struct DestinationPicker: View {
     // MARK: Folders
 
     private var folders: some View {
-        List {
+        CardList {
             if trimmed.isEmpty {
                 let recent = model.recentDestinations.filter { $0.privateLibrary == model.inVault }
                 if !recent.isEmpty {
@@ -236,7 +236,7 @@ private struct FolderRow: View {
                 .accessibilityHint(blocked ? "A folder cannot go into itself." : "Chooses this folder.").accessibilityIdentifier(identifier)
         }
         .padding(.leading, CGFloat(min(depth, 12)) * 18)
-        .listRowBackground(chosen ? Design.accent.opacity(0.12) : nil)
+        .listRowBackground(chosen ? Design.accent.opacity(0.16) : Design.panel)
     }
     private func disclosure(_ expand: @escaping () -> Void) -> some View {
         let turned = open == true
@@ -249,7 +249,7 @@ private struct FolderRow: View {
     }
     private var label: some View {
         HStack(spacing: Design.Space.s) {
-            Image(systemName: symbol).foregroundStyle(blocked ? Color.secondary : Design.accent).frame(width: 26)
+            SymbolTile(symbol: symbol, tint: blocked ? Design.Topic.calm.color : Design.accent, filled: chosen)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).foregroundStyle(.primary).lineLimit(1)
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }

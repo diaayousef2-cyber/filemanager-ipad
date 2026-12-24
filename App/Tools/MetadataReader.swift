@@ -229,22 +229,13 @@ enum MetadataReader {
         }
     }
     private static func archive(_ file: OpenFile) async throws -> [InfoGroup] {
-        guard let url = file.url else { return [InfoGroup(title: "Archive", rows: [InfoRow(label: "Contents", value: "Extract to see the contents")])] }
         do {
-            return try await BackgroundWork.run {
-                let members = try ArchiveEngine.walk(url: url)
-                var files = 0, bytes: Int64 = 0
-                for member in members where !member.directory {
-                    try Task.checkCancellation()
-                    let size = bytes.addingReportingOverflow(member.size)
-                    guard member.size >= 0, !size.overflow else { throw FMError.tooLarge }
-                    files += 1; bytes = size.partialValue
-                }
-                return [InfoGroup(title: "Archive", rows: [
-                    InfoRow(label: "Contains", value: AppModel.count(files, "file") + ", " + AppModel.count(members.count - files, "folder")),
-                    InfoRow(label: "Expanded size", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-                ])]
-            }
+            let contents = try await BackgroundWork.run { try ArchiveView.Contents(file) }
+            guard let members = contents.members else { return [InfoGroup(title: "Archive", rows: [InfoRow(label: "Contents", value: "Extract to see the contents")])] }
+            return [InfoGroup(title: "Archive", rows: [
+                InfoRow(label: "Contains", value: Format.count(contents.files, "file") + ", " + Format.count(members.count - contents.files, "folder")),
+                InfoRow(label: "Expanded size", value: Format.bytes(contents.bytes))
+            ])]
         } catch is CancellationError { throw CancellationError() }
         catch { return [InfoGroup(title: "Archive", rows: [InfoRow(label: "Contents", value: FileJob.message(error))])] }
     }
@@ -264,7 +255,7 @@ enum MetadataReader {
         guard file.entry.size <= 8 * 1_048_576 else { return [] }
         let counts: (lines: Int, words: Int, characters: Int)? = try await BackgroundWork.run {
             let data = try file.data(limit: 8 * 1_048_576)
-            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { return nil }
+            guard let text = TextDraft.decode(data)?.text else { return nil }
             var words = 0
             text.enumerateSubstrings(in: text.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, stop in
                 if Task.isCancelled { stop = true } else { words += 1 }

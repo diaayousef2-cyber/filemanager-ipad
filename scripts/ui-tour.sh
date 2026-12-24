@@ -15,11 +15,13 @@ for path in "$@"; do
   rm -rf "${work:?}/$path"
   if [ -e "$path" ]; then mkdir -p "$(dirname "$work/$path")"; cp -r "$path" "$work/$path"; fi
 done
+# How a tour runs belongs to it: the only file of .github that is taken from here.
+cp .github/workflows/screens.yml "$work/.github/workflows/screens.yml"; cp scripts/tour.sh "$work/scripts/tour.sh"
 rm -rf "$work/audit" "$work/docs" "$work/.claude" "$work/report.txt"; find "$work" -name '*.md' -not -path '*/.git/*' -delete
 python - "$work" "$scope" <<'PY'
 import pathlib, sys
 names = [n.strip() for n in sys.argv[2].split(",") if n.strip()]
-pathlib.Path(sys.argv[1], "scripts/tour-scope.txt").write_text(",".join("FileManagerUITests/" + n for n in names) + "\n", newline="\n")
+pathlib.Path(sys.argv[1], "scripts/tour-scope.txt").write_text(",".join(n if n.startswith("FileManagerTests/") else "FileManagerUITests/" + n for n in names) + "\n", newline="\n")
 PY
 cd "$work"; mail=$(git log -1 --format=%ae)
 git add -A 2>/dev/null; git -c user.name='File Manager Reviewer' -c user.email="$mail" commit -qm "Screen tour: $area"
@@ -35,6 +37,7 @@ for try in 1 2 3 4 5 6 7 8; do
   sleep 60; gh run rerun "$id" -R $repo; sleep 20
 done
 echo "tour: $(gh run view "$id" -R $repo --json conclusion -q .conclusion)"
+for part in tour-build tour-look tour-units; do gh run download "$id" -R $repo -n $part -D "$out/$part" 2>/dev/null || true; done
 gh run download "$id" -R $repo -n tour -D "$out" || { echo "no pictures; build log:"; gh run view "$id" -R $repo --log-failed | tail -40; exit 4; }
 python - "$out" <<'PY'
 # Gives the pictures the names of their steps, and prints compile errors and missing controls.

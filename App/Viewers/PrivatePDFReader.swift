@@ -8,40 +8,21 @@ import Vision
 struct PrivatePDFReader: View {
     let document: SeekablePrivatePDF
     @State private var page = 1
-    @State private var jump = false
-    @State private var input = ""
     @State private var reading = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         PrivatePDFPager(document: document, page: $page, reduceMotion: reduceMotion)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                HStack(spacing: 18) {
-                    Button { if page > 1 { page -= 1 } } label: { Image(systemName: "chevron.backward") }
-                        .accessibilityLabel("Previous page").disabled(page <= 1)
-                    Button { input = String(page); jump = true } label: {
-                        Text("Page \(page) of \(document.pageCount)").font(.callout.weight(.semibold)).monospacedDigit()
-                    }.accessibilityHint("Jump to a page")
-                    Button { if page < document.pageCount { page += 1 } } label: { Image(systemName: "chevron.forward") }
-                        .accessibilityLabel("Next page").disabled(page >= document.pageCount)
-                    Divider().frame(height: 20)
-                    Button { reading = true } label: { Image(systemName: "text.magnifyingglass") }
-                        .accessibilityLabel("Read or search this page")
-                }.buttonStyle(.borderless).padding(.horizontal).frame(maxWidth: .infinity, minHeight: 48).background(.bar)
-            }
-            .alert("Go to page", isPresented: $jump) {
-                TextField("1–\(document.pageCount)", text: $input).keyboardType(.numberPad)
-                Button("Go") { if let requested = PDFPageLayout.validPage(input, count: document.pageCount) { page = requested } }
-                    .disabled(PDFPageLayout.validPage(input, count: document.pageCount) == nil)
-                Button("Cancel", role: .cancel) {}
+                PageBar(page: $page, count: document.pageCount) {
+                    IconButton("Read or Search This Page", symbol: "text.magnifyingglass") { reading = true }
+                }
             }
             .sheet(isPresented: $reading) { PrivatePDFPageText(document: document, page: page) }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 Task { await document.dropCachedPages() }
             }
     }
-
-
 }
 
 /// Recognition is opt-in and limited to this page. The results and the user's
@@ -51,32 +32,31 @@ private struct PrivatePDFPageText: View {
     @State private var lines: [String]?
     @State private var query = ""
     @State private var failure: String?
-    @Environment(\.dismiss) private var dismiss
+    @State private var attempt = 0
     var body: some View {
-        NavigationStack {
-            Group {
-                if let lines {
-                    let matches = query.isEmpty ? lines : lines.filter { $0.localizedStandardContains(query) }
-                    if matches.isEmpty {
-                        if query.isEmpty { ContentUnavailableView("No readable text", systemImage: "text.viewfinder", description: Text("This page may contain only images.")) }
-                        else { ContentUnavailableView.search(text: query) }
-                    } else {
-                        ScrollView { Text(matches.joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding() }
-                    }
-                } else if let failure { ContentUnavailableView("Couldn’t read this page", systemImage: "text.viewfinder", description: Text(failure)) }
-                else { ProgressView("Reading this page…") }
-            }.appNavigationTitle("Page \(page) text").navigationBarTitleDisplayMode(.inline)
-                .searchable(text: $query, prompt: "Find text on this page")
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }.presentationDragIndicator(.visible)
-            .task(id: page) {
-                do {
-                    let image = try await document.image(page: page, pixels: 1792)
-                    var request = RecognizeTextRequest(); request.recognitionLevel = .accurate; request.automaticallyDetectsLanguage = true
-                    let results = try await request.perform(on: image, orientation: .up)
-                    try Task.checkCancellation(); lines = results.prefix(4096).compactMap { $0.topCandidates(1).first?.string }
-                } catch is CancellationError {} catch { if !Task.isCancelled { failure = error.localizedDescription } }
-            }
+        PanelSheet("Text of Page \(page)", close: .close) {
+            content.searchable(text: $query, prompt: "Find text on this page")
+        }
+        .task(id: attempt) { await read() }
+    }
+    @ViewBuilder private var content: some View {
+        if let lines {
+            let matches = query.isEmpty ? lines : lines.filter { $0.localizedStandardContains(query) }
+            if !matches.isEmpty {
+                ScrollView { Text(matches.joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding() }
+            } else if query.isEmpty { EmptyState("No readable text", symbol: "text.viewfinder", message: "This page may hold only pictures.") }
+            else { NoResults(query: query) }
+        } else if let failure { FailureState("Couldn’t read this page", message: failure) { self.failure = nil; attempt += 1 } }
+        else { LoadingState("Reading this page…") }
+    }
+    private func read() async {
+        do {
+            let image = try await document.image(page: page, pixels: 1792)
+            var request = RecognizeTextRequest(); request.recognitionLevel = .accurate; request.automaticallyDetectsLanguage = true
+            let results = try await request.perform(on: image, orientation: .up)
+            try Task.checkCancellation()
+            lines = results.prefix(4096).compactMap { $0.topCandidates(1).first?.string }
+        } catch is CancellationError {} catch { if !Task.isCancelled { failure = FileJob.message(error) } }
     }
 }
 

@@ -32,7 +32,7 @@ struct AlbumSource: ListingSource {
     var abilities: ListingAbilities {
         // The top level takes albums only.
         if id == nil { return model.clipboard?.entries.prefix(200).contains { $0.albumID != nil } == true ? [.paste] : [] }
-        return writable ? [.paste, .arrange, .group] : [.group]
+        return writable ? [.paste, .arrange, .group, .importFiles] : [.group]
     }
     var target: DropTarget? { id == nil || writable ? .album(id) : nil }
     func sectionTitle(_ kind: FileKind) -> String? { kind == .folder ? "Albums & Folders" : nil }
@@ -98,7 +98,7 @@ struct AlbumSource: ListingSource {
             guard let identity = ref.identity, let path = entry.publicPath, path != ref.path else { return nil }
             return (identity, path)
         }, uniquingKeysWith: { first, _ in first })
-        if !moves.isEmpty { model.changeAlbum(album.id) { $0.reconnect(moves) } }
+        if !moves.isEmpty { model.changeAlbum(album.id, undoable: false) { $0.reconnect(moves) } }
     }
     func lost() async -> Bool {
         guard let kept = model.breadcrumbs.firstIndex(where: { step in !model.playlists.contains { $0.id == step.albumID } }) else { return false }
@@ -213,13 +213,13 @@ struct AlbumSource: ListingSource {
 extension AlbumAppearance.Tint {
     var color: Color {
         switch self {
-        case .indigo: .indigo
-        case .teal: .teal
-        case .purple: .purple
-        case .orange: .orange
-        case .pink: .pink
-        case .blue: .blue
-        case .green: .green
+        case .indigo: Color(uiColor: Design.Palette.indigo.uiColor)
+        case .teal: Color(uiColor: Design.Palette.teal.uiColor)
+        case .purple: Color(uiColor: Design.Palette.purple.uiColor)
+        case .orange: Color(uiColor: Design.Palette.orange.uiColor)
+        case .pink: Color(uiColor: Design.Palette.pink.uiColor)
+        case .blue: Color(uiColor: Design.Palette.blue.uiColor)
+        case .green: Color(uiColor: Design.Palette.green.uiColor)
         }
     }
 }

@@ -128,14 +128,21 @@ extension UIResponder {
 /// A tile or row that gives under the finger. Its content moves, not the cell, whose place belongs to the layout.
 final class ExplorerTileCell: UICollectionViewCell {
     var shown: ExplorerCellState?
+    let press = PressState()
+    /// UIKit dims a dragged cell here; `ExplorerCellState.lifted` shows its place instead.
+    override func dragStateDidChange(_ dragState: UICollectionViewCell.DragState) {}
     override var isHighlighted: Bool {
         didSet {
             guard oldValue != isHighlighted, !Design.Motion.reduced else { return }
+            press.pressed = isHighlighted
             Design.Motion.animate(.quick) { self.contentView.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity }
         }
     }
 }
-final class ExplorerRowCell: UICollectionViewListCell { var shown: ExplorerCellState? }
+final class ExplorerRowCell: UICollectionViewListCell {
+    var shown: ExplorerCellState?
+    override func dragStateDidChange(_ dragState: UICollectionViewCell.DragState) {}
+}
 /// Hosts the big title, a section's header or the places under the root listing.
 final class ExplorerSupplement: UICollectionViewCell {
     let pin = PinState()

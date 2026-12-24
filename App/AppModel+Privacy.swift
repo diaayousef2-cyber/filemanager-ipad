@@ -145,7 +145,7 @@ extension AppModel {
         privateBrowser.setGlobalMute(muteAllMedia)
         self.privateBrowser = privateBrowser
         stepPublicAside()
-        activeExplorerDrag = nil; draggedEntries = []; dropConflicts()
+        activeExplorerDrag = nil; draggedEntries = []; dragRefusal = nil; dropConflicts()
         hasVault = true; inVault = true; breadcrumbs = []; destination = .files
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
         if clipboard?.vault == false { clipboard = nil }
@@ -268,7 +268,7 @@ extension AppModel {
         if inVault { parkedDocument = nil }
         // The private windows close with the library (sealed above, they reopen with it).
         stage.closePrivate()
-        activeExplorerDrag = nil; draggedEntries = []
+        activeExplorerDrag = nil; draggedEntries = []; dragRefusal = nil
         epoch = UUID(); operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true); dropConflicts(); recentDestinations.removeAll(where: \.privateLibrary); loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); loading = false; searching = false; closePreview()
         inVault = false; searchResults = nil; entries = []; breadcrumbs = []; sequence.reset(); unlockPrompt = false
         let closingBrowser = privateBrowser
@@ -283,7 +283,7 @@ extension AppModel {
         returnPublic()
         importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; DocumentPickerPresenter.shared.dismiss()
         presentationID = UUID()
-        ThumbnailLoader.shared.purge(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; Waveform.shared.clear()
+        ThumbnailLoader.shared.purge(); FolderPeeks.shared.forget(); StorageLook.shared.forget(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; Waveform.shared.clear()
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
         // Closing the preview above stopped the players, which noted their positions.
         let positions = ResumeCenter.shared.takePrivate()

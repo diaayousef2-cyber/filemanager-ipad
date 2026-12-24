@@ -61,6 +61,18 @@ else
        -resultBundlePath build/SimulatorTests.xcresult -parallel-testing-enabled NO
        CODE_SIGNING_ALLOWED=NO "${filter[@]}" test)
 fi
+watchers=()
+if [ "$suite" = FileManagerUITests ]; then
+  # A screen that never comes to rest must not cost the pictures of all the others: every test has its limit, and the
+  # whole run ends in time to save what there is. What the app was busy with is noted every minute.
+  cmd+=(-test-timeouts-enabled YES -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 420)
+  mkdir -p build/tour
+  ( sleep $((${FM_TOUR_MINUTES:-52} * 60)); stage "Out of time"; pkill -INT -f "xcodebuild .*FileManagerUITests" ) & watchers+=($!)
+  ( n=0; while sleep 45; do pid=$(pgrep -f "FileManager.app/FileManager" | head -1) || continue; n=$((n + 1)); sample "$pid" 2 -file "build/tour/busy-$n.txt" >/dev/null 2>&1 || true; done ) & watchers+=($!)
+  trap 'kill "$fixture_pid" "${watchers[@]}" 2>/dev/null || true' EXIT
+fi
+# After every failure xcodebuild gathers logs of the whole simulator, up to ten minutes each time.
+cmd+=(-collect-test-diagnostics never)
 stage "Starting $suite on $device_id"
 set +e
 "${cmd[@]}" 2>&1 | tee -a "$log" | awk 'NR==1 || /[Tt]est (Case|Suite|case|suite) |error:|[Tt]esting (failed|started)|\*\* / {print; fflush()}'

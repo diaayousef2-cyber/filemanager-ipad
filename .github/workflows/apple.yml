@@ -34,6 +34,8 @@ jobs:
           path: build/FileManager-unsigned.ipa
           if-no-files-found: error
   simulator-plan:
+    # Branches named ipa/... build the IPA alone.
+    if: ${{ !startsWith(github.ref, 'refs/heads/ipa/') }}
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -44,6 +46,8 @@ jobs:
           TEST_SCOPE: ${{ inputs.only }}
         run: echo "matrix=$(python3 scripts/simulator-matrix.py "$TEST_SCOPE")" >> "$GITHUB_OUTPUT"
   simulator-build:
+    # Branches named ipa/... build the IPA alone.
+    if: ${{ !startsWith(github.ref, 'refs/heads/ipa/') }}
     runs-on: xcode-27
     timeout-minutes: 70
     steps:

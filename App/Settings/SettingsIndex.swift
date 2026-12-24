@@ -32,15 +32,15 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
     var tint: Color {
         switch self {
-        case .appearance: .indigo
-        case .files: .blue
-        case .playback: .pink
-        case .downloads: .green
-        case .storage: .gray
-        case .duplicates: .teal
-        case .security: .purple
-        case .backup: .orange
-        case .device: .mint
+        case .appearance: Design.accent
+        case .files: Design.Topic.text.color
+        case .playback: Design.Topic.music.color
+        case .downloads: Design.Topic.downloads.color
+        case .storage: Design.Topic.storage.color
+        case .duplicates: Design.Topic.archives.color
+        case .security: Design.Topic.videos.color
+        case .backup: Design.Topic.documents.color
+        case .device: Design.Topic.calm.color
         }
     }
     /// Exists only inside the private library: the public area never hints at one.
@@ -61,6 +61,7 @@ struct SettingsEntry: Identifiable, Equatable, Sendable {
         .init(id: "files.size", title: "Thumbnail Size", page: .files, words: "icons tiles bigger smaller grid"),
         .init(id: "files.names", title: "Names on Photos and Videos", page: .files, words: "hide labels"),
         .init(id: "files.extensions", title: "File Extensions", page: .files, words: "show hide suffix"),
+        .init(id: "files.hidden", title: "Show Hidden Files", page: .files, words: "dot invisible system"),
         .init(id: "files.largeVideos", title: "Large Video Tiles", page: .files, words: "wide"),
         .init(id: "files.group", title: "Group by Kind", page: .files, words: "sections order folders photos videos kind order"),
         .init(id: "files.confirm", title: "Ask Before Deleting", page: .files, words: "confirm recently deleted trash"),

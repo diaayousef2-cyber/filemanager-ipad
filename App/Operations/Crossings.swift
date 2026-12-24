@@ -11,7 +11,7 @@ extension AppModel {
         let intoVault: Bool
         if case .vaultFolder = target { intoVault = true } else { intoVault = false }
         let verb = intoVault ? (copy ? "Encrypting a copy of " : "Moving ") : (copy ? "Decrypting a copy of " : "Moving ")
-        let title = verb + (items.count == 1 ? "“" + items[0].name + "”" : Self.count(items.count, "item")) + " to “" + destination + "”"
+        let title = verb + (items.count == 1 ? "“" + items[0].name + "”" : Format.count(items.count, "item")) + " to “" + destination + "”"
         let job = FileJob(title: title, symbol: intoVault ? "lock.doc" : "lock.open", privateLibrary: true, weight: .heavy)
         runCrossingJob(job) {
             switch target {
@@ -44,7 +44,7 @@ extension AppModel {
             // One pass over resume/album/dock references, not one full pass and save per path.
             if !result.removedSources.isEmpty {
                 do { try await self.relocatePublicReferences(result.removedSources.map { (from: $0, to: nil) }) }
-                catch { job.fail("Updating Public library references", error) }
+                catch { job.fail("Albums and playback positions", error) }
             }
             try Task.checkCancellation()
             guard token == self.epoch, self.inVault else { throw CancellationError() }
@@ -54,7 +54,7 @@ extension AppModel {
             self.reveal(result.vaultItems.last?.uuidString ?? result.publicPaths.last, of: job)
             // Some failures describe folder attributes rather than a failed file transfer;
             // subtracting every warning would undercount otherwise successful files.
-            self.announce(job, job.failures.isEmpty ? verb + Self.count(job.completed, "file") : "Transfer finished with issues",
+            self.announce(job, job.failures.isEmpty ? verb + Format.count(job.completed, "file") : "Transfer finished with issues",
                           symbol: "checkmark.circle.fill", undo: nil)
         }, ended: { [weak self] job, error in
             guard let self else { return }
@@ -80,7 +80,7 @@ extension AppModel {
         let listed = Set(operations.jobs.compactMap(\.crossingID))
         var offered: [FileJob] = []
         for crossing in pending where !listed.contains(crossing.id) {
-            let subject = crossing.topLevelCount == 1 ? "“" + crossing.firstName + "”" : Self.count(crossing.topLevelCount, "item")
+            let subject = crossing.topLevelCount == 1 ? "“" + crossing.firstName + "”" : Format.count(crossing.topLevelCount, "item")
             let verb = crossing.copy ? (crossing.direction == .intoVault ? "Encrypting a copy of " : "Decrypting a copy of ") : "Moving "
             let job = FileJob(title: verb + subject + " to “" + crossing.destination + "”", symbol: crossing.direction == .intoVault ? "lock.doc" : "lock.open",
                               privateLibrary: true, weight: .heavy)
@@ -94,7 +94,7 @@ extension AppModel {
         guard !offered.isEmpty else { return }
         let text = offered.count == 1 ? "A transfer did not finish." : "\(offered.count) transfers did not finish."
         showToast(text + " Nothing was lost.", symbol: "arrow.clockwise.circle", actionTitle: "Resume") { [weak self] in
-            guard let self else { return }
+            guard self != nil else { return }
             for job in offered where job.state == .paused { job.resumeAction?() }
         }
     }

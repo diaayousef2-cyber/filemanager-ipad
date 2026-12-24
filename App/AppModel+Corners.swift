@@ -57,14 +57,16 @@ extension AppModel {
             } catch {
                 // A draft must not vanish with the file it was written for.
                 guard origin == fileInteractionSession else { return }
-                if let note = parked.preview.note {
-                    do {
-                        try await saveGeneratedData(Data(note.utf8), name: "Recovered " + parked.entry.name, source: parked.entry, session: privateAlbumSession)
-                        notice = "“" + parked.entry.name + "” is no longer where it was. Your unsaved text was kept beside it as “Recovered " + parked.entry.name + "”."
-                        await refresh()
-                    } catch { parkedDocument = parked; notice = "“" + parked.entry.name + "” could not be opened again: " + FileJob.message(error) }
-                }
+                do { try await rescueDraft(parked.preview, of: parked.entry, because: "is no longer where it was") }
+                catch { parkedDocument = parked; notice = "“" + parked.entry.name + "” could not be opened again: " + FileJob.message(error) }
             }
         }
+    }
+    /// Keeps text that was typed and not saved as a file of its own beside the original.
+    func rescueDraft(_ draft: PreviewWorkspace, of entry: ExplorerEntry, because reason: String) async throws {
+        guard let note = draft.note else { return }
+        try await saveGeneratedData(Data(note.utf8), name: "Recovered " + entry.name, source: entry, session: privateAlbumSession)
+        notice = "“" + entry.name + "” " + reason + ". Your unsaved text was kept beside it as “Recovered " + entry.name + "”."
+        await refresh()
     }
 }

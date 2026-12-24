@@ -52,7 +52,7 @@ struct EditorView: View {
             } tools: {
                 VStack(spacing: 0) {
                     FilterPills(options: tools.map { .init(value: $0, title: $0.title, symbol: $0.symbol) }, selection: $tool).padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s)
-                    Form { page }.formStyle(.grouped)
+                    CardForm { page }.formStyle(.grouped)
                 }
             }
             .toolbar {
@@ -126,7 +126,7 @@ struct EditorView: View {
             ValueSlider("Color", value: $edits.saturation, in: 0...2, usual: 1, low: "drop", high: "drop.fill", format: Format.percent)
         } footer: { Text("Touch and hold the picture to see the original.") }
         if preview.canCompare {
-            Section { Toggle("Before and After", isOn: $compare.animation(Design.Motion.resolved(Design.Motion.quick))) }
+            Section { SettingToggle("Before and After", symbol: "square.split.2x1.fill", isOn: $compare.animation(Design.Motion.resolved(Design.Motion.quick))) }
         }
         reset(edits.contrast != 1 || edits.brightness != 0 || edits.saturation != 1) { $0.contrast = 1; $0.brightness = 0; $0.saturation = 1 }
         note
@@ -134,8 +134,8 @@ struct EditorView: View {
 
     @ViewBuilder private var crop: some View {
         Section {
-            FilterPills(options: CropShape.allCases.map { .init(value: $0, title: $0.title) }, selection: Binding(get: { shape }, set: choose))
-                .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+            ShapeTiles(options: CropShape.allCases.map { .init(value: $0, title: $0.title, aspect: $0 == .free ? nil : $0.aspect(of: pictureAspect ?? 1.5), symbol: "crop") }, selection: Binding(get: { shape }, set: choose))
+                .listRowInsets(EdgeInsets(top: Design.Space.s, leading: Design.Space.m, bottom: Design.Space.s, trailing: Design.Space.m))
         } header: { Text("Shape") } footer: { Text("Drag the frame, its corners and edges, or use two fingers.") }
         Section {
             HStack {
@@ -172,7 +172,7 @@ struct EditorView: View {
         } header: { Text("Cut") } footer: { Text("Or drag the ends of the strip; move the finger up for finer steps.") }
         Section {
             Picker("Speed", selection: $edits.speed) { ForEach([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2], id: \.self) { Text(PlaybackSpeed.label($0)).tag($0) } }
-            if !audio { Toggle("Remove Sound", isOn: $edits.muted) }
+            if !audio { SettingToggle("Remove Sound", symbol: "speaker.slash.fill", isOn: $edits.muted) }
         }
         reset(!span.isWhole || edits.speed != 1 || edits.muted) { $0.trimStart = 0; $0.trimEnd = 0; $0.speed = 1; $0.muted = false }
         note
@@ -243,7 +243,7 @@ struct EditorLayout<Picture: View, Tools: View>: View {
                 tools.frame(width: wide ? min(420, geometry.size.width * 0.4) : nil).frame(maxWidth: wide ? nil : .infinity, maxHeight: .infinity)
             }
         }
-        .background(Design.canvas)
+        .pageBackground(Design.Topic.videos.color)
     }
 }
 

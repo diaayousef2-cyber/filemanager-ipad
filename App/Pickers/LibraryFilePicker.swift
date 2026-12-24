@@ -64,11 +64,14 @@ private struct PickerPanel: View {
                 PickerPath(listing: listing)
                 rows.allowsHitTesting(listing.valid)
             }
-            .background(Design.canvas)
+            .pageBackground()
             .safeAreaInset(edge: .bottom) { bar }
             .searchable(text: $listing.query, prompt: listing.everywhere ? "Search everywhere" : "Search this folder")
             .searchScopes($listing.everywhere) { Text("This Folder").tag(false); Text("Everywhere").tag(true) }
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { view } }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { view }
+                DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
+            }
         }
         .opacity(listing.valid ? 1 : 0)
         .onAppear { listing.start() }
@@ -84,7 +87,7 @@ private struct PickerPanel: View {
             }
         }
         guard mode.allowsMultiple else { return nil }
-        return PanelAction(selected.isEmpty ? "Add" : "Add " + selected.count.formatted(), enabled: !selected.isEmpty, id: prefix + ".files.confirm") { finish(selected) }
+        return PanelAction(selected.isEmpty ? "Add" : "Add " + Format.count(selected.count, "item"), enabled: !selected.isEmpty, id: prefix + ".files.confirm") { finish(selected) }
     }
     private var view: some View {
         Menu("View", systemImage: asList ? "list.bullet" : "square.grid.2x2") {
@@ -117,7 +120,7 @@ private struct PickerPanel: View {
             if listing.loading { LoadingState() } else if !listing.trimmed.isEmpty { NoResults(query: listing.trimmed) }
             else { EmptyState(mode.files ? "Nothing to choose here" : "No folders here", symbol: "folder", message: mode.kinds == nil ? nil : "Only files that fit are shown.") }
         } else if asList {
-            List { ForEach(listing.items) { entry in listRow(entry) }; more }.listStyle(.plain)
+            List { Group { ForEach(listing.items) { entry in listRow(entry) }; more }.listRowBackground(Color.clear) }.listStyle(.plain).scrollContentBackground(.hidden)
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 210), spacing: Design.Space.s)], spacing: Design.Space.s) { ForEach(listing.items) { entry in tile(entry) } }

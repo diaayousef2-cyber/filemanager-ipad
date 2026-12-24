@@ -9,6 +9,7 @@ struct StorageSettings: View {
     @State private var trash: (count: Int, bytes: Int64)?
     @State private var thumbnails: Int64?
     @State private var free: Int64?
+    @State private var capacity: Int64 = 0
     @State private var failure: String?
     @State private var clearing = false
     @State private var question: Confirmation?
@@ -20,20 +21,18 @@ struct StorageSettings: View {
             Section {
                 if let failure { NoticeBanner("Could not read the files", detail: failure, symbol: "exclamationmark.triangle.fill", tone: .warning) { Button("Try Again") { round += 1 }.rowAction() } }
                 else { overview.setting("storage.kinds") }
-            } header: { Text(model.rootName) } footer: {
-                if let free { Text(Format.bytes(free) + " free on this iPad.") }
-            }
+            } header: { Text(model.rootName) }
             if let largest = summary?.largest, !largest.isEmpty {
                 Section {
-                    NavigationLink { LargestFiles(files: largest) } label: { RowLabel("Largest Files", value: Format.bytes(largest.reduce(Int64(0)) { $0 + $1.size })) }
+                    NavigationLink { LargestFiles(files: largest) } label: { RowLabel("Largest Files", symbol: "chart.bar.fill", value: Format.bytes(largest.reduce(Int64(0)) { $0 + $1.size })) }
                         .setting("storage.largest")
                 }
             }
             Section {
                 HStack {
-                    RowLabel("Recently Deleted", detail: trash.map { Format.count($0.count, "item") })
+                    RowLabel("Recently Deleted", detail: trash.map { Format.count($0.count, "item") }, symbol: "trash.fill", tint: Design.Topic.calm.color)
                     Spacer()
-                    if let trash { RollingText(Format.bytes(trash.bytes), value: Double(trash.bytes)).foregroundStyle(.secondary) } else { ProgressView().controlSize(.small) }
+                    if let trash { RollingText(Format.bytes(trash.bytes), value: Double(trash.bytes)).foregroundStyle(.secondary) } else { ProgressRing(size: 20) }
                     Button("Empty", role: .destructive) {
                         guard let trash else { return }
                         question = Confirmation("Delete " + Format.count(trash.count, "item") + " for good?", message: "This cannot be undone.", action: "Empty Recently Deleted") { model.emptyTrash() }
@@ -42,9 +41,9 @@ struct StorageSettings: View {
                 }
                 .setting("storage.trash")
                 HStack {
-                    RowLabel("Thumbnail Cache", detail: "Made again as folders are opened. Your chosen frames and crops are kept.")
+                    RowLabel("Thumbnail Cache", detail: "Made again as folders are opened. Your chosen frames and crops are kept.", symbol: "photo.stack.fill")
                     Spacer()
-                    if let thumbnails { RollingText(Format.bytes(thumbnails), value: Double(thumbnails)).foregroundStyle(.secondary) } else { ProgressView().controlSize(.small) }
+                    if let thumbnails { RollingText(Format.bytes(thumbnails), value: Double(thumbnails)).foregroundStyle(.secondary) } else { ProgressRing(size: 20) }
                     Button("Clear", role: .destructive, action: clearThumbnails).rowAction().disabled(clearing || (thumbnails ?? 0) == 0)
                         .accessibilityIdentifier("settings.clearThumbnailCache")
                 }
@@ -60,35 +59,42 @@ struct StorageSettings: View {
 
     private var overview: some View {
         let shown = summary ?? StorageSummary.sample
-        return VStack(alignment: .leading, spacing: Design.Space.m) {
-            HStack(alignment: .firstTextBaseline) {
-                RollingText(Format.bytes(shown.bytes), value: Double(shown.bytes)).font(Design.Typography.title)
-                Spacer()
-                Text(Format.count(shown.count, "file")).font(Design.Typography.detail).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: Design.Space.l) {
+            HStack(spacing: Design.Space.xl) {
+                LiquidGauge(level: used, tint: used > 0.92 ? Design.warning : Design.Topic.storage.color) {
+                    VStack(spacing: 0) {
+                        Text(used, format: .percent.precision(.fractionLength(0))).font(.title2.weight(.bold).monospacedDigit()).contentTransition(.numericText(value: used))
+                        Text("of iPad").font(.caption.weight(.medium)).opacity(0.85)
+                    }
+                    .foregroundStyle(used > 0.5 ? Color.white : Color.primary)
+                }
+                .frame(width: 116, height: 116)
+                VStack(alignment: .leading, spacing: Design.Space.s) {
+                    RollingText(Format.bytes(shown.bytes), value: Double(shown.bytes)).font(.system(.largeTitle, design: .rounded, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
+                    FlowLayout {
+                        FactChip(Format.count(shown.count, "file"), symbol: "doc.on.doc", tint: Design.Topic.text.color, value: Double(shown.count))
+                        if let free { FactChip(Format.bytes(free) + " free", symbol: "internaldrive", tint: used > 0.92 ? Design.warning : Design.success, value: Double(free)) }
+                    }
+                }
             }
             if shown.count > 0 {
-                StorageBar(shares: shown.shares, total: shown.bytes)
-                ForEach(shown.shares) { share in
-                    HStack(spacing: Design.Space.s) {
-                        Circle().fill(Design.color(share.group.kind)).frame(width: 10, height: 10).accessibilityHidden(true)
-                        Text(share.group.rawValue)
-                        Text(share.count.formatted()).foregroundStyle(.tertiary)
-                        Spacer()
-                        Text(Format.bytes(share.bytes)).foregroundStyle(.secondary)
-                    }
-                    .font(Design.Typography.readout).accessibilityElement(children: .combine)
+                ShareBar(shares: LibraryRootFooter.shares(shown), height: 20, counting: summary == nil)
+                VStack(spacing: Design.Space.m) {
+                    ForEach(shown.shares) { share in KindShare(share: share, total: shown.bytes) }
                 }
             }
         }
-        .padding(.vertical, Design.Space.xs)
+        .padding(.vertical, Design.Space.s)
         .skeleton(summary == nil)
         .motion(value: summary)
     }
+    private var used: Double { StorageLook.used(free: free, of: capacity) }
 
     private func read() async {
         failure = nil
         let inVault = model.inVault, vault = model.vault, store = model.publicStore
         free = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+        capacity = Int64((try? URL.documentsDirectory.resourceValues(forKeys: [.volumeTotalCapacityKey]).volumeTotalCapacity) ?? 0)
         async let cache = ThumbnailLoader.shared.diskSize()
         do {
             let deleted: (count: Int, bytes: Int64)
@@ -131,22 +137,26 @@ extension StorageSummary {
     ])
 }
 
-/// The kinds side by side, each as wide as its part of the whole.
-private struct StorageBar: View {
-    let shares: [StorageSummary.Share]
+/// One kind of file: its badge, how many there are, and how much of the whole they take.
+private struct KindShare: View {
+    let share: StorageSummary.Share
     let total: Int64
     var body: some View {
-        GeometryReader { space in
-            HStack(spacing: 2) {
-                ForEach(shares) { share in
-                    Design.color(share.group.kind).frame(width: max(3, (space.size.width - CGFloat(shares.count - 1) * 2) * CGFloat(Double(share.bytes) / Double(max(1, total)))))
+        let tint = Design.color(share.group.kind), part = Double(share.bytes) / Double(max(1, total))
+        HStack(spacing: Design.Space.m) {
+            SymbolTile(symbol: share.group.kind.symbol, tint: tint)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: Design.Space.s) {
+                    Text(share.group.rawValue).font(.subheadline.weight(.semibold))
+                    Text(share.count.formatted()).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Text(Format.bytes(share.bytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                Capsule().fill(Design.fill).frame(height: 5)
+                    .overlay(alignment: .leading) { GeometryReader { space in Capsule().fill(tint.gradient).frame(width: max(5, space.size.width * part)) } }
             }
-            .frame(width: space.size.width, alignment: .leading)
-            .clipShape(.rounded(Design.Radius.small))
         }
-        .frame(height: 18)
-        .accessibilityHidden(true)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -159,7 +169,7 @@ private struct LargestFiles: View {
     @State private var question: Confirmation?
     var body: some View {
         let shown = files.filter { !removed.contains($0.id) }
-        List {
+        CardList {
             Section {
                 ForEach(shown) { file in
                     Button { model.settingsShown = false; model.reveal(file) } label: {

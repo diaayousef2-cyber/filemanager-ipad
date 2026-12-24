@@ -33,7 +33,7 @@ struct ProgressRing: View {
                 Circle().trim(from: 0, to: 0.28)
                     .stroke(tone.color, style: StrokeStyle(lineWidth: line, lineCap: .round))
                     .rotationEffect(.degrees(turning ? 270 : -90))
-                    .onAppear { withAnimation(.linear(duration: reduceMotion ? 2.4 : 0.9).repeatForever(autoreverses: false)) { turning = true } }
+                    .onAppear { if !EndlessMotion.still { withAnimation(.linear(duration: reduceMotion ? 2.4 : 0.9).repeatForever(autoreverses: false)) { turning = true } } }
                     .onDisappear { turning = false }
             }
             if let symbol, tone != .done {
@@ -54,7 +54,7 @@ struct ProgressRing: View {
 struct ProgressLine: View {
     var value: Double?
     var tone = ProgressTone.running
-    var height: CGFloat = 4
+    var height: CGFloat = 6
     @State private var sliding = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -64,12 +64,14 @@ struct ProgressLine: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Design.fill)
                 if let value {
-                    Capsule().fill(tone.color).frame(width: max(height, min(1, max(0, value)) * width))
+                    Capsule().fill(LinearGradient(colors: [tone.color.mix(with: .white, by: 0.22), tone.color], startPoint: .leading, endPoint: .trailing))
+                        .shimmer(tone == .running && value < 1, radius: height / 2)
+                        .frame(width: max(height, min(1, max(0, value)) * width))
                 } else {
                     Capsule().fill(tone.color.opacity(reduceMotion ? 0.4 : 1)).frame(width: reduceMotion ? width : width * 0.3)
                         .offset(x: reduceMotion ? 0 : (sliding ? width : -width * 0.3))
                         .onAppear {
-                            guard !reduceMotion else { return }
+                            guard !reduceMotion, !EndlessMotion.still else { return }
                             withAnimation(.easeInOut(duration: 1.3).repeatForever(autoreverses: false)) { sliding = true }
                         }
                         .onDisappear { sliding = false }

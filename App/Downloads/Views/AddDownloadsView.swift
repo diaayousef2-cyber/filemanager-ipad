@@ -27,7 +27,7 @@ struct AddDownloadsView: View {
     var body: some View {
         PanelSheet("Add Downloads", size: .large, close: .cancel,
                    confirm: PanelAction(model.selected.count > 1 ? "Add \(model.selected.count)" : "Download", enabled: !model.selected.isEmpty && !model.checksumWrong, id: "downloads.add.confirm") { start() }) {
-            Form {
+            CardForm {
                 source
                 if !model.links.isEmpty {
                     found
@@ -87,7 +87,7 @@ struct AddDownloadsView: View {
                     let pasted = texts.joined(separator: "\n")
                     Task { @MainActor in model.text = model.text.isEmpty ? pasted : model.text + "\n" + pasted }
                 }
-                .buttonBorderShape(.capsule).tint(Design.accent)
+                .buttonBorderShape(.capsule).tint(Design.accent).fixedSize()
                 Button("From a File…", systemImage: "doc.text") { importing = true }.rowAction()
                 if let page = model.single ?? browser.currentPageURL {
                     Button(model.single == nil ? "Links of This Page" : "Links on It", systemImage: "link") { model.grab(page, session: session, userAgent: userAgent) }.rowAction()

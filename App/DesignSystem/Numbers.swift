@@ -26,14 +26,17 @@ struct StatTile: View {
         self.title = title; self.text = text; self.value = value; self.symbol = symbol; self.tint = tint
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: Design.Space.xs) {
-            Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(value > 0 ? tint : .secondary)
-            RollingText(text, value: value).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-            Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        VStack(alignment: .leading, spacing: Design.Space.s) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).foregroundStyle(value > 0 ? tint : .secondary).accessibilityHidden(true)
+                Text(title).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .font(.footnote.weight(.semibold))
+            RollingText(text, value: value).font(Design.Typography.figure).lineLimit(1).minimumScaleFactor(0.5)
         }
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-        .padding(Design.Space.m)
-        .background(Design.fill, in: .rounded(Design.Radius.control))
+        .padding(14)
+        .cardSurface(tint: value > 0 ? tint : nil)
         .motion(Design.Motion.quick, value: value > 0)
         .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(text)
     }
@@ -41,7 +44,7 @@ struct StatTile: View {
 
 /// As many equal columns as fit, for `StatTile`s and other small cards.
 struct TileGrid<Content: View>: View {
-    var minimum: CGFloat = 104
+    var minimum: CGFloat = 132
     var spacing: CGFloat = Design.Space.s
     @ViewBuilder let content: Content
     var body: some View {

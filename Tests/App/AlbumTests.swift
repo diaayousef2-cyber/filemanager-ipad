@@ -36,11 +36,10 @@ import FileManagerCore
         model.createAlbum("Album", parent: nil, adding: files)
         let id = try await open("Album")
         let row = try XCTUnwrap(model.visible.first { $0.name == "b.jpg" }), inAlbum = ids([row])
-        // Everything but copying the file beside itself in a folder that is not open.
-        XCTAssertEqual(inFolder.subtracting(inAlbum), ["duplicate"])
+        XCTAssertEqual(inFolder.subtracting(inAlbum), [])
         XCTAssertTrue(inAlbum.isSuperset(of: ["remove", "reveal", "renameOriginal", "itemPicture", "setCover", "moveToAlbum", "toFront"]))
         XCTAssertTrue(ids(model.visible).isSuperset(of: ["copy", "cut", "share", "export", "moveTo", "batchRename", "delete", "remove", "group"]))
-        XCTAssertEqual(Set(ItemActions.adding(model).flatMap(\.actions).map(\.id)), ["addItems", "newAlbum", "newSmartAlbum"])
+        XCTAssertEqual(Set(ItemActions.adding(model).flatMap(\.actions).map(\.id)), ["addItems", "newAlbum", "newSmartAlbum", "importFiles", "importFolder", "importPhotos", "pasteSystem"])
         XCTAssertTrue(Set(model.source.ownActions().flatMap(\.actions).map(\.id)).isSuperset(of: ["playAlbum", "info", "rename", "albumSettings", "albumCover", "duplicate", "moveTo", "remove"]))
         // As a row it can be copied, cut, shared and deleted like a folder.
         model.up(); try await model.settled()
@@ -65,6 +64,42 @@ import FileManagerCore
         XCTAssertTrue(model.playlists.isEmpty); XCTAssertEqual(model.title, "Albums")
         try XCTUnwrap(model.toast?.action)()
         XCTAssertEqual(Set(model.playlists.map(\.id)), Set(all.map(\.id)))
+        await model.playlistSave?.value
+    }
+
+    func testKeyboardUndoAndRedoOfAlbumChanges() async throws {
+        let files = try await save(["a.txt", "b.txt"])
+        model.createAlbum("Album", parent: nil, adding: files)
+        let id = try await open("Album"), before = try XCTUnwrap(model.playlists.first?.entries)
+        model.source.remove([try XCTUnwrap(model.visible.first { $0.name == "b.txt" })])
+        // Another look is no step of its own.
+        model.display.tileSize = 240
+        XCTAssertEqual(model.undoTitle, "Undo Album Change")
+        model.undo()
+        XCTAssertEqual(model.playlists.first?.entries, before); XCTAssertEqual(model.playlists.first?.display.tileSize, 240)
+        model.redo()
+        XCTAssertEqual(model.playlists.first?.entries.count, 1)
+        model.undo(); model.undo()
+        XCTAssertNil(model.playlists.first { $0.id == id }, "the step before made the album")
+        await model.playlistSave?.value
+    }
+
+    func testImportsAndDuplicatesJoinTheOpenAlbumAndLeaveItWithOneUndo() async throws {
+        model.createAlbum("Album", parent: nil, adding: try await save(["a.txt"]))
+        _ = try await open("Album")
+        XCTAssertTrue(model.canImport); XCTAssertEqual(model.importTargetName, "Album")
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("Outside-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let source = outside.appendingPathComponent("new.txt"); try Data("new".utf8).write(to: source)
+        model.importURLs([source], completed: model.arrival(in: model.creationAlbum)); try await model.settled()
+        XCTAssertEqual(Set(model.visible.map(\.name)), ["a.txt", "new.txt"])
+        XCTAssertEqual(model.playlists.first?.entries.last?.path, "Downloads/new.txt")
+        model.undo(); try await model.settled()
+        XCTAssertEqual(model.playlists.first?.entries.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try model.publicStore.fileURL("Downloads/new.txt").path))
+        model.duplicate([try XCTUnwrap(model.visible.first { $0.name == "a.txt" })]); try await model.settled()
+        XCTAssertEqual(model.playlists.first?.entries.count, 2)
         await model.playlistSave?.value
     }
 

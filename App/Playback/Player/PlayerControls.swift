@@ -49,7 +49,9 @@ struct SpeedPanel: View {
     @ObservedObject var playback: PlaybackController
     var body: some View {
         PanelSheet("Speed", size: .popover, close: .none) {
+            ScrollView {
             VStack(spacing: Design.Space.l) {
+                SpeedDial(speed: playback.speed, range: playback.speedRange)
                 HStack {
                     IconButton("Slower", symbol: "minus") { Haptics.select(); playback.stepSpeed(-1) }.disabled(playback.speed <= playback.speedRange.lowerBound)
                     Spacer()
@@ -66,11 +68,13 @@ struct SpeedPanel: View {
                     .ownsTouches()
                 Text(playback.file.entry.kind == .video ? "Voices keep their pitch. Hold a finger on the video for 2×." : "Voices keep their pitch.")
                     .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                Spacer(minLength: 0)
             }
             .padding(Design.Space.l)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .pageBackground()
         }
-        .frame(idealHeight: 330)
+        .frame(idealHeight: 520)
     }
 }
 

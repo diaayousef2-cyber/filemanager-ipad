@@ -14,7 +14,7 @@ struct DownloadRow: View {
         HStack(spacing: Design.Space.m) {
             DownloadIcon(item: item)
             VStack(alignment: .leading, spacing: Design.Space.xs) {
-                Text(item.name).font(Design.Typography.row).lineLimit(2).truncationMode(.middle)
+                Text(item.name).font(Design.Typography.row.weight(.medium)).lineLimit(2).truncationMode(.middle)
                 RollingText(item.status, value: Double(item.received)).font(Design.Typography.detail)
                     .foregroundStyle(item.state.needsAttention ? Design.warning : Color.secondary).lineLimit(item.state.needsAttention ? 4 : 2)
                 if showsLine(item) { ProgressLine(value: item.state == .queued ? item.progress ?? 0 : item.progress, tone: tone(item)).padding(.top, Design.Space.xxs) }
@@ -109,7 +109,8 @@ struct DownloadIcon: View {
             .contentTransition(.symbolEffect(.replace))
             .symbolEffect(.pulse, isActive: item.live && item.state == .downloading)
             .frame(width: side, height: side)
-            .background(tint.opacity(0.14), in: .rounded(Design.Radius.control))
+            .background(LinearGradient(colors: [tint.opacity(0.28), tint.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rounded(side * 0.3))
+            .shimmer(item.state == .downloading, radius: side * 0.3)
             .motion(Design.Motion.quick, value: symbol)
             .accessibilityHidden(true)
     }

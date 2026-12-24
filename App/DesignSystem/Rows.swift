@@ -1,20 +1,51 @@
 import SwiftUI
 
-/// A symbol on a small colored tile, in front of a row.
+/// A symbol on a small colored tile: the badge of a topic. Filled for what is on or stands alone, soft
+/// (tinted, in its own color) for things in lists.
 struct SymbolTile: View {
     let symbol: String
     var tint = Design.accent
-    /// Filled for places and settings pages; soft for actions and things in lists.
-    var filled = true
-    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
+    var filled = false
+    /// Larger on feature tiles and headers; scales with the text either way.
+    var scale: CGFloat = 1
+    @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 32
     var body: some View {
+        let side = unit * scale
         Image(systemName: symbol)
-            .font(.system(size: side * 0.54, weight: .semibold)).symbolRenderingMode(.hierarchical)
+            .font(.system(size: side * 0.5, weight: .semibold)).symbolRenderingMode(.hierarchical)
+            .contentTransition(.symbolEffect(.replace))
             .foregroundStyle(filled ? Color.white : tint)
             .frame(width: side, height: side)
-            .background(filled ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(tint.opacity(0.14)), in: .rounded(side * 0.26))
+            .background { SymbolPlate(tint: tint, filled: filled, radius: side * 0.3) }
             .accessibilityHidden(true)
     }
+}
+private struct SymbolPlate: View {
+    let tint: Color
+    let filled: Bool
+    let radius: CGFloat
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let colors = filled ? [tint.mix(with: .white, by: 0.16), tint.mix(with: .black, by: 0.12)] : [tint.opacity(0.26), tint.opacity(0.12)]
+        shape.fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay { shape.strokeBorder(.white.opacity(filled ? 0.22 : 0.06), lineWidth: 0.75) }
+    }
+}
+
+private struct TopicTintKey: EnvironmentKey { static let defaultValue: Color? = nil }
+extension EnvironmentValues {
+    /// The color of the page's topic: badges of its rows take it unless they have their own.
+    var topicTint: Color? { get { self[TopicTintKey.self] } set { self[TopicTintKey.self] = newValue } }
+}
+
+/// A switch in a form with the badge of what it switches.
+struct SettingToggle: View {
+    private let title: String
+    private let detail: String?
+    private let symbol: String
+    @Binding private var isOn: Bool
+    init(_ title: String, detail: String? = nil, symbol: String, isOn: Binding<Bool>) { self.title = title; self.detail = detail; self.symbol = symbol; _isOn = isOn }
+    var body: some View { Toggle(isOn: $isOn) { RowLabel(title, detail: detail, symbol: symbol) } }
 }
 
 /// The label of a row in a list, form or card: symbol, title, a second line, and a value at the end.
@@ -23,55 +54,30 @@ struct RowLabel: View {
     let title: String
     var detail: String?
     var symbol: String?
-    var tint: Color
+    var tint: Color?
     var filled: Bool
     var value: String?
     var destructive: Bool
+    @Environment(\.topicTint) private var topic
 
-    init(_ title: String, detail: String? = nil, symbol: String? = nil, tint: Color = Design.accent, filled: Bool = true, value: String? = nil, destructive: Bool = false) {
+    init(_ title: String, detail: String? = nil, symbol: String? = nil, tint: Color? = nil, filled: Bool = false, value: String? = nil, destructive: Bool = false) {
         self.title = title; self.detail = detail; self.symbol = symbol; self.tint = destructive ? Design.danger : tint
         self.filled = filled; self.value = value; self.destructive = destructive
     }
     var body: some View {
         HStack(spacing: Design.Space.m) {
-            if let symbol { SymbolTile(symbol: symbol, tint: tint, filled: filled) }
+            if let symbol { SymbolTile(symbol: symbol, tint: tint ?? topic ?? Design.accent, filled: filled) }
             VStack(alignment: .leading, spacing: Design.Space.xxs) {
                 Text(title).foregroundStyle(destructive ? Design.danger : Color.primary)
                 if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             if let value {
                 Spacer(minLength: Design.Space.s)
-                Text(value).foregroundStyle(.secondary).lineLimit(1).contentTransition(.numericText()).motion(Design.Motion.quick, value: value)
+                Text(value).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).contentTransition(.numericText()).motion(Design.Motion.quick, value: value)
             }
         }
         .frame(minHeight: 34)
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// A panel on the canvas, for screens that are not lists.
-struct Card<Content: View>: View {
-    var padding: CGFloat = Design.Space.l
-    @ViewBuilder let content: Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: Design.Space.m) { content }
-            .padding(padding).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Design.panel, in: .rounded(Design.Radius.panel))
-    }
-}
-
-/// A card with a heading above and an explanation below, like a section of a form.
-struct CardSection<Content: View>: View {
-    private let title: String
-    private let footer: String?
-    private let content: Content
-    init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) { self.title = title; self.footer = footer; self.content = content() }
-    var body: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s) {
-            Text(title).font(.headline).padding(.horizontal, Design.Space.xs).accessibilityAddTraits(.isHeader)
-            Card { content }
-            if let footer { Text(footer).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, Design.Space.xs) }
-        }
     }
 }
 

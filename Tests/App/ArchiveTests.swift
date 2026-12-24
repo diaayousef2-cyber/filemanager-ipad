@@ -4,7 +4,7 @@ import LibArchive
 
 final class ArchiveTests: XCTestCase {
     func testArchiveParserSecurityBaseline() { XCTAssertGreaterThanOrEqual(LibArchive.versionNumber, 3_008_011) }
-    func testStoredZIPExtractAndRejectTraversalDuplicatesAndCorruption() throws {
+    func testStoredZIPExtractKeepsBothNamesAndRejectsTraversalAndCorruption() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -12,11 +12,19 @@ final class ArchiveTests: XCTestCase {
         try zip([("folder/note.txt", Data("hello".utf8))]).write(to: input)
         try ArchiveEngine.extract(url: input, destination: output)
         XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("folder/note.txt")), Data("hello".utf8))
-        for entries in [[("../escape.txt", Data([1]))], [("same.txt", Data([1])), ("SAME.TXT", Data([2]))]] {
-            try zip(entries).write(to: input)
-            XCTAssertThrowsError(try ArchiveEngine.extract(url: input, destination: root.appendingPathComponent("rejected")))
-            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("rejected").path))
-        }
+        try zip([("../escape.txt", Data([1]))]).write(to: input)
+        XCTAssertThrowsError(try ArchiveEngine.extract(url: input, destination: root.appendingPathComponent("rejected")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("rejected").path))
+        // Two names that are one on this disk are both kept, "./" in front of names is dropped, and a Mac's extras stay out.
+        let both = root.appendingPathComponent("both")
+        try zip([("same.txt", Data([1])), ("SAME.TXT", Data([2])), ("./a/b.txt", Data([3])), ("__MACOSX/._same.txt", Data([4]))]).write(to: input)
+        try ArchiveEngine.extract(url: input, destination: both)
+        XCTAssertEqual(try Data(contentsOf: both.appendingPathComponent("same.txt")), Data([1]))
+        XCTAssertEqual(try Data(contentsOf: both.appendingPathComponent("SAME (1).TXT")), Data([2]))
+        XCTAssertEqual(try Data(contentsOf: both.appendingPathComponent("a/b.txt")), Data([3]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: both.appendingPathComponent("__MACOSX").path))
+        let file = OpenFile(entry: ExplorerEntry(id: "z", name: "input.zip", kind: .archive, size: 0, modified: Date()), url: input)
+        XCTAssertEqual(try ArchiveEngine.contents(file)?.map(\.path), ["same.txt", "SAME.TXT", "./a/b.txt"])
         var corrupt = zip([("bad.txt", Data("hello".utf8))]); corrupt[30 + "bad.txt".utf8.count] ^= 1
         try corrupt.write(to: input)
         XCTAssertThrowsError(try ArchiveEngine.extract(url: input, destination: root.appendingPathComponent("corrupt")))

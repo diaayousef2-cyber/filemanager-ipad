@@ -11,12 +11,15 @@ final class ThumbnailTests: XCTestCase {
                 let actual = ThumbnailPlan.liveBucket(pixels: Double(side), frames: count)
                 XCTAssertLessThanOrEqual(actual, min(side, 384))
                 XCTAssertLessThanOrEqual(actual, previous)
-                XCTAssertLessThanOrEqual(actual * actual * 4 * count, ThumbnailPlan.livePixelBudget)
+                let bytes = ThumbnailPlan.liveBytesPerPixel(side: actual, frames: count)
+                XCTAssertLessThanOrEqual(actual * actual * bytes * count, ThumbnailPlan.livePixelBudget + 512 * 1024, "near nine megabytes, also at 300 frames")
+                if count <= 144 { XCTAssertEqual(bytes, 4) }
                 previous = actual
             }
         }
         XCTAssertEqual(ThumbnailPlan.liveBucket(pixels: 1024, frames: 16), 384)
         XCTAssertEqual(ThumbnailPlan.liveBucket(pixels: 1024, frames: 60), 192)
+        XCTAssertEqual(ThumbnailPlan.liveBytesPerPixel(side: 128, frames: 300), 2)
     }
 
     func testLiveFrameTimes() {

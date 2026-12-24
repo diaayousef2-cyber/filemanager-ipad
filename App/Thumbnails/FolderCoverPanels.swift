@@ -92,7 +92,7 @@ struct FileDescriptionEditor: View {
         PanelSheet("Description", size: .small, close: .cancel, unsaved: changed, confirm: PanelAction("Save", enabled: fits && changed, id: "description.save") {
             model.updateAnnotation(entry, patch: .note(note.isEmpty ? nil : note)); dismiss()
         }) {
-            Form {
+            CardForm {
                 Section {
                     TextEditor(text: $text).frame(minHeight: 160).focused($focused).accessibilityIdentifier("file.description")
                 } header: { Text(entry.displayedName) } footer: {

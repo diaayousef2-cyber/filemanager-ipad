@@ -31,6 +31,9 @@ import UIKit
     fileprivate(set) var trailing: CGFloat = 38
     fileprivate(set) var middle: CGFloat = 51
     @ObservationIgnored fileprivate var measuredMiddle = false
+    @ObservationIgnored private var measuredWidth: CGFloat = 0
+    @ObservationIgnored private var settledLeading = false
+    @ObservationIgnored private var settledTrailing = false
 
     static let size = Design.Size.touch
 
@@ -42,14 +45,23 @@ import UIKit
         CornerRoom.of(bar: frame, window: window, leading: place == nil ? nil : leading, trailing: lock ? trailing : nil, middle: middle)
     }
     /// Takes the place of a bar's own outermost buttons, once the bar has settled across the whole window.
-    fileprivate func measured(leading: CGFloat?, trailing: CGFloat?, middle: CGFloat) {
+    /// Something beside the gap (Back, the folder above) can only push it inwards, so for one width of the window the
+    /// outermost place counts: the buttons never move from page to page.
+    fileprivate func measured(leading: CGFloat?, trailing: CGFloat?, middle: CGFloat, width: CGFloat) {
         func half(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
         guard (20...120).contains(middle) else { return }
+        if width != measuredWidth { measuredWidth = width; settledLeading = false; settledTrailing = false }
         if self.middle != half(middle) { self.middle = half(middle) }
         measuredMiddle = true
         // Window controls can push the leading buttons in; anything further is a bar caught in a transition.
-        if let leading, (22...160).contains(leading), self.leading != half(leading) { self.leading = half(leading) }
-        if let trailing, (22...80).contains(trailing), self.trailing != half(trailing) { self.trailing = half(trailing) }
+        if let leading, (22...160).contains(leading) {
+            if self.leading != half(leading), !settledLeading || half(leading) < self.leading { self.leading = half(leading) }
+            settledLeading = true
+        }
+        if let trailing, (22...80).contains(trailing) {
+            if self.trailing != half(trailing), !settledTrailing || half(trailing) < self.trailing { self.trailing = half(trailing) }
+            settledTrailing = true
+        }
     }
 }
 
@@ -75,7 +87,7 @@ struct CornerRoom: Equatable {
 @MainActor final class CornerWindows {
     static let shared = CornerWindows()
     private var stageWatch: AnyCancellable?
-    private var shown = false, library = false, inBrowser = false, covering = false, bare = false
+    private var shown = false, dragging = false, library = false, inBrowser = false, covering = false, bare = false
     private weak var model: AppModel?
     private weak var host: UIWindow?
     private var windows: [CornerWindow] = []
@@ -111,6 +123,8 @@ struct CornerRoom: Equatable {
             shown = !model.unlockPrompt && !model.obscured
             library = model.inVault
             inBrowser = model.destination == .browser && model.opened == nil
+            // A drag over a corner belongs to the bar beneath it.
+            dragging = !model.draggedEntries.isEmpty
         } onChange: { [weak self, weak model] in
             Task { @MainActor [weak self, weak model] in if let model { self?.watch(model) } }
         }
@@ -143,7 +157,7 @@ struct CornerRoom: Equatable {
             window.tintColor = host.tintColor
             let wanted = leading ? corners.place != nil : corners.lock
             // Hidden windows take no touches; the face fades by itself first.
-            window.isUserInteractionEnabled = wanted && corners.suspensions.isEmpty
+            window.isUserInteractionEnabled = wanted && corners.suspensions.isEmpty && !dragging
             if window.isHidden { window.isHidden = false }
         }
     }
@@ -274,7 +288,9 @@ struct CornerAnchor: UIViewRepresentable {
 extension Corners {
     /// The room `bar` leaves free, measured in its window; nil while it is on none.
     fileprivate func room(of bar: UIView) -> CornerRoom? {
-        guard let window = bar.window else { return nil }
+        // Not laid out yet: that says nothing about the corners. Believing it would put the system's Back under the
+        // browser button, and nobody could leave the page.
+        guard let window = bar.window, bar.bounds.width > 1, bar.bounds.height > 1 else { return nil }
         var frame = bar.convert(bar.bounds, to: window)
         // Mirrored layouts put the leading corner on the right.
         if bar.effectiveUserInterfaceLayoutDirection == .rightToLeft { frame.origin.x = window.bounds.width - frame.maxX }
@@ -338,7 +354,11 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
     /// Nil until measured: a page fills the window unless it lies in a panel.
     @State private var room: CornerRoom?
     @State private var depth = 0
+    /// The page lies in a sheet or cover, whose first page is "presented" without having been pushed.
+    @State private var covers = false
     @Environment(\.insidePanel) private var insidePanel
+    /// True on a pushed page from its first moment, before anything of it can be measured.
+    @Environment(\.isPresented) private var isPresented
     @Environment(\.dismiss) private var dismiss
     private let corners = Corners.shared
 
@@ -347,15 +367,18 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
     private var keepsLeading: Bool { corners.place != nil && (room.map { $0.leading > 0 } ?? !insidePanel) }
     private var keepsTrailing: Bool { corners.lock && (room.map { $0.trailing > 0 } ?? !insidePanel) }
     /// The system's Back button would stand under the browser corner.
-    private var ownBack: Bool { depth > 0 && keepsLeading }
+    private var ownBack: Bool { keepsLeading && pushed }
+    /// Known by either sign: without Back nobody leaves the page.
+    private var pushed: Bool { depth > 0 || (isPresented && !insidePanel && !covers) }
 
     func body(content: Content) -> some View {
         content
             .navigationBarBackButtonHidden(ownBack)
             .background {
                 // Follows the corners too: a corner that comes or goes changes what is measured.
-                PageProbe(keepsSwipe: ownBack, corners: [corners.place != nil, corners.lock]) { newDepth, newRoom in
+                PageProbe(keepsSwipe: ownBack, corners: [corners.place != nil, corners.lock]) { newDepth, newRoom, cover in
                     if depth != newDepth { depth = newDepth }
+                    if covers != cover { covers = cover }
                     if let newRoom, room != newRoom { room = newRoom }
                 }
                 .accessibilityHidden(true)
@@ -364,7 +387,7 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
     }
     @ToolbarContentBuilder private var bar: some ToolbarContent {
         if keepsLeading {
-            ToolbarItem(placement: .topBarLeading) { CornerGap(side: .leading) }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarLeading) { CornerGap(side: .leading, measures: !pushed) }.sharedBackgroundVisibility(.hidden)
         }
         if ownBack {
             ToolbarItem(placement: .topBarLeading) {
@@ -374,7 +397,7 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
         }
         items
         if keepsTrailing {
-            ToolbarItem(placement: .topBarPinnedTrailing) { CornerGap(side: .trailing) }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarPinnedTrailing) { CornerGap(side: .trailing, measures: !pushed) }.sharedBackgroundVisibility(.hidden)
         }
     }
 }
@@ -382,9 +405,11 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
 /// An empty place in a navigation bar, exactly where a button would stand.
 private struct CornerGap: View {
     let side: HorizontalEdge
+    /// Only the first page of the window tells where the corners are; pushed pages follow.
+    let measures: Bool
     var body: some View {
         Color.clear.frame(width: Corners.size, height: Corners.size)
-            .background { CornerProbe(side: side) }
+            .background { if measures { CornerProbe(side: side) } }
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -416,6 +441,15 @@ private struct CornerProbe: UIViewRepresentable {
             }
             return false
         }
+        /// On its way in or already deeper than the first page: `depth` may not have been told yet.
+        private var pushed: Bool {
+            var responder: UIResponder? = next
+            while let current = responder {
+                if let bar = current as? UINavigationBar, (bar.items?.count ?? 0) > 1 { return true }
+                responder = current.next
+            }
+            return false
+        }
         private func measure() {
             guard let window else { return }
             var ancestor = superview
@@ -423,11 +457,11 @@ private struct CornerProbe: UIViewRepresentable {
             guard let bar = ancestor else { return }
             let frame = bar.convert(bar.bounds, to: window)
             // Only the window's own bar tells: not a sheet's (as wide as a narrow window, but lower), nor one beside a docked player.
-            guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1, !presented else { return }
+            guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1, !presented, !pushed else { return }
             let middle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
             let fromLeft = (side == .leading) == (bar.effectiveUserInterfaceLayoutDirection == .leftToRight)
             let inset = fromLeft ? middle.x : window.bounds.width - middle.x
-            Corners.shared.measured(leading: side == .leading ? inset : nil, trailing: side == .trailing ? inset : nil, middle: middle.y)
+            Corners.shared.measured(leading: side == .leading ? inset : nil, trailing: side == .trailing ? inset : nil, middle: middle.y, width: window.bounds.width)
         }
     }
 }
@@ -437,12 +471,12 @@ private struct CornerProbe: UIViewRepresentable {
 private struct PageProbe: UIViewControllerRepresentable {
     let keepsSwipe: Bool
     let corners: [Bool]
-    let changed: (Int, CornerRoom?) -> Void
+    let changed: (Int, CornerRoom?, Bool) -> Void
     func makeUIViewController(context: Context) -> Controller { let controller = Controller(); controller.changed = changed; controller.keepsSwipe = keepsSwipe; return controller }
     func updateUIViewController(_ controller: Controller, context: Context) { controller.changed = changed; controller.keepsSwipe = keepsSwipe; controller.report() }
 
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
-        var changed: ((Int, CornerRoom?) -> Void)?
+        var changed: ((Int, CornerRoom?, Bool) -> Void)?
         var keepsSwipe = false { didSet { if keepsSwipe != oldValue { claimSwipe() } } }
         private var visible = false
         private var last: (Int, CornerRoom?)?
@@ -462,7 +496,8 @@ private struct PageProbe: UIViewControllerRepresentable {
             let now = (navigation.viewControllers.firstIndex(of: page) ?? 0, Corners.shared.room(of: navigation.navigationBar))
             if let last, last == now { return }
             last = now
-            Task { @MainActor [weak self] in self?.changed?(now.0, now.1) }
+            let covers = navigation.presentingViewController != nil
+            Task { @MainActor [weak self] in self?.changed?(now.0, now.1, covers) }
         }
         private func claimSwipe() {
             if visible, keepsSwipe {

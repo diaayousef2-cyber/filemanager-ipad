@@ -60,7 +60,7 @@ struct StreamOptionsSheet: View {
     }
 
     private func options(_ options: StreamOptions) -> some View {
-        List {
+        CardList {
             Section {
                 TextField("Name", text: $name).font(.headline).accessibilityIdentifier("streamOptions.name")
                 HStack {
