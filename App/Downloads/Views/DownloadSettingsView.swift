@@ -76,7 +76,8 @@ struct DownloadSettingsView: View {
             SettingToggle("Limit the speed", symbol: "tortoise.fill", isOn: binding(\.limited)).accessibilityIdentifier("downloads.limited").setting("downloads.limited")
             if center.settings.limited {
                 ValueSlider("All downloads together", value: Binding(get: { log10(Double(center.settings.speedLimit)) }, set: { exponent in center.change { $0.speedLimit = Self.round(pow(10, exponent)) } }),
-                            in: 4.7...8, low: "tortoise", high: "hare", id: "downloads.speed", format: { Format.rate(Double(Self.round(pow(10, $0)))) })
+                            in: 4.7...8, typing: TypedValue(range: 0.05...100, get: { Double(center.settings.speedLimit) / 1_000_000 }, set: { megabytes in center.change { $0.speedLimit = Int64((megabytes * 1_000_000).rounded()) } }),
+                            low: "tortoise", high: "hare", id: "downloads.speed", format: { _ in Format.rate(Double(center.settings.speedLimit)) })
             }
             SettingToggle("Try again by itself", symbol: "arrow.clockwise", isOn: binding(\.retries)).accessibilityIdentifier("downloads.retries")
             SettingToggle("Use cellular data", symbol: "antenna.radiowaves.left.and.right", isOn: binding(\.cellular)).accessibilityIdentifier("downloads.cellular").setting("downloads.cellular")

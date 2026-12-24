@@ -96,7 +96,7 @@ struct MediaTileImage: View {
     }
     @ViewBuilder private var picture: some View {
         if !style.obscured, source == representedSource, let frames {
-            if wantsLive { FlipbookView(frames: frames).environment(\.thumbnailPlaybackVisible, presentationVisible) }
+            if wantsLive { FlipbookView(frames: frames, motion: entry.thumbnail?.motion ?? LiveMotion()).environment(\.thumbnailPlaybackVisible, presentationVisible) }
             else if let first = frames.frames.first { Image(decorative: first, scale: 1).resizable().scaledToFill() }
         } else if !style.obscured, source == representedSource, let image {
             Image(uiImage: image).resizable().scaledToFill()

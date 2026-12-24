@@ -121,9 +121,9 @@ struct EditorView: View {
 
     @ViewBuilder private var color: some View {
         Section {
-            ValueSlider("Contrast", value: $edits.contrast, in: 0.25...2.5, usual: 1, low: "circle", high: "circle.lefthalf.filled", format: Format.percent)
-            ValueSlider("Brightness", value: $edits.brightness, in: -0.5...0.5, usual: 0, low: "sun.min", high: "sun.max", format: { Format.percent($0 * 2) })
-            ValueSlider("Color", value: $edits.saturation, in: 0...2, usual: 1, low: "drop", high: "drop.fill", format: Format.percent)
+            ValueSlider("Contrast", value: $edits.contrast, in: 0.25...2.5, usual: 1, typed: 0.25...2.5, unit: 100, low: "circle", high: "circle.lefthalf.filled", format: Format.percent)
+            ValueSlider("Brightness", value: $edits.brightness, in: -0.5...0.5, usual: 0, typed: -0.5...0.5, unit: 200, low: "sun.min", high: "sun.max", format: { Format.percent($0 * 2) })
+            ValueSlider("Color", value: $edits.saturation, in: 0...2, usual: 1, typed: 0...2, unit: 100, low: "drop", high: "drop.fill", format: Format.percent)
         } footer: { Text("Touch and hold the picture to see the original.") }
         if preview.canCompare {
             Section { SettingToggle("Before and After", symbol: "square.split.2x1.fill", isOn: $compare.animation(Design.Motion.resolved(Design.Motion.quick))) }

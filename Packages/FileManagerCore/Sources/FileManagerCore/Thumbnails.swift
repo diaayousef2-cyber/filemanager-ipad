@@ -53,37 +53,52 @@ public struct ThumbnailChoice: Hashable, Sendable {
     public var frames: Int
     /// The square shown; nil is the middle square.
     public var crop: ThumbnailCrop?
+    /// Live: how the frames take turns.
+    public var motion: LiveMotion
 
-    public init(mode: Mode, revision: UUID = UUID(), start: Double, end: Double? = nil, frames: Int = 1, crop: ThumbnailCrop? = nil) {
+    public init(mode: Mode, revision: UUID = UUID(), start: Double, end: Double? = nil, frames: Int = 1, crop: ThumbnailCrop? = nil, motion: LiveMotion = LiveMotion()) {
         self.mode = mode; self.revision = revision; self.start = start; self.end = end ?? start
-        self.frames = mode == .still ? 1 : frames; self.crop = crop
+        self.frames = mode == .still ? 1 : frames; self.crop = crop; self.motion = mode == .still ? LiveMotion() : motion
     }
     public static func still(at seconds: Double, crop: ThumbnailCrop? = nil) -> ThumbnailChoice { ThumbnailChoice(mode: .still, start: seconds, crop: crop) }
     /// The revision of a bare poster time from older records (flag 0x10).
     public static let legacy = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-    /// Names everything that changes the rendered images.
-    public var variant: String { encoded().base64EncodedString() }
+    /// Names everything that changes the rendered images. The motion does not: it shows the same ones.
+    public var variant: String {
+        var images = self
+        images.motion = LiveMotion()
+        return images.encoded().base64EncodedString()
+    }
 
-    /// A revision invalidates rendered images only when their actual presentation changes.
-    public func samePresentation(as other: ThumbnailChoice) -> Bool {
+    /// Nothing about it would look different.
+    public func samePresentation(as other: ThumbnailChoice) -> Bool { sameImages(as: other) && motion == other.motion }
+    /// The same rendered images, whatever the motion.
+    public func sameImages(as other: ThumbnailChoice) -> Bool {
         mode == other.mode && start == other.start && end == other.end && frames == other.frames && crop == other.crop
+    }
+    /// Under the revision of `other` when both have the same images, so that those already made stay in use.
+    public func keepingImages(of other: ThumbnailChoice?) -> ThumbnailChoice {
+        guard let other, sameImages(as: other) else { return self }
+        var kept = self
+        kept.revision = other.revision
+        return kept
     }
 
     public var valid: Bool {
         guard start.isFinite, end.isFinite, start >= 0, end >= start, crop?.valid ?? true else { return false }
         switch mode {
-        case .still: return frames == 1
+        case .still: return frames == 1 && motion == LiveMotion()
         case .live: return (LiveFramePlan.minimumFrames...LiveFramePlan.maximumFrames).contains(frames) && end - start >= LiveFramePlan.minimumLength - 1e-9
         }
     }
 
     // MARK: Encoding
 
-    /// Version 1: version, mode, flags (bit 0: crop; bit 1: black matte), revision, start, end, frames (u16), crop
+    /// Version 1: version, mode, flags (bit 0: crop; bit 1: black matte; bits 2 to 5: `LiveMotion`), revision, start, end, frames (u16), crop
     /// (four Float64). 37 or 69 bytes, little-endian.
     public func encoded() -> Data {
         var writer = ByteWriter(capacity: 69)
-        writer.u8(1); writer.u8(mode.rawValue); writer.u8(crop.map { $0.matte == .black ? 3 : 1 } ?? 0)
+        writer.u8(1); writer.u8(mode.rawValue); writer.u8((crop.map { $0.matte == .black ? 3 : 1 } ?? 0) | motion.bits)
         writer.uuid(revision); writer.f64(start); writer.f64(end); writer.u16(UInt16(clamping: frames))
         if let crop { writer.f64(crop.x); writer.f64(crop.y); writer.f64(crop.width); writer.f64(crop.height) }
         return writer.data
@@ -93,7 +108,8 @@ public struct ThumbnailChoice: Hashable, Sendable {
         guard data.count == 37 || data.count == 69 else { return nil }
         let decoded: ThumbnailChoice? = data.withUnsafeBytes { raw in
             var reader = ByteReader(raw)
-            guard (try? reader.u8()) == 1, let rawMode = try? reader.u8(), let mode = Mode(rawValue: rawMode), let flags = try? reader.u8(), (flags == 0 || flags == 1 || flags == 3),
+            guard (try? reader.u8()) == 1, let rawMode = try? reader.u8(), let mode = Mode(rawValue: rawMode), let flags = try? reader.u8(),
+                  [0, 1, 3].contains(flags & ~LiveMotion.mask), let motion = LiveMotion(bits: flags),
                   let revision = try? reader.uuid(), let start = try? reader.f64(), let end = try? reader.f64(), let frames = try? reader.u16() else { return nil }
             var crop: ThumbnailCrop?
             if flags & 1 != 0 {
@@ -102,7 +118,7 @@ public struct ThumbnailChoice: Hashable, Sendable {
             }
             guard reader.remaining == 0 else { return nil }
             var choice = ThumbnailChoice(mode: mode, revision: revision, start: start, end: end, frames: Int(frames), crop: crop)
-            choice.frames = Int(frames)
+            choice.frames = Int(frames); choice.motion = motion
             return choice
         }
         guard let decoded, decoded.valid else { return nil }
@@ -117,6 +133,8 @@ public enum LiveFramePlan {
     public static let maximumFrames = 300
     /// What the slider covers in fine steps; more can be typed.
     public static let usualFrames = 60
+    /// The shortest time a frame shows, in seconds.
+    public static let shortestFrame = 1.0 / 30
     /// The shortest segment, in seconds.
     public static let minimumLength = 0.1
     /// Frames stop this far before the end of the video, where a picture still exists.
@@ -141,7 +159,7 @@ public enum LiveFramePlan {
     public static func interval(start: Double, end: Double, count: Int) -> Double {
         let spacing = (end - start) / Double(clampedCount(count) - 1)
         guard spacing.isFinite else { return 1 }
-        return min(1, max(1.0 / 30, spacing))
+        return min(1, max(shortestFrame, spacing))
     }
     /// A segment inside a video of `duration` seconds, at least `minimumLength` long when the
     /// video allows it.

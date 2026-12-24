@@ -104,10 +104,11 @@ private struct FilledLayout: Layout {
     private func arrange(_ width: CGFloat, _ subviews: Subviews) -> [CGRect] {
         var frames: [CGRect] = [], y: CGFloat = 0
         for amount in rows(width, subviews.count) {
-            let each = max(0, (width - spacing * CGFloat(amount - 1)) / CGFloat(amount))
+            // Not `each`: the syntax check takes that for the keyword.
+            let side = max(0, (width - spacing * CGFloat(amount - 1)) / CGFloat(amount))
             let row = subviews[frames.count..<(frames.count + amount)]
-            let height = row.map { $0.sizeThatFits(ProposedViewSize(width: each, height: nil)).height }.max() ?? 0
-            for index in 0..<amount { frames.append(CGRect(x: (each + spacing) * CGFloat(index), y: y, width: each, height: height)) }
+            let height = row.map { $0.sizeThatFits(ProposedViewSize(width: side, height: nil)).height }.max() ?? 0
+            for index in 0..<amount { frames.append(CGRect(x: (side + spacing) * CGFloat(index), y: y, width: side, height: height)) }
             y += height + spacing
         }
         return frames

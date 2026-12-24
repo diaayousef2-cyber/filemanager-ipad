@@ -2,7 +2,43 @@ import Foundation
 import XCTest
 @testable import FileManagerCore
 
+extension VaultStore {
+    /// As if the system had changed the attributes of the albums' file since: a time Windows cannot show.
+    fileprivate func albumsWereTouched() {
+        session?.albumStamp?.changeSeconds -= 5
+        guard let known = session?.metadataRevisions["playlists.dat"], var stamp = known.stamp else { return }
+        stamp.changeSeconds -= 5
+        session?.metadataRevisions["playlists.dat"] = MetadataRevision(stamp: stamp, digest: known.digest)
+    }
+}
+
 final class AlbumLifetimeTests: XCTestCase {
+    /// An album file only touched from outside is saved over; one whose contents changed is not.
+    func testATouchedAlbumFileIsSavedAndAChangedOneIsNot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VaultStore(root: root, keys: MemoryDeviceKeyStore()), token = try await store.setupSession(passcode: "2468")
+        let file = root.appendingPathComponent("playlists.dat")
+        try await store.savePlaylists([FileAlbum(name: "One")], session: token)
+        await store.albumsWereTouched()
+        try await store.savePlaylists([FileAlbum(name: "Two")], session: token)
+        #if canImport(Darwin)
+        XCTAssertEqual(chmod(file.path, 0o600), 0); XCTAssertEqual(chmod(file.path, 0o644), 0)
+        try await store.savePlaylists([FileAlbum(name: "Three")], session: token)
+        try await store.savePlaylists([FileAlbum(name: "Two")], session: token)
+        #endif
+        let read = try await store.playlists(); XCTAssertEqual(read.map(\.name), ["Two"])
+        // The same length and date, other contents.
+        let kept = try Data(contentsOf: file), date = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+        var other = kept; other[other.count - 1] ^= 1
+        let handle = try FileHandle(forWritingTo: file); try handle.write(contentsOf: other); try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        await store.albumsWereTouched()
+        do { try await store.savePlaylists([FileAlbum(name: "Four")], session: token); XCTFail("Changed albums were overwritten") } catch { XCTAssertEqual(error as? FMError, .conflict) }
+        XCTAssertEqual(try Data(contentsOf: file), other)
+        await store.lock()
+    }
+
     func testPrivateFolderTrashHidesDescendantRestoreRevivesItAndPurgeRemovesAllSourceRoles() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

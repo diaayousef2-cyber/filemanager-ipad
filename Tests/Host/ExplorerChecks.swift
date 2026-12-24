@@ -275,9 +275,9 @@ extension ExplorerChecks {
         for _ in 0..<cases {
             // Frame times.
             let duration: Double? = random.chance(10) ? nil : value(1...100_000, 10)
-            let start = value(0...200_000, 10), end = value(0...200_000, 10), count = random.int(-3...80)
+            let start = value(0...200_000, 10), end = value(0...200_000, 10), count = random.int(-3...340)
             let times = LiveFramePlan.times(start: start, end: end, count: count, duration: duration)
-            check(times.count == LiveFramePlan.clampedCount(count), "frame count clamped to 2...60")
+            check(times.count == LiveFramePlan.clampedCount(count), "frame count clamped to 2...300")
             check(times.allSatisfy { $0.isFinite && $0 >= 0 } && times == times.sorted(), "finite ascending times: \(times)")
             if let duration, duration.isFinite, duration > 0 { check(times.allSatisfy { $0 < duration }, "times inside the video: \(times) / \(duration)") }
             if start.isFinite, end.isFinite, start >= 0, end >= start, duration == nil {
@@ -304,8 +304,8 @@ extension ExplorerChecks {
             }
             // Stored choices: valid ones round-trip, random bytes never decode to an invalid one.
             let live = random.chance(50)
-            let choice = ThumbnailChoice(mode: live ? .live : .still, start: value(0...100_000, 10), end: value(0...200_000, 10), frames: random.int(0...70),
-                                         crop: random.chance(50) ? nil : crop)
+            let choice = ThumbnailChoice(mode: live ? .live : .still, start: value(0...100_000, 10), end: value(0...200_000, 10), frames: random.int(0...310),
+                                         crop: random.chance(50) ? nil : crop, motion: LiveMotion(backAndForth: random.chance(50), speed: random.pick(LiveMotion.Speed.allCases)))
             if choice.valid { check(ThumbnailChoice(encoded: choice.encoded()) == choice, "choice round-trips") }
             var bytes = choice.encoded()
             if !bytes.isEmpty { bytes[random.int(0...bytes.count - 1)] ^= UInt8(random.int(1...255)) }

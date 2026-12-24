@@ -70,7 +70,6 @@ extension VaultStore {
         }
     }
 
-    ///
     /// The system also changes files here (it indexes the folder, keeps its own attributes): then only
     /// the attribute time differs. That is not an edit: the same file with the same bytes is accepted.
     func writeMetadata(_ data: Data, filename: String, domain: Data, limit: Int, in s: Session,
@@ -170,7 +169,9 @@ extension VaultStore {
     public func savePlaylists(_ lists: [FileAlbum], session token: UUID? = nil) throws {
         let s = try current(session: token)
         if s.albumCache == nil { _ = try playlists() }
-        guard try FileSystemSupport.Stamp.existing(s.directory.appendingPathComponent(Document.albums.name)) == s.albumStamp else { throw FMError.conflict }
+        // Only touched from outside: `writeMetadata` compares the contents before it replaces them.
+        let present = try FileSystemSupport.Stamp.existing(s.directory.appendingPathComponent(Document.albums.name))
+        guard present == s.albumStamp || s.albumStamp.map({ present?.sameContent(as: $0) == true }) == true else { throw FMError.conflict }
         if s.albumCache == lists { return }
         try FileAlbum.validate(lists, privateMode: true)
         try write(JSONEncoder().encode(lists), to: .albums, in: s)

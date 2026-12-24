@@ -52,6 +52,8 @@ enum ThumbnailEdit {
     private(set) var still = 0.0 { didSet { review() } }
     private(set) var span = TrimSpan(start: 0, end: 0, duration: 0) { didSet { review() } }
     var count = 5 { didSet { review() } }
+    /// Direction and speed of a live one. The frames do not depend on it.
+    var motion = LiveMotion() { didSet { review() } }
     var placement = CropPlacement() {
         didSet {
             if kind == .automatic, oldValue != placement, phase == .ready, moving { kind = .still }
@@ -130,7 +132,7 @@ enum ThumbnailEdit {
         switch choice?.mode { case .still?: kind = .still; case .live?: kind = .live; case nil: kind = .automatic }
         still = choice.map { ThumbnailPlan.stillTime($0.start, duration: duration) } ?? automatic
         var part = LiveFramePlan.segment(start: still, end: still + 4, duration: duration)
-        if let choice, choice.mode == .live { part = LiveFramePlan.segment(start: choice.start, end: choice.end, duration: duration); count = choice.frames }
+        if let choice, choice.mode == .live { part = LiveFramePlan.segment(start: choice.start, end: choice.end, duration: duration); count = choice.frames; motion = choice.motion }
         span = TrimSpan(start: part.start, end: part.end, duration: duration)
         placement = CropPlacement(crop: choice?.crop, aspect: aspect); matte = choice?.crop?.matte ?? .adaptive
         settleWindow()
@@ -277,8 +279,9 @@ enum ThumbnailEdit {
         do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
         let place = kind == .live ? min(shown, times.count - 1) : times.firstIndex(of: kind == .still ? still : automatic) ?? 0
         shotTimes = times; shots = Array(repeating: nil, count: times.count); shown = max(0, place)
-        // Eight bytes a pixel for HDR: all frames together stay under 24 MB.
-        let side = min(1280, floor(sqrt(Double(24 * 1_048_576) / (8 * Double(times.count)))) - 16)
+        // Eight bytes a pixel for HDR: all frames together stay under 24 MB. A wide picture has room for a longer side.
+        let shape = min(aspect, 1 / aspect), room = Double(24 * 1_048_576) / (8 * Double(times.count) * (shape.isFinite ? max(0.25, shape) : 1))
+        let side = min(1280, floor(sqrt(room)) - 16)
         await video.pictures(at: times, maxSide: side) { index, image in
             guard times == shotTimes, shots.indices.contains(index) else { return }
             shots[index] = image
@@ -306,10 +309,12 @@ enum ThumbnailEdit {
         let live = kind == .live, frames = live ? shots.compactMap { $0 } : [shots.indices.contains(shown) ? shots[shown] : nil].compactMap { $0 }
         guard !frames.isEmpty, !live || frames.count == shots.count else { return }
         let crop = placement.crop(aspect: aspect, matte: matte), interval = LiveFramePlan.interval(start: span.start, end: span.end, count: max(2, frames.count))
+        // As small as the real tile when there are many: hundreds at full size would take sixty megabytes.
+        let side = live ? min(224, ThumbnailPlan.liveBucket(pixels: 224, frames: frames.count)) : 224
         let made = try? await BackgroundWork.run { () -> FrameSet in
             var squares: [CGImage] = []
-            for frame in frames { try Task.checkCancellation(); if let square = SquareRenderer.render(frame, crop: crop, side: 224) { squares.append(square) } }
-            return FrameSet(frames: squares, interval: interval)
+            for frame in frames { try Task.checkCancellation(); if let square = SquareRenderer.render(frame, crop: crop, side: side) { squares.append(square) } }
+            return FrameSet(frames: FrameSet.compact(squares, side: side), interval: interval)
         }
         if let made, !made.frames.isEmpty, !Task.isCancelled { tile = made }
     }
@@ -360,8 +365,16 @@ enum ThumbnailEdit {
         switch kind {
         case .automatic: return nil
         case .still: return .still(at: max(0, still), crop: crop)
-        case .live: return ThumbnailChoice(mode: .live, start: span.start, end: span.end, frames: count, crop: crop)
+        case .live:
+            let part = stretch
+            // With the same frames as before, those already made stay in use.
+            return ThumbnailChoice(mode: .live, start: part.start, end: part.end, frames: count, crop: crop, motion: motion).keepingImages(of: original)
         }
+    }
+    /// The stretch as it was stored while nobody moved it: fitting it into the video can change the last digit.
+    private var stretch: (start: Double, end: Double) {
+        if let original, original.mode == .live, abs(original.start - span.start) < 1e-6, abs(original.end - span.end) < 1e-6 { return (original.start, original.end) }
+        return (span.start, span.end)
     }
     var tooShort: Bool { moving && duration < LiveFramePlan.minimumLength }
     private func review() {

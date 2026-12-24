@@ -34,9 +34,9 @@ enum FileSystemSupport {
         let inode: UInt64
         let length: UInt64
         let modified: Date
+        /// When the attributes last changed; always 0 on Windows, which does not tell.
+        var changeSeconds: Int64 = 0, changeNanos: Int64 = 0
         #if canImport(Darwin) || canImport(Glibc)
-        let changeSeconds: Int64
-        let changeNanos: Int64
         private init(_ info: stat) throws {
             guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), info.st_size >= 0 else { throw FMError.invalidPath }
             #if canImport(Darwin)

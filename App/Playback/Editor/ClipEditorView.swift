@@ -131,7 +131,7 @@ struct ClipEditorView: View {
         if project.soundtrack == nil || project.style.keepClipSound { Section { volume("Clips", $project.style.clipVolume) } }
     }
     private func volume(_ title: String, _ value: Binding<Float>) -> some View {
-        ValueSlider(title + " Volume", value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Float($0) }), in: 0...1, usual: 1, low: "speaker", high: "speaker.wave.3", format: Format.percent)
+        ValueSlider(title + " Volume", value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Float($0) }), in: 0...1, usual: 1, typed: 0...1, unit: 100, low: "speaker", high: "speaker.wave.3", format: Format.percent)
     }
 
     @ViewBuilder private var save: some View {

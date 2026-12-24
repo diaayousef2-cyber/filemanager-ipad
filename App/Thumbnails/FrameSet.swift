@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import FileManagerCore
 
-/// The frames of a live tile, small and decoded, and how long each one shows.
+/// The frames of a live tile, small and decoded, and how long each one shows at 1×.
 final class FrameSet: NSObject, @unchecked Sendable {
     let frames: [CGImage]
     let interval: Double

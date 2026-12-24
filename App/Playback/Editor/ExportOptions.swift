@@ -70,6 +70,7 @@ struct ExportOptionsSection: View {
         }
         if let mbps = choice.video.customMbps {
             ValueSlider("Bit Rate", value: Binding(get: { log2(max(0.25, mbps)) }, set: { choice.video.customMbps = (pow(2, $0) * 10).rounded() / 10 }), in: log2(0.25)...log2(80),
+                        typing: TypedValue(range: 0.25...80, get: { mbps }, set: { choice.video.customMbps = $0 }),
                         format: { let value = pow(2, $0); return value.formatted(.number.precision(.fractionLength(value < 10 ? 1 : 0))) + " Mb/s" })
         }
         Picker("Resolution", selection: $choice.video.maxSide) {

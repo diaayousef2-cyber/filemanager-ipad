@@ -223,7 +223,8 @@ def main() -> int:
     prepare(programs)
     if args.only == "tests":
         # One process: the tests share the staging area.
-        return subprocess.run([swift, "test", "-c", "release", "--package-path", str(OUT), *(["--filter", args.part] if args.part else [])],
+        jobs = ["--jobs", os.environ["FM_HOST_JOBS"]] if os.environ.get("FM_HOST_JOBS") else []
+        return subprocess.run([swift, "test", "-c", "release", "--package-path", str(OUT), *jobs, *(["--filter", args.part] if args.part else [])],
                               cwd=OUT, env=dict(os.environ, FM_FAST_PASSCODES="1")).returncode
     base = [swift, "build", "-c", "release", "--package-path", str(OUT), *(["--jobs", os.environ["FM_HOST_JOBS"]] if os.environ.get("FM_HOST_JOBS") else [])]
     names = {"downloads": "DownloadChecks"}

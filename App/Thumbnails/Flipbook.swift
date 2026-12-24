@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FileManagerCore
 
 // Coverage is a property of a presentation, not of the entire application:
 // a thumbnail editor or album presented over a player may itself be visible.
@@ -187,6 +188,9 @@ extension EnvironmentValues {
 
 final class FlipbookSurface: UIView {
     private var frames: FrameSet?
+    private var motion = LiveMotion()
+    /// The order and the time of the frames.
+    private var timing = LiveTiming(count: 1, interval: 1)
     private var elapsed: CFTimeInterval = 0
     private var previousTick: CFTimeInterval?
     private var index = -1
@@ -243,9 +247,10 @@ final class FlipbookSurface: UIView {
         return false
     }
 
-    func set(_ frames: FrameSet) {
-        guard frames !== self.frames else { return }
-        self.frames = frames
+    func set(_ frames: FrameSet, motion: LiveMotion = LiveMotion()) {
+        guard frames !== self.frames || motion != self.motion else { return }
+        self.frames = frames; self.motion = motion
+        timing = LiveTiming(count: frames.frames.count, interval: frames.interval, motion: motion)
         resetToFirst()
         if window != nil { FlipbookClock.shared.visibilityChanged() }
     }
@@ -259,15 +264,15 @@ final class FlipbookSurface: UIView {
         elapsed = 0; previousTick = nil; index = -1
         show(index: 0)
     }
-    var frameInterval: CFTimeInterval { frames?.interval ?? 1 }
+    var frameInterval: CFTimeInterval { timing.hold }
     @discardableResult func advance(at time: CFTimeInterval) -> CFTimeInterval {
-        guard presentationVisible, window != nil, let frames, frames.interval.isFinite, frames.interval > 0, !frames.frames.isEmpty else { return 1 }
+        guard presentationVisible, window != nil, let frames, !frames.frames.isEmpty else { return 1 }
         if let previousTick { elapsed += max(0, time - previousTick) }
         previousTick = time
-        let period = frames.interval * Double(frames.frames.count)
+        let period = timing.hold * Double(timing.shown)
         if elapsed >= period { elapsed.formTruncatingRemainder(dividingBy: period) }
-        show(index: min(frames.frames.count - 1, Int(elapsed / frames.interval)))
-        return frames.interval - elapsed.truncatingRemainder(dividingBy: frames.interval)
+        show(index: timing.frame(at: min(timing.shown - 1, Int(elapsed / timing.hold))))
+        return timing.hold - elapsed.truncatingRemainder(dividingBy: timing.hold)
     }
     private func show(index next: Int) {
         guard let frames, frames.frames.indices.contains(next), index != next else { return }
@@ -277,12 +282,14 @@ final class FlipbookSurface: UIView {
 
 struct FlipbookView: UIViewRepresentable {
     let frames: FrameSet
+    /// Only the showing: the frames are the same for every motion.
+    var motion = LiveMotion()
     @Environment(\.thumbnailPlaybackVisible) private var visible
     func makeUIView(context: Context) -> FlipbookSurface {
-        let view = FlipbookSurface(); view.presentationVisible = visible; view.set(frames); return view
+        let view = FlipbookSurface(); view.presentationVisible = visible; view.set(frames, motion: motion); return view
     }
     func updateUIView(_ view: FlipbookSurface, context: Context) {
-        view.presentationVisible = visible; view.set(frames)
+        view.presentationVisible = visible; view.set(frames, motion: motion)
     }
     static func dismantleUIView(_ view: FlipbookSurface, coordinator: ()) { FlipbookClock.shared.remove(view) }
 }

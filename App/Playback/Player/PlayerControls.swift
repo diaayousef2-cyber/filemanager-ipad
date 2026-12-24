@@ -63,8 +63,8 @@ struct SpeedPanel: View {
                             selection: Binding(get: { playback.speed }, set: { playback.setSpeed($0) }))
                 ValueSlider("Fine", value: Binding(get: { PlaybackSpeed.fraction(of: playback.speed) }, set: { playback.setSpeed(PlaybackSpeed.speed(at: $0), live: true) }),
                             in: PlaybackSpeed.fraction(of: playback.speedRange.lowerBound)...PlaybackSpeed.fraction(of: playback.speedRange.upperBound),
-                            usual: PlaybackSpeed.fraction(of: 1), low: "tortoise", high: "hare", id: "player.speed.fine",
-                            format: { PlaybackSpeed.label(PlaybackSpeed.speed(at: $0)) }, editing: { if !$0 { playback.setSpeed(playback.speed) } })
+                            usual: PlaybackSpeed.fraction(of: 1), typing: TypedValue(range: playback.speedRange, get: { playback.speed }, set: { playback.setSpeed($0) }), low: "tortoise", high: "hare", id: "player.speed.fine",
+                            format: { _ in PlaybackSpeed.label(playback.speed) }, editing: { if !$0 { playback.setSpeed(playback.speed) } })
                     .ownsTouches()
                 Text(playback.file.entry.kind == .video ? "Voices keep their pitch. Hold a finger on the video for 2×." : "Voices keep their pitch.")
                     .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)

@@ -95,6 +95,17 @@ import FileManagerCore
         // A stretch.
         framing.choose(.live); framing.count = 7
         XCTAssertEqual(framing.choice?.mode, .live); XCTAssertEqual(framing.choice?.frames, 7); XCTAssertEqual(framing.moments.count, 7)
+        // Direction and speed are saved with it and need no other frames.
+        let frames = framing.moments; framing.motion = LiveMotion(backAndForth: true, speed: .double)
+        XCTAssertEqual(framing.moments, frames); XCTAssertEqual(framing.choice?.motion, framing.motion)
+        let saved = try XCTUnwrap(framing.choice); var changed = entry; changed.thumbnail = saved
+        let later = ThumbnailFraming(saved, video: true); defer { later.close(model) }
+        window.rootViewController = UIHostingController(rootView: ThumbnailVideoProbe(framing: later).frame(width: 320, height: 200))
+        await later.open(changed, model: model)
+        XCTAssertEqual(later.phase, .ready); XCTAssertFalse(later.changed, "opening it changes nothing"); XCTAssertEqual(later.motion, saved.motion)
+        later.motion.speed = .half
+        XCTAssertTrue(later.changed); XCTAssertEqual(later.choice?.variant, saved.variant, "the images already made stay in use")
+        later.count = 8; XCTAssertNotEqual(later.choice?.variant, saved.variant)
         // Automatic again: nothing to save, and moving the picture leaves it.
         framing.choose(.automatic); XCTAssertNil(framing.choice); XCTAssertFalse(framing.changed)
         framing.placement = CropPlacement(zoom: 1.5); XCTAssertEqual(framing.kind, .still)

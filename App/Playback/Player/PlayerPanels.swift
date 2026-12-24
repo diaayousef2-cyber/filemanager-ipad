@@ -49,9 +49,9 @@ struct SubtitleStylePanel: View {
             CardForm(tint: Design.Topic.videos.color) {
                 Section { SubtitleSample(size: size, background: background, yellow: yellow, lift: lift).listRowInsets(EdgeInsets()) }
                 Section {
-                    ValueSlider("Size", value: $size, in: 0.6...2.2, step: 0.1, usual: 1, low: "textformat.size.smaller", high: "textformat.size.larger", format: Format.percent)
-                    ValueSlider("Height", value: $lift, in: 0...0.4, usual: 0.06, low: "arrow.down.to.line", high: "arrow.up.to.line", format: Format.percent)
-                    ValueSlider("Timing", value: Binding(get: { playback.subtitleDelay }, set: { playback.setSubtitleDelay(($0 * 10).rounded() / 10) }), in: -10...10, step: 0.1, usual: 0,
+                    ValueSlider("Size", value: $size, in: 0.6...2.2, step: 0.1, usual: 1, typed: 0.6...2.2, unit: 100, low: "textformat.size.smaller", high: "textformat.size.larger", format: Format.percent)
+                    ValueSlider("Height", value: $lift, in: 0...0.4, usual: 0.06, typed: 0...0.4, unit: 100, low: "arrow.down.to.line", high: "arrow.up.to.line", format: Format.percent)
+                    ValueSlider("Timing", value: Binding(get: { playback.subtitleDelay }, set: { playback.setSubtitleDelay(($0 * 10).rounded() / 10) }), in: -10...10, step: 0.1, usual: 0, typed: -10...10,
                                 format: { $0.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always(includingZero: false))) + " s" })
                 }
                 Section {

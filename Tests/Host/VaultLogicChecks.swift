@@ -121,7 +121,7 @@ extension VaultChecks {
         if random.chance(20) {
             let start = Double(random.int(0...100_000)) / 8
             item.thumbnail = random.chance(50) ? .still(at: start) : ThumbnailChoice(mode: .live, start: start, end: start + Double(random.int(1...400)) / 8, frames: random.int(2...60),
-                                                                                       crop: random.chance(50) ? nil : ThumbnailCrop(x: 0.25, y: 0, width: 0.5, height: 1))
+                                                                                       crop: random.chance(50) ? nil : ThumbnailCrop(x: 0.25, y: 0, width: 0.5, height: 1), motion: LiveMotion(backAndForth: random.chance(50), speed: random.pick(LiveMotion.Speed.allCases)))
         }
         if random.chance(20) { item.trashed = Date(timeIntervalSinceReferenceDate: Double(random.int(0...900_000_000))) }
         return item

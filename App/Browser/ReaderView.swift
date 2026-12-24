@@ -88,7 +88,7 @@ private struct ReaderStylePanel: View {
                     papers
                     fonts
                     ValueSlider("Size", value: Binding(get: { Double(style.size) }, set: { value in model.changeReaderStyle { $0.size = Int(value.rounded()) } }),
-                                in: Double(ReaderStyle.sizes.lowerBound)...Double(ReaderStyle.sizes.upperBound), step: 1, usual: 20, low: "textformat.size.smaller", high: "textformat.size.larger", format: { "\(Int($0)) pt" })
+                                in: Double(ReaderStyle.sizes.lowerBound)...Double(ReaderStyle.sizes.upperBound), step: 1, usual: 20, typed: Double(ReaderStyle.sizes.lowerBound)...Double(ReaderStyle.sizes.upperBound), low: "textformat.size.smaller", high: "textformat.size.larger", format: { "\(Int($0)) pt" })
                     group("Width") { FilterPills(options: ReaderStyle.Width.allCases.map { .init(value: $0, title: $0.rawValue) }, selection: binding(\.width)) }
                     group("Line spacing") { FilterPills(options: [.init(value: 1.35, title: "Compact"), .init(value: 1.55, title: "Normal"), .init(value: 1.8, title: "Relaxed")], selection: binding(\.lineSpacing)) }
                 }

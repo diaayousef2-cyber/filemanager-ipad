@@ -232,6 +232,15 @@ import FileManagerCore
         tile.presentationVisible = false; XCTAssertFalse(tile.nearViewport)
         tile.presentationVisible = true
         XCTAssertEqual(tile.advance(at: 99), 0.2, accuracy: 0.00001, "Hidden time never advances the flipbook")
+        // The same frames, back and forth and twice as fast: another order, nothing new to draw.
+        let set = FrameSet(frames: try [UIColor.red, .green, .blue].map { try XCTUnwrap(image($0).cgImage) }, interval: 1)
+        func shown() -> Int? { set.frames.firstIndex { $0 === (tile.layer.contents as AnyObject?) } }
+        tile.set(set); XCTAssertEqual(shown(), 0); XCTAssertEqual(tile.frameInterval, 1)
+        tile.set(set, motion: LiveMotion(backAndForth: true, speed: .double)); XCTAssertEqual(tile.frameInterval, 0.5)
+        _ = tile.advance(at: 200)
+        let order = (1...6).map { step -> Int? in _ = tile.advance(at: 200.01 + Double(step) * 0.5); return shown() }
+        XCTAssertEqual(order, [1, 2, 1, 0, 1, 2])
+        tile.resetToFirst(); XCTAssertEqual(shown(), 0, "Reduce Motion rests on the first frame")
     }
 
     func testCoverIdentitySurvivesMoveButNotReplacementAndPickerLimitsMatchingKindsOnly() async throws {

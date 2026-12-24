@@ -1,7 +1,9 @@
 import SwiftUI
+import UIKit
 
 /// A named slider with its value, and a reset button once the value is not the usual one.
 /// With `typed`, a tap on the number lets one type it, also beyond the slider's own range: the slider then stands at its end.
+/// Where the number shown is not a multiple of the value, `typing` says how to read and set it.
 /// Works as a row of a form and in a card. `format` shows the value; `editing` tells when a drag starts and ends.
 struct ValueSlider: View {
     private let title: String
@@ -9,9 +11,7 @@ struct ValueSlider: View {
     private let range: ClosedRange<Double>
     private let step: Double?
     private let usual: Double?
-    private let typed: ClosedRange<Double>?
-    /// What is typed is this many times the value: 100 for percent.
-    private let unit: Double
+    private let typing: TypedValue?
     private let low: String?
     private let high: String?
     private let id: String?
@@ -20,10 +20,14 @@ struct ValueSlider: View {
 
     /// - Parameters:
     ///   - usual: the value the reset button goes back to; nil for none.
+    ///   - typed: the values that can be typed; the number typed is `unit` times the value: 100 for percent.
     ///   - low, high: symbols at the ends.
-    init(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil, usual: Double? = nil, typed: ClosedRange<Double>? = nil, unit: Double = 1, low: String? = nil, high: String? = nil,
+    init(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil, usual: Double? = nil, typed: ClosedRange<Double>? = nil, unit: Double = 1, typing: TypedValue? = nil, low: String? = nil, high: String? = nil,
          id: String? = nil, format: @escaping (Double) -> String = { $0.formatted(.number.precision(.fractionLength(0...2))) }, editing: @escaping (Bool) -> Void = { _ in }) {
-        self.title = title; _value = value; self.range = range; self.step = step; self.usual = usual; self.typed = typed; self.unit = unit; self.low = low; self.high = high
+        self.title = title; _value = value; self.range = range; self.step = step; self.usual = usual; self.low = low; self.high = high
+        self.typing = typing ?? typed.map { typed in
+            TypedValue(range: typed.lowerBound * unit...typed.upperBound * unit, whole: unit == 1 && step.map { $0 == $0.rounded() } == true, get: { value.wrappedValue * unit }, set: { value.wrappedValue = $0 / unit })
+        }
         self.id = id; self.format = format; self.editing = editing
     }
 
@@ -40,7 +44,7 @@ struct ValueSlider: View {
                         .accessibilityLabel("Reset " + title).accessibilityIdentifier((id ?? title) + ".reset")
                         .arrives(scale: 0.5)
                 }
-                if let typed { TypedNumber(title: title, value: $value, range: typed, unit: unit, text: format(value), id: (id ?? title) + ".number", editing: editing) }
+                if let typing { TypedNumber(title: title, number: typing, text: format(value), rolling: value, id: (id ?? title) + ".number", editing: editing) }
                 else { RollingText(format(value), value: value).foregroundStyle(.secondary).accessibilityHidden(true) }
             }
             .frame(minHeight: 32)
@@ -69,14 +73,23 @@ struct ValueSlider: View {
     }
 }
 
+/// How the number of a slider is typed: its range, and what it reads and sets, all as they are shown.
+struct TypedValue {
+    let range: ClosedRange<Double>
+    /// Only whole numbers.
+    var whole = false
+    let get: () -> Double
+    let set: (Double) -> Void
+}
+
 /// The number of a slider: a tap turns it into a field. Return or a tap elsewhere takes what was typed; a number out
 /// of range is brought into it, and says so for a moment.
 private struct TypedNumber: View {
     let title: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let unit: Double
+    let number: TypedValue
     let text: String
+    /// The slider's value, which says which way the digits roll.
+    let rolling: Double
     let id: String
     let editing: (Bool) -> Void
     @State private var typing = false
@@ -84,22 +97,24 @@ private struct TypedNumber: View {
     @State private var corrected = 0
     @FocusState private var focused: Bool
 
-    private func shown(_ number: Double) -> String { (number * unit).formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) }
+    private func shown(_ number: Double) -> String { number.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) }
     private var hint: String { "Type a number, " + bounds }
-    private var bounds: String { shown(range.lowerBound) + " – " + shown(range.upperBound) }
+    private var bounds: String { shown(number.range.lowerBound) + " – " + shown(number.range.upperBound) }
 
     var body: some View {
         HStack(spacing: Design.Space.s) {
             if typing || corrected > 0 { Text(bounds).font(.footnote).foregroundStyle(corrected > 0 ? Design.warning : Color.secondary).transition(.opacity) }
             if typing {
-                TextField(title, text: $input).keyboardType(unit == 1 ? .numberPad : .decimalPad).multilineTextAlignment(.trailing).monospacedDigit()
-                    .focused($focused).submitLabel(.done).onSubmit(accept)
+                // The number there is stands behind what is typed, so that nothing has to be deleted first.
+                TextField(title, text: $input, prompt: Text(shown(number.get()))).keyboardType(number.range.lowerBound < 0 ? .numbersAndPunctuation : number.whole ? .numberPad : .decimalPad).multilineTextAlignment(.trailing).monospacedDigit()
+                    .focused($focused).submitLabel(.done).onSubmit(accept).onAppear { focused = true }
                     .frame(width: 74).padding(.horizontal, 10).frame(minHeight: 34)
                     .background(Design.fill, in: Capsule()).overlay { Capsule().strokeBorder(Design.accent, lineWidth: 2) }
+                    .background { TouchElsewhere(act: accept) }
                     .accessibilityIdentifier(id)
             } else {
-                Button { input = shown(value); typing = true; focused = true } label: {
-                    RollingText(text, value: value).font(.subheadline.weight(.semibold)).foregroundStyle(Design.accent)
+                Button { input = ""; typing = true } label: {
+                    RollingText(text, value: rolling).font(.subheadline.weight(.semibold)).foregroundStyle(Design.accent)
                         .padding(.horizontal, 12).frame(minHeight: 32).background(Design.accent.opacity(0.14), in: Capsule())
                         .frame(minHeight: Design.Size.touch).contentShape(Rectangle())
                 }
@@ -118,10 +133,38 @@ private struct TypedNumber: View {
     private func accept() {
         guard typing else { return }
         typing = false
-        guard let number = Double(input.replacingOccurrences(of: ",", with: ".").filter { $0.isNumber || $0 == "." || $0 == "-" }) else { return }
-        let wanted = number / unit, next = min(range.upperBound, max(range.lowerBound, wanted))
-        if next != wanted { corrected += 1; Haptics.warning(); UIAccessibility.post(notification: .announcement, argument: "Between " + bounds) }
-        guard next != value else { return }
-        editing(true); Design.Motion.run { value = next }; editing(false)
+        // Digits of every script, with the decimal sign of either kind.
+        let plain = input.compactMap { sign -> String? in sign.wholeNumberValue.map(String.init) ?? (",.٫".contains(sign) ? "." : "-−".contains(sign) ? "-" : nil) }.joined()
+        guard let wanted = Double(plain) else { return }
+        let next = min(number.range.upperBound, max(number.range.lowerBound, wanted))
+        if abs(next - wanted) > 1e-9 { corrected += 1; Haptics.warning(); UIAccessibility.post(notification: .announcement, argument: "Between " + bounds) }
+        guard abs(next - number.get()) > 1e-9 else { return }
+        editing(true); Design.Motion.run { number.set(next) }; editing(false)
+    }
+}
+
+/// Tells of a touch anywhere in the window outside this view, as it begins; the touch still does what it does. So a
+/// tap on Save takes the typed number along.
+private struct TouchElsewhere: UIViewRepresentable {
+    let act: () -> Void
+    func makeUIView(context: Context) -> Watcher { let view = Watcher(); view.act = act; return view }
+    func updateUIView(_ view: Watcher, context: Context) { view.act = act }
+    static func dismantleUIView(_ view: Watcher, coordinator: ()) { view.stop() }
+
+    final class Watcher: UIView, UIGestureRecognizerDelegate {
+        var act: () -> Void = {}
+        private lazy var press: UILongPressGestureRecognizer = {
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+            press.minimumPressDuration = 0; press.cancelsTouchesInView = false; press.delegate = self
+            return press
+        }()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            stop(); window?.addGestureRecognizer(press)
+        }
+        func stop() { press.view?.removeGestureRecognizer(press) }
+        @objc private func pressed(_ press: UILongPressGestureRecognizer) { if press.state == .began { act() } }
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool { !bounds.contains(touch.location(in: self)) }
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }

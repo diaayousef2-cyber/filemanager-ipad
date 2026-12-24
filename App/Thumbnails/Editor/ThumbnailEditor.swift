@@ -212,9 +212,8 @@ private struct FramingTools: View {
                     .padding(.horizontal, Design.Space.l).padding(.vertical, Design.Space.s)
             }
             CardForm {
-                if framing.kind == .live, framing.moving { live }
-                square
-                Section("As a Tile") { tile }
+                // A live one first shows what the choices below do to it.
+                if framing.kind == .live, framing.moving { sample; live; play; square } else { square; sample }
             }
             .formStyle(.grouped)
         }
@@ -222,11 +221,12 @@ private struct FramingTools: View {
         .motion(value: framing.kind)
     }
 
+    private var sample: some View { Section("As a Tile") { tile } }
     private var tile: some View {
         HStack(spacing: Design.Space.l) {
             ZStack {
                 Rectangle().fill(Design.fill)
-                if let tile = framing.tile { FlipbookView(frames: tile) }
+                if let tile = framing.tile { FlipbookView(frames: tile, motion: framing.kind == .live ? framing.motion : LiveMotion()) }
             }
             .frame(width: 104, height: 104).clipShape(.rounded(Design.Radius.tile))
             .accessibilityLabel("The tile as it will look")
@@ -247,6 +247,20 @@ private struct FramingTools: View {
             Button { Design.Motion.run { framing.placement = CropPlacement() } } label: { RowLabel("Fill Square", symbol: "arrow.up.left.and.arrow.down.right", filled: false) }
             Button { Design.Motion.run { framing.placement = CropPlacement(zoom: CropPlacement.minimumZoom(aspect: framing.aspect)) } } label: { RowLabel("Fit Entire Frame", symbol: "arrow.down.right.and.arrow.up.left", filled: false) }
             MattePicker(framing: framing)
+        }
+    }
+    @ViewBuilder private var play: some View {
+        Section("Play") {
+            Picker("Direction", selection: $framing.motion.backAndForth) {
+                Text("Forward").tag(false)
+                Text("Back and Forth").tag(true)
+            }
+            .pickerStyle(.segmented).accessibilityLabel("Direction").accessibilityIdentifier("thumbnail.direction")
+            VStack(alignment: .leading, spacing: Design.Space.xs) {
+                Text("Speed").accessibilityHidden(true)
+                FilterPills(options: LiveMotion.Speed.allCases.map { .init(value: $0, title: PlaybackSpeed.label($0.factor)) }, selection: $framing.motion.speed)
+                    .accessibilityLabel("Speed").accessibilityIdentifier("thumbnail.speed")
+            }
         }
     }
     @ViewBuilder private var live: some View {

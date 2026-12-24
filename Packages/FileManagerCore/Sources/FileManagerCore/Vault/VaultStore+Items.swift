@@ -210,8 +210,10 @@ extension VaultStore {
     /// A thumbnail editor can outlive a content replacement or a second editor.
     /// Distinguish an automatic (nil revision) baseline from an unwitnessed change.
     public struct ThumbnailBaseline: Sendable {
-        public let storage: UUID, revision: UUID?
-        public init(storage: UUID, revision: UUID?) { self.storage = storage; self.revision = revision }
+        public let storage: UUID, revision: UUID?, motion: LiveMotion
+        /// A new motion keeps the revision, because the images stay the same.
+        public init(storage: UUID, revision: UUID?, motion: LiveMotion = LiveMotion()) { self.storage = storage; self.revision = revision; self.motion = motion }
+        func describes(_ choice: ThumbnailChoice?) -> Bool { revision == choice?.revision && motion == choice?.motion ?? LiveMotion() }
     }
     /// The media's thumbnail choice; nil returns it to the automatic still.
     /// Returns whether a journal entry was written and cached artwork needs invalidation.
@@ -223,7 +225,7 @@ extension VaultStore {
         if let baseline, baseline.storage != item.storageID { throw FMError.conflict }
         guard item.thumbnail != choice else { return false }
         if let old = item.thumbnail, let choice, old.samePresentation(as: choice) { return false }
-        if let baseline, baseline.revision != item.thumbnail?.revision { throw FMError.conflict }
+        if let baseline, !baseline.describes(item.thumbnail) { throw FMError.conflict }
         item.thumbnail = choice
         try commit(InventoryChange(upserts: [item]))
         return true

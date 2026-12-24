@@ -13,12 +13,14 @@ extension AppModel {
             guard scope.permitsInteraction(in: self) else { throw CancellationError() }
             if let id = entry.vaultID {
                 guard let token = scope.privateSession, let storage = entry.storage else { throw FMError.conflict }
-                let baseline = VaultStore.ThumbnailBaseline(storage: storage, revision: entry.thumbnail?.revision)
+                let baseline = VaultStore.ThumbnailBaseline(storage: storage, revision: entry.thumbnail?.revision, motion: entry.thumbnail?.motion ?? LiveMotion())
                 guard try await self.vault.setThumbnail(id, choice: choice, baseline: baseline, session: token) else { return }
             }
             else if let path = entry.publicPath { try self.publicStore.setThumbnail(path, choice: choice, expectedIdentity: entry.publicIdentity) }
             else { return }
             guard scope.permitsInteraction(in: self) else { return }
+            // A new direction or speed shows the same images: what is being made of them goes on.
+            guard entry.thumbnail?.variant != choice?.variant else { return }
             ThumbnailLoader.shared.choiceChanged(entry, session: scope.presentation)
         }
     }
