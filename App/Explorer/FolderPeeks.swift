@@ -9,9 +9,6 @@ struct FolderPeek: Sendable, Equatable {
     var kinds: [Kind] = []
     struct Kind: Sendable, Equatable { let kind: FileKind; let count: Int }
 
-    /// The color of what it mostly holds; nil while it holds nothing, or only folders.
-    var tint: Color? { kinds.first { $0.kind != .folder }.map { Design.color($0.kind) } }
-
     static let pictureLimit = 3, sampleLimit = 400
 
     /// One pass over the contents. `media` are the candidates for pictures, in any order.

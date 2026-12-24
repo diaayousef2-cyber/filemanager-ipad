@@ -157,7 +157,7 @@ extension ExplorerCoordinator: UICollectionViewDragDelegate {
     private static let itemLimit = 500
 
     func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
-        guard let entry = entry(at: indexPath), !entry.anchor, !entry.inTrash else { return [] }
+        guard !claim.claimed, let entry = entry(at: indexPath), !entry.anchor, !entry.inTrash else { return [] }
         let entries = model.selection.contains(entry.id) ? model.selectedEntries.filter { !$0.anchor } : [entry]
         // The model hears of the rows when the drag really starts, not at every lift that becomes a menu.
         session.localContext = ExplorerDragContext(session: model.fileInteractionSession, entries: entries, context: model.listingContext)

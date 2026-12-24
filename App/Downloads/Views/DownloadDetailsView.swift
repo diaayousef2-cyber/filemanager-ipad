@@ -8,7 +8,7 @@ struct DownloadDetailsView: View {
     let center: DownloadCenter
     let present: (DownloadSheet) -> Void
     @State private var map = TransferMap()
-    @State private var asked: Confirmation?
+    @Environment(\.removeDownloads) private var removeDownloads
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -19,7 +19,7 @@ struct DownloadDetailsView: View {
             if entry.phase != .finished, center.hasResumableRecord(entry.id) { settings(item) }
             facts(item)
             Section {
-                Button(entry.phase == .finished ? "Remove from List" : "Cancel and Delete Partial Data", systemImage: "trash", role: .destructive) { remove(item) }
+                Button(entry.phase == .finished ? "Remove…" : "Cancel and Delete Partial Data", systemImage: "trash", role: .destructive) { removeDownloads([item.id]) }
                     .foregroundStyle(Design.danger).accessibilityIdentifier("download.remove")
             }
         }
@@ -31,7 +31,6 @@ struct DownloadDetailsView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .confirmation($asked)
         // The map is asked for only while someone looks at it.
         .task(id: entry.phase) {
             while !Task.isCancelled, entry.phase == .running {
@@ -39,11 +38,6 @@ struct DownloadDetailsView: View {
                 do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
             }
         }
-    }
-
-    private func remove(_ item: DownloadItem) {
-        guard entry.phase != .finished, item.received > 0 else { center.remove(item.id); dismiss(); return }
-        asked = Confirmation("Delete what was downloaded?", message: Format.bytes(item.received) + " of “\(item.name)” are deleted.", action: "Delete") { center.remove(item.id); dismiss() }
     }
 
     // MARK: Sections
@@ -75,7 +69,7 @@ struct DownloadDetailsView: View {
                 Button("Open", systemImage: "arrow.up.forward.app") { center.opener?(item) }.rowAction(prominent: true)
                 Button("Show in Folder", systemImage: "folder") { center.revealer?(item) }.rowAction()
             } else if item.external {
-                if item.state.active { Button("Cancel", role: .destructive) { center.remove(item.id); dismiss() }.rowAction() }
+                if item.state.active { Button("Cancel", role: .destructive) { removeDownloads([item.id]) }.rowAction() }
             } else if center.hasResumableRecord(item.id) {
                 if item.live, item.state.active { Button("Stop and Save") { center.stopRecording(item.id) }.rowAction(prominent: true) }
                 else if item.state.active || item.state == .queued { Button("Pause", systemImage: "pause.fill") { center.pause(item.id) }.rowAction(prominent: true) }

@@ -33,6 +33,7 @@ struct ExplorerDialogs: ViewModifier {
                 case .folderCoverFrom(let source): FolderCoverDestination(source: source)
                 case .destination(let request): DestinationPicker(request: request, model: model) { destinationAction = $0 }
                 case .batchRename(let items): BatchRenameSheet(items: items)
+                case .folderColor(let folders): FolderColorPanel(folders: folders)
                 case .clipStudio(let items): ClipEditorView(model: model, clips: items).environmentObject(model)
                 }
             }

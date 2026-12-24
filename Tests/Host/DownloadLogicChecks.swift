@@ -2,6 +2,14 @@ import Foundation
 
 func logicChecks(seed: UInt64, cases: Int) throws {
     pageVideoChecks()
+
+    // Removing with or without the file: one question at most.
+    typealias Plan = RemovalPlan
+    expect(Plan.decide(finished: 2, unfinished: 1, setting: .ask, careful: true) == .askFiles(2, unfinished: 1), "Both in one question")
+    expect(Plan.decide(finished: 1, unfinished: 0, setting: .delete, careful: true) == .remove(files: true) && Plan.decide(finished: 1, unfinished: 0, setting: .keep, careful: true) == .remove(files: false), "No question once it is chosen")
+    expect(Plan.decide(finished: 0, unfinished: 3, setting: .ask, careful: true) == .askUnfinished(3) && Plan.decide(finished: 0, unfinished: 1, setting: .delete, careful: false) == .remove(files: false), "Unfinished ones as before")
+    expect(Plan.decide(finished: 0, unfinished: 0, setting: .ask, careful: true) == .remove(files: false), "Nothing to lose")
+    expect((try? JSONDecoder().decode(DownloadSettings.self, from: Data("{}".utf8)))?.whenRemoving == .ask && (try? JSONDecoder().decode(DownloadSettings.self, from: Data(#"{"whenRemoving":"later"}"#.utf8)))?.whenRemoving == .ask, "Old and unknown settings ask")
     var random = Random(state: seed)
 
     // Dates of headers, against the calendar.

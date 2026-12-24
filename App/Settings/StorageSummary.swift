@@ -1,6 +1,20 @@
 import Foundation
 import FileManagerCore
 
+/// How full the iPad is. Asked when a page shows it.
+struct StorageSpace: Equatable, Sendable {
+    var free: Int64 = 0
+    var capacity: Int64 = 0
+    var used: Double { capacity > 0 ? min(1, max(0, 1 - Double(free) / Double(capacity))) : 0 }
+    static func read() async -> StorageSpace? {
+        await BackgroundWork.optional {
+            let values = try URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
+            guard let total = values.volumeTotalCapacity, total > 0, let left = values.volumeAvailableCapacityForImportantUsage else { throw CocoaError(.fileReadUnknown) }
+            return StorageSpace(free: left, capacity: Int64(total))
+        }
+    }
+}
+
 /// What fills the open library, by kind, with its largest files. Metadata only: no file is opened.
 struct StorageSummary: Equatable, Sendable {
     enum Group: String, CaseIterable, Identifiable, Sendable {

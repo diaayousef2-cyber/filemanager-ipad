@@ -55,6 +55,11 @@ struct SettingsView: View {
             }
             .accessibilityIdentifier("settings.monitor")
             Divider()
+            Toggle(isOn: $model.showTouches) {
+                RowLabel("Show Touches", detail: "A dot under every finger, for screen recordings.", symbol: "hand.tap", tint: Design.Topic.web.color)
+            }
+            .accessibilityIdentifier("settings.touches")
+            Divider()
             Button { model.settingsPage = .device } label: {
                 HStack {
                     RowLabel(SettingsPage.device.title, symbol: SettingsPage.device.symbol, tint: SettingsPage.device.tint)

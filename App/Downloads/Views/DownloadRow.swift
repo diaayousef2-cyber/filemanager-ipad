@@ -8,6 +8,7 @@ struct DownloadRow: View {
     var selecting = false
     var details: () -> Void = {}
     var present: (DownloadSheet) -> Void = { _ in }
+    @Environment(\.removeDownloads) private var remove
 
     var body: some View {
         let item = entry.item
@@ -29,7 +30,8 @@ struct DownloadRow: View {
         .gesture(TapGesture().onEnded { if item.state == .completed { center.opener?(item) } else { details() } }, isEnabled: !selecting)
         .contextMenu { if !selecting { DownloadMenu(item: item, center: center, details: details, present: present) } }
         .swipeActions(edge: .trailing, allowsFullSwipe: item.state == .completed) {
-            Button(role: .destructive) { center.remove(item.id) } label: { Label("Remove", systemImage: "trash") }
+            // Not a destructive role: the row would leave before the question is answered.
+            Button { remove([item.id]) } label: { Label("Remove", systemImage: "trash") }.tint(Design.danger)
             Button(action: details) { Label("Details", systemImage: "info") }.tint(.gray)
         }
         .swipeActions(edge: .leading) {
@@ -42,7 +44,7 @@ struct DownloadRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(named: "Details", details)
-        .accessibilityAction(named: "Remove") { center.remove(item.id) }
+        .accessibilityAction(named: "Remove") { remove([item.id]) }
         .accessibilityIdentifier("download.row")
     }
 
@@ -74,7 +76,7 @@ struct DownloadRow: View {
 
     @ViewBuilder private func action(_ item: DownloadItem) -> some View {
         if item.external, item.state != .completed {
-            if item.state.active { button("Cancel", "xmark") { center.remove(item.id) } }
+            if item.state.active { button("Cancel", "xmark") { remove([item.id]) } }
             else if item.source != nil { button("Download Again", "arrow.clockwise") { center.downloadAgain(item.id) } }
         } else if item.state == .completed || center.hasResumableRecord(item.id) {
             switch item.state {
@@ -140,12 +142,19 @@ struct DownloadIcon: View {
     }
 }
 
+private struct RemoveDownloadsKey: EnvironmentKey { static let defaultValue: @MainActor ([UUID]) -> Void = { _ in } }
+extension EnvironmentValues {
+    /// Takes downloads off the list, with the one question the settings ask for. Set by the downloads list.
+    var removeDownloads: @MainActor ([UUID]) -> Void { get { self[RemoveDownloadsKey.self] } set { self[RemoveDownloadsKey.self] = newValue } }
+}
+
 /// Everything that can be done with one download, for the long press and the menu of its details.
 struct DownloadMenu: View {
     let item: DownloadItem
     let center: DownloadCenter
     var details: (() -> Void)?
     let present: (DownloadSheet) -> Void
+    @Environment(\.removeDownloads) private var remove
     @EnvironmentObject private var app: AppModel
 
     var body: some View {
@@ -161,7 +170,7 @@ struct DownloadMenu: View {
             }
         }
         Divider()
-        Button(item.state == .completed ? "Remove from List" : "Cancel and Delete Partial Data", systemImage: "trash", role: .destructive) { center.remove(item.id) }
+        Button(item.state == .completed ? "Remove…" : "Cancel and Delete Partial Data", systemImage: "trash", role: .destructive) { remove([item.id]) }
     }
 
     @ViewBuilder private var finished: some View {

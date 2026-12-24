@@ -29,6 +29,19 @@ import UIKit
     fileprivate(set) var lock = false
     /// Only the glyphs have faded (a movie without its bars); the lock still takes a tap.
     fileprivate(set) var concealed = false
+    /// How far the browser's bars have gone up (points), and how much of them still shows: both corners go and come with them.
+    private var barsAway: CGFloat = 0
+    private var barsPresence = 1.0
+    /// The browser is in front. Everywhere else, also in a player over it, both corners always stand.
+    fileprivate(set) var followsBars = false
+    var away: CGFloat { followsBars ? barsAway : 0 }
+    var presence: Double { followsBars ? barsPresence : 1 }
+    func follow(away: CGFloat, presence: Double) {
+        guard barsAway != away || barsPresence != presence else { return }
+        barsAway = away; barsPresence = presence
+    }
+    /// They take a touch: not while they leave, and not while they are gone.
+    var standing: Bool { presence > 0.95 }
     /// Screens of the system that fill the window and have their own buttons there.
     private(set) var suspensions: Set<UUID> = []
 
@@ -143,6 +156,7 @@ struct CornerRoom: Equatable {
         if corners.place != place { corners.place = place }
         if corners.lock != (shown && library) { corners.lock = shown && library }
         if corners.concealed != bare { corners.concealed = bare }
+        if corners.followsBars != (inBrowser && !covering) { corners.followsBars = inBrowser && !covering }
         arrange()
     }
 
@@ -163,7 +177,7 @@ struct CornerRoom: Equatable {
             window.tintColor = host.tintColor
             let wanted = leading ? corners.place != nil : corners.lock
             // Hidden windows take no touches; the face fades by itself first.
-            window.isUserInteractionEnabled = wanted && corners.suspensions.isEmpty && !dragging
+            window.isUserInteractionEnabled = wanted && corners.suspensions.isEmpty && !dragging && corners.standing
             if window.isHidden { window.isHidden = false }
         }
     }
@@ -225,8 +239,9 @@ private struct CornerFace: View {
                 }
                 .buttonStyle(.press)
                 .disabled(concealed && side == .leading)
-                .accessibilityLabel(title).accessibilityIdentifier(identifier).accessibilityHidden(concealed && side == .leading)
+                .accessibilityLabel(title).accessibilityIdentifier(identifier).accessibilityHidden((concealed && side == .leading) || !corners.standing)
                 .help(title)
+                .offset(y: -corners.away).opacity(corners.presence)
                 .arrives(scale: 0.6)
             }
         }
@@ -236,6 +251,7 @@ private struct CornerFace: View {
         .motion(Design.Motion.fade, value: concealed)
         .onChange(of: [corners.leading, corners.trailing, corners.middle]) { _, _ in corners.windows.arrange() }
         .onChange(of: shown) { _, _ in corners.windows.arrange() }
+        .onChange(of: corners.standing) { _, _ in corners.windows.arrange() }
     }
     private var symbol: String { side == .trailing ? "lock.fill" : corners.place == .files ? "folder" : "globe" }
     private var title: String { side == .trailing ? "Lock library" : corners.place == .files ? "Files" : "Browser" }
@@ -319,7 +335,8 @@ private struct BarRoomReader: UIViewRepresentable {
         }
         override func layoutSubviews() { super.layoutSubviews(); read() }
         func read() {
-            guard let window, let corners = Corners.of(window), let room = corners.room(of: self) else { return }
+            // While the browser's bars are gone they lie elsewhere, which says nothing about their place.
+            guard let window, let corners = Corners.of(window), corners.standing, let room = corners.room(of: self) else { return }
             let height = max(Design.Size.touch, 2 * (corners.middle - convert(bounds, to: window).minY))
             if let last, last == (room, height) { return }
             last = (room, height)

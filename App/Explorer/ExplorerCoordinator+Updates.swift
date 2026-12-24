@@ -9,10 +9,17 @@ extension ExplorerCoordinator {
         let boundary = old.style.session != new.style.session || Self.library(old.context) != Self.library(new.context)
         let hidden = new.style.obscured || !new.style.presentationVisible
         let elsewhere = old.context != new.context
+        // Another place, a lock or a cover ends a change of size where it stands.
+        if elsewhere || boundary || hidden || old.layout != new.layout { dropResizing() }
         // Snapshot the old live cells *before* replacing their state or invalidating their layout.
         // Arrangement of the next place is async.
         if elsewhere { leave(to: new, keepsPicture: !boundary && !hidden && !old.style.obscured && old.style.presentationVisible) }
         state = new
+        if old.background != new.background {
+            container.backgroundColor = Design.uiCanvas; collectionView.backgroundColor = Design.uiCanvas
+            // Rows of the list get their color from UIKit.
+            if !elsewhere, shown.layout == .list { collectionView.reloadData() }
+        }
         if hidden || elsewhere || old.style.session != new.style.session { stopPrefetching() }
         // Covered or locked: no snapshot of a listing outlives what it showed.
         if boundary || hidden {
@@ -41,6 +48,7 @@ extension ExplorerCoordinator {
             collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
             followScroll()
         }
+        if follow(new.sizing) { return }
         if new.listing.context == new.context, !shown.arrived { arrive() }
         else if shown.arrived, new.listing.context == new.context { change(); if !prefetchTokens.isEmpty { checkPrefetches() } }
         else if geometry != new.geometry || shown.layout != new.layout {
@@ -85,6 +93,7 @@ extension ExplorerCoordinator {
         if let folder, folder.folder == state.trail.last { place?.arrive(deeper: true, rect: folder.rect) }
         else { place?.arrive(deeper: !rising, rect: up.flatMap(picture(of:))) }
         swipe?.listingShown(state.context)
+        warmSoon()
     }
     /// Where the picture of a visible row is, in the container.
     func picture(of id: String) -> CGRect? {
@@ -99,7 +108,7 @@ extension ExplorerCoordinator {
             return CGRect(x: rightToLeft ? cell.bounds.width - x - side : x, y: (cell.bounds.height - side) / 2, width: side, height: side)
         }
         if tile.shown?.style.gallery == true { return cell.bounds }
-        let inset = TileMetrics.padding
+        let inset = CGFloat(tile.shown?.look.padding ?? 10)
         return CGRect(x: inset, y: inset, width: cell.bounds.width - inset * 2, height: tile.shown?.pictureHeight ?? cell.bounds.width - inset * 2)
     }
 
@@ -113,7 +122,7 @@ extension ExplorerCoordinator {
         model.folderBackPages.remember(.init(id: first.flatMap(shownEntry)?.id, offset: first.flatMap { collectionView.layoutAttributesForItem(at: $0)?.frame.minY }.map { top - $0 } ?? 0, y: top), of: context)
     }
     /// The first row that is more than half visible.
-    private func topRow() -> IndexPath? {
+    func topRow() -> IndexPath? {
         let top = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
         return collectionView.indexPathsForVisibleItems.compactMap { path in collectionView.layoutAttributesForItem(at: path).map { (path, $0.frame) } }
             .filter { $0.1.midY > top }.min { ($0.1.minY, $0.1.minX) < ($1.1.minY, $1.1.minX) }?.0
@@ -149,7 +158,7 @@ extension ExplorerCoordinator {
 
     private func change() {
         let listing = state.listing
-        let resized = geometry != state.geometry, relaid = shown.layout != state.layout, root = geometry?.root != state.geometry.root
+        let resized = geometry != state.geometry, relaid = shown.layout != state.layout
         let relisted = shown.listing.revision != listing.revision, folded = shown.collapsed != state.collapsed
         guard relisted || folded || resized || relaid else { reconfigureVisible(); return }
 
@@ -177,11 +186,13 @@ extension ExplorerCoordinator {
         // Too much changed to follow row by row: lay out anew and glide. What the eye rests on stays in place.
         let anchor = resized || relaid ? anchorRow() : nil
         let picture = relaid ? { [unowned self] cell in self.pictureRect(cell) } : nil
+        let grows = relaid && state.layout == .grid
+        coolDown()
         let stays: (String) -> Bool = { id in listing.index[id].map { map.spot(of: $0) != nil } ?? false }
-        let motion = ListMotion(collectionView, id: { self.shownEntry($0)?.id }, stays: stays, picture: picture)
-        if root || relaid || resized {
+        let motion = ListMotion(collectionView, id: { self.shownEntry($0)?.id }, stays: stays, picture: picture, grows: grows, heads: supplements.allObjects)
+        if relaid || resized {
             shown = next; geometry = state.geometry
-            if root || relaid { setLayoutConfiguration() }
+            if relaid { setLayoutConfiguration() }
         } else { shown = next }
         if relisted || folded || relaid { collectionView.reloadData() } else { collectionView.collectionViewLayout.invalidateLayout() }
         collectionView.layoutIfNeeded()
@@ -193,16 +204,16 @@ extension ExplorerCoordinator {
             collectionView.layoutIfNeeded()
         }
         followScroll()
-        motion.play(pinchBase == nil ? .move : .quick, id: { self.shownEntry($0)?.id }, picture: picture)
+        motion.play(.move, id: { self.shownEntry($0)?.id }, picture: picture)
+        warmSoon()
     }
-    /// The row under a pinch, or the first one in view, and where on screen it is held.
+    /// The first row in view, and where on screen it is held.
     private func anchorRow() -> (id: String, part: CGFloat, y: CGFloat)? {
-        let point = pinchPoint, offset = collectionView.contentOffset.y
-        if point == nil, offset + collectionView.adjustedContentInset.top < 40 { return nil }
-        guard let path = point.flatMap(collectionView.indexPathForItem(at:)) ?? topRow(), let id = shownEntry(path)?.id,
+        let offset = collectionView.contentOffset.y
+        if offset + collectionView.adjustedContentInset.top < 40 { return nil }
+        guard let path = topRow(), let id = shownEntry(path)?.id,
               let frame = collectionView.layoutAttributesForItem(at: path)?.frame, frame.height > 0 else { return nil }
-        let y = point?.y ?? frame.minY
-        return (id, (y - frame.minY) / frame.height, y - offset)
+        return (id, 0, frame.minY - offset)
     }
     /// A few rows come, go or move.
     private func play(_ step: ListingChange, to next: Shown) {
@@ -223,7 +234,7 @@ extension ExplorerCoordinator {
         // Rows and headers keep their cells; what those show may have changed.
         reconfigureVisible(); reconfigureHeaders()
     }
-    private func reconfigureHeaders() {
+    func reconfigureHeaders() {
         for path in collectionView.indexPathsForVisibleSupplementaryElements(ofKind: UICollectionView.elementKindSectionHeader) {
             guard let view = collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: path) as? ExplorerSupplement else { continue }
             view.section = path.section

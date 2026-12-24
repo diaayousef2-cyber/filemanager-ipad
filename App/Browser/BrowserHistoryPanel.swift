@@ -34,7 +34,7 @@ struct BrowserHistoryPanel: View {
                     else if entries.isEmpty { NoResults(query: query) }
                 }
             }
-            .searchable(text: $query, prompt: "Search history")
+            .searchable(text: $query, prompt: "Search history").searchBeforeDone()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Clear…", role: .destructive) { clearing = true }.disabled(model.sessionEntries.isEmpty && !model.canReopenTab)

@@ -2,30 +2,47 @@ import UIKit
 
 /// Moves rows from where they were to where they are after the list was laid out anew: sorting, grouping, other
 /// sizes. The list changes at once; only what is on screen plays the way there, so it costs the same for ten rows
-/// and for a hundred thousand. The animations sit on top of the layout (additive) and can be interrupted anywhere.
+/// and for a hundred thousand. The animations sit on top of the layout (additive) and can be interrupted anywhere:
+/// the next movement begins where the eye sees the row and takes the place of the one before.
 @MainActor struct ListMotion {
     private struct Place { let frame: CGRect; let picture: UIView? }
     private var places: [String: Place] = [:]
     private var leaving: [(UIView, CGRect)] = []
+    private var heads: [(view: ExplorerSupplement, section: Int?, centre: CGPoint)] = []
     private weak var view: UICollectionView?
+    /// The rows become icons: their small pictures are not carried over, the new tiles grow out of them.
+    private let grows: Bool
 
     /// Notes where the visible rows are now, in the middle of a movement too.
     /// - Parameters:
     ///   - stays: whether a row is still there afterwards. The others fade out where they stand.
-    ///   - picture: part of a cell to carry over when its whole look changes (icons to list).
-    init(_ view: UICollectionView, id: (IndexPath) -> String?, stays: (String) -> Bool, picture: ((UICollectionViewCell) -> CGRect)? = nil) {
-        self.view = view
+    ///   - picture: part of a cell to carry over when its whole look changes (icons to list and back).
+    ///   - heads: titles that keep their size and move along.
+    init(_ view: UICollectionView, id: (IndexPath) -> String?, stays: (String) -> Bool, picture: ((UICollectionViewCell) -> CGRect)? = nil, grows: Bool = false, heads: [ExplorerSupplement] = []) {
+        self.view = view; self.grows = grows
         guard !Design.Motion.reduced, view.window != nil else { return }
         let offset = view.contentOffset
         for path in view.indexPathsForVisibleItems {
             guard let cell = view.cellForItem(at: path), let id = id(path) else { continue }
-            let frame = (cell.layer.presentation() ?? cell.layer).frame.offsetBy(dx: -offset.x, dy: -offset.y)
-            if stays(id) {
+            let frame = Self.seen(cell).offsetBy(dx: -offset.x, dy: -offset.y), kept = stays(id)
+            if kept {
                 let part = picture.map { $0(cell) }
-                let still = part.flatMap { cell.resizableSnapshotView(from: $0, afterScreenUpdates: false, withCapInsets: .zero) }
+                // Only a large picture is carried to a small place. A small one would be stretched and look blurred.
+                let still = grows ? nil : part.flatMap { cell.resizableSnapshotView(from: $0, afterScreenUpdates: false, withCapInsets: .zero) }
                 places[id] = Place(frame: part.map { $0.offsetBy(dx: frame.minX, dy: frame.minY) } ?? frame, picture: still)
-            } else if leaving.count < 24, let still = cell.snapshotView(afterScreenUpdates: false) { leaving.append((still, frame)) }
+            }
+            if !kept || grows, leaving.count < 24, let still = cell.snapshotView(afterScreenUpdates: false) { leaving.append((still, frame)) }
         }
+        self.heads = heads.filter { $0.window != nil }.map { head in
+            let layer = head.layer.presentation() ?? head.layer
+            return (head, head.section, CGPoint(x: layer.frame.midX - offset.x, y: layer.frame.midY - offset.y))
+        }
+    }
+    /// Where a cell is seen: its own place and size, and what a movement still adds to both.
+    private static func seen(_ cell: UICollectionViewCell) -> CGRect {
+        let frame = (cell.layer.presentation() ?? cell.layer).frame
+        let grown = cell.contentView.layer.animation(forKey: sizeKey) == nil ? 1 : cell.contentView.layer.presentation()?.affineTransform().a ?? 1
+        return grown == 1 || !(0.02...50).contains(grown) ? frame : frame.insetBy(dx: frame.width * (1 - grown) / 2, dy: frame.height * (1 - grown) / 2)
     }
 
     /// Plays from the noted places to the present ones. Call it once the list is laid out.
@@ -36,47 +53,70 @@ import UIKit
         let offset = view.contentOffset
         for path in view.indexPathsForVisibleItems {
             guard let cell = view.cellForItem(at: path), let id = id(path) else { continue }
+            // Its place was noted with the rest of an earlier movement in it: that one is over now.
+            Self.stop(cell)
             let frame = cell.frame.offsetBy(dx: -offset.x, dy: -offset.y)
-            guard let old = places[id] else { Self.appear(cell.layer); continue }
-            if let still = old.picture, let picture {
+            guard let old = places[id] else { Self.appear(cell.layer, scale: 1); continue }
+            guard let picture else { Self.move(cell, from: old.frame, to: frame, curve); continue }
+            let part = picture(cell)
+            if let still = old.picture {
                 // The picture travels; the rest of the new look fades in around it.
-                let target = picture(cell).offsetBy(dx: cell.frame.minX, dy: cell.frame.minY)
+                let target = part.offsetBy(dx: cell.frame.minX, dy: cell.frame.minY)
                 still.frame = old.frame.offsetBy(dx: offset.x, dy: offset.y)
                 view.addSubview(still)
                 Self.appear(cell.layer, scale: 1, after: 0.12)
                 Design.Motion.animate(curve) { still.frame = target } then: { _ in UIView.animate(withDuration: 0.12) { still.alpha = 0 } completion: { _ in still.removeFromSuperview() } }
-            } else { Self.move(cell.layer, from: old.frame, to: frame, curve) }
+            } else if grows, part.width > 1 {
+                // The new tile, drawn at its own size and only shown smaller, grows until its picture is in place.
+                let scale = old.frame.width / part.width
+                let centre = CGPoint(x: old.frame.midX + (cell.bounds.midX - part.midX) * scale, y: old.frame.midY + (cell.bounds.midY - part.midY) * scale)
+                Self.appear(cell.layer, scale: 1)
+                Self.move(cell, from: CGRect(x: centre.x - frame.width * scale / 2, y: centre.y - frame.height * scale / 2, width: frame.width * scale, height: frame.height * scale), to: frame, curve)
+            }
+        }
+        for head in heads where head.view.window != nil && head.view.section == head.section {
+            head.view.layer.removeAnimation(forKey: Self.placeKey)
+            Self.glide(head.view.layer, by: CGPoint(x: head.centre.x + offset.x - head.view.frame.midX, y: head.centre.y + offset.y - head.view.frame.midY), curve)
         }
         for (still, frame) in leaving {
             still.frame = frame.offsetBy(dx: offset.x, dy: offset.y)
             still.isUserInteractionEnabled = false
             if let back = view.backgroundView { view.insertSubview(still, aboveSubview: back) } else { view.insertSubview(still, at: 0) }
-            Design.Motion.fadeViews { still.alpha = 0; still.transform = CGAffineTransform(scaleX: 0.9, y: 0.9) } then: { _ in still.removeFromSuperview() }
+            Design.Motion.fadeViews { still.alpha = 0; if !grows { still.transform = CGAffineTransform(scaleX: 0.9, y: 0.9) } } then: { _ in still.removeFromSuperview() }
         }
     }
 
     // MARK: Layers
 
+    private static let placeKey = "list.place", sizeKey = "list.size"
     static func spring(_ key: String, _ curve: Design.Motion.Curve) -> CASpringAnimation {
         let spring = CASpringAnimation(perceptualDuration: curve.duration, bounce: curve.bounce)
         spring.keyPath = key
         spring.duration = spring.settlingDuration
         return spring
     }
+    private static func stop(_ cell: UICollectionViewCell) {
+        cell.layer.removeAnimation(forKey: placeKey); cell.contentView.layer.removeAnimation(forKey: sizeKey)
+    }
     /// From one frame to another. The layer keeps its real place, so nothing that lays it out meanwhile disturbs this.
-    private static func move(_ layer: CALayer, from old: CGRect, to new: CGRect, _ curve: Design.Motion.Curve) {
+    /// The size is played on the content, the place on the cell: neither knows of the other, nor of the cell's own transform.
+    private static func move(_ cell: UICollectionViewCell, from old: CGRect, to new: CGRect, _ curve: Design.Motion.Curve) {
         guard old.width > 1, new.width > 1, old != new else { return }
-        let way = spring("position", curve)
-        way.isAdditive = true
-        way.fromValue = CGPoint(x: old.midX - new.midX, y: old.midY - new.midY); way.toValue = CGPoint.zero
-        layer.add(way, forKey: nil)
+        glide(cell.layer, by: CGPoint(x: old.midX - new.midX, y: old.midY - new.midY), curve)
         guard abs(old.width - new.width) > 0.5 || abs(old.height - new.height) > 0.5 else { return }
         let size = spring("transform", curve)
         size.isAdditive = true
         // One scale for both directions: text and pictures keep their shape.
         let scale = old.width / new.width
         size.fromValue = CATransform3DMakeScale(scale, scale, 1); size.toValue = CATransform3DIdentity
-        layer.add(size, forKey: nil)
+        cell.contentView.layer.add(size, forKey: sizeKey)
+    }
+    private static func glide(_ layer: CALayer, by way: CGPoint, _ curve: Design.Motion.Curve) {
+        guard abs(way.x) > 0.25 || abs(way.y) > 0.25 else { return }
+        let glide = spring("position", curve)
+        glide.isAdditive = true
+        glide.fromValue = way; glide.toValue = CGPoint.zero
+        layer.add(glide, forKey: placeKey)
     }
     static func appear(_ layer: CALayer, scale: CGFloat = 0.9, after delay: Double = 0) {
         let fade = CABasicAnimation(keyPath: "opacity")

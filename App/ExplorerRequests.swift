@@ -25,6 +25,7 @@ enum ExplorerSheet: Identifiable {
     case batchRename([ExplorerEntry])
     /// Clip Studio with these videos: join, GIF, compress.
     case clipStudio([ExplorerEntry])
+    case folderColor([ExplorerEntry])
     var id: String {
         switch self {
         case .info(let items): return "info:" + items.map(\.id).joined(separator: "|")
@@ -33,6 +34,7 @@ enum ExplorerSheet: Identifiable {
         case .destination(let request): return "destination:" + request.id.uuidString
         case .batchRename(let items): return "rename:" + items.map(\.id).joined(separator: "|")
         case .clipStudio(let items): return "clips:" + items.map(\.id).joined(separator: "|")
+        case .folderColor(let items): return "color:" + items.map(\.id).joined(separator: "|")
         }
     }
 }

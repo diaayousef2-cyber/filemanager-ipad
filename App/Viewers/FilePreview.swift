@@ -39,9 +39,6 @@ struct FilePreview: View {
         }
     }
     @ToolbarContentBuilder private var items: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button("Done", action: close).disabled(draft.saving).accessibilityIdentifier("preview.done")
-        }
         if let note = file.entry.annotation?.note {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -63,6 +60,10 @@ struct FilePreview: View {
                 Button("Get Info", systemImage: "info.circle") { model.sheet = .info([file.entry]) }
             }
             .accessibilityIdentifier("preview.more")
+        }
+        // Last at the right, as everywhere, also right of the search in an archive.
+        ToolbarItem(placement: .topBarPinnedTrailing) {
+            Button("Done", action: close).fontWeight(.semibold).disabled(draft.saving).accessibilityIdentifier("preview.done")
         }
     }
     /// Read page by page, without the system's search.

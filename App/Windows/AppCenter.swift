@@ -43,6 +43,10 @@ import FileManagerCore
     var hardwareMonitor = UserDefaults.standard.bool(forKey: "hardwareMonitor") {
         didSet { if hardwareMonitor != oldValue { UserDefaults.standard.set(hardwareMonitor, forKey: "hardwareMonitor") } }
     }
+    /// A dot under every finger, for screen recordings.
+    var showTouches = UserDefaults.standard.bool(forKey: "showTouches") {
+        didSet { if showTouches != oldValue { UserDefaults.standard.set(showTouches, forKey: "showTouches") } }
+    }
     var privacyTimeout = PrivacyTimeout.seconds30 { didSet { if oldValue != privacyTimeout { UserDefaults.standard.set(privacyTimeout.rawValue, forKey: "privacyTimeout") } } }
     var lockFaceDown = false { didSet { if oldValue != lockFaceDown { UserDefaults.standard.set(lockFaceDown, forKey: "lockFaceDown"); updateFaceDownLock() } } }
     /// Private screens come out black in screenshots (Security/ScreenGuard.swift).
@@ -56,7 +60,9 @@ import FileManagerCore
         }
     }
     var layout = ExplorerLayout.grid { didSet { if oldValue != layout { UserDefaults.standard.set(layout.rawValue, forKey: "layout") } } }
-    var tileSize = 180.0 { didSet { if oldValue != tileSize { UserDefaults.standard.set(tileSize, forKey: "tileSize") } } }
+    var tileSize = TileSize.usual { didSet { if oldValue != tileSize { UserDefaults.standard.set(tileSize, forKey: "tileSize") } } }
+    /// The tone of all folders of My Files; nil is the standard one. The private library has its own, sealed in it.
+    var folderTone: FolderTone? { didSet { if oldValue != folderTone { UserDefaults.standard.set(folderTone?.rawValue, forKey: "folderTone") } } }
     var hideNames = false { didSet { if oldValue != hideNames { UserDefaults.standard.set(hideNames, forKey: "hideNames") } } }
     /// Videos get wide, larger tiles in their own section.
     var largeVideoTiles = true { didSet { if oldValue != largeVideoTiles { UserDefaults.standard.set(largeVideoTiles, forKey: "largeVideoTiles") } } }
@@ -91,6 +97,9 @@ import FileManagerCore
     // MARK: The private library
 
     var hasVault = false
+    /// The tone of the open private library's folders. Gone at lock.
+    var privateFolderTone: FolderTone?
+    @ObservationIgnored var privateLookSave: Task<Void, Never>?
     /// The open library's leading browser (in memory).
     @ObservationIgnored var privateBrowser: BrowserModel?
     /// The window the open library was opened in: its workspace is the one that comes back.
@@ -172,7 +181,8 @@ import FileManagerCore
         browser.downloads = downloads
         let defaults = UserDefaults.standard
         let saved = defaults.double(forKey: "tileSize")
-        tileSize = saved.isFinite && (100...320).contains(saved) ? saved : 180
+        tileSize = saved > 0 ? TileSize.settled(saved) : TileSize.usual
+        folderTone = defaults.string(forKey: "folderTone").flatMap(FolderTone.init(rawValue:))
         hideNames = defaults.bool(forKey: "hideNames")
         for retired in ["liveThumbnails", "previewFrames", "previewSeconds"] where defaults.object(forKey: retired) != nil { defaults.removeObject(forKey: retired) }
         largeVideoTiles = defaults.object(forKey: "largeVideoTiles") as? Bool ?? true
@@ -241,6 +251,20 @@ import FileManagerCore
         privateShelf = LibraryShelf(privately: true)
     }
 
+    /// Shows the new tone at once and seals it in the library. If that fails, the old one is back.
+    func keepPrivateFolderTone(_ tone: FolderTone?, session: UUID, failed: @escaping @MainActor (Error) -> Void) {
+        let before = privateFolderTone, previous = privateLookSave, vault = vault
+        privateFolderTone = tone
+        privateLookSave = Task {
+            await previous?.value
+            do {
+                var look = try await vault.look(session: session)
+                look.folderTone = tone?.rawValue
+                try await vault.saveLook(look, session: session)
+            } catch { if libraryShown, privateFolderTone == tone { privateFolderTone = before; failed(error) } }
+        }
+    }
+
     // MARK: Starting
 
     /// The stores, once; every window waits for them.
@@ -294,6 +318,10 @@ import FileManagerCore
         }
         downloads.opener = { [weak self] item in self?.window(privately: item.isPrivate)?.openDownload(item) }
         downloads.revealer = { [weak self] item in self?.window(privately: item.isPrivate)?.revealDownload(item) }
+        downloads.fileRemover = { [weak self] removed in
+            guard let privately = removed.first?.item.isPrivate else { return }
+            self?.window(privately: privately)?.deleteDownloaded(removed)
+        }
         downloads.pageOpener = { [weak self] page in
             guard let window = self?.shown else { return }
             let browser = window.activeBrowser

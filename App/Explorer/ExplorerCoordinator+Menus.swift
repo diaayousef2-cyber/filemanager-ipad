@@ -22,6 +22,7 @@ extension ExplorerCoordinator {
     }
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+        guard !claim.claimed else { return nil }
         guard let first = indexPaths.first else { return placeMenu(at: point) }
         guard let entry = entry(at: first) else { return nil }
         let targets = indexPaths.count > 1 ? indexPaths.compactMap { self.entry(at: $0) } : model.targets(entry)
@@ -69,7 +70,7 @@ extension ExplorerCoordinator {
     static func outline(of cell: ExplorerTileCell) -> UIPreviewParameters {
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(roundedRect: cell.contentView.bounds, cornerRadius: cell.shown?.style.gallery == true ? Design.Radius.small : Design.Radius.card)
+        parameters.visiblePath = UIBezierPath(roundedRect: cell.contentView.bounds, cornerRadius: cell.shown?.radius ?? Design.Radius.card)
         return parameters
     }
 

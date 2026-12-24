@@ -4,19 +4,28 @@ import FileManagerCore
 /// How folders look and what deleting asks.
 struct FileSettings: View {
     @EnvironmentObject private var model: AppModel
+    /// While the slider moves: only the sample follows. The folders take the size it is left at.
+    @State private var sizing: Double?
     var body: some View {
         @Bindable var model = model
         SettingsForm("Files & Folders") {
             Section {
-                TilePreview(size: model.tileSize, names: !model.hideNames, extensions: model.showExtensions, large: model.largeVideoTiles)
+                TilePreview(size: sizing ?? model.tileSize, names: !model.hideNames, extensions: model.showExtensions, large: model.largeVideoTiles)
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                ValueSlider("Thumbnail Size", value: $model.tileSize, in: 100...320, step: 20, usual: 180, typed: 100...320, low: "square.grid.3x3", high: "square.grid.2x2",
-                            id: "settings.tileSize", format: { "\(Int($0)) pt" })
+                ValueSlider("Thumbnail Size", value: Binding(get: { sizing ?? model.tileSize }, set: { if sizing != nil { sizing = $0 } else { model.tileSize = TileSize.settled($0) } }),
+                            in: TileSize.range, usual: TileSize.usual, typed: TileSize.range, low: "square.grid.3x3", high: "square.grid.2x2",
+                            id: "settings.tileSize", format: { "\(Int($0.rounded())) pt" }) { began in
+                    if began { sizing = model.tileSize } else if let size = sizing { sizing = nil; model.tileSize = TileSize.settled(size) }
+                }
                     .setting("files.size")
                 SettingToggle("Names on Photos and Videos", symbol: "character.textbox", isOn: Binding(get: { !model.hideNames }, set: { model.hideNames = !$0 })).setting("files.names")
                 SettingToggle("Show File Extensions", symbol: "doc.badge.ellipsis", isOn: $model.showExtensions).setting("files.extensions")
                 SettingToggle("Large Video Tiles", symbol: "rectangle.expand.vertical", isOn: $model.largeVideoTiles).setting("files.largeVideos")
-            } footer: { Text("Two fingers on a folder also change the size.") }
+            } footer: { Text("Two fingers on the icons also change the size.") }
+            Section {
+                ToneGrid(selection: model.folderTone ?? .standard, all: nil) { model.setFolderTone($0) }
+                    .padding(.vertical, Design.Space.s).setting("files.folderColor")
+            } header: { Text("Folder Color") } footer: { Text("For every folder without a color of its own. Touch and hold a folder and choose Folder Color to give it one.") }
             Section {
                 SettingToggle("Show Hidden Files", symbol: "eye.slash", isOn: $model.showHiddenFiles).setting("files.hidden")
             } footer: { Text("Files and folders whose names start with a dot. Other apps and computers use them for their own data.") }
@@ -42,34 +51,37 @@ private struct TilePreview: View {
     let extensions: Bool
     let large: Bool
     var body: some View {
-        let side = CGFloat(size) * 0.62
+        // Drawn once at the largest size and shown smaller: nothing is laid out again while the slider moves.
+        let side = CGFloat(TileSize.range.upperBound) * 0.62
         HStack(alignment: .top, spacing: Design.Space.m) {
             tile("Holiday", "", kind: .folder, width: side, named: true)
             tile("Sunset", ".jpg", kind: .image, width: side, named: names)
             tile("Waves", ".mp4", kind: .video, width: large ? side * 1.6 : side, named: names)
         }
-        .frame(maxWidth: .infinity, minHeight: 190)
+        .fixedSize()
+        .scaleEffect(CGFloat(size / TileSize.range.upperBound))
+        .frame(maxWidth: .infinity).frame(height: 230)
         .clipped()
-        .motion(value: size).motion(value: names).motion(value: extensions).motion(value: large)
+        .motion(value: names).motion(value: extensions).motion(value: large)
         .accessibilityHidden(true)
     }
     private func tile(_ name: String, _ ext: String, kind: FileKind, width: CGFloat, named: Bool) -> some View {
-        let height = width * (width > CGFloat(size) * 0.7 ? 0.56 : 0.8)
+        let height = width * (kind == .video && large ? 0.56 : 0.8)
         return VStack(alignment: .leading, spacing: 6) {
             Group {
                 if kind == .folder {
-                    FolderPicture(look: Self.look, peek: FolderPeek(kinds: [.init(kind: .image, count: 24), .init(kind: .video, count: 3)]), filled: true, style: TileStyle(), model: model)
+                    FolderPicture(look: FolderLook(tint: tone), peek: FolderPeek(kinds: [.init(kind: .image, count: 24), .init(kind: .video, count: 3)]), filled: true, style: TileStyle(), model: model)
                 } else { SampleScene(evening: kind == .video).clipShape(.rounded(Design.Radius.control)) }
             }
             .frame(width: width, height: height)
             .overlay(alignment: .topLeading) {
                 if kind == .video { Label("0:42", systemImage: "play.fill").font(.caption2.weight(.bold)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 3).background(.black.opacity(0.4), in: Capsule()).padding(5) }
             }
-            if named { Text(name + (extensions ? ext : "")).font(.caption.weight(.semibold)).lineLimit(1).frame(maxWidth: width, alignment: .leading).transition(.opacity) }
+            if named { Text(name + (extensions ? ext : "")).font(.title3.weight(.semibold)).lineLimit(1).frame(maxWidth: width, alignment: .leading).transition(.opacity) }
         }
-        .padding(8).cardSurface(radius: Design.Radius.tile, tint: kind == .folder ? Design.color(.image) : nil)
+        .padding(8).cardSurface(radius: Design.Radius.tile, tint: kind == .folder ? tone : nil)
     }
-    private static var look: FolderLook { FolderLook(ExplorerEntry(id: "sample", name: "Holiday", kind: .folder, size: 0, modified: .distantPast, childCount: 27), peek: nil, own: Design.color(.image)) }
+    private var tone: Color { Design.color(model.folderTone ?? .standard) }
 }
 
 /// A small made-up landscape, for samples.

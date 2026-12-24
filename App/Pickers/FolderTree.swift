@@ -9,6 +9,8 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     let target: FolderTarget
     /// Where it lives, for search results.
     var location = ""
+    /// Its own color; nil follows the library.
+    var tone: String?
 }
 
 /// The folder tree behind the picker: children are loaded when a folder is opened (the public
@@ -47,7 +49,7 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
         loading.insert(id); defer { loading.remove(id) }
         if let path = publicPath(id) {
             guard let folders = try? await model.publicStore.folders(in: path), current, !Task.isCancelled else { return }
-            children[id] = folders.map { PickerFolder(id: publicID($0.path), name: $0.name, target: .publicFolder($0.path)) }
+            children[id] = folders.map { PickerFolder(id: publicID($0.path), name: $0.name, target: .publicFolder($0.path), tone: $0.folderTone) }
         } else {
             if vaultChildren == nil { await loadVault() }
             guard current, let vaultChildren else { return }
@@ -62,7 +64,7 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
                 if index & 255 == 0 { try Task.checkCancellation() }
                 let parent = folder.parent?.uuidString ?? ""
                 parents[folder.id.uuidString] = parent
-                grouped[parent, default: []].append(PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id)))
+                grouped[parent, default: []].append(PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id), tone: folder.annotation?.folderTone))
             }
             for key in grouped.keys {
                 try Task.checkCancellation()
@@ -80,7 +82,7 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
         guard current else { return [] }
         let publicResults = folders.map { folder in
             PickerFolder(id: publicID(folder.path), name: folder.name, target: .publicFolder(folder.path),
-                         location: (privateLibrary ? "Public/" : "") + PublicStore.parent(of: folder.path))
+                         location: (privateLibrary ? "Public/" : "") + PublicStore.parent(of: folder.path), tone: folder.folderTone)
         }
         if privateLibrary {
             if vaultChildren == nil { await loadVault() }

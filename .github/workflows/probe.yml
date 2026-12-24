@@ -1,0 +1,27 @@
+name: Simulator probe
+# How long this Mac needs until an iPad simulator can be used, without the app: which system and size are worth testing on.
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        kind: [plain, trimmed, older]
+    runs-on: xcode-27
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        timeout-minutes: 28
+        run: bash scripts/simulator-probe.sh ${{ matrix.kind }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'probe-${{ matrix.kind }}', path: build/probe, retention-days: 3, if-no-files-found: ignore }

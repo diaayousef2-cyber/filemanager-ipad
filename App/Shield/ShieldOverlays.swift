@@ -22,7 +22,7 @@ struct ShieldBanner: View {
         .accessibilityIdentifier("shield.banner")
     }
     @ViewBuilder private var words: some View {
-        SymbolTile(symbol: symbol, tint: Design.Topic.security.color, filled: true)
+        SymbolTile(symbol: symbol, tint: Design.Topic.calm.color, filled: true)
         Text(text).font(.subheadline.weight(.medium)).lineLimit(3).multilineTextAlignment(.leading).contentTransition(.numericText()).motion(Design.Motion.quick, value: text)
     }
     private var dismiss: some View { IconButton("Dismiss", symbol: "xmark", tint: .secondary, action: model.dismissShieldNotice) }
@@ -87,7 +87,7 @@ struct ShieldZapperBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s) {
             HStack(spacing: Design.Space.m) {
-                SymbolTile(symbol: state.selector == nil ? "hand.tap.fill" : "viewfinder", tint: Design.Topic.security.color, filled: true)
+                SymbolTile(symbol: state.selector == nil ? "hand.tap.fill" : "viewfinder", tint: Design.Topic.calm.color, filled: true)
                 VStack(alignment: .leading, spacing: Design.Space.xxs) {
                     Text(state.label ?? "Tap anything on the page to hide it").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).contentTransition(.numericText())
@@ -124,7 +124,7 @@ struct ShieldZapperBar: View {
             Picker("Save for", selection: Binding(get: { state.scope }, set: { model.setZapperScope($0) })) {
                 ForEach(model.currentShieldScopes, id: \.self) { scope in Text("This " + scope.kindTitle + " · " + scope.title).tag(scope) }
             }
-        } label: { FactChip("On this " + state.scope.kindTitle.lowercased(), symbol: state.scope.symbol, tint: Design.Topic.security.color).frame(minHeight: Design.Size.touch).contentShape(Rectangle()) }
+        } label: { FactChip("On this " + state.scope.kindTitle.lowercased(), symbol: state.scope.symbol, tint: Design.Topic.calm.color).frame(minHeight: Design.Size.touch).contentShape(Rectangle()) }
             .accessibilityLabel("Save hidden elements for \(state.scope.title)")
     }
 

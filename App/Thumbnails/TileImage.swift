@@ -4,7 +4,7 @@ import FileManagerCore
 /// Appearance shared by every tile, computed once per update instead of each tile observing
 /// the whole app model (B-22).
 struct TileStyle: Equatable {
-    var tileSize = 180.0
+    var tileSize = TileSize.usual
     /// Names on gallery tiles (photos, GIFs, videos) are hidden.
     var hideNames = false
     /// Gallery look: picture fills the cell, name over it.
@@ -116,6 +116,9 @@ struct MediaTileImage: View {
     private static func shownKey(_ entry: ExplorerEntry, _ style: TileStyle, live: Bool) -> String {
         ThumbnailLoader.item(entry) + "|" + ThumbnailLoader.variant(entry) + "|\(style.bucket)|" + style.session.uuidString + "|\(live)"
     }
+    private static func side(_ image: UIImage) -> CGFloat { image.size.width * image.scale }
+    /// The pixels of what is on the tile now.
+    private var held: CGFloat { frames?.frames.first.map { CGFloat($0.width) } ?? image.map(Self.side) ?? 0 }
     private func load() async {
         guard !style.obscured, ThumbnailLoader.supports(entry) else { image = nil; frames = nil; shown = nil; return }
         if pressure.constrained {
@@ -140,7 +143,9 @@ struct MediaTileImage: View {
         if seed.complete {
             frames = seed.frames; image = seed.image; shown = wanted; return
         }
-        if let preview = seed.image { image = preview; frames = nil }
+        // Another size of the same picture: what shows stays until there is a better one. A small copy in its place
+        // would be stretched, and the tile look blurred for a moment.
+        if let preview = seed.image, Self.side(preview) > held { image = preview; frames = nil }
         // A cold movie used to stay blank until every requested frame was decoded.
         // Show its chosen poster first and let the live upgrade happen independently.
         // A warm poster returns immediately from RAM without touching the source or disk.
@@ -149,7 +154,7 @@ struct MediaTileImage: View {
         else { poster = await loader.image(for: entry, bucket: style.bucket, model: model) }
         if let made = poster {
             guard !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID else { return }
-            image = made; frames = nil
+            if !wantsLive || frames == nil { image = made; frames = nil }
             if !wantsLive { shown = wanted; return }
         }
         guard wantsLive, !Task.isCancelled, representedSource == requestedSource, style.session == model.presentationID,

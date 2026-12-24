@@ -9,7 +9,7 @@ extension ExplorerCoordinator {
         layout.configuration = layoutConfiguration()
         return layout
     }
-    /// The big title above all sections, and the library's places below the root listing.
+    /// The big title above all sections.
     func layoutConfiguration() -> UICollectionViewCompositionalLayoutConfiguration {
         let configuration = UICollectionViewCompositionalLayoutConfiguration()
         let traits = collectionView?.traitCollection ?? UITraitCollection.current
@@ -17,54 +17,51 @@ extension ExplorerCoordinator {
             NSCollectionLayoutBoundarySupplementaryItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .estimated(height)), elementKind: kind, alignment: alignment)
         }
         configuration.boundarySupplementaryItems = [item(ExplorerHeader.height(traits: traits, levels: model.source.path.count), Self.titleKind, .top)]
-        if state.isLibraryRoot {
-            configuration.boundarySupplementaryItems.append(item(150, Self.rootFooterKind, .bottom))
-        }
         return configuration
     }
 
     private func section(_ index: Int, environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection? {
         guard shown.map.sections.indices.contains(index) else { return nil }
+        let width = environment.container.effectiveContentSize.width
+        layoutWidth = width
         let info = shown.map.sections[index].info, titled = info?.title != nil
         if shown.layout == .list { return listSection(first: index == 0, titled: titled, environment: environment) }
-        let kind = info?.kind, width = environment.container.effectiveContentSize.width
-        if state.gallery, let kind, kind == .image || kind == .video { return gallerySection(kind: kind, titled: titled, width: width) }
+        let kind = info?.kind, fit = fit(section: index, wanted: laidSize, width: width)
+        if let kind, inGallery(kind) { return gallerySection(kind: kind, titled: titled, fit: fit) }
 
-        let fit = Self.fit(shown.map.sections[index].rows.count, width: width, wanted: state.style.tileSize)
         tileSides[state.gallery ? kind : nil] = fit.side
         // Folders by themselves are lower: they are drawn wider than high.
-        let height = TileMetrics.tileHeight(side: fit.side, folders: state.gallery && kind == .folder, style: state.style, traits: environment.traitCollection)
-        let section = grid(columns: fit.columns, width: fit.side, height: height, gap: TileMetrics.spacing)
+        let height = TileMetrics.tileHeight(side: fit.side, folders: state.gallery && kind == .folder, look: TileLook(side: fit.side), style: state.style, traits: environment.traitCollection)
+        let section = grid(columns: fit.columns, width: fit.side, height: height, gap: TileLook.spacing(wanted: laidSize))
         // Room for a selected or pointed tile, which is a little larger than its frame.
         section.contentInsets = NSDirectionalEdgeInsets(top: titled ? 6 : Design.Space.s, leading: TileMetrics.inset, bottom: Design.Space.l, trailing: TileMetrics.inset)
-        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader(Self.headerScale(state.style.tileSize))] }
+        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader(Self.headerScale(headerSize))] }
         return section
     }
-    /// A few tiles take the whole width, up to about half as large again as wanted: a page with four folders is no empty page.
-    static func fit(_ count: Int, width: CGFloat, wanted: Double) -> TileFit {
-        let usual = TileFit(width: width, wanted: wanted, spacing: TileMetrics.spacing, inset: TileMetrics.inset)
-        guard count > 0, count < usual.columns else { return usual }
-        let largest = min(340, max(wanted, 150) * 1.6)
-        var best = usual
-        while best.columns > max(2, count) {
-            let room = width - TileMetrics.inset * 2, columns = best.columns - 1
-            let side = (room - TileMetrics.spacing * CGFloat(columns - 1)) / CGFloat(columns)
-            guard side <= largest else { break }
-            best = TileFit(width: width, wanted: side - 0.5, spacing: TileMetrics.spacing, inset: TileMetrics.inset)
-            if best.columns > columns { break }
-        }
-        return best
+    /// Photos, GIFs and videos in sections of their own.
+    func inGallery(_ kind: FileKind) -> Bool { state.gallery && (kind == .image || kind == .video) }
+    /// How many tiles of a wanted size stand beside each other in a section, and how wide they become. The one answer
+    /// for the layout and for everything that has to know it beforehand.
+    func fit(section index: Int, wanted: Double, width: CGFloat) -> TileFit {
+        guard shown.map.sections.indices.contains(index) else { return TileFit(width: width, wanted: wanted, spacing: 0, inset: 0) }
+        let section = shown.map.sections[index]
+        return fit(section.info?.kind, count: section.rows.count, wanted: wanted, width: width)
     }
-    /// Photos, GIFs and videos: square pictures fill their cells and almost touch.
-    /// With large video tiles, videos are about one and a half times as large.
-    private func gallerySection(kind: FileKind, titled: Bool, width: CGFloat) -> NSCollectionLayoutSection {
-        let gap = TileMetrics.galleryGap, wanted = state.style.tileSize * (kind == .video && state.largeVideos ? 1.5 : 1)
-        let fit = TileFit(width: width, wanted: wanted, spacing: gap, inset: gap * 2)
-        let side = CGFloat(fit.side).rounded(.down)
+    func fit(_ kind: FileKind?, count: Int, wanted: Double, width: CGFloat) -> TileFit {
+        if let kind, inGallery(kind) {
+            // With large video tiles, videos are about one and a half times as large.
+            let gap = TileMetrics.galleryGap
+            return TileFit(width: width, wanted: wanted * (kind == .video && state.largeVideos ? 1.5 : 1), spacing: gap, inset: gap * 2)
+        }
+        return TileFit.filling(count, width: width, wanted: wanted, spacing: TileLook.spacing(wanted: wanted), inset: TileMetrics.inset)
+    }
+    /// Square pictures fill their cells and almost touch.
+    private func gallerySection(kind: FileKind, titled: Bool, fit: TileFit) -> NSCollectionLayoutSection {
+        let gap = TileMetrics.galleryGap, side = CGFloat(fit.side).rounded(.down)
         gallerySides[kind] = side
         let section = grid(columns: fit.columns, width: fit.side, height: side, gap: gap)
         section.contentInsets = NSDirectionalEdgeInsets(top: titled ? gap : gap * 2, leading: gap * 2, bottom: Design.Space.l, trailing: gap * 2)
-        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader(Self.headerScale(state.style.tileSize))] }
+        if titled { section.boundarySupplementaryItems = [Self.pinnedHeader(Self.headerScale(headerSize))] }
         return section
     }
     private func grid(columns: Int, width: CGFloat, height: CGFloat, gap: CGFloat) -> NSCollectionLayoutSection {
@@ -117,5 +114,6 @@ extension ExplorerCoordinator: UIScrollViewDelegate {
         if let last = lastScroll, now > last.time { FlipbookClock.shared.scrolled(speed: abs(offset - last.offset) / (now - last.time)) }
         lastScroll = (offset, now)
     }
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { lastScroll = nil; FlipbookClock.shared.scrollingFast = false }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { warmSoon() } }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { warmSoon(); lastScroll = nil; FlipbookClock.shared.scrollingFast = false }
 }

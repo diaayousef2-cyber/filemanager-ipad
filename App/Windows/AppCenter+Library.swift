@@ -38,15 +38,15 @@ extension AppCenter {
         operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true)
         recentDestinations.removeAll(where: \.privateLibrary)
         if awaited?.secret == true { awaited = nil }
-        let shelf = privateShelf, pendingOrders = folderOrder.pendingWrite, closingBrowser = privateBrowser
+        let shelf = privateShelf, pendingOrders = folderOrder.pendingWrite, pendingLook = privateLookSave, closingBrowser = privateBrowser
         // The windows let go of their browsers now; their tabs are still to be saved with the leading one's.
         let browsers = closingBrowser?.family ?? []
         renewPrivateShelf()
         leaving.forEach { $0.leaveLibrary() }
         closingBrowser?.beginVaultLock()
-        privateBrowser = nil; opener = nil
+        privateBrowser = nil; opener = nil; privateFolderTone = nil
         if clipboard?.vault == true { clipboard = nil }
-        ThumbnailLoader.shared.purge(); FolderPeeks.shared.forget(); StorageLook.shared.forget(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); Waveform.shared.clear()
+        ThumbnailLoader.shared.purge(); FolderPeeks.shared.forget(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); Waveform.shared.clear()
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
         // Closing the previews above stopped the players, which noted their positions.
         let positions = ResumeCenter.shared.takePrivate()
@@ -70,6 +70,7 @@ extension AppCenter {
             await shelf.save?.value
             await shelf.groupSave?.value
             await pendingOrders?.value
+            await pendingLook?.value
             await positions.pending?.value
             if let book = positions.book { try? await vault.saveResumeBook(book) }
             if let workspace, let sealed = try? await vault.sealWorkspace(workspace) {

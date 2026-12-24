@@ -126,7 +126,7 @@ public struct AlbumAppearance: Codable, Equatable, Sendable {
     public var grouped: Bool?
     public var largeVideos: Bool?
     public init() {}
-    public var valid: Bool { tileSize.isFinite && (100...320).contains(tileSize) }
+    public var valid: Bool { tileSize.isFinite && TileSize.range.contains(tileSize) }
 }
 
 /// Optional per-shortcut presentation. Only deliberately chosen data is saved.

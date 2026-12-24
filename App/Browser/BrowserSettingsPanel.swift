@@ -30,9 +30,9 @@ enum BrowserSettingsPage: String, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .search: Design.Topic.text.color
-        case .layout: Design.Topic.videos.color
+        case .layout: Design.Topic.text.color
         case .websites: Design.Topic.web.color
-        case .shields: Design.Topic.security.color
+        case .shields: Design.Topic.downloads.color
         case .popups: Design.Topic.archives.color
         case .privacy: Design.Topic.music.color
         case .downloads: Design.Topic.downloads.color

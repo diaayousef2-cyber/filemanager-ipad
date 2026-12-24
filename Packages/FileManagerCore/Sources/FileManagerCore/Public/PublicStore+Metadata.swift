@@ -34,6 +34,15 @@ extension PublicStore {
     public func updateAnnotation(_ path: String, patch: ItemAnnotationPatch, expectedIdentity: PublicFileIdentity? = nil) throws {
         _ = try mutateAnnotation(path, expectedIdentity: expectedIdentity) { patch.applying(to: $0) }
     }
+    /// Colors a folder; nil follows the library. Returns what it had before, for Undo.
+    public func setFolderTone(_ path: String, tone: String?, expectedIdentity: PublicFileIdentity? = nil) throws -> String? {
+        var before: String?
+        _ = try mutateAnnotation(path, expectedIdentity: expectedIdentity) { old in
+            before = old?.folderTone
+            return ItemAnnotationPatch.folderTone(tone).applying(to: old)
+        }
+        return before
+    }
     public func setAnnotation(_ path: String, value: ItemAnnotation?, expectedIdentity: PublicFileIdentity? = nil) throws {
         _ = try mutateAnnotation(path, expectedIdentity: expectedIdentity) { _ in value }
     }

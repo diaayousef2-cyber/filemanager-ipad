@@ -17,15 +17,24 @@ enum ReversibleChange: Sendable {
     /// Items that now exist (created, copied, imported or restored).
     case publicAdded([String])
     case vaultAdded([UUID])
+    /// Finished downloads that left the list with their files, or came back.
+    case downloadsRemoved([RemovedDownload])
+    case downloadsReturned([RemovedDownload])
+    /// Folders that got another color.
+    case publicToned([PublicTone])
+    case vaultToned([VaultTone])
     /// Albums before and after a change. No file is touched.
     case albums([AlbumEdit])
 
     struct PathPair: Sendable, Equatable { var from: String; var to: String }
+    struct PublicTone: Sendable, Equatable { var path: String; var from: String?; var to: String? }
+    struct VaultTone: Sendable, Equatable { var id: UUID; var from: String?; var to: String? }
     struct VaultName: Sendable, Equatable { var id: UUID; var from: String; var to: String }
 
     func hasWitnesses(in receipts: [String: PublicFileIdentity]) -> Bool {
         switch self {
         case .publicAdded(let paths): return paths.allSatisfy { receipts[$0] != nil }
+        case .publicToned(let tones): return tones.allSatisfy { receipts[$0.path] != nil }
         case .publicRenamed(let pairs), .publicMoved(let pairs): return pairs.allSatisfy { receipts[$0.to] != nil }
         default: return true // Private IDs or unique, app-owned trash IDs.
         }
@@ -36,6 +45,7 @@ enum ReversibleChange: Sendable {
         switch self {
         case .publicMoved(let pairs): return pairs.map { .publicMoved([$0]) }
         case .publicAdded(let paths): return paths.map { .publicAdded([$0]) }
+        case .publicToned(let tones): return tones.map { .publicToned([$0]) }
         case .publicTrashed(let ids): return ids.map { .publicTrashed([$0]) }
         default: return [self]
         }
@@ -48,6 +58,9 @@ enum ReversibleChange: Sendable {
         case .publicTrashed(let value), .vaultTrashed(let value): return value.isEmpty
         case .publicAdded(let value): return value.isEmpty
         case .vaultAdded(let value): return value.isEmpty
+        case .downloadsRemoved(let value), .downloadsReturned(let value): return value.isEmpty
+        case .publicToned(let value): return value.isEmpty
+        case .vaultToned(let value): return value.isEmpty
         case .albums(let value): return value.isEmpty
         }
     }
@@ -251,6 +264,20 @@ extension AppModel {
             if let opened, let id = opened.entry.vaultID, ids.contains(id) { closePreview() }
             stage.close(showing: Set(ids.map(\.uuidString)))
             return .vaultTrashed(ids)
+        case .downloadsRemoved(let entries): downloads.putBack(entries); return .downloadsReturned(entries)
+        case .downloadsReturned(let entries): downloads.remove(entries.map(\.item.id)); return .downloadsRemoved(entries)
+        case .publicToned(let tones):
+            var back: [ReversibleChange.PublicTone] = []
+            for tone in tones {
+                let identity = try checked(tone.path)
+                _ = try await publicStore.setFolderTone(tone.path, tone: tone.from, expectedIdentity: identity)
+                receipts[tone.path] = identity; back.append(.init(path: tone.path, from: tone.to, to: tone.from))
+            }
+            return .publicToned(back)
+        case .vaultToned(let tones):
+            guard let session else { throw FMError.locked }
+            _ = try await vault.setFolderTones(Dictionary(tones.map { ($0.id, $0.from) }, uniquingKeysWith: { first, _ in first }), session: session)
+            return .vaultToned(tones.map { .init(id: $0.id, from: $0.to, to: $0.from) })
         case .albums(let edits):
             // Beside files, an album that was changed since must not hold them back.
             guard let back = AlbumEdit.undoing(edits, in: playlists) else {

@@ -184,7 +184,7 @@ private struct PagingBubbleFace: View {
                 Image(systemName: "arrow.down.to.line").font(.system(size: 17, weight: .semibold)).symbolEffect(.bounce.down, value: noticed).onAppear { noticed = true }
             }
         }
-            .foregroundStyle(Design.accent)
+            .foregroundStyle(Color.primary)
             .padding(.horizontal, 6)
             .motion(Design.Motion.quick, value: page)
             .frame(width: PagingBubble.size, height: PagingBubble.size)

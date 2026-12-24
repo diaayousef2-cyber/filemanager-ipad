@@ -5,10 +5,12 @@ import FileManagerCore
 struct SelectionBar: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
+        // A search without a result has nothing to act on, and says so in the same place, above the keyboard.
+        let shown = model.selecting && !(model.visible.isEmpty && !model.itemQuery.isEmpty)
         ZStack {
-            if model.selecting { SelectionActions().padding(.bottom, Design.Space.m).arrives(y: 40, scale: 0.94, anchor: .bottom) }
+            if shown { SelectionActions().padding(.bottom, Design.Space.m).arrives(y: 40, scale: 0.94, anchor: .bottom) }
         }
-        .motion(value: model.selecting)
+        .motion(value: shown)
     }
 }
 

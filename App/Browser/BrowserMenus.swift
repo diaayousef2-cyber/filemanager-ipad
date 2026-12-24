@@ -9,10 +9,10 @@ struct BrowserSessionMenu: View {
 
     var body: some View {
         Menu { BrowserSessionItems(model: model, present: present) } label: {
-            if compact { IconLabel(symbol: model.sessionSymbol, tint: model.tint) }
+            if compact { IconLabel(symbol: model.sessionSymbol) }
             else {
                 HStack(spacing: 6) {
-                    Image(systemName: model.sessionSymbol).foregroundStyle(model.tint).contentTransition(.symbolEffect(.replace))
+                    Image(systemName: model.sessionSymbol).foregroundStyle(Color.primary).contentTransition(.symbolEffect(.replace))
                     Text(model.sessionName).foregroundStyle(Color.primary).contentTransition(.opacity)
                 }
                 .font(.subheadline.weight(.semibold)).lineLimit(1)

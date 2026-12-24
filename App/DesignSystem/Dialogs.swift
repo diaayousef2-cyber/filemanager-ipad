@@ -10,6 +10,8 @@ struct Confirmation: Identifiable {
     let action: String
     let destructive: Bool
     let run: () -> Void
+    /// A second answer, when both are sensible: "Keep File".
+    var other: (title: String, run: () -> Void)?
 
     init(_ title: String, message: String? = nil, action: String, destructive: Bool = true, run: @escaping () -> Void) {
         self.title = title; self.message = message; self.action = action; self.destructive = destructive; self.run = run
@@ -21,6 +23,7 @@ extension View {
     func confirmation(_ item: Binding<Confirmation?>) -> some View {
         alert(Text(item.wrappedValue?.title ?? ""), isPresented: .present(item), presenting: item.wrappedValue) { question in
             Button(question.action, role: question.destructive ? .destructive : nil, action: question.run)
+            if let other = question.other { Button(other.title, action: other.run) }
             Button("Cancel", role: .cancel) {}
         } message: { question in
             if let message = question.message { Text(message) }

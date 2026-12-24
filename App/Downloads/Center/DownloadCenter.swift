@@ -51,6 +51,8 @@ import FileManagerCore
     /// Opens a saved download (set by the app).
     @ObservationIgnored var opener: (@MainActor (DownloadItem) -> Void)?
     @ObservationIgnored var revealer: (@MainActor (DownloadItem) -> Void)?
+    /// Moves the files of removed downloads to Recently Deleted.
+    @ObservationIgnored var fileRemover: (@MainActor ([RemovedDownload]) -> Void)?
     /// Opens a download's page in the browser (to refresh its link).
     @ObservationIgnored var pageOpener: (@MainActor (URL) -> Void)?
     /// What the person asked to happen with a finished file.

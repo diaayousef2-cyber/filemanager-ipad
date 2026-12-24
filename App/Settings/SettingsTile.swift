@@ -5,13 +5,14 @@ import FileManagerCore
 struct SettingsTile: View {
     @EnvironmentObject private var model: AppModel
     let page: SettingsPage
+    @State private var space: StorageSpace?
     var body: some View {
         let fact = fact
         VStack(alignment: .leading, spacing: Design.Space.m) {
             HStack(alignment: .top, spacing: Design.Space.s) {
                 SymbolTile(symbol: page.symbol, tint: page.tint, scale: 1.3)
                 Spacer(minLength: 0)
-                SettingsPicture(page: page).frame(width: 118, height: 58)
+                SettingsPicture(page: page, space: space).frame(width: 118, height: 58)
             }
             // The fact goes below the name where both do not fit: large text, narrow tiles.
             ViewThatFits(in: .horizontal) {
@@ -30,6 +31,7 @@ struct SettingsTile: View {
         .padding(Design.Space.l)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardSurface(tint: page.tint)
+        .task { if page == .storage { space = await StorageSpace.read() } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(page.title).accessibilityValue(fact ?? "")
         .accessibilityAddTraits(.isButton)
@@ -40,17 +42,18 @@ struct SettingsTile: View {
         case .files: return "\(Int(model.tileSize)) pt"
         case .playback: return model.muteAllMedia ? "Muted" : nil
         case .downloads: return model.downloads.badged(privately: model.inVault) ? "Busy" : nil
-        case .storage: return StorageLook.shared.summary(of: model).map { Format.bytes($0.bytes) }
+        case .storage: return space.map { Format.bytes($0.free) + " free" }
         case .security: return model.privacyTimeout.title
         case .duplicates, .backup, .device: return nil
         }
     }
 }
 
-/// The state of a page, drawn. Each moves only when what it stands for is going on.
+/// The state of a page, drawn. Still pictures: only a download that really runs moves.
 private struct SettingsPicture: View {
     @EnvironmentObject private var model: AppModel
     let page: SettingsPage
+    let space: StorageSpace?
     var body: some View {
         Group {
             switch page {
@@ -58,9 +61,9 @@ private struct SettingsPicture: View {
             case .files: Tiles(size: model.tileSize, tint: page.tint)
             case .playback: SoundBars(muted: model.muteAllMedia, tint: page.tint)
             case .downloads: Arriving(busy: model.downloads.badged(privately: model.inVault), tint: page.tint)
-            case .storage: Shares(summary: StorageLook.shared.summary(of: model))
+            case .storage: Fullness(space: space, tint: page.tint)
             case .duplicates: Twins(tint: page.tint)
-            case .security: Ripples(active: true, tint: page.tint, rings: 2).overlay { Image(systemName: "lock.fill").font(.title2.weight(.semibold)).foregroundStyle(page.tint) }
+            case .security: Ripples(active: false, tint: page.tint, rings: 2).overlay { Image(systemName: "lock.fill").font(.title2.weight(.semibold)).foregroundStyle(page.tint) }
             case .backup: Copies(tint: page.tint)
             case .device: EmptyView()
             }
@@ -99,21 +102,21 @@ private struct SettingsPicture: View {
         let size: Double
         let tint: Color
         var body: some View {
-            let rows = size < 150 ? 3 : size < 230 ? 2 : 1, side = (54 - CGFloat(rows - 1) * 4) / CGFloat(rows)
+            let rows = size < 100 ? 4 : size < 150 ? 3 : size < 230 ? 2 : 1, side = (54 - CGFloat(rows - 1) * 4) / CGFloat(rows)
             LazyHGrid(rows: Array(repeating: GridItem(.fixed(side), spacing: 4), count: rows), spacing: 4) {
-                ForEach(0..<(rows * (rows == 1 ? 2 : rows == 2 ? 4 : 6)), id: \.self) { index in
+                ForEach(0..<(rows * (rows == 1 ? 2 : rows == 2 ? 4 : rows == 3 ? 6 : 8)), id: \.self) { index in
                     RoundedRectangle.rounded(side * 0.24).fill(tint.opacity(index % 3 == 0 ? 0.8 : index % 3 == 1 ? 0.5 : 0.3)).frame(width: side, height: side)
                 }
             }
             .motion(value: rows)
         }
     }
-    /// A sound that plays, or a flat line while everything is muted.
+    /// A sound as a still picture, or a flat line while everything is muted.
     private struct SoundBars: View {
         let muted: Bool
         let tint: Color
         var body: some View {
-            Ambient(active: !muted, fps: 20) { time in
+            Group { let time = 1.3
                 HStack(spacing: 4) {
                     ForEach(0..<13, id: \.self) { index in
                         let beat = abs(sin(time * 2.1 + Double(index) * 0.9) * cos(time * 0.9 + Double(index) * 0.35))
@@ -143,17 +146,12 @@ private struct SettingsPicture: View {
             }
         }
     }
-    private struct Shares: View {
-        let summary: StorageSummary?
+    /// How full the iPad is, as a glass that stands still.
+    private struct Fullness: View {
+        let space: StorageSpace?
+        let tint: Color
         var body: some View {
-            HStack(alignment: .bottom, spacing: 7) {
-                let shares = summary?.shares ?? [], top = Double(max(1, shares.map(\.bytes).max() ?? 1))
-                ForEach(shares) { share in
-                    Capsule().fill(Design.color(share.group.kind).gradient).frame(width: 13, height: max(13, 54 * Double(share.bytes) / top))
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .bottom)
-            .motion(Design.Motion.fill, value: summary)
+            if let space { LiquidGauge(level: space.used, tint: space.used > 0.92 ? Design.warning : tint, moving: false) { EmptyView() }.frame(width: 58, height: 58) }
         }
     }
     /// Two of the same thing, one about to go.
@@ -177,7 +175,7 @@ private struct SettingsPicture: View {
         var body: some View {
             HStack(spacing: 6) {
                 Image(systemName: "ipad.landscape").font(.title2)
-                FlowDots(tint: tint, count: 4)
+                Image(systemName: "arrow.forward").font(.body.weight(.bold))
                 Image(systemName: "externaldrive.fill.badge.checkmark").font(.title2)
             }
             .foregroundStyle(tint)

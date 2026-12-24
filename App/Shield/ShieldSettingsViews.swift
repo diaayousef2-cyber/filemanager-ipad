@@ -54,7 +54,7 @@ struct ShieldCounts: View {
     var body: some View {
         FlowLayout(spacing: 6) {
             chip("network rules", statistics.networkRules + statistics.exceptionRules, "network", Design.Topic.web.color)
-            chip("hiding rules", statistics.cosmeticSelectors, "eye.slash", Design.Topic.security.color)
+            chip("hiding rules", statistics.cosmeticSelectors, "eye.slash", Design.Topic.calm.color)
             chip("page fixes", statistics.scriptlets + statistics.procedural, "wrench.and.screwdriver", Design.Topic.tools.color)
             if statistics.unsupported > 0 { chip("skipped (unsupported)", statistics.unsupported, "exclamationmark.triangle", Design.warning) }
         }

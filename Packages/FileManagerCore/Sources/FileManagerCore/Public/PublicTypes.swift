@@ -65,6 +65,8 @@ public struct TrashedEntry: Identifiable, Sendable {
     public let date: Date
     public let folder: Bool
     public let size: Int64
+    /// The folder's own color, so it is drawn here as it was.
+    public var folderTone: String? = nil
     public var kind: FileKind { folder ? .folder : FileKind(extension: (name as NSString).pathExtension) }
 }
 
@@ -73,4 +75,5 @@ public struct PublicFolder: Sendable, Equatable, Identifiable {
     public var id: String { path }
     public let path: String
     public let name: String
+    public var folderTone: String? = nil
 }

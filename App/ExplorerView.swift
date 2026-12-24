@@ -8,7 +8,9 @@ struct ExplorerView: View {
     var body: some View {
         ExplorerCanvas(header: header)
             .ignoresSafeArea(.container)
-            .pageBackground()
+            // One quiet fade under the buttons; the automatic style jumped between a hard line and a blur while scrolling.
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .pageBackground(Design.Topic.calm.color)
             .overlay(alignment: .top) { DragStrip(header: header) }
             .overlay(alignment: .bottom) { SelectionBar() }
             .modifier(ExplorerChrome(header: header))
@@ -43,7 +45,8 @@ private struct ExplorerCanvas: View {
         state.highlighted = model.highlighted
         if let clipboard = model.clipboard, !clipboard.copy { state.cut = clipboard.ids }
         state.collapsed = model.collapsedSections
-        state.isLibraryRoot = model.atLibraryRoot
+        state.sizing = model.sizing
+        state.background = AppearanceStore.shared.background
         state.holdPicks = model.holdPicks
         state.context = model.listingContext
         state.trail = model.breadcrumbs.map(\.id)
@@ -70,7 +73,9 @@ private struct ExplorerChrome: ViewModifier {
                 Button(all ? "Deselect All" : "Select All") { if all { model.selection = [] } else { model.selectAll() } }
             }
             ToolbarItem(placement: .principal) { CompactTitle(title: title, steps: [], header: nil) }
-            ToolbarItem(placement: .topBarTrailing) {
+            // Search and then Done, the last button of the bar, left of the lock.
+            DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarPinnedTrailing) {
                 Button("Done") { Design.Motion.run { model.selecting = false } }.fontWeight(.semibold).accessibilityIdentifier("explorer.done")
             }
         } else {

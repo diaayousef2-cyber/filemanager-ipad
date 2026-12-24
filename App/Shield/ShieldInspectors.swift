@@ -37,7 +37,7 @@ struct ShieldRequestsView: View {
     var body: some View {
         let log = model.currentShieldTab?.requests ?? ShieldRequestLog()
         let groups = log.byHost
-        CardList(tint: Design.Topic.security.color) {
+        CardList(tint: Design.Topic.calm.color) {
             if model.incognito {
                 Section { NoticeBanner("Allowing needs a regular session", detail: "It saves a rule. You can still relax request blocking for this page.") }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
@@ -79,7 +79,7 @@ struct ShieldRequestsView: View {
         }
         .overlay {
             if groups.isEmpty {
-                EmptyState("Nothing blocked yet", symbol: "network", message: "Requests the filter lists block on this page appear here. Reload the page to see all of them.", tint: Design.Topic.security.color)
+                EmptyState("Nothing blocked yet", symbol: "network", message: "Requests the filter lists block on this page appear here. Reload the page to see all of them.", tint: Design.Topic.calm.color)
             }
         }
         .appNavigationTitle("Blocked on This Page")
@@ -104,7 +104,7 @@ struct ShieldHiddenInspector: View {
     init(model: BrowserModel, scopes: [ShieldScope]) { self.model = model; shield = model.shield; self.scopes = scopes }
 
     var body: some View {
-        CardList(tint: Design.Topic.security.color) {
+        CardList(tint: Design.Topic.calm.color) {
             if shield.applying { ShieldApplying() }
             if let items {
                 let visible = filter.isEmpty ? items : items.filter { $0.selector.localizedCaseInsensitiveContains(filter) }
@@ -114,10 +114,10 @@ struct ShieldHiddenInspector: View {
         .overlay {
             if items == nil { LoadingState("Looking at this page…") }
             else if items?.isEmpty == true {
-                EmptyState("Nothing hidden", symbol: "eye", message: "No element on this page is hidden by a filter or by you.", tint: Design.Topic.security.color)
+                EmptyState("Nothing hidden", symbol: "eye", message: "No element on this page is hidden by a filter or by you.", tint: Design.Topic.calm.color)
             }
         }
-        .searchable(text: $filter, prompt: "Filter selectors")
+        .searchable(text: $filter, prompt: "Filter selectors").searchBeforeDone()
         .appNavigationTitle("Hidden on This Page")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: shield.applying) { if !shield.applying { items = await model.inspectHiddenElements() } }
@@ -161,7 +161,7 @@ struct ShieldFixesView: View {
 
     var body: some View {
         let fixes = model.currentPageFixes
-        CardList(tint: Design.Topic.security.color) {
+        CardList(tint: Design.Topic.calm.color) {
             Section {
                 ForEach(fixes.indices, id: \.self) { index in
                     let fix = fixes[index]
@@ -197,10 +197,10 @@ struct ShieldFixesView: View {
                 Button { adding = ShieldRuleDraft(scopeIndex: 0, kind: .fix) } label: { RowLabel("Add a Page Fix", symbol: "plus") }
             }
         }
-        .overlay { if fixes.isEmpty { EmptyState("No page fixes here", symbol: "wrench.and.screwdriver", tint: Design.Topic.security.color).allowsHitTesting(false) } }
+        .overlay { if fixes.isEmpty { EmptyState("No page fixes here", symbol: "wrench.and.screwdriver", tint: Design.Topic.calm.color).allowsHitTesting(false) } }
         .appNavigationTitle("Page Fixes")
         .navigationBarTitleDisplayMode(.inline)
-        .environment(\.topicTint, Design.Topic.security.color)
+        .environment(\.topicTint, Design.Topic.calm.color)
         .sheet(item: $adding) { draft in ShieldRuleEditor(model: model, scopes: scopes, draft: draft) }
     }
 }

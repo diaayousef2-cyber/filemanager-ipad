@@ -4,25 +4,13 @@ import FileManagerCore
 /// A finger rests on the tile this belongs to: folders let their pictures rise. Kept by the cell, not part of its state.
 @MainActor @Observable final class PressState { var pressed = false }
 
-/// The character of a folder: its color and its symbol. The standard folders have their own; every other folder
-/// takes the color of what it mostly holds.
+/// How a folder is drawn: its tone, and the symbol of a standard folder. The same everywhere, whatever it holds.
 struct FolderLook: Equatable {
     var tint: Color
     var symbol: String?
-    init(_ entry: ExplorerEntry, peek: FolderPeek?, own: Color? = nil) {
-        symbol = Self.symbol(for: entry)
-        tint = own ?? Self.standardTint(entry) ?? peek?.tint ?? ((entry.childCount ?? 0) > 0 ? Design.accent : Design.Topic.calm.color)
-    }
-    private static func standardTint(_ entry: ExplorerEntry) -> Color? {
-        guard entry.anchor else { return nil }
-        switch entry.name {
-        case "Documents": return Design.Topic.text.color
-        case "Downloads": return Design.Topic.downloads.color
-        case "Pictures": return Design.Topic.music.color
-        case "Projects": return Design.Topic.documents.color
-        default: return Design.accent
-        }
-    }
+    init(tint: Color, symbol: String? = nil) { self.tint = tint; self.symbol = symbol }
+    init(_ entry: ExplorerEntry, tone: FolderTone) { tint = Design.color(tone); symbol = Self.symbol(for: entry) }
+    @MainActor init(_ entry: ExplorerEntry, model: AppModel) { self.init(entry, tone: FolderTone.resolved(own: entry.annotation?.folderTone, library: model.folderTone)) }
     /// Symbols of the standard folders at the top of My Files.
     static func symbol(for entry: ExplorerEntry) -> String? {
         guard entry.anchor else { return nil }
@@ -39,7 +27,7 @@ struct FolderLook: Equatable {
 /// A folder drawn from shapes, with its newest pictures looking out of it. They come up when a finger rests on it
 /// or something is about to be dropped into it, and its front tips open. Without pictures, sheets with the symbols
 /// of what it holds look out; an empty one is closed and calm.
-struct FolderPicture<Cover: View>: View {
+struct FolderPicture: View {
     let look: FolderLook
     let peek: FolderPeek?
     /// Holds something, known before the peek is read.
@@ -47,8 +35,6 @@ struct FolderPicture<Cover: View>: View {
     var open = false
     let style: TileStyle
     let model: AppModel
-    /// The picture chosen for the folder, in place of what it holds.
-    @ViewBuilder var cover: () -> Cover
     @Environment(PressState.self) private var press: PressState?
 
     var body: some View {
@@ -71,16 +57,12 @@ struct FolderPicture<Cover: View>: View {
     // MARK: What looks out
 
     @ViewBuilder private func contents(_ width: CGFloat, _ height: CGFloat, raised: Bool) -> some View {
-        if Cover.self != EmptyView.self {
-            cover().frame(width: width * 0.86, height: height * 0.74).clipShape(.rounded(width * 0.05))
-                .overlay { edge(width * 0.05) }
-                .frame(height: height, alignment: .top).offset(y: raised ? 0 : height * 0.05)
-        } else if let pictures = peek?.pictures, !pictures.isEmpty {
+        if let pictures = peek?.pictures, !pictures.isEmpty {
             // From the back to the front.
             ForEach(Array(pictures.enumerated().reversed()), id: \.element.id) { index, picture in
                 let place = Placement(index, of: pictures.count, raised: raised)
                 PeekPicture(entry: picture, style: style, model: model)
-                    .frame(width: height * 0.62, height: height * 0.62).clipShape(.rounded(height * 0.06))
+                    .frame(width: height * 0.68, height: height * 0.68).clipShape(.rounded(height * 0.06))
                     .overlay { edge(height * 0.06) }
                     .rotationEffect(.degrees(place.turn))
                     .offset(x: width * place.x, y: height * place.y)
@@ -88,7 +70,8 @@ struct FolderPicture<Cover: View>: View {
                     .transition(.offset(y: height * 0.34).combined(with: .opacity))
             }
         } else if filled {
-            let kinds = peek?.kinds ?? []
+            // Small, one sheet says it.
+            let kinds = height < 60 ? [] : peek?.kinds ?? []
             ForEach(Array((0..<max(1, min(3, kinds.count))).reversed()), id: \.self) { index in
                 let place = Placement(index, of: max(1, min(3, kinds.count)), raised: raised)
                 sheet(kinds.indices.contains(index) ? kinds[index].kind : nil, height)
@@ -101,57 +84,85 @@ struct FolderPicture<Cover: View>: View {
     /// Three pictures fan out behind each other; one alone stands straight.
     private struct Placement {
         // Even raised and turned, nothing reaches over the top of the folder's frame.
-        var x: CGFloat = 0, y: CGFloat = 0.08, turn = 0.0
+        var x: CGFloat = 0, y: CGFloat = 0.07, turn = 0.0
         init(_ index: Int, of count: Int, raised: Bool) {
-            let lift: CGFloat = raised ? 0.075 : 0, spread: CGFloat = raised ? 1.18 : 1
+            let lift: CGFloat = raised ? 0.06 : 0, spread: CGFloat = raised ? 1.18 : 1
             switch (count, index) {
-            case (1, _): (x, y, turn) = (0, 0.08 - lift, 0)
-            case (2, 0): (x, y, turn) = (-0.13 * spread, 0.10 - lift, -5 * spread)
-            case (2, _): (x, y, turn) = (0.14 * spread, 0.115 - lift, 7 * spread)
-            case (_, 0): (x, y, turn) = (0, 0.08 - lift, raised ? 0 : -1)
-            case (_, 1): (x, y, turn) = (0.225 * spread, 0.135 - lift * 0.8, 9 * spread)
-            default: (x, y, turn) = (-0.225 * spread, 0.135 - lift * 0.8, -9 * spread)
+            case (1, _): (x, y, turn) = (0, 0.07 - lift, 0)
+            case (2, 0): (x, y, turn) = (-0.12 * spread, 0.09 - lift, -5 * spread)
+            case (2, _): (x, y, turn) = (0.13 * spread, 0.105 - lift, 7 * spread)
+            case (_, 0): (x, y, turn) = (0, 0.07 - lift, raised ? 0 : -1)
+            case (_, 1): (x, y, turn) = (0.2 * spread, 0.125 - lift * 0.8, 9 * spread)
+            default: (x, y, turn) = (-0.2 * spread, 0.125 - lift * 0.8, -9 * spread)
             }
         }
     }
     private func edge(_ radius: CGFloat) -> some View { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(.white.opacity(0.65), lineWidth: max(1, radius * 0.18)) }
     private func sheet(_ kind: FileKind?, _ height: CGFloat) -> some View {
-        let side = height * 0.56, tint = kind.map { Design.color($0) } ?? look.tint
+        let side = height * 0.56, tint = look.tint
         return RoundedRectangle(cornerRadius: height * 0.06, style: .continuous)
             .fill(LinearGradient(colors: [Color(white: 0.99), tint.mix(with: .white, by: 0.78)], startPoint: .top, endPoint: .bottom))
             .overlay(alignment: .top) {
-                if let kind { Image(systemName: kind.symbol).font(.system(size: height * 0.15, weight: .semibold)).foregroundStyle(tint).padding(.top, height * 0.075) }
+                if let kind { Image(systemName: kind.symbol).font(.system(size: height * 0.2, weight: .semibold)).foregroundStyle(tint.mix(with: .black, by: 0.2)).padding(.top, height * 0.075) }
             }
             .frame(width: side, height: side)
     }
 
     // MARK: The front
 
+    /// Low, so that what the folder holds is what one sees; an empty folder is closed.
     private func front(_ width: CGFloat, _ height: CGFloat, raised: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: width * 0.075, style: .continuous)
-        let tall = height * (Cover.self != EmptyView.self ? 0.4 : filled ? 0.54 : 0.7)
+        let tall = height * (peek?.pictures.isEmpty == false ? 0.28 : filled ? 0.33 : 0.66)
         return shape
             .fill(LinearGradient(colors: [look.tint.mix(with: .white, by: 0.26), look.tint.mix(with: .white, by: 0.02)], startPoint: .topLeading, endPoint: .bottomTrailing))
             // Light from above, along the upper edge.
             .overlay { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: max(0.75, width * 0.008)) }
-            .overlay(alignment: .bottomLeading) { marks(height).padding(width * 0.06) }
+            .overlay(alignment: .bottomLeading) { marks(height).padding(.horizontal, width * 0.06).padding(.vertical, height * 0.065) }
             .frame(height: tall)
             .rotation3DEffect(.degrees(raised ? -24 : 0), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.45)
     }
     /// The folder's own symbol, or those of what it holds.
     @ViewBuilder private func marks(_ height: CGFloat) -> some View {
-        let size = height * 0.15
-        if let symbol = look.symbol { Image(systemName: symbol).font(.system(size: size * 1.15, weight: .bold)).foregroundStyle(.white.opacity(0.95)) }
-        else if let kinds = peek?.kinds, !kinds.isEmpty, peek?.pictures.isEmpty == false || Cover.self != EmptyView.self {
+        let size = height * (filled ? 0.12 : 0.15)
+        if let symbol = look.symbol { Image(systemName: symbol).font(.system(size: size * (height < 60 ? 1.35 : 1.1), weight: .bold)).foregroundStyle(.white.opacity(0.95)) }
+        else if let kinds = peek?.kinds, !kinds.isEmpty, height > 60, peek?.pictures.isEmpty == false {
             HStack(spacing: size * 0.4) {
                 ForEach(kinds, id: \.kind) { Image(systemName: $0.kind.symbol).font(.system(size: size * 0.9, weight: .semibold)).foregroundStyle(.white.opacity(0.92)) }
             }
         }
     }
 }
-extension FolderPicture where Cover == EmptyView {
-    init(look: FolderLook, peek: FolderPeek?, filled: Bool, open: Bool = false, style: TileStyle, model: AppModel) {
-        self.init(look: look, peek: peek, filled: filled, open: open, style: style, model: model) { EmptyView() }
+
+/// A folder or album with a picture chosen for it: the picture is the cover, whole, in the square it was framed as.
+/// Behind it a little of the folder, or of the stack, shows what it is.
+struct ChosenCover: View {
+    /// The folder, or the file whose picture it is.
+    let entry: ExplorerEntry
+    let tint: Color
+    var album = false
+    var open = false
+    let style: TileStyle
+    let model: AppModel
+    @Environment(PressState.self) private var press: PressState?
+    var body: some View {
+        GeometryReader { bounds in
+            let side = min(bounds.size.width, bounds.size.height / 1.07), raised = open || press?.pressed == true
+            ZStack(alignment: .bottom) {
+                if album {
+                    RoundedRectangle.rounded(side * 0.08).fill(tint.mix(with: .black, by: 0.12)).frame(width: side * 0.88, height: side).frame(height: side * 1.07, alignment: .top)
+                } else {
+                    FolderBack().fill(LinearGradient(colors: [tint, tint.mix(with: .black, by: 0.25)], startPoint: .top, endPoint: .bottom)).frame(width: side, height: side * 1.07)
+                }
+                TileImage(entry: entry, style: style, model: model, symbolSize: side * 0.3)
+                    .frame(width: side, height: side).clipShape(.rounded(side * 0.08))
+                    .overlay { RoundedRectangle.rounded(side * 0.08).strokeBorder(.white.opacity(0.3), lineWidth: max(0.75, side * 0.006)) }
+            }
+            .scaleEffect(raised ? 1.03 : 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .motion(Design.Motion.lift, value: raised)
+        }
+        .accessibilityHidden(true)
     }
 }
 

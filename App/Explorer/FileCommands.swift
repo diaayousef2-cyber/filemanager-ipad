@@ -68,8 +68,8 @@ private struct ViewCommands: View {
         Button("as Icons") { model.display.layout = .grid }.keyboardShortcut("1", modifiers: [.command, .control])
         Button("as List") { model.display.layout = .list }.keyboardShortcut("2", modifiers: [.command, .control])
         Toggle("Group by Kind", isOn: Binding(get: { model.display.grouped }, set: { model.display.grouped = $0 })).keyboardShortcut("g", modifiers: [.command, .control])
-        Button("Larger Icons") { model.display.tileSize = TileFit.step(model.display.tileSize + 20) }.keyboardShortcut("=", modifiers: .command)
-        Button("Smaller Icons") { model.display.tileSize = TileFit.step(model.display.tileSize - 20) }.keyboardShortcut("-", modifiers: .command)
+        Button("Larger Icons") { model.display.tileSize = TileSize.stepped(model.display.tileSize, larger: true) }.keyboardShortcut("=", modifiers: .command)
+        Button("Smaller Icons") { model.display.tileSize = TileSize.stepped(model.display.tileSize, larger: false) }.keyboardShortcut("-", modifiers: .command)
         Divider()
     }
 }

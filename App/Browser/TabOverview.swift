@@ -82,7 +82,7 @@ struct TabOverview: View {
     private func heroView(_ hero: Hero) -> some View {
         let width = max(1, hero.frame.width), height = max(1, hero.frame.height)
         return ZStack(alignment: .top) {
-            Color(uiColor: .systemBackground)
+            Design.canvas
             if let picture = hero.picture {
                 Image(uiImage: picture).resizable().scaledToFill().frame(width: width, height: height, alignment: .top)
             }
@@ -175,7 +175,7 @@ struct TabOverview: View {
 
     private var title: some View {
         HStack(spacing: Design.Space.s) {
-            Image(systemName: model.sessionSymbol).foregroundStyle(model.tint).accessibilityHidden(true)
+            Image(systemName: model.sessionSymbol).foregroundStyle(Color.primary).accessibilityHidden(true)
             Text(model.sessionName).font(Design.Typography.panel).lineLimit(1)
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)

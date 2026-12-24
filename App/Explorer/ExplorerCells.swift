@@ -17,11 +17,15 @@ struct ExplorerCellState: Equatable {
     var refused = false
     /// It is being dragged: its place shows, not it.
     var lifted = false
+    /// What the tile leaves away and how it is rounded at its size.
+    var look = TileLook(side: TileSize.usual)
     /// Height of the picture in the icons view; nil for a square one.
     var pictureHeight: CGFloat? = nil
     /// The list is wide enough for columns.
     var columns = false
     var subtitle: String { subtitleOverride ?? entry.secondaryLine }
+    /// Of the tile's corners.
+    var radius: CGFloat { style.gallery ? Design.Radius.small : look.radius }
 }
 
 // MARK: Pictures
@@ -62,15 +66,17 @@ struct FolderArtwork: View {
     var symbolSize: CGFloat = 38
     var tint: Color?
     var targeted = false
+    /// A color to try out, in place of the folder's own.
+    var tone: FolderTone?
     var body: some View {
-        if entry.albumID != nil {
-            AlbumStack(tint: tint ?? Design.accent, smart: entry.childCount == nil, peek: peek, cover: artwork, open: targeted, style: style, model: model)
+        if let album = entry.albumID {
+            if let artwork, model.playlists.first(where: { $0.id == album })?.cover != nil {
+                ChosenCover(entry: artwork, tint: tint ?? Design.accent, album: true, open: targeted, style: style, model: model)
+            } else { AlbumStack(tint: tint ?? Design.accent, smart: entry.childCount == nil, peek: peek, cover: artwork, open: targeted, style: style, model: model) }
         } else {
-            let look = FolderLook(entry, peek: peek, own: tint), filled = (entry.childCount ?? 0) > 0
+            let look = tone.map { FolderLook(entry, tone: $0) } ?? FolderLook(entry, model: model), filled = (entry.childCount ?? 0) > 0
             if artwork != nil || entry.annotation?.folderArtwork != nil {
-                FolderPicture(look: look, peek: peek, filled: true, open: targeted, style: style, model: model) {
-                    TileImage(entry: artwork ?? entry, style: style, model: model, symbolSize: symbolSize)
-                }
+                ChosenCover(entry: artwork ?? entry, tint: look.tint, open: targeted, style: style, model: model)
             } else {
                 FolderPicture(look: look, peek: peek, filled: filled, open: targeted, style: style, model: model)
             }
@@ -98,7 +104,7 @@ struct ExplorerGridCell: View {
     let state: ExplorerCellState
     let model: AppModel
     var body: some View {
-        let style = state.style, shape = RoundedRectangle(cornerRadius: style.gallery ? Design.Radius.small : Design.Radius.card, style: .continuous)
+        let style = state.style, radius = state.radius, small = state.look.side < 112, shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let tint = state.tint ?? Design.accent, marked = state.highlighted || state.targeted || state.selected
         Group {
             if style.gallery { GalleryTile(state: state, model: model) }
@@ -107,12 +113,12 @@ struct ExplorerGridCell: View {
         }
         .opacity(state.lifted ? 0 : 1)
         .overlay {
-            if state.lifted { LiftedPlace(radius: style.gallery ? Design.Radius.small : Design.Radius.card).transition(.opacity) }
+            if state.lifted { LiftedPlace(radius: radius).transition(.opacity) }
             if style.gallery, state.selected, !state.lifted { shape.fill(tint.opacity(0.22)) }
-            shape.strokeBorder(state.refused ? Design.danger : tint, lineWidth: state.refused || (marked && !state.lifted) ? (style.gallery ? 3 : 4) : 0)
+            shape.strokeBorder(state.refused ? Design.danger : tint, lineWidth: state.refused || (marked && !state.lifted) ? (style.gallery || small ? 3 : 4) : 0)
         }
         .overlay(alignment: style.gallery ? .bottomTrailing : .topTrailing) {
-            if style.selecting || state.selected { SelectionMark(selected: state.selected).scaleEffect(style.gallery ? 1 : 1.2).padding(style.gallery ? 6 : 12).arrives(scale: 0.5) }
+            if style.selecting || state.selected { SelectionMark(selected: state.selected).scaleEffect(small ? 0.85 : style.gallery ? 1 : 1.2).padding(small ? 2 : style.gallery ? 6 : 12).arrives(scale: 0.5) }
         }
         .opacity(state.cut ? 0.45 : 1)
         .scaleEffect(state.targeted ? 1.05 : state.selected ? (style.gallery ? 0.95 : 1.025) : 1)
@@ -129,17 +135,17 @@ struct ExplorerGridCell: View {
     }
 }
 
-/// A folder or album as a card washed in the color of what it holds, with its pictures looking out.
+/// A folder or album as a card washed in its own calm color, with its newest pictures looking out.
 private struct FolderTile: View {
     let state: ExplorerCellState
     let model: AppModel
     var body: some View {
         let entry = state.entry
         PeekReader(entry, model: model, active: !state.style.obscured) { peek in
-            let tint = entry.albumID != nil ? state.tint ?? Design.accent : FolderLook(entry, peek: peek, own: state.tint).tint
+            let tint = entry.albumID != nil ? state.tint ?? Design.accent : FolderLook(entry, model: model).tint
             TileCard(state: state, tint: tint) {
                 FolderArtwork(entry: entry, artwork: state.artwork, peek: peek, style: state.style, model: model, tint: state.tint, targeted: state.targeted)
-                    .padding(.horizontal, 6).padding(.top, 6)
+                    .padding(.horizontal, state.look.padding * 0.6).padding(.top, state.look.padding * 0.6)
             }
         }
     }
@@ -159,31 +165,52 @@ private struct TileCard<Picture: View>: View {
     let tint: Color?
     @ViewBuilder let picture: Picture
     var body: some View {
-        let entry = state.entry, style = state.style
+        let entry = state.entry, style = state.style, look = state.look
+        let marked = state.selected || state.targeted
         VStack(alignment: .leading, spacing: 0) {
             picture.frame(maxWidth: .infinity).frame(height: state.pictureHeight ?? style.imageHeight)
             if !style.hidesStandardNames {
-                VStack(alignment: .leading, spacing: Design.Space.xxs) {
-                    Text(style.displayName(entry)).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(Color.primary)
+                VStack(alignment: look.plain ? .center : .leading, spacing: Design.Space.xxs) {
+                    Text(style.displayName(entry)).font(look.font).lineLimit(2).foregroundStyle(Color.primary)
                     Spacer(minLength: 0)
-                    HStack(spacing: 5) {
-                        if let tint { Circle().fill(tint).frame(width: 6, height: 6) }
-                        Text(state.subtitle).monospacedDigit().lineLimit(1).contentTransition(.numericText())
+                    if look.showsFact {
+                        Text(state.subtitle).monospacedDigit().lineLimit(1).contentTransition(.numericText()).font(.caption).foregroundStyle(Color.secondary)
                     }
-                    .font(.caption).foregroundStyle(Color.secondary)
-                    if style.showsLocations {
+                    if style.showsLocations, look.showsFact {
                         Text(entry.location.map { $0.isEmpty ? style.rootName : $0 } ?? " ").font(.caption2).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.middle)
                     }
                 }
-                .multilineTextAlignment(.leading)
-                .padding(.horizontal, Design.Space.xs).padding(.top, Design.Space.s)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .multilineTextAlignment(look.plain ? .center : .leading)
+                .padding(.horizontal, look.plain ? 0 : Design.Space.xs).padding(.top, look.showsFact ? Design.Space.s : Design.Space.xs)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: look.plain ? .top : .topLeading)
             }
         }
-        .padding(TileMetrics.padding)
+        .padding(look.padding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay { if state.selected || state.targeted { RoundedRectangle.rounded(Design.Radius.card).fill((state.tint ?? Design.accent).opacity(0.2)).allowsHitTesting(false) } }
-        .cardSurface(tint: state.selected || state.targeted ? state.tint ?? Design.accent : tint)
+        .overlay { if marked { RoundedRectangle.rounded(look.radius).fill((state.tint ?? Design.accent).opacity(0.2)).allowsHitTesting(false) } }
+        .modifier(TilePlate(shown: marked || !look.plain || tint != nil, radius: look.radius, tint: marked ? state.tint ?? Design.accent : tint))
+    }
+}
+
+/// The card under a tile. Small files lie on the page itself, as on a computer; a folder always keeps its color around it.
+private struct TilePlate: ViewModifier {
+    let shown: Bool
+    let radius: CGFloat
+    let tint: Color?
+    func body(content: Content) -> some View { if shown { content.cardSurface(radius: radius, tint: tint) } else { content } }
+}
+extension TileLook {
+    /// The style of the name, one step smaller with every step of the tiles.
+    var font: Font {
+        switch name {
+        case .tiny: .caption2.weight(.medium)
+        case .small: .caption.weight(.medium)
+        case .medium: .footnote.weight(.semibold)
+        case .full: .subheadline.weight(.semibold)
+        }
+    }
+    var textStyle: UIFont.TextStyle {
+        switch name { case .tiny: .caption2; case .small: .caption1; case .medium: .footnote; case .full: .subheadline }
     }
 }
 
@@ -195,7 +222,7 @@ private struct GalleryTile: View {
         TileImage(entry: state.artwork ?? entry, style: style, model: model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) {
-                if !style.hideNames {
+                if !style.hideNames, state.look.side >= 96 {
                     // One line on a soft shade for contrast. Right-to-left names sit in the lower right.
                     let name = style.displayName(entry), rightToLeft = Self.readsRightToLeft(name)
                     Text(name).font(.caption2.weight(.semibold)).foregroundStyle(.white).lineLimit(1).truncationMode(.tail)
@@ -207,9 +234,10 @@ private struct GalleryTile: View {
             }
             .overlay(alignment: .topLeading) {
                 if entry.kind == .video {
-                    HStack(spacing: 4) { Image(systemName: "play.fill"); LengthLabel(entry: entry, style: style, model: model) }
+                    let small = state.look.side < 96
+                    HStack(spacing: 4) { Image(systemName: "play.fill"); if !small { LengthLabel(entry: entry, style: style, model: model) } }
                         .font(.caption2.weight(.bold)).foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 3).background(.black.opacity(0.4), in: Capsule()).padding(5)
+                        .padding(.horizontal, small ? 4 : 6).padding(.vertical, 3).background(.black.opacity(0.4), in: Capsule()).padding(small ? 3 : 5)
                 }
             }
             .clipShape(.rounded(Design.Radius.small))
@@ -332,18 +360,16 @@ struct ExplorerSectionHeader: View {
 
 /// Sizes the layout and the tiles share, so no cell of a hundred thousand has to be measured.
 enum TileMetrics {
-    static let padding: CGFloat = 10
-    static let spacing: CGFloat = 12
     static let inset: CGFloat = 16
     static let galleryGap: CGFloat = 2
     /// Folders are wider than high.
-    static func pictureHeight(side: CGFloat, folders: Bool) -> CGFloat { ((side - padding * 2) * (folders ? 0.78 : 1)).rounded(.down) }
+    static func pictureHeight(side: CGFloat, folders: Bool, look: TileLook) -> CGFloat { max(1, ((side - look.padding * 2) * (folders ? 0.78 : 1)).rounded(.down)) }
     /// The picture, two lines of name, the detail line and the location line, at the current text size.
-    @MainActor static func tileHeight(side: CGFloat, folders: Bool, style: TileStyle, traits: UITraitCollection) -> CGFloat {
+    @MainActor static func tileHeight(side: CGFloat, folders: Bool, look: TileLook, style: TileStyle, traits: UITraitCollection) -> CGFloat {
         func line(_ textStyle: UIFont.TextStyle) -> CGFloat { UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traits).lineHeight }
-        var height = padding * 2 + pictureHeight(side: side, folders: folders)
-        if !style.hidesStandardNames { height += Design.Space.s + line(.subheadline) * 2 + Design.Space.xs + line(.caption1) }
-        if style.showsLocations { height += Design.Space.xxs + line(.caption2) }
+        var height = look.padding * 2 + pictureHeight(side: side, folders: folders, look: look)
+        if !style.hidesStandardNames { height += (look.showsFact ? Design.Space.s : Design.Space.xs) + line(look.textStyle) * 2 + (look.showsFact ? Design.Space.xs + line(.caption1) : 0) }
+        if style.showsLocations, look.showsFact { height += Design.Space.xxs + line(.caption2) }
         return ceil(height + 2)
     }
 }

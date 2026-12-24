@@ -8,8 +8,7 @@ struct StorageSettings: View {
     @State private var summary: StorageSummary?
     @State private var trash: (count: Int, bytes: Int64)?
     @State private var thumbnails: Int64?
-    @State private var free: Int64?
-    @State private var capacity: Int64 = 0
+    @State private var space: StorageSpace?
     @State private var failure: String?
     @State private var clearing = false
     @State private var question: Confirmation?
@@ -61,7 +60,7 @@ struct StorageSettings: View {
         let shown = summary ?? StorageSummary.sample
         return VStack(alignment: .leading, spacing: Design.Space.l) {
             HStack(spacing: Design.Space.xl) {
-                LiquidGauge(level: used, tint: used > 0.92 ? Design.warning : Design.Topic.storage.color) {
+                LiquidGauge(level: used, tint: used > 0.92 ? Design.warning : Design.Topic.storage.color, moving: false) {
                     VStack(spacing: 0) {
                         Text(used, format: .percent.precision(.fractionLength(0))).font(.title2.weight(.bold).monospacedDigit()).contentTransition(.numericText(value: used))
                         Text("of iPad").font(.caption.weight(.medium)).opacity(0.85)
@@ -73,12 +72,12 @@ struct StorageSettings: View {
                     RollingText(Format.bytes(shown.bytes), value: Double(shown.bytes)).font(.system(.largeTitle, design: .rounded, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
                     FlowLayout {
                         FactChip(Format.count(shown.count, "file"), symbol: "doc.on.doc", tint: Design.Topic.text.color, value: Double(shown.count))
-                        if let free { FactChip(Format.bytes(free) + " free", symbol: "internaldrive", tint: used > 0.92 ? Design.warning : Design.success, value: Double(free)) }
+                        if let free = space?.free { FactChip(Format.bytes(free) + " free", symbol: "internaldrive", tint: used > 0.92 ? Design.warning : Design.success, value: Double(free)) }
                     }
                 }
             }
             if shown.count > 0 {
-                ShareBar(shares: LibraryRootFooter.shares(shown), height: 20, counting: summary == nil)
+                ShareBar(shares: shown.shares.map { ShareBar.Share(id: $0.group.rawValue, amount: Double($0.bytes), tint: Design.color($0.group.kind)) }, height: 20, counting: summary == nil)
                 VStack(spacing: Design.Space.m) {
                     ForEach(shown.shares) { share in KindShare(share: share, total: shown.bytes) }
                 }
@@ -88,13 +87,12 @@ struct StorageSettings: View {
         .skeleton(summary == nil)
         .motion(value: summary)
     }
-    private var used: Double { StorageLook.used(free: free, of: capacity) }
+    private var used: Double { space?.used ?? 0 }
 
     private func read() async {
         failure = nil
         let inVault = model.inVault, vault = model.vault, store = model.publicStore
-        free = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-        capacity = Int64((try? URL.documentsDirectory.resourceValues(forKeys: [.volumeTotalCapacityKey]).volumeTotalCapacity) ?? 0)
+        space = await StorageSpace.read()
         async let cache = ThumbnailLoader.shared.diskSize()
         do {
             let deleted: (count: Int, bytes: Int64)

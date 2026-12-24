@@ -116,9 +116,12 @@ extension AppModel {
                   attrs.isDirectory == true || attrs.isRegularFile == true,
                   (try? PathPolicy.filename(url.lastPathComponent)) != nil else { continue }
             let name = url.lastPathComponent, id = path.isEmpty ? name : path + "/" + name
-            result.append(ExplorerEntry(id: id, name: name, kind: attrs.isDirectory == true ? .folder : FileKind(extension: url.pathExtension),
+            let isFolder = attrs.isDirectory == true
+            result.append(ExplorerEntry(id: id, name: name, kind: isFolder ? .folder : FileKind(extension: url.pathExtension),
                 size: Int64(attrs.fileSize ?? 0), modified: attrs.contentModificationDate ?? .distantPast,
-                anchor: attrs.isDirectory == true && path.isEmpty && FolderSequence.anchors.contains(name), publicPath: id))
+                anchor: isFolder && path.isEmpty && FolderSequence.anchors.contains(name), publicPath: id,
+                // At most a page of them: a folder keeps its color in the picture behind a swipe.
+                annotation: isFolder ? PublicStore.annotation(at: url).flatMap { $0.folderTone.map { ItemAnnotation(folderTone: $0) } } : nil))
             if result.count >= limit { break }
         }
         return result
@@ -139,7 +142,7 @@ struct FolderBackUnderlay: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            PageBackground()
+            PageBackground(tint: Design.Topic.calm.color)
             if key.origin == model.fileInteractionSession, key.session == model.privateAlbumSession, !model.obscured, let entries = pages.page(key) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(key.title).font(Design.Typography.hero).lineLimit(1)
@@ -157,10 +160,12 @@ struct FolderBackUnderlay: View {
         // Pictures in memory only.
         style.presentationVisible = false; style.gallery = false; style.selecting = false
         style.pictureSide = layout == .list ? 44 : 0
-        return ExplorerCellState(entry: entry, style: style, selected: false, highlighted: false, cut: false, artwork: pages.artwork(key)[entry.id])
+        let look = TileLook(side: style.tileSize), folders = key.grouped && entry.folder
+        return ExplorerCellState(entry: entry, style: style, selected: false, highlighted: false, cut: false, artwork: pages.artwork(key)[entry.id], look: look,
+                                 pictureHeight: layout == .list ? nil : TileMetrics.pictureHeight(side: style.tileSize, folders: folders, look: look))
     }
     private func grid(_ entries: [ExplorerEntry]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(80, style.tileSize)), spacing: TileMetrics.spacing)], alignment: .leading, spacing: TileMetrics.spacing) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: style.tileSize), spacing: TileLook.spacing(wanted: style.tileSize))], alignment: .leading, spacing: TileLook.spacing(wanted: style.tileSize)) {
             ForEach(entries) { ExplorerGridCell(state: state($0), model: model) }
         }
         .padding(.horizontal, TileMetrics.inset)

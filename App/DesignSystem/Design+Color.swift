@@ -8,24 +8,27 @@ extension Design {
     /// Text and symbols on a fill of `accent` or a status color.
     static let onAccent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark && $0.accessibilityContrast == .high ? .black : .white })
 
-    /// Behind everything: not black and not white, a breath of blue in it. Pages lay their light on it (`pageBackground`).
-    static let canvas = Color(uiColor: uiCanvas)
+    /// Behind everything, as the owner chose (`AppBackground`); a view that reads it follows. Pages lay their light on it (`pageBackground`).
+    static var canvas: Color { Color(uiColor: uiCanvas) }
     /// Cards and rows on the canvas.
-    static let panel = Color(uiColor: uiPanel)
+    static var panel: Color { Color(uiColor: uiPanel) }
     /// Something inside a panel: one shade deeper.
-    static let inset = Color(uiColor: uiInset)
-    static let uiCanvas = UIColor.adaptive(light: 0xF2F3F9, dark: 0x0D0F16)
-    static let uiPanel = UIColor.adaptive(light: 0xFFFFFF, dark: 0x181B25)
-    static let uiInset = UIColor.adaptive(light: 0xEBEDF5, dark: 0x222633)
+    static var inset: Color { Color(uiColor: uiInset) }
+    static var uiCanvas: UIColor { AppearanceStore.shared.background.shades.canvas }
+    static var uiPanel: UIColor { AppearanceStore.shared.background.shades.panel }
+    static var uiInset: UIColor { AppearanceStore.shared.background.shades.inset }
     /// Quiet controls in content: chips, fields, tracks. `strong` for the pressed or selected state.
     static let fill = Color(uiColor: .tertiarySystemFill)
     static let strongFill = Color(uiColor: .secondarySystemFill)
     static let hairline = Color(uiColor: .separator)
     /// The fine line around a card.
-    static let border = Color(uiColor: UIColor { traits in
-        let dark = traits.userInterfaceStyle == .dark, high = traits.accessibilityContrast == .high
-        return dark ? UIColor.white.withAlphaComponent(high ? 0.5 : 0.09) : UIColor(rgb: 0x1C2340).withAlphaComponent(high ? 0.5 : 0.10)
-    })
+    static var border: Color {
+        let edge = AppearanceStore.shared.background.edge
+        return Color(uiColor: UIColor { traits in
+            let dark = traits.userInterfaceStyle == .dark, high = traits.accessibilityContrast == .high
+            return dark ? UIColor.white.withAlphaComponent(high ? 0.5 : edge) : UIColor(rgb: 0x1C2340).withAlphaComponent(high ? 0.5 : 0.10)
+        })
+    }
 
     /// Status colors, readable as text on `canvas` and `panel` in light, dark and increased contrast.
     static let success = Color(uiColor: Palette.green.uiColor)
@@ -43,7 +46,7 @@ extension Design {
     }
     static func color(_ kind: FileKind) -> Color {
         switch kind {
-        case .folder: return accent
+        case .folder: return color(FolderTone.standard)
         case .image: return Topic.pictures.color
         case .video: return Topic.videos.color
         case .audio: return Topic.music.color

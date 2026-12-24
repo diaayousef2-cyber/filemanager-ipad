@@ -11,7 +11,7 @@ struct BrowserMediaPanel: View {
     @State private var choosing = false
     @State private var looked = 0
 
-    private static let tint = Design.Topic.videos.color
+    private static let tint = Design.Topic.calm.color
 
     private var groups: [(title: String, links: [MediaLink])] {
         let media = model.media
@@ -68,7 +68,7 @@ struct BrowserMediaPanel: View {
         if related.count > 1 {
             Section {
                 Button { choosing = true } label: {
-                    RowLabel("Videos on This Page", detail: "Choose several and save them one after another", symbol: "rectangle.stack.fill", tint: Design.Topic.security.color, value: related.count.formatted()).contentShape(Rectangle())
+                    RowLabel("Videos on This Page", detail: "Choose several and save them one after another", symbol: "rectangle.stack.fill", tint: Design.Topic.calm.color, value: related.count.formatted()).contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("browser.media.related")
             }
@@ -235,7 +235,7 @@ private struct PlayingVideoCard: View {
     }
 
     var body: some View {
-        let page = model.page(tab), tint = Design.Topic.videos.color
+        let page = model.page(tab), tint = Design.Topic.calm.color
         VStack(alignment: .leading, spacing: Design.Space.s) {
             HStack(spacing: Design.Space.m) {
                 PagePicture(url: page.facts?.picture, page: model.currentPageURL, model: model).frame(width: 96, height: 54).clipShape(.rounded(Design.Radius.small)).accessibilityHidden(true)

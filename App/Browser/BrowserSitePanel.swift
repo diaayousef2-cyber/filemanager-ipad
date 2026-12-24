@@ -10,7 +10,7 @@ struct BrowserSitePanel: View {
 
     var body: some View {
         PanelSheet("Site Controls", size: .popover, onClose: close) {
-            CardForm(tint: model.currentShieldEffective.shields ? Design.Topic.security.color : Design.Topic.calm.color) {
+            CardForm(tint: model.currentShieldEffective.shields ? Design.Topic.calm.color : Design.Topic.calm.color) {
                 BrowserPanelError(model: model)
                 ShieldSiteSection(model: model, close: close)
                 if let key = model.siteKey(for: model.controlPageURL) {
@@ -175,7 +175,7 @@ struct WebsiteSettingsList: View {
                 EmptyState("No website settings", symbol: "globe", message: "Websites where you change the version, zoom, JavaScript or a permission appear here.", tint: Design.Topic.web.color)
             } else if keys.isEmpty { NoResults(query: query) }
         }
-        .searchable(text: $query, prompt: "Find a website")
+        .searchable(text: $query, prompt: "Find a website").searchBeforeDone()
         .appNavigationTitle("Website Settings")
         .navigationBarTitleDisplayMode(.inline)
     }

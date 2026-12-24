@@ -126,6 +126,12 @@ struct PanelSheet<Content: View>: View {
     }
 }
 
+extension View {
+    /// After `.searchable` on a page whose bar ends with Done, Close or a confirming button: the field stands left of it.
+    /// Left to itself the system puts the field last, right of the button.
+    func searchBeforeDone() -> some View { toolbar { DefaultToolbarItem(kind: .search, placement: .topBarTrailing) } }
+}
+
 /// The round accent button with a check mark; without `active` the bar's prominent button with a word.
 private struct RoundCheck: ViewModifier {
     let active: Bool

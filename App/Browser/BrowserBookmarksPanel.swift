@@ -71,6 +71,7 @@ private struct BookmarkFolderView: View {
         .pageBackground(Self.tint)
         .searchable(text: $query, prompt: "Search all bookmarks")
         .appNavigationTitle(folder.flatMap { model.bookmarks.item($0)?.title } ?? "Bookmarks") {
+            DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
             ToolbarItem(placement: .topBarTrailing) {
                 Button("New Folder", systemImage: "folder.badge.plus") { folderName = ""; newFolder = true }
                     .accessibilityIdentifier("bookmarks.newFolder")

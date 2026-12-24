@@ -45,6 +45,7 @@ struct BrowserView: View {
     @State var focusedAddress: UUID?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     /// Two pages fit side by side from here on.
     static let roomy: CGFloat = 610
@@ -65,7 +66,7 @@ struct BrowserView: View {
             }
             .message("Browser", Binding(get: { covered ? nil : model.error }, set: { if $0 == nil { model.error = nil } }))
             .background { BrowserKeyCommands(model: model, focusAddress: { focusedAddress = model.selectedTab }, present: present, showOverview: showOverview) }
-            .onChange(of: focusedAddress != nil || panel != nil || lift.held != nil, initial: true) { _, inUse in model.bars.pin(inUse) }
+            .onChange(of: focusedAddress != nil || panel != nil || sheet != nil || lift.held != nil || barsStay, initial: true) { _, inUse in model.bars.pin(inUse) }
             .onChange(of: lift.held != nil) { _, held in if held { focusedAddress = nil } }
             .onChange(of: model.selectedTab) { _, _ in
                 model.stopZapper()
@@ -86,6 +87,12 @@ struct BrowserView: View {
             }
     }
 
+    /// Without a page there is nothing to scroll, and with VoiceOver nothing may hide what leads out of here.
+    private var barsStay: Bool {
+        let page = model.page(model.selectedTab)
+        return voiceOver || model.usesStartPage || page.error != nil || page.blocked != nil
+    }
+
     private func browser(_ geometry: GeometryProxy) -> some View {
         let width = geometry.size.width, bounds = geometry.frame(in: .global)
         let split = width >= Self.roomy ? model.split : nil
@@ -95,13 +102,17 @@ struct BrowserView: View {
         return ZStack(alignment: .top) {
             pageArea(split, width: width, inset: inset)
                 .modifier(BrowserPromptAlert(model: model, enabled: !covered))
-            topBar(split, style: style, inset: inset).zIndex(2)
-            // In front of the bars and not a part of them: they can leave, it stays.
-            BrowserNewTabCorner(model: model, showOverview: showOverview).zIndex(3)
+            // One surface behind the clock and the bars, which slide out over it, not over the clock.
+            BrowserTopSurface(bars: model.bars, height: topBarHeight, top: geometry.safeAreaInsets.top, tint: model.tint).zIndex(1)
+            topBar(split, style: style, inset: inset).frame(maxWidth: .infinity, alignment: .top).clipShape(BelowTop()).zIndex(2)
+            // In front of the bars and not a part of them, but it leaves and returns with them, as the corners do.
+            BrowserBarReveal(bars: model.bars, distance: inset, measured: { _ in }) { BrowserNewTabCorner(model: model, showOverview: showOverview) }
+                .frame(maxWidth: .infinity, alignment: .top).clipShape(BelowTop()).zIndex(3)
         }
+        .background { CornersFollowBars(bars: model.bars, distance: inset, covered: overview != nil) }
         .accessibilityHidden(overview != nil)
         .background { GeometryReader { BrowserTouchSpaceView(origin: $0.frame(in: .global).origin) }.accessibilityHidden(true) }
-        .clipped()
+        .clipShape(OpenTop(top: geometry.safeAreaInsets.top))
         .overlayPreferenceValue(AddressSuggestionsKey.self) { suggestionList($0) }
         .overlay(alignment: .bottom) { undoOffer.padding(.bottom, Design.Space.l) }
         .overlay {
@@ -127,7 +138,6 @@ struct BrowserView: View {
                 BrowserTabStrip(model: model, lift: lift, style: style, context: context)
                 if split == nil { paneBar(model.selectedTab, style: style) }
             }
-            .background { BrowserBarPlate(tint: model.tint) }
         }
     }
 

@@ -127,7 +127,7 @@ private struct BrowserMediaButton: View {
     var body: some View {
         let count = model.page(tab).media?.count ?? 0
         Button { model.focus(tab); context.present(.media) } label: {
-            IconLabel(symbol: count > 0 ? "play.rectangle.fill" : "play.rectangle", badge: count, tint: count > 0 ? Design.Topic.videos.color : nil)
+            IconLabel(symbol: count > 0 ? "play.rectangle.fill" : "play.rectangle", badge: count)
                 .symbolEffect(.bounce, value: count > 0)
         }
         .help("Detected Media")

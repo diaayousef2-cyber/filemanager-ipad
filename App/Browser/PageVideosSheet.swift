@@ -22,7 +22,7 @@ struct PageVideosSheet: View {
         let shown = shown, all = !shown.isEmpty && shown.allSatisfy { chosen.contains($0.url) }
         PanelSheet("Videos on This Page", size: .large, close: .cancel,
                    confirm: PanelAction(chosen.isEmpty ? "Download" : "Download \(chosen.count)", enabled: !chosen.isEmpty, id: "pageVideos.download", action: start)) {
-            CardList(tint: Design.Topic.videos.color) {
+            CardList(tint: Design.Topic.calm.color) {
                 Section {
                     ForEach(shown) { video in
                         let selected = chosen.contains(video.url)
@@ -45,7 +45,7 @@ struct PageVideosSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $query, prompt: "Title")
+            .searchable(text: $query, prompt: "Title").searchBeforeDone()
             .overlay { if shown.isEmpty { NoResults(query: query) } }
         }
     }
@@ -56,7 +56,7 @@ struct PageVideosSheet: View {
             PagePicture(url: video.picture, page: page, model: model).frame(width: 96, height: 54).clipShape(.rounded(Design.Radius.small)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Design.Space.xxs) {
                 Text(video.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                if let duration = video.duration { FactChip(Format.interval(duration), symbol: "clock", tint: Design.Topic.videos.color) }
+                if let duration = video.duration { FactChip(Format.interval(duration), symbol: "clock", tint: Design.Topic.calm.color) }
             }
             Spacer(minLength: 0)
         }
@@ -78,9 +78,9 @@ struct PagePicture: View {
     let model: BrowserModel
     @State private var picture: UIImage?
     var body: some View {
-        Design.Topic.videos.color.opacity(0.14).overlay {
+        Design.Topic.calm.color.opacity(0.14).overlay {
             if let picture { Image(uiImage: picture).resizable().scaledToFill().transition(.opacity) }
-            else { Image(systemName: "play.fill").foregroundStyle(Design.Topic.videos.color.opacity(0.7)) }
+            else { Image(systemName: "play.fill").foregroundStyle(Design.Topic.calm.color.opacity(0.7)) }
         }
         .task(id: url) {
             guard let url, let page, let data = try? await model.imageData(url, tab: model.selectedTab, page: page) else { return }

@@ -75,6 +75,6 @@ import XCTest
         }
         let dest = tile("Documents", app)
         XCTAssertTrue(dest.waitForExistence(timeout: 8)); dest.press(forDuration: 1.1)
-        XCTAssertTrue(app.buttons["Remove Folder Picture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Use Original Folder Picture"].waitForExistence(timeout: 5))
     }
 }

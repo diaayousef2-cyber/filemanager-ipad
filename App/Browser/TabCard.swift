@@ -40,7 +40,7 @@ struct TabPicture: View {
     var body: some View {
         GeometryReader { space in
             ZStack(alignment: .top) {
-                Color(uiColor: .systemBackground)
+                Design.canvas
                 if let image = full ? snapshots.full(tab.id) : snapshots.images[tab.id] {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: space.size.width, height: space.size.height, alignment: .top).clipped()

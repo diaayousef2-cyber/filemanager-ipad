@@ -20,8 +20,10 @@ struct ExplorerCollectionState {
     var highlighted: String?
     var cut: Set<String> = []
     var collapsed: Set<String> = []
-    /// Shows the library controls below the root listing.
-    var isLibraryRoot = false
+    /// The size a slider is asking for right now; the stored one changes when it is let go.
+    var sizing: Double?
+    /// The color of the page and of rows, which UIKit draws.
+    var background = AppBackground.standard
     /// The public top level: a finger held on empty space makes taps pick folders instead of opening them.
     var holdPicks = false
     /// Photos, GIFs and videos show as a gallery in their own sections (icons view, grouped by kind).
@@ -36,8 +38,8 @@ struct ExplorerCollectionState {
     var depth = 0
 
     /// What decides the sizes of rows, tiles and headers besides the layout itself.
-    struct Geometry: Equatable { var tileSize: Double, locations: Bool, root: Bool, gallery: Bool, largeVideos: Bool }
-    var geometry: Geometry { Geometry(tileSize: style.tileSize, locations: style.showsLocations, root: isLibraryRoot, gallery: gallery, largeVideos: largeVideos) }
+    struct Geometry: Equatable { var tileSize: Double, locations: Bool, gallery: Bool, largeVideos: Bool }
+    var geometry: Geometry { Geometry(tileSize: style.tileSize, locations: style.showsLocations, gallery: gallery, largeVideos: largeVideos) }
 }
 
 /// The explorer's icons and list views: a `UICollectionView` over compositional layouts that asks the arranged

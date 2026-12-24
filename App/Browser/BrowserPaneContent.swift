@@ -78,14 +78,7 @@ struct BrowserPaneContent: View {
         }
         .padding(.horizontal, Design.Space.m).padding(.top, Design.Space.m)
         .modifier(BrowserBarRoom(bars: model.bars, height: topInset))
-        .modifier(CornerClearance(bars: model.bars))
     }
-}
-
-/// While the bars are away the corners and the + still stand at the top: a notice comes out below them.
-private struct CornerClearance: ViewModifier {
-    @ObservedObject var bars: BrowserBars
-    func body(content: Content) -> some View { content.padding(.top, (1 - bars.visibility) * (Design.Size.touch + Design.Space.s)) }
 }
 
 struct WebSurface: UIViewRepresentable {
@@ -117,7 +110,7 @@ struct TabStill: View {
                     .frame(width: space.size.width, height: space.size.width * image.size.height / max(1, image.size.width))
                     .frame(height: space.size.height, alignment: .bottom)
             }
-            .background(Color(uiColor: .systemBackground))
+            .background(Design.canvas)
             .clipped()
         } else { TabPicture(model: model, snapshots: snapshots, tab: tab).padding(.top, inset) }
     }

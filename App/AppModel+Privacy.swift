@@ -161,6 +161,8 @@ extension AppModel {
         if clipboard?.vault == false, center.openWindows.count == 1 { clipboard = nil }
         privateAlbumSession = session
         folderOrder.beginPrivate(session: session)
+        center.privateFolderTone = (try? await vault.look(session: session))?.folderTone.flatMap(FolderTone.init(rawValue:))
+        try await verify()
         _ = try? await vault.purgeTrashOnOpen(olderThan: Date().addingTimeInterval(-Self.trashRetention), session: session)
         try await verify()
         // The passcode screen gives way once there is something to see; everything else follows.

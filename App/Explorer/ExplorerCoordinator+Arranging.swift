@@ -55,6 +55,7 @@ extension ExplorerCoordinator {
     /// Draws the visible cells at their places.
     func standCells() { for path in collectionView.indexPathsForVisibleItems { if let cell = collectionView.cellForItem(at: path) { stand(cell, at: path) } } }
     func stand(_ cell: UICollectionViewCell, at path: IndexPath) {
+        guard resizing == nil else { standSized(cell); return }
         var shift = CGAffineTransform.identity
         if let gap, gap.section == path.section, path.item < gap.count {
             let place = gap.place(of: path.item)

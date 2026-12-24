@@ -185,7 +185,7 @@ enum ListingChecks {
                 if fit.columns > 2 { check(fit.side >= wanted - 0.001, "tiles are at least as large as wanted") }
             }
         }
-        check(TileFit.step(.nan) == 180 && TileFit.step(171) == 180 && TileFit.step(5) == 100 && TileFit.step(9_000) == 320, "sizes move in steps")
+        check(TileSize.settled(.nan) == 180 && TileSize.settled(171.4) == 171 && TileSize.settled(5) == 64 && TileSize.settled(9_000) == 320, "sizes stay in their range")
     }
     static func fuzzyExamples() {
         func best(_ query: String, _ names: [String]) -> String? { names.compactMap { name in FuzzyMatch.score(name, query).map { (name, $0) } }.max { $0.1 < $1.1 }?.0 }

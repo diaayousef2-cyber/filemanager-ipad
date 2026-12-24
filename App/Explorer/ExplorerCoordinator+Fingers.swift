@@ -9,14 +9,15 @@ extension ExplorerCoordinator {
         // The pinch runs beside the list's own pans (scrolling, selecting): otherwise whichever
         // started first blocked it, and a spread on a file only sometimes opened a picture.
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
-        pinchDelegate.allowed = { [weak self] in self.map { $0.spreadEntry != nil || $0.spreading != nil } ?? false }
+        pinchDelegate.allowed = { [weak self] in self.map { $0.shown.layout == .grid || $0.spreadEntry != nil || $0.spreading != nil } ?? false }
         pinch.delegate = pinchDelegate
         view.addGestureRecognizer(pinch)
         // Watches where two fingers land without taking part (both on one media file: a spread
         // opens it as a looping picture, and the list neither resizes nor starts selecting).
         let watcher = FingerWatcher(coordinator: self)
         view.addGestureRecognizer(watcher); self.watcher = watcher
-        view.addGestureRecognizer(HoldWatcher(coordinator: self))
+        let hold = HoldWatcher(coordinator: self)
+        view.addGestureRecognizer(hold); holdWatcher = hold
         // Two taps beside the items leave select mode, like Done. Touches on items never reach it, so nothing waits.
         let leave = UITapGestureRecognizer(target: self, action: #selector(tappedBeside(_:)))
         leave.numberOfTapsRequired = 2
@@ -35,7 +36,7 @@ extension ExplorerCoordinator {
     /// Empty space of the list: no item, header or footer.
     private func beside(_ point: CGPoint) -> Bool {
         guard collectionView.indexPathForItem(at: point) == nil else { return false }
-        let kinds = [UICollectionView.elementKindSectionHeader, Self.rootFooterKind, Self.titleKind]
+        let kinds = [UICollectionView.elementKindSectionHeader, Self.titleKind]
         return !kinds.contains { kind in collectionView.visibleSupplementaryViews(ofKind: kind).contains { $0.frame.contains(point) } }
     }
 
@@ -48,6 +49,23 @@ extension ExplorerCoordinator {
               let entry = entry(at: first), MediaStage.supported(entry), !entry.inTrash,
               let cell = collectionView.layoutAttributesForItem(at: first)?.frame else { spreadEntry = nil; return }
         spreadEntry = (entry, cell.size)
+    }
+    /// Fingers went down on the list. Two of them on the icons belong to the size from here on.
+    func fingersLanded(_ count: Int) {
+        let before = claim.claimed
+        claim.down(count, sizes: shown.layout == .grid && !holding && model.activeExplorerDrag == nil)
+        guard claim.claimed, !before else { return }
+        // The first finger may have pressed a tile already.
+        for cell in collectionView.visibleCells where cell.isHighlighted { cell.isHighlighted = false }
+    }
+    func fingersUp(_ count: Int) {
+        claim.up(count)
+        guard claim.claimed, claim.fingers == 0 else { return }
+        // UIKit hears of the last finger after this, and must still be refused.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            self?.claim.released()
+        }
     }
     func fingersLifted() { spreadEntry = nil; spreadHold = false; selectionRefused = false }
 
@@ -62,27 +80,35 @@ extension ExplorerCoordinator {
     @objc func pinched(_ gesture: UIPinchGestureRecognizer) {
         // A picture opened by this spread follows the fingers until they lift.
         if let spreading { follow(gesture, spreading); return }
-        // Two fingers spread on one media file open it as a picture that plays it over and over;
-        // pinched in on it, nothing happens (the tiles keep their size).
+        // Two fingers spread on one media file open it as a picture that plays it over and over.
         if let spread = spreadEntry {
             if gesture.state == .changed, gesture.scale > 1.18, !painting { openSpread(gesture, spread) }
             else if [.ended, .cancelled, .failed].contains(gesture.state) { spreadEntry = nil }
-            return
+            // Fingers that come together on a large picture make the icons smaller, like anywhere else.
+            guard gesture.state == .changed, gesture.scale < 0.9, shown.layout == .grid else { return }
+            spreadEntry = nil
         }
-        guard state.layout == .grid, !selectionRefused, !holding else { return }
         switch gesture.state {
-        case .began: pinchBase = model.display.tileSize
+        case .began: pinchStart = nil; pinchDone = false
         case .changed:
-            // Steps of 20 points: the layout changes at most a dozen times per pinch.
-            guard let base = pinchBase else { return }
-            pinchPoint = gesture.location(in: collectionView)
-            let next = TileFit.step(base * Double(gesture.scale))
-            if next != model.display.tileSize { Haptics.select(); model.display.tileSize = next }
-        default: pinchBase = nil; pinchPoint = nil
+            guard !pinchDone, !holding, !painting, state.layout == .grid, gesture.scale > 0 else { return }
+            // With one finger left its place jumps to that finger, and the size is no question any more.
+            guard gesture.numberOfTouches >= 2 else { pinchDone = true; endResizing(); return }
+            var point = gesture.location(in: collectionView)
+            point.y -= collectionView.contentOffset.y
+            if pinchStart == nil {
+                // Two fingers that scroll never keep quite the same distance.
+                guard abs(log(gesture.scale)) > 0.035, model.activeExplorerDrag == nil, beginResizing(at: point, fingers: true) else { return }
+                holdWatcher?.pinching()
+                pinchStart = gesture.scale
+            }
+            guard let start = pinchStart else { return }
+            resize(ratio: Double(gesture.scale / start), at: point)
+        default: pinchStart = nil; pinchDone = false; endResizing()
         }
     }
     private func openSpread(_ gesture: UIPinchGestureRecognizer, _ spread: (entry: ExplorerEntry, tile: CGSize)) {
-        spreadEntry = nil; pinchBase = nil; spreadHold = true
+        spreadEntry = nil; pinchStart = nil; spreadHold = true
         let id = UUID()
         // The tile's size, as wide as it shows its media (a list row by its height).
         let tile = CGSize(width: min(spread.tile.width, spread.tile.height * 16 / 9), height: spread.tile.height)
@@ -154,6 +180,6 @@ extension ExplorerCoordinator {
     /// Two quick taps that were no hold: the row opens as usual.
     func openRow(at point: CGPoint) {
         guard let indexPath = collectionView.indexPathForItem(at: point) else { return }
-        collectionView(collectionView, performPrimaryActionForItemAt: indexPath)
+        openTapped(indexPath)
     }
 }

@@ -5,11 +5,19 @@ import FileManagerCore
 /// Tapping, selecting one by one and painting with two fingers, and folders that open under dragged rows.
 extension ExplorerCoordinator: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
-        !selectionRefused && (collectionView.isEditing || dropActive)
+        !claim.claimed && !selectionRefused && (collectionView.isEditing || dropActive)
     }
+    // Two fingers on the icons change their size: no row answers them, neither while they are down nor as they lift.
+    func collectionView(_ collectionView: UICollectionView, shouldDeselectItemAt indexPath: IndexPath) -> Bool { !claim.claimed }
+    func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool { !claim.claimed }
+    func collectionView(_ collectionView: UICollectionView, canPerformPrimaryActionForItemAt indexPath: IndexPath) -> Bool { !claim.claimed }
     func collectionView(_ collectionView: UICollectionView, performPrimaryActionForItemAt indexPath: IndexPath) {
         // While a finger holds empty space, taps pick folders (see `HoldWatcher`) and open nothing.
-        guard !holding, !holdPending, !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
+        guard !claim.claimed, !holdPending else { return }
+        openTapped(indexPath)
+    }
+    func openTapped(_ indexPath: IndexPath) {
+        guard !holding, !collectionView.isEditing, !model.selecting, let entry = entry(at: indexPath) else { return }
         collectionView.becomeFirstResponder()
         open(entry)
     }
@@ -40,11 +48,13 @@ extension ExplorerCoordinator: UICollectionViewDelegate {
         guard painting, let entry = entry(at: indexPath) else { return }
         model.removeSelection(entry.id)
     }
-    /// Two fingers select by moving together. On one media file, fingers moving apart (or back
+    /// In the list, two fingers select by moving together; among icons they change the size and select nothing (there,
+    /// one finger moved sideways paints in select mode). On one media file, fingers moving apart (or back
     /// together) spread it into a picture instead, and once a spread opened one, nothing selects
     /// until the fingers lift.
     func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
-        if spreading != nil || spreadHold || holding { return false }
+        if spreading != nil || spreadHold || holding || claim.claimed || resizing != nil { return false }
+        if shown.layout == .grid, collectionView.gestureRecognizers?.contains(where: { $0 is UIPanGestureRecognizer && $0.numberOfTouches > 1 }) == true { return false }
         // The fingers as the list's own two-finger pan sees them, in case it asks before the
         // watcher heard of them.
         if spreadEntry == nil, let pan = collectionView.gestureRecognizers?.first(where: { $0 is UIPanGestureRecognizer && $0.numberOfTouches == 2 }) {
@@ -55,7 +65,7 @@ extension ExplorerCoordinator: UICollectionViewDelegate {
         return !spreadPossible
     }
     func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
-        if spreadPossible {
+        if spreadPossible || claim.claimed {
             selectionRefused = true
             if collectionView.isEditing, !model.selecting { collectionView.isEditing = false }
             return
@@ -81,7 +91,10 @@ extension ExplorerCoordinator: UICollectionViewDelegate {
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         displayed(cell, at: indexPath)
-        if gap != nil { stand(cell, at: indexPath) }
+        if resizing != nil { standSized(cell) }
+        else if gap != nil { stand(cell, at: indexPath) }
+        // Drawn at another size when it left the screen.
+        else if !lifting, !cell.transform.isIdentity { cell.transform = .identity }
         if lifting, cell.alpha != 1 { cell.alpha = 1 }
     }
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) { hidden(cell) }

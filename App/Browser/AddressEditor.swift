@@ -37,7 +37,13 @@ struct AddressEditor: UIViewRepresentable {
                 if view.becomeFirstResponder() { view.selectedTextRange = view.textRange(from: view.beginningOfDocument, to: view.endOfDocument) }
             }
         } else if !focused, view.isFirstResponder {
-            view.resignFirstResponder()
+            // Never during SwiftUI's update: the keyboard's notifications start another update inside this one, and the
+            // two went round for ever (iPadOS 27.3.1: every website froze the app after Go).
+            let coordinator = context.coordinator
+            Task { @MainActor [weak view, weak coordinator] in
+                guard let view, let coordinator, view.isFirstResponder, !coordinator.editor.focused else { return }
+                view.resignFirstResponder()
+            }
         }
     }
 

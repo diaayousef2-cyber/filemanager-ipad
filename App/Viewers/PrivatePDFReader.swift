@@ -35,7 +35,7 @@ private struct PrivatePDFPageText: View {
     @State private var attempt = 0
     var body: some View {
         PanelSheet("Text of Page \(page)", close: .close) {
-            content.searchable(text: $query, prompt: "Find text on this page")
+            content.searchable(text: $query, prompt: "Find text on this page").searchBeforeDone()
         }
         .task(id: attempt) { await read() }
     }
@@ -125,7 +125,7 @@ private struct PrivatePDFPager: UIViewControllerRepresentable {
     init(document: SeekablePrivatePDF, page: Int) { self.document = document; number = page; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { nil }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = .secondarySystemBackground
+        super.viewDidLoad(); view.backgroundColor = Design.uiCanvas
         scroll.delegate = self; scroll.maximumZoomScale = 4; scroll.contentInsetAdjustmentBehavior = .never
         scroll.showsVerticalScrollIndicator = false; scroll.showsHorizontalScrollIndicator = false
         canvas.contentMode = .scaleAspectFit; canvas.isAccessibilityElement = true; canvas.accessibilityLabel = "Page \(number)"

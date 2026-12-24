@@ -59,7 +59,7 @@ private struct ArchiveList: View {
         }
         .readableColumn()
         .overlay { if found?.isEmpty == true { NoResults(query: query) } }
-        .searchable(text: $query, prompt: "Find in this archive")
+        .searchable(text: $query, prompt: "Find in this archive").searchBeforeDone()
         .task(id: query) { await search() }
     }
     private var summary: String {

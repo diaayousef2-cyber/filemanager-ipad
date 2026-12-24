@@ -270,7 +270,7 @@ extension VaultStore {
             try ItemAttributes.set(ItemAttributes.thumbnail, bytes, at: part.path)
         }
         if var annotation = node.annotation {
-            annotation.folderArtwork = nil // non-folder files have no folder cover
+            annotation.folderArtwork = nil; annotation.folderTone = nil // Files have neither.
             if !annotation.isEmpty { try ItemAttributes.set(ItemAttributes.annotation, annotation.encoded(privateMode: false), at: part.path) }
         }
         // Attribute writes belong to the eventual permanent file; flush

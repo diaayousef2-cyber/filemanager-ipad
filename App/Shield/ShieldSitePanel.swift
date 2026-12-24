@@ -9,7 +9,7 @@ struct ShieldButtonLabel: View {
         let effective = model.shieldEffective(tab: tab), up = effective.shields
         let blocked = model.page(tab).shieldStats?.total ?? 0
         let relaxed = up && ShieldEffectiveSettings.Switch.components.contains { $0 != .removeWall && !effective.value($0) }
-        IconLabel(symbol: up ? (relaxed ? "shield.righthalf.filled" : "shield.lefthalf.filled") : "shield.slash", badge: up ? blocked : 0, tint: up ? Design.accent : .secondary)
+        IconLabel(symbol: up ? (relaxed ? "shield.righthalf.filled" : "shield.lefthalf.filled") : "shield.slash", badge: up ? blocked : 0, tint: up ? nil : .secondary)
             .help("Shields and Site Controls")
             .accessibilityLabel("Shields and site controls")
             .accessibilityValue(up ? "\(blocked) blocked on this page" + (relaxed ? ", some shields relaxed" : "") : "Shields off for this site")
@@ -22,7 +22,7 @@ struct ShieldFigure: View {
     let count: Int
     @ScaledMetric(relativeTo: .title) private var side: CGFloat = 84
     var body: some View {
-        let tint = up ? Design.Topic.security.color : Design.Topic.calm.color
+        let tint = up ? Design.Topic.calm.color : Design.Topic.calm.color
         ZStack {
             Ripples(active: up, tint: tint).frame(width: side * 1.8, height: side * 1.5)
             Image(systemName: up ? "shield.fill" : "shield.slash").font(.system(size: side, weight: .regular))
@@ -50,7 +50,7 @@ struct ShieldSiteSection: View {
     @ObservedObject private var shield: BrowserShield
     private let close: () -> Void
     @State private var scopeIndex = 0
-    private static let tint = Design.Topic.security.color
+    private static let tint = Design.Topic.calm.color
 
     init(model: BrowserModel, close: @escaping () -> Void) { self.model = model; shield = model.shield; self.close = close }
 
@@ -260,7 +260,7 @@ struct ShieldStatsGrid: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: Design.Space.s)], spacing: Design.Space.s) {
             ForEach(items, id: \.0) { title, symbol, value in
                 HStack(spacing: Design.Space.s) {
-                    Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(value > 0 ? Design.Topic.security.color : .secondary).frame(width: 18)
+                    Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(value > 0 ? Design.Topic.calm.color : .secondary).frame(width: 18)
                     VStack(alignment: .leading, spacing: 0) {
                         RollingText(value).font(.headline).foregroundStyle(value > 0 ? Color.primary : Color.secondary)
                         Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)

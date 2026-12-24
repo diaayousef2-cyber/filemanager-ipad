@@ -141,15 +141,13 @@ struct BrowserTabChip: View {
         HStack(spacing: 7) {
             if let side {
                 Image(systemName: side == .left ? "rectangle.lefthalf.filled" : "rectangle.righthalf.filled")
-                    .font(.caption.weight(.medium)).foregroundStyle(selected ? Design.accent : Color.secondary)
+                    .font(.caption.weight(.medium)).foregroundStyle(selected ? Color.primary : Color.secondary)
                     .accessibilityLabel(side == .left ? "Left pane" : "Right pane")
             }
-            ZStack {
-                if loading { ProgressRing(size: 16).arrives(scale: 0.5) }
-                else { SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 16).arrives(scale: 0.5) }
-            }
-            .frame(width: 16, height: 16)
-            .motion(Design.Motion.quick, value: loading)
+            // The page on screen shows its loading as a line under the bars; only a tab in the background needs a sign of its own.
+            SiteIcon(icons: model.icons, address: tab.address, title: tab.title, size: 16).opacity(loading && !visible ? 0.35 : 1)
+                .frame(width: 16, height: 16)
+                .motion(Design.Motion.fade, value: loading)
             Text(tab.title).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(visible ? Color.primary : Color.secondary)
                 .lineLimit(1).contentTransition(.opacity)
         }
@@ -196,13 +194,13 @@ private struct TabPlate: View {
     let selected: Bool
     let visible: Bool
     var body: some View {
-        let shape = RoundedRectangle.rounded(Design.Radius.control), wash = tint ?? (visible ? Design.accent : .clear)
+        let shape = RoundedRectangle.rounded(Design.Radius.control), wash = tint ?? .clear
         ZStack {
             shape.fill(Design.canvas)
             shape.fill(Design.fill).opacity(visible ? 0 : 1)
             shape.fill(Design.panel).opacity(visible ? 1 : 0)
             shape.fill(LinearGradient(colors: [wash.opacity(visible ? 0.22 : 0.12), wash.opacity(0.03)], startPoint: .top, endPoint: .bottom))
-            shape.strokeBorder(selected ? (tint ?? Design.accent).opacity(0.55) : Design.border, lineWidth: selected ? 1.25 : 0.75)
+            shape.strokeBorder(selected ? (tint ?? Color.primary).opacity(tint == nil ? 0.32 : 0.55) : Design.border, lineWidth: selected ? 1.25 : 0.75)
         }
     }
 }

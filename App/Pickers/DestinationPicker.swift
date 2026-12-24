@@ -113,7 +113,7 @@ struct DestinationPicker: View {
 
     private var footer: some View {
         FloatingBar(spacing: Design.Space.s) {
-            Image(systemName: selected.map(symbol) ?? "folder").foregroundStyle(Design.accent).padding(.leading, Design.Space.m).accessibilityHidden(true)
+            Image(systemName: selected.map(symbol) ?? "folder").foregroundStyle(Design.color(FolderTone.resolved(own: selected?.tone, library: model.folderTone))).padding(.leading, Design.Space.m).accessibilityHidden(true)
             Text(selected == nil ? "Choose a folder" : name(of: selected)).font(.subheadline.weight(.medium)).lineLimit(1)
             if model.inVault {
                 Menu { Button("Private Library", systemImage: "lock.shield") { browse = BrowseRealm(privateMode: true) }; Button("Public Folder", systemImage: "folder") { browse = BrowseRealm(privateMode: false) } } label: { IconLabel(symbol: "square.grid.2x2") }
@@ -131,8 +131,8 @@ struct DestinationPicker: View {
         }
     }
     private func pickerFolder(_ entry: ExplorerEntry?, privateMode: Bool) -> PickerFolder {
-        if let entry, let id = entry.vaultID { return PickerFolder(id: id.uuidString, name: entry.name, target: .vaultFolder(id)) }
-        if let entry, let path = entry.publicPath { return PickerFolder(id: tree.publicID(path), name: entry.name, target: .publicFolder(path)) }
+        if let entry, let id = entry.vaultID { return PickerFolder(id: id.uuidString, name: entry.name, target: .vaultFolder(id), tone: entry.annotation?.folderTone) }
+        if let entry, let path = entry.publicPath { return PickerFolder(id: tree.publicID(path), name: entry.name, target: .publicFolder(path), tone: entry.annotation?.folderTone) }
         return privateMode ? PickerFolder(id: "", name: model.rootName, target: .vaultFolder(nil)) :
             PickerFolder(id: tree.publicID(""), name: tree.privateLibrary ? "Public" : model.rootName, target: .publicFolder(""))
     }
@@ -213,6 +213,8 @@ struct DestinationPicker: View {
 
 /// One folder of the tree, of the recent ones or of a search.
 private struct FolderRow: View {
+    @EnvironmentObject private var model: AppModel
+    let tone: String?
     let title: String
     let detail: String?
     let symbol: String, identifier: String
@@ -224,7 +226,7 @@ private struct FolderRow: View {
     let expand: (() -> Void)?
     init(_ folder: PickerFolder, title: String, detail: String? = nil, symbol: String, depth: Int = 0, blocked: Bool, chosen: Bool, loading: Bool = false, open: Bool? = nil,
          choose: @escaping () -> Void, expand: (() -> Void)? = nil) {
-        self.title = title; self.detail = detail; self.symbol = symbol; self.depth = depth; self.blocked = blocked; self.chosen = chosen; self.loading = loading; self.open = open
+        tone = folder.tone; self.title = title; self.detail = detail; self.symbol = symbol; self.depth = depth; self.blocked = blocked; self.chosen = chosen; self.loading = loading; self.open = open
         self.choose = choose; self.expand = expand; identifier = "destination." + (folder.id.isEmpty ? "root" : folder.name)
     }
     var body: some View {
@@ -249,7 +251,7 @@ private struct FolderRow: View {
     }
     private var label: some View {
         HStack(spacing: Design.Space.s) {
-            SymbolTile(symbol: symbol, tint: blocked ? Design.Topic.calm.color : Design.accent, filled: chosen)
+            SymbolTile(symbol: symbol, tint: Design.color(FolderTone.resolved(own: tone, library: model.folderTone)), filled: chosen)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).foregroundStyle(.primary).lineLimit(1)
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }

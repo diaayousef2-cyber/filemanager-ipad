@@ -22,10 +22,12 @@ extension VaultStore {
         static let order = Document("order.dat", "FileManager/order/v1", limit: FolderOrdering.byteLimit)
         static let reading = Document("reading.dat", "FileManager/reading/v1", limit: 16 * 1_048_576)
         static let downloads = Document("downloads.dat", "FileManager/downloads/v1", limit: 1_048_000)
+        /// How the library shows itself (`LibraryLook`).
+        static let look = Document("look.dat", "FileManager/look/v1", limit: 4_096)
         /// Written only by one intermediate version; its contents move into the inventory.
         static let annotations = Document("annotations.dat", "FileManager/annotations/v1", limit: 32 * 1_048_576)
         /// Everything a backup carries besides the files, their records and the catalog.
-        static let all = [albums, groups, positions, order, downloads, reading, annotations] + VaultBrowserPart.allCases.map { Document($0) }
+        static let all = [albums, groups, positions, order, downloads, reading, look, annotations] + VaultBrowserPart.allCases.map { Document($0) }
 
         /// The sealed bytes, after checking that they open and still mean something to this version.
         func verified(at url: URL, master: SymmetricKey) throws -> Data {
@@ -258,6 +260,32 @@ extension VaultStore {
         guard item.annotation != next else { return }
         item.annotation = next
         try commit(InventoryChange(upserts: [item]))
+    }
+
+    /// Colors folders in one step; nil follows the library. Returns what each had before, for Undo. Folders that are gone are left out.
+    public func setFolderTones(_ tones: [UUID: String?], session token: UUID) throws -> [UUID: String?] {
+        let s = try current(session: token)
+        try migrateAnnotationsIfNeeded(s)
+        var before: [UUID: String?] = [:], changed: [LibraryItem] = []
+        for (id, tone) in tones {
+            guard var item = s.inventory[id], item.folder, !s.inventory.isHidden(id) else { continue }
+            let next = ItemAnnotationPatch.folderTone(tone).applying(to: item.annotation)
+            guard next != item.annotation else { continue }
+            try next?.validate(privateMode: true, kind: .folder)
+            before[id] = .some(item.annotation?.folderTone); item.annotation = next
+            changed.append(item)
+        }
+        if !changed.isEmpty { try commit(InventoryChange(upserts: changed)) }
+        return before
+    }
+    /// How this library shows itself; the standard when nothing is stored or it cannot be read.
+    public func look(session token: UUID? = nil) throws -> LibraryLook {
+        let s = try current(session: token)
+        return (try? read(.look, in: s)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(LibraryLook.self, from: $0) } ?? LibraryLook()
+    }
+    public func saveLook(_ look: LibraryLook, session token: UUID) throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        try write(encoder.encode(look), to: .look, in: try current(session: token))
     }
 
     // MARK: Resume positions

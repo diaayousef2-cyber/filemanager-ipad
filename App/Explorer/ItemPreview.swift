@@ -52,7 +52,7 @@ struct ItemPreview: View {
             return
         }
         // The tile's picture shows at once while the larger one is read.
-        image = ThumbnailLoader.shared.placeholder(entry, session: scope.presentation)
+        image = ThumbnailLoader.shared.seed(entry, bucket: 768, session: scope.presentation, allowLive: false).image
         if let larger = await ThumbnailLoader.shared.image(for: entry, bucket: 768, model: model), visible, !Task.isCancelled { image = larger }
     }
     nonisolated static func prefix(_ file: OpenFile, count: Int) throws -> Data {

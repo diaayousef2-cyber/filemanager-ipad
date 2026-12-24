@@ -49,6 +49,8 @@ struct DownloadsView: View {
                 .navigationDestination(for: UUID.self) { id in details(id) }
         }
         .environment(\.insidePanel, true)
+        .environment(\.removeDownloads, { ids in askToRemove(ids, careful: !path.isEmpty) })
+        .confirmation($asked)
         .sheet(item: $sheet, onDismiss: { let next = afterSheet; afterSheet = nil; next?() }) { sheet in panel(sheet) }
         .fullScreenCover(isPresented: $dark) { DownloadNightView(center: center) }
         // Links handed over by the browser (a pasted list, "Links on This Page"): the sheet that shows them comes by itself.
@@ -107,7 +109,7 @@ struct DownloadsView: View {
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
         }
-        if listing.isEmpty { empty.listRowBackground(Color.clear).listRowSeparator(.hidden) }
+        if listing.isEmpty { empty.frame(maxWidth: .infinity).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden) }
         section("Downloading", listing.running, movable: true)
         section("Waiting", listing.waiting, movable: true)
         section("Stopped", listing.stopped, movable: false)
@@ -150,7 +152,8 @@ struct DownloadsView: View {
             }
         } else {
             EmptyState("No downloads yet", symbol: "arrow.down.circle", message: "Files and videos you download appear here.") {
-                Button("Add Links", systemImage: "plus") { sheet = .add }.primaryAction()
+                // Its own width: in a row of a list a label is spread out as if it had to line up with others.
+                Button { sheet = .add } label: { HStack(spacing: Design.Space.s) { Image(systemName: "plus"); Text("Add Links") } }.primaryAction().fixedSize()
             }
         }
     }
@@ -195,7 +198,8 @@ struct DownloadsView: View {
                     selection = selection.count == listing.all.count ? [] : Set(listing.all.map(\.id))
                 }
             }
-            ToolbarItem(placement: .confirmationAction) { Button("Done") { selecting = false; selection = [] }.accessibilityIdentifier("downloads.select.done") }
+            DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarPinnedTrailing) { Button("Done") { selecting = false; selection = [] }.accessibilityIdentifier("downloads.select.done") }
         } else {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Add Links", systemImage: "plus") { sheet = .add }.accessibilityIdentifier("downloads.add")
@@ -219,7 +223,7 @@ struct DownloadsView: View {
             Section {
                 Button("Pause All", systemImage: "pause.circle", action: { center.pauseAll(privately: privately) }).disabled(listing.running.isEmpty && listing.waiting.isEmpty)
                 Button("Resume All", systemImage: "play.circle", action: { center.resumeAll(privately: privately) }).disabled(listing.stopped.isEmpty)
-                Button("Clear Finished", systemImage: "checkmark.circle.badge.xmark", action: { center.clearFinished(privately: privately) }).disabled(listing.finished.isEmpty)
+                Button("Clear Finished", systemImage: "checkmark.circle.badge.xmark", action: { askToRemove(center.entries.filter { $0.isPrivate == privately && $0.phase == .finished }.map(\.id), careful: false) }).disabled(listing.finished.isEmpty)
             }
             Section {
                 SpeedLimitMenu(center: center)
@@ -247,17 +251,28 @@ struct DownloadsView: View {
                     ShareLink(item: addresses) { Label("Share Addresses", systemImage: "square.and.arrow.up") }
                 }
             } label: { IconLabel(symbol: "ellipsis") }.accessibilityLabel("More")
-            IconButton("Remove", symbol: "trash", role: .destructive) { askToRemove(ids) }
+            IconButton("Remove", symbol: "trash", role: .destructive) { askToRemove(ids, careful: true) }.keyboardShortcut(.delete, modifiers: [])
         }
         .disabled(ids.isEmpty)
         .padding(.bottom, Design.Space.s)
-        .confirmation($asked)
     }
-    private func askToRemove(_ ids: [UUID]) {
-        let unfinished = ids.compactMap { center.entry($0) }.filter { $0.phase != .finished }.count
-        guard unfinished > 0 else { center.remove(ids); finish(); return }
-        asked = Confirmation("Remove " + Format.count(ids.count, "download") + "?", message: "What was downloaded of " + Format.count(unfinished, "unfinished file") + " is deleted. Finished files stay where they are.",
-                             action: "Remove") { center.remove(ids); finish() }
+    /// Every way of removing comes here: one row, several, Clear Finished, swipe and keyboard. One question at most.
+    private func askToRemove(_ ids: [UUID], careful: Bool) {
+        func remove(files: Bool) {
+            center.remove(ids, files: files); finish()
+            if let open = path.last, ids.contains(open) { path = [] }
+        }
+        let title = "Remove " + Format.count(ids.count, "download") + "?"
+        switch center.removalPlan(ids, careful: careful) {
+        case .remove(let files): remove(files: files)
+        case .askUnfinished(let count):
+            asked = Confirmation(title, message: "What was downloaded of " + Format.count(count, "unfinished file") + " is deleted.", action: "Remove") { remove(files: center.settings.whenRemoving == .delete) }
+        case .askFiles(let count, let unfinished):
+            let parts = unfinished > 0 ? " What was downloaded of " + Format.count(unfinished, "unfinished file") + " is deleted either way." : ""
+            var question = Confirmation(title, message: Format.count(count, "file") + (count == 1 ? " was" : " were") + " saved. Deleted files go to Recently Deleted." + parts, action: count == 1 ? "Delete File Too" : "Delete Files Too") { remove(files: true) }
+            question.other = (count == 1 ? "Keep File" : "Keep Files", { remove(files: false) })
+            asked = question
+        }
     }
     private func finish() { selecting = false; selection = [] }
 

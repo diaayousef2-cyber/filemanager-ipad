@@ -35,7 +35,7 @@ struct PopupManager: View {
             if titled { form(visibleRules).appNavigationTitle(globalOnly ? "Global Pop-up Rules" : "Website Pop-up Rules").navigationBarTitleDisplayMode(.inline) }
             else { form(visibleRules) }
         }
-        .searchable(text: $filter, prompt: "Find rules")
+        .searchable(text: $filter, prompt: "Find rules").searchBeforeDone()
         .motion(value: visibleRules)
         .onAppear(perform: fill)
     }

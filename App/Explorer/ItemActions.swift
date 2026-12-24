@@ -115,11 +115,12 @@ struct ItemActionGroup: Identifiable {
                 }
                 if visual { list.append(ItemAction("useAsCover", "Use as Folder Cover…", "folder.badge.plus") { model.sheet = .folderCoverFrom(entry) }) }
                 if entry.folder, entry.annotation?.folderArtwork != nil {
-                    list.append(ItemAction("removeCover", "Remove Folder Picture", "photo.badge.minus") { model.updateAnnotation(entry, patch: .folderArtwork(nil)) })
+                    list.append(ItemAction("removeCover", "Use Original Folder Picture", "arrow.counterclockwise") { model.updateAnnotation(entry, patch: .folderArtwork(nil)) })
                 }
                 list.append(ItemAction("description", "Edit Description…", "text.alignleft") { model.descriptionCandidate = entry })
             }
         }
+        if targets.allSatisfy(AppModel.takesColor) { list.append(ItemAction("folderColor", "Folder Color…", "paintpalette") { model.sheet = .folderColor(targets) }) }
         // Several videos join; one becomes a GIF or a smaller copy.
         if targets.count <= 100, targets.allSatisfy({ $0.kind == .video }) {
             list.append(ItemAction("clipStudio", targets.count > 1 ? "Join in Clip Studio…" : "Make GIF or Smaller Copy…", "film.stack") { model.sheet = .clipStudio(targets) })

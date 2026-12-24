@@ -86,7 +86,7 @@ struct ShieldRuleEditor: View {
     var body: some View {
         PanelSheet("New Rule", size: .small, close: .cancel, unsaved: !draft.value.isEmpty,
                    confirm: PanelAction("Add", enabled: problem == nil && !draft.value.isEmpty, id: "shield.rule.add", action: save)) {
-            CardForm(tint: Design.Topic.security.color) {
+            CardForm(tint: Design.Topic.calm.color) {
                 Section {
                     Picker(selection: $draft.kind) {
                         ForEach(ShieldRuleDraft.Kind.allCases) { kind in Label(kind.title, systemImage: kind.symbol).tag(kind) }
@@ -114,7 +114,7 @@ struct ShieldRuleEditor: View {
                     }
                 }
             }
-            .environment(\.topicTint, Design.Topic.security.color)
+            .environment(\.topicTint, Design.Topic.calm.color)
             .motion(Design.Motion.quick, value: draft.scopeIndex)
         }
         .onAppear { if profileAtOpen == nil { profileAtOpen = model.selectedSession } }
@@ -156,7 +156,7 @@ struct ShieldScopeRulesView: View {
         let host = scopes.dropFirst().first?.host ?? ""
         let pagePrefixes = model.shieldScopes(for: model.controlPageURL, privately: model.incognito).filter(\.isPrefix)
         let all = (scopes + pagePrefixes + otherPages(host: host)).reduce(into: [ShieldScope]()) { if !$0.contains($1) { $0.append($1) } }
-        CardList(tint: Design.Topic.security.color) {
+        CardList(tint: Design.Topic.calm.color) {
             ForEach(all, id: \.self) { scope in
                 ShieldScopeRulesSection(model: model, scope: scope, privately: model.incognito)
             }
@@ -168,7 +168,7 @@ struct ShieldScopeRulesView: View {
         }
         .appNavigationTitle("Rules for This Site")
         .navigationBarTitleDisplayMode(.inline)
-        .environment(\.topicTint, Design.Topic.security.color)
+        .environment(\.topicTint, Design.Topic.calm.color)
         .sheet(item: $adding) { draft in ShieldRuleEditor(model: model, scopes: scopes, draft: draft) }
     }
 

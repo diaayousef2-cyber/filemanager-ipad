@@ -1,4 +1,5 @@
 import UIKit
+import FileManagerCore
 
 /// Lets a gesture run together with every other one while `allowed` says so (two fingers on one
 /// media file: the spread must not wait for the list's scrolling or selecting).
@@ -43,6 +44,7 @@ final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         self.touches.append(contentsOf: touches)
+        coordinator?.fingersLanded(touches.count)
         guard let view, self.touches.count == 2 else { return }
         starts = self.touches.map { $0.location(in: view) }
         coordinator?.noteFingers(starts)
@@ -51,6 +53,7 @@ final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { super.touchesCancelled(touches, with: event); lift(touches) }
     private func lift(_ ended: Set<UITouch>) {
         touches.removeAll { ended.contains($0) }
+        coordinator?.fingersUp(ended.count)
         if touches.isEmpty { state = .failed; coordinator?.fingersLifted() }
     }
     override func reset() { super.reset(); touches = []; starts = [] }
@@ -74,14 +77,17 @@ final class HoldWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private weak var coordinator: ExplorerCoordinator?
     private var held: UITouch?
     private var heldStart = CGPoint.zero
+    private var heldTime: TimeInterval = 0
     /// Every finger down on the list.
     private var down = Set<ObjectIdentifier>()
     private var holding = false
     private var pending: Task<Void, Never>?
     /// Taps of other fingers in progress: where and when each went down. Also those that begin before the hold does.
-    private var taps: [ObjectIdentifier: (start: CGPoint, time: TimeInterval)] = [:]
+    private var taps: [ObjectIdentifier: (start: CGPoint, time: TimeInterval, now: CGPoint)] = [:]
     /// Taps that ended before the hold began, in their order.
     private var early: [CGPoint] = []
+    /// The time to hold has come, but another finger that landed almost with it is still down.
+    private var due = false
     private static let delay: TimeInterval = 0.3
     /// How far the held finger may move before it holds; afterwards it may move freely.
     private static let slop: CGFloat = 20
@@ -103,20 +109,36 @@ final class HoldWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
             let point = touch.location(in: view)
             if held == nil, !holding {
                 guard coordinator?.mayHold(at: point) == true else { continue }
-                held = touch; heldStart = point; early = []
+                held = touch; heldStart = point; heldTime = touch.timestamp; early = []; due = false
                 coordinator?.holdPending = true
                 pending = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(Self.delay))
                     guard let self, !Task.isCancelled, self.held != nil else { return }
-                    self.begin()
+                    self.start()
                 }
             } else if held != nil {
-                taps[ObjectIdentifier(touch)] = (point, touch.timestamp)
+                taps[ObjectIdentifier(touch)] = (point, touch.timestamp, point)
                 if holding { self.coordinator?.holdTouch(at: point) }
             }
         }
     }
 
+    /// Whether it holds now, waits for the other finger, or is one of two that change the size.
+    private func start() {
+        guard let held, let view else { return }
+        let point = held.location(in: view), first = taps.values.min { $0.time < $1.time }
+        let spread = first.map { hypot($0.now.x - point.x, $0.now.y - point.y) - hypot($0.start.x - heldStart.x, $0.start.y - heldStart.y) } ?? 0
+        switch HoldStart.decide(others: taps.values.map { $0.time - heldTime }, spread: Double(spread)) {
+        case .hold: due = false; begin()
+        case .wait: due = true
+        case .size: pinching()
+        }
+    }
+    /// Two fingers change the size of the tiles: neither holds, and nothing they touched opens.
+    func pinching() {
+        guard !holding, held != nil else { return }
+        early = []; giveUp()
+    }
     private func begin() {
         guard coordinator?.beginHold() == true else { giveUp(); return }
         holding = true
@@ -127,7 +149,7 @@ final class HoldWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     }
     /// It was no hold: a tap made meanwhile is an ordinary one.
     private func giveUp() {
-        pending?.cancel(); pending = nil; held = nil; taps = [:]
+        pending?.cancel(); pending = nil; held = nil; taps = [:]; due = false
         coordinator?.holdPending = false
         let waiting = early; early = []
         if let point = waiting.first { coordinator?.openRow(at: point) }
@@ -144,8 +166,9 @@ final class HoldWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
             } else if let tap = taps[ObjectIdentifier(touch)], hypot(point.x - tap.start.x, point.y - tap.start.y) > Self.tapSlop {
                 taps[ObjectIdentifier(touch)] = nil
                 if holding { coordinator?.holdLetGo(at: tap.start) }
-            }
+            } else { taps[ObjectIdentifier(touch)]?.now = point }
         }
+        if due { start() }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -156,6 +179,8 @@ final class HoldWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
             if touch.timestamp - tap.time >= Self.tapTime { if holding { coordinator?.holdLetGo(at: tap.start) } }
             else if holding { coordinator?.holdTap(at: tap.start) } else { early.append(tap.start) }
         }
+        // The tap made too soon is over, and the first finger still rests.
+        if due, held.map({ !touches.contains($0) }) == true { start() }
         lift(touches)
     }
 
@@ -174,7 +199,7 @@ final class HoldWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private func release() {
         guard holding else { if held != nil { giveUp() }; return }
         pending?.cancel(); pending = nil
-        held = nil; taps = [:]; early = []
+        held = nil; taps = [:]; early = []; due = false
         holding = false; coordinator?.holdPending = false; coordinator?.endHold()
     }
 

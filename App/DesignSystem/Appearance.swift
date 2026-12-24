@@ -34,22 +34,24 @@ enum AccentChoice: String, CaseIterable, Identifiable, Sendable {
     private static let colors = Colors()
 }
 
-/// Light or dark, and the accent. Observable from any thread, so `Design.accent` stays an ordinary
+/// Light or dark, the accent and the background. Observable from any thread, so `Design.accent` stays an ordinary
 /// value everywhere while the views that read it still redraw when it changes.
 final class AppearanceStore: Observable, @unchecked Sendable {
     static let shared = AppearanceStore(defaults: .standard)
-    static let modeKey = "appearanceMode", accentKey = "appearanceAccent"
+    static let modeKey = "appearanceMode", accentKey = "appearanceAccent", backgroundKey = "appearanceBackground"
 
     private let registrar = ObservationRegistrar()
     private let lock = NSLock()
     private let defaults: UserDefaults
     private var storedMode: AppearanceMode
     private var storedAccent: AccentChoice
+    private var storedBackground: AppBackground
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         storedMode = defaults.string(forKey: Self.modeKey).flatMap(AppearanceMode.init(rawValue:)) ?? .system
         storedAccent = defaults.string(forKey: Self.accentKey).flatMap(AccentChoice.init(rawValue:)) ?? .indigo
+        storedBackground = defaults.string(forKey: Self.backgroundKey).flatMap(AppBackground.init(rawValue:)) ?? .standard
     }
 
     var mode: AppearanceMode {
@@ -68,6 +70,14 @@ final class AppearanceStore: Observable, @unchecked Sendable {
             defaults.set(newValue.rawValue, forKey: Self.accentKey)
         }
     }
+    var background: AppBackground {
+        get { registrar.access(self, keyPath: \.background); return lock.withLock { storedBackground } }
+        set {
+            guard lock.withLock({ storedBackground }) != newValue else { return }
+            registrar.withMutation(of: self, keyPath: \.background) { lock.withLock { storedBackground = newValue } }
+            defaults.set(newValue.rawValue, forKey: Self.backgroundKey)
+        }
+    }
 
     /// Dresses a window of the app's own. Applied to the window rather than with `preferredColorScheme`,
     /// so sheets, menus and alerts follow, and going back to Automatic works.
@@ -81,21 +91,22 @@ final class AppearanceStore: Observable, @unchecked Sendable {
 /// Keeps the app's windows in the chosen appearance, crossfading when it changes. Put once behind the root.
 struct AppearanceApplier: View {
     private let store = AppearanceStore.shared
-    var body: some View { Dresser(mode: store.mode, accent: store.accent).frame(width: 0, height: 0).accessibilityHidden(true) }
+    var body: some View { Dresser(mode: store.mode, accent: store.accent, background: store.background).frame(width: 0, height: 0).accessibilityHidden(true) }
 
     private struct Dresser: UIViewRepresentable {
         let mode: AppearanceMode
         let accent: AccentChoice
+        let background: AppBackground
         func makeUIView(context: Context) -> DressingView { DressingView() }
-        func updateUIView(_ view: DressingView, context: Context) { view.apply(mode, accent) }
+        func updateUIView(_ view: DressingView, context: Context) { view.apply(mode, accent, background) }
     }
     private final class DressingView: UIView {
-        private var applied: (AppearanceMode, AccentChoice)?
+        private var applied: (AppearanceMode, AccentChoice, AppBackground)?
         override func didMoveToWindow() { super.didMoveToWindow(); if let window { AppearanceStore.shared.dress(window) } }
-        func apply(_ mode: AppearanceMode, _ accent: AccentChoice) {
-            if let applied, applied == (mode, accent) { return }
+        func apply(_ mode: AppearanceMode, _ accent: AccentChoice, _ background: AppBackground) {
+            if let applied, applied == (mode, accent, background) { return }
             let first = applied == nil
-            applied = (mode, accent)
+            applied = (mode, accent, background)
             guard let scene = window?.windowScene else { return }
             for window in scene.windows {
                 if first { AppearanceStore.shared.dress(window); continue }

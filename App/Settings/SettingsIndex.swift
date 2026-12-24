@@ -58,6 +58,8 @@ struct SettingsEntry: Identifiable, Equatable, Sendable {
     static let all: [SettingsEntry] = [
         .init(id: "appearance.mode", title: "Light or Dark", page: .appearance, words: "theme night automatic color mode"),
         .init(id: "appearance.accent", title: "Accent Color", page: .appearance, words: "tint theme"),
+        .init(id: "appearance.background", title: "Background", page: .appearance, words: "pure black dark gray oled wallpaper page color"),
+        .init(id: "files.folderColor", title: "Folder Color", page: .files, words: "folders tint tone calm"),
         .init(id: "files.size", title: "Thumbnail Size", page: .files, words: "icons tiles bigger smaller grid"),
         .init(id: "files.names", title: "Names on Photos and Videos", page: .files, words: "hide labels"),
         .init(id: "files.extensions", title: "File Extensions", page: .files, words: "show hide suffix"),
@@ -80,6 +82,7 @@ struct SettingsEntry: Identifiable, Equatable, Sendable {
         .init(id: "downloads.folder", title: "Download Folder", page: .downloads, words: "where save place"),
         .init(id: "downloads.organize", title: "Sort Downloads by Kind", page: .downloads, words: "folders videos music pictures"),
         .init(id: "downloads.rules", title: "Folders for Sites and Kinds", page: .downloads, words: "rules automatic sort extension"),
+        .init(id: "downloads.removing", title: "When Removing a Download", page: .downloads, words: "delete keep file ask clear list"),
         .init(id: "downloads.active", title: "Downloads at Once", page: .downloads, words: "queue connections parallel threads"),
         .init(id: "downloads.limited", title: "Download Speed Limit", page: .downloads, words: "slow bandwidth rate"),
         .init(id: "downloads.cellular", title: "Cellular Data for Downloads", page: .downloads, words: "wi-fi hotspot mobile"),

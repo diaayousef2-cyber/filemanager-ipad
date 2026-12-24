@@ -38,7 +38,7 @@ extension PublicStore {
         #endif
         return entry
     }
-    /// The visible subfolders of a folder, for the destination picker. Reads names only.
+    /// The visible subfolders of a folder, for the destination picker, with their colors.
     public nonisolated func folders(in path: String) async throws -> [PublicFolder] {
         let directory = try folderURL(path)
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
@@ -47,7 +47,7 @@ extension PublicStore {
         for url in urls {
             guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isDirectory == true, v.isSymbolicLink != true else { continue }
             let path = Self.join(path, url.lastPathComponent)
-            if (try? PathPolicy.validate(path)) != nil { result.append(PublicFolder(path: path, name: url.lastPathComponent)) }
+            if (try? PathPolicy.validate(path)) != nil { result.append(PublicFolder(path: path, name: url.lastPathComponent, folderTone: ItemAttributes.annotation(at: url.path)?.folderTone)) }
         }
         return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -131,7 +131,7 @@ extension PublicStore {
         let matcher = TextMatcher(query)
         guard !matcher.isEmpty, limit > 0 else { return [] }
         return try walk(root: "", files: false, folders: true, limit: limit, nameFilter: matcher.matches)
-            .map { PublicFolder(path: $0.path, name: $0.name) }
+            .map { PublicFolder(path: $0.path, name: $0.name, folderTone: ItemAttributes.annotation(at: root.appendingPathComponent($0.path).path)?.folderTone) }
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
     private nonisolated func walk(root folder: String, files: Bool, folders: Bool, limit: Int = .max,

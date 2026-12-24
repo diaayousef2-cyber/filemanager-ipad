@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Light or dark, and the accent. Both change at once, everywhere.
+/// Light or dark, the background and the accent. All change at once, everywhere.
 struct AppearanceSettings: View {
     private let store = AppearanceStore.shared
     var body: some View {
@@ -14,6 +14,15 @@ struct AppearanceSettings: View {
                 .frame(maxWidth: .infinity).padding(.vertical, Design.Space.s)
                 .setting("appearance.mode")
             } footer: { Text("Automatic follows the iPad.") }
+            Section {
+                TileGrid(minimum: 104, spacing: Design.Space.m) {
+                    ForEach(AppBackground.allCases) { choice in
+                        BackgroundTile(choice: choice, selected: store.background == choice) { Haptics.select(); store.background = choice }
+                    }
+                }
+                .padding(.vertical, Design.Space.s)
+                .setting("appearance.background")
+            } header: { Text("Background") } footer: { Text("Pure Black is black where the app is dark and plain white where it is light.") }
             Section("Accent") {
                 TileGrid(minimum: 72, spacing: Design.Space.m) {
                     ForEach(AccentChoice.allCases) { choice in
@@ -65,6 +74,33 @@ private struct ModeTile: View {
         }
     }
 }
+/// The same small window on each background, in the appearance the app has now.
+private struct BackgroundTile: View {
+    let choice: AppBackground
+    let selected: Bool
+    let choose: () -> Void
+    var body: some View {
+        Button(action: choose) {
+            VStack(spacing: Design.Space.s) {
+                MiniWindow(background: choice)
+                    .aspectRatio(1.35, contentMode: .fit).clipShape(.rounded(Design.Radius.control))
+                    .overlay { RoundedRectangle.rounded(Design.Radius.control).stroke(selected ? Design.accent : Design.hairline, lineWidth: selected ? 3 : 1) }
+                HStack(spacing: Design.Space.xs) {
+                    if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Design.accent).arrives(scale: 0.4) }
+                    Text(choice.title).foregroundStyle(selected ? Design.accent : Color.primary).lineLimit(1).minimumScaleFactor(0.75)
+                }
+                .font(.footnote.weight(selected ? .semibold : .regular))
+            }
+            .frame(maxWidth: .infinity).contentShape(Rectangle())
+        }
+        .buttonStyle(.pressCard)
+        .hovers(.highlight, radius: Design.Radius.tile)
+        .motion(Design.Motion.quick, value: selected)
+        .accessibilityElement(children: .ignore).accessibilityLabel(choice.title)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("background." + choice.rawValue)
+    }
+}
 private struct DiagonalHalf: Shape {
     func path(in rect: CGRect) -> Path {
         Path { path in
@@ -74,7 +110,10 @@ private struct DiagonalHalf: Shape {
     }
 }
 private struct MiniWindow: View {
+    /// Nil: the one in use.
+    var background: AppBackground?
     var body: some View {
+        let look = background ?? AppearanceStore.shared.background, light = look.light ?? Design.accent
         GeometryReader { space in
             let unit = space.size.width / 12
             VStack(alignment: .leading, spacing: unit * 0.8) {
@@ -90,10 +129,14 @@ private struct MiniWindow: View {
                         }
                     }
                 }
-                .padding(unit * 0.7).background(Design.panel, in: .rounded(unit))
+                .padding(unit * 0.7).background(Color(uiColor: look.shades.panel), in: .rounded(unit))
+                .overlay { RoundedRectangle.rounded(unit).strokeBorder(Color.primary.opacity(look.edge), lineWidth: 0.75) }
             }
             .padding(unit).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Design.canvas)
+            .background {
+                Color(uiColor: look.shades.canvas)
+                if look.lit { LinearGradient(colors: [light.opacity(0.22), light.opacity(0)], startPoint: .top, endPoint: .bottom) }
+            }
         }
         .accessibilityHidden(true)
     }

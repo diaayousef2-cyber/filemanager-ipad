@@ -65,7 +65,7 @@ struct BrowserStartPage: View {
     private var search: some View {
         Button(action: focusAddress) {
             HStack(spacing: Design.Space.m) {
-                Image(systemName: "magnifyingglass").font(.title3.weight(.semibold)).foregroundStyle(Design.accent).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").font(.title3.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {
                     Text("Search with \(model.preferences.searchEngine.rawValue) or enter an address")
                     Text("Search or enter address")

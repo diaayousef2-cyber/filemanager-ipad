@@ -28,7 +28,7 @@ struct ShieldSitesView: View {
                 EmptyState("No site settings", symbol: "shield", message: "Websites, domains and pages where you change a shield or add a rule appear here.", tint: BrowserSettingsPage.shields.tint)
             } else if scopes.isEmpty { NoResults(query: filter) }
         }
-        .searchable(text: $filter, prompt: "Find a site")
+        .searchable(text: $filter, prompt: "Find a site").searchBeforeDone()
         .appNavigationTitle("Site Settings")
         .navigationBarTitleDisplayMode(.inline)
     }

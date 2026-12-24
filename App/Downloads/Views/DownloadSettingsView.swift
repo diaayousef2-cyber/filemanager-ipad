@@ -27,6 +27,7 @@ struct DownloadSettingsView: View {
 
     @ViewBuilder private var sections: some View {
         place
+        removing
         speed
         schedule
         power
@@ -63,6 +64,13 @@ struct DownloadSettingsView: View {
     private var folderName: String {
         if app.inVault { return center.vaultFolder?.name ?? "Downloads" }
         return center.settings.publicFolder.split(separator: "/").joined(separator: " › ")
+    }
+
+    private var removing: some View {
+        Section {
+            Picker(selection: binding(\.whenRemoving)) { ForEach(DownloadRemoval.allCases) { Text($0.title).tag($0) } } label: { RowLabel("When removing a download", symbol: "trash") }
+                .pickerStyle(.menu).accessibilityIdentifier("downloads.removing").setting("downloads.removing")
+        } footer: { Text("Whether the saved file goes to Recently Deleted when its download leaves the list. A file is only deleted when it is surely the one that was downloaded.") }
     }
 
     // MARK: Speed and time

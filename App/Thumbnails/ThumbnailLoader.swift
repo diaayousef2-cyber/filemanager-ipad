@@ -61,6 +61,12 @@ import FileManagerCore
 
     func cached(_ entry: ExplorerEntry, bucket: Int, session: UUID) -> UIImage? { cached(ThumbnailName(entry, session), bucket) }
     func cached(_ name: ThumbnailName, _ bucket: Int) -> UIImage? { images.object(forKey: name.memory(.still(bucket)) as NSString) }
+    /// The best still in memory: of this size, else a larger one, else the largest smaller one.
+    private func atHand(_ name: ThumbnailName, _ bucket: Int) -> (image: UIImage, side: Int)? {
+        if let exact = cached(name, bucket) { return (exact, bucket) }
+        for side in ThumbnailPlan.standIns(for: bucket) { if let image = cached(name, side) { return (image, side) } }
+        return nil
+    }
     func placeholder(_ entry: ExplorerEntry, session: UUID) -> UIImage? { placeholders.object(forKey: ThumbnailName(entry, session).whole as NSString) }
     func cachedFrames(_ entry: ExplorerEntry, bucket: Int, session: UUID) -> FrameSet? { cachedFrames(entry, ThumbnailName(entry, session), bucket) }
     private func cachedFrames(_ entry: ExplorerEntry, _ name: ThumbnailName, _ bucket: Int) -> FrameSet? {
@@ -70,9 +76,10 @@ import FileManagerCore
     /// What a cell can show in the frame it is configured. The names are worked out once.
     func seed(_ entry: ExplorerEntry, bucket: Int, session: UUID, allowLive: Bool) -> ThumbnailSeed {
         guard Self.supports(entry) else { return .empty }
-        let hasLive = Self.live(entry), name = ThumbnailName(entry, session)
-        return ThumbnailSeed.resolve(live: allowLive && hasLive, still: cached(name, bucket),
-            loop: hasLive ? cachedFrames(entry, name, bucket) : nil, placeholder: placeholders.object(forKey: name.whole as NSString))
+        let hasLive = Self.live(entry), name = ThumbnailName(entry, session), found = atHand(name, bucket)
+        let good = found.map { ThumbnailPlan.satisfies($0.side, bucket: bucket) } ?? false
+        return ThumbnailSeed.resolve(live: allowLive && hasLive, still: good ? found?.image : nil,
+            loop: hasLive ? cachedFrames(entry, name, bucket) : nil, placeholder: found?.image ?? placeholders.object(forKey: name.whole as NSString))
     }
 
     /// The square still of `entry` at `bucket` pixels. Cells on screen are urgent; prefetches not.

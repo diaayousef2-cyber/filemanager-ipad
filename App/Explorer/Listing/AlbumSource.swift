@@ -142,7 +142,7 @@ struct AlbumSource: ListingSource {
             let old = display
             var own = album.display
             own.layout = newValue.layout == .grid ? .grid : .list
-            own.tileSize = min(320, max(100, newValue.tileSize)); own.hideNames = newValue.hideNames; own.showExtensions = newValue.showExtensions
+            own.tileSize = TileSize.settled(newValue.tileSize); own.hideNames = newValue.hideNames; own.showExtensions = newValue.showExtensions
             own.liveThumbnails = newValue.liveThumbnails; own.ascending = newValue.ascending
             own.order = AlbumAppearance.Order(newValue.sort)
             if newValue.grouped != old.grouped { own.grouped = newValue.grouped }

@@ -4,8 +4,8 @@ import FileManagerCore
 // What the browser's screens share: the color of what is open, the plate behind the bars, rows of websites.
 
 extension BrowserModel {
-    /// Everything of the browser is lit in the color of the open session.
-    var tint: Color { incognito ? Design.Topic.videos.color : privateLibrary ? Design.Topic.security.color : Design.Topic.web.color }
+    /// The browser is gray, so that websites and what is active stand out. Sessions differ by their sign and name (`sessionSymbol`).
+    var tint: Color { Design.Topic.calm.color }
     var sessionSymbol: String { incognito ? "eye.slash.fill" : privateLibrary ? "lock.shield.fill" : "person.crop.circle.fill" }
     var sessionName: String { sessions[sessionIndex].name }
 
@@ -17,21 +17,40 @@ extension BrowserModel {
     }
 }
 
-/// Behind the browser's bars: the system's bar material with the session's light falling on it. Reaches up under the
-/// status bar.
+/// Behind the browser's bars: one even color, the page's background with a breath of the session's. Not a material:
+/// that would take up the website under the bars and leave the strip behind the clock in another color.
 struct BrowserBarPlate: View {
     let tint: Color
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
         ZStack {
-            Rectangle().fill(.bar)
-            if contrast != .increased { LinearGradient(colors: [tint.opacity(0.20), tint.opacity(0.07)], startPoint: .top, endPoint: .bottom) }
+            Design.canvas
+            if contrast != .increased { tint.opacity(0.13) }
         }
         .overlay(alignment: .bottom) { Design.border.frame(height: 0.75) }
         .motion(Design.Motion.progress, value: tint)
-        .ignoresSafeArea(edges: .top)
         .accessibilityHidden(true)
     }
+}
+/// That surface from the top edge of the screen to the lower edge of the bars. It stays behind the clock when they go.
+struct BrowserTopSurface: View {
+    @ObservedObject var bars: BrowserBars
+    let height: CGFloat
+    /// What the status bar takes.
+    let top: CGFloat
+    let tint: Color
+    var body: some View {
+        BrowserBarPlate(tint: tint).frame(height: top + height * bars.visibility).offset(y: -top).allowsHitTesting(false)
+    }
+}
+/// Cuts off only what rises over the upper edge.
+struct BelowTop: Shape {
+    func path(in rect: CGRect) -> Path { Path(CGRect(x: rect.minX - 100, y: rect.minY, width: rect.width + 200, height: rect.height + 400)) }
+}
+/// Clips like a window that is open upward by `top`.
+struct OpenTop: Shape {
+    let top: CGFloat
+    func path(in rect: CGRect) -> Path { Path(CGRect(x: rect.minX, y: rect.minY - top, width: rect.width, height: rect.height + top)) }
 }
 
 /// A website or page in a list: its icon on a plate, title, address, and what a tap does.

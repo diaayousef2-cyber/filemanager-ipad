@@ -8,13 +8,8 @@ struct ExplorerBackdrop: View {
     var body: some View {
         ZStack { state }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The page's light takes the color of the open folder.
-            .pageBackground(light)
-    }
-    private var light: Color? {
-        if model.destination == .trash { return Design.Topic.calm.color }
-        guard model.destination == .files, let folder = model.breadcrumbs.last else { return model.display.tint }
-        return FolderLook(folder, peek: FolderPeeks.shared.seed(folder, model).peek, own: model.display.tint).tint
+            // The same calm light in every folder; an album has the color it was given.
+            .pageBackground(model.display.tint ?? Design.Topic.calm.color)
     }
     @ViewBuilder private var state: some View {
         let context = model.listingContext, source = model.source

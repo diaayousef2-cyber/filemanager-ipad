@@ -143,11 +143,6 @@ public struct TileFit: Sendable, Equatable {
         columns = max(1, least, Int(min(512, (room + spacing) / (target + spacing))))
         side = max(1, (room - spacing * Double(columns - 1)) / Double(columns))
     }
-    /// The wanted size in steps of 20 points, between 100 and 320.
-    public static func step(_ value: Double) -> Double {
-        guard value.isFinite else { return 180 }
-        return min(320, max(100, (value / 20).rounded() * 20))
-    }
 }
 
 /// Finds a name by some of its letters in order ("nf" finds "New Folder"). Higher is better; nil when they do

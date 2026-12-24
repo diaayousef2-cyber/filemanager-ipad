@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The lock of the passcode screens, drawn: rings go out from it while it waits, light runs around it while the
+/// The lock of the passcode screens, drawn: still rings around it, light runs around it while the
 /// passcode is checked, and its shackle springs open when the library does.
 struct LockPicture: View {
     let open: Bool
@@ -9,7 +9,7 @@ struct LockPicture: View {
     @ScaledMetric(relativeTo: .largeTitle) private var side: CGFloat = 96
     var body: some View {
         ZStack {
-            Ripples(active: !open, tint: tint).frame(width: side * 2, height: side * 2).opacity(open ? 0 : 1)
+            Ripples(active: false, tint: tint).frame(width: side * 2, height: side * 2).opacity(open ? 0 : 1)
             Circle().fill(LinearGradient(colors: [tint.opacity(open ? 0.42 : 0.24), tint.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 .overlay { Circle().strokeBorder(tint.opacity(0.35), lineWidth: 1) }
                 .frame(width: side, height: side)

@@ -52,6 +52,25 @@ import FileManagerCore
     }
 }
 
+/// The window's corners go up with the bars and come back with them.
+struct CornersFollowBars: View {
+    @ObservedObject var bars: BrowserBars
+    let distance: CGFloat
+    /// Something lies over the browser that has a bar of its own between the corners.
+    let covered: Bool
+    @Environment(\.corners) private var corners
+    private struct Place: Equatable { let away: CGFloat, presence: Double }
+    var body: some View {
+        let shown = covered ? 1 : bars.visibility
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            .onChange(of: Place(away: distance * (1 - shown), presence: shown), initial: true) { _, now in
+                // The bars' own movement is an animation when they settle, and follows the finger otherwise.
+                if now.presence == 0 || now.presence == 1 { Design.Motion.run { corners.follow(away: now.away, presence: now.presence) } } else { corners.follow(away: now.away, presence: now.presence) }
+            }
+            .onDisappear { corners.follow(away: 0, presence: 1) }
+    }
+}
+
 /// Room above a view for as much of the bars as shows.
 struct BrowserBarRoom: ViewModifier {
     @ObservedObject var bars: BrowserBars

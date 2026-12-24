@@ -25,7 +25,7 @@ struct ReadingListPanel: View {
     var body: some View {
         PanelSheet("Reading List", size: .large, onClose: close) {
             content
-                .searchable(text: $query, prompt: "Search titles and texts")
+                .searchable(text: $query, prompt: "Search titles and texts").searchBeforeDone()
                 .toolbar { ToolbarItem(placement: .topBarTrailing) { menu } }
         }
         .overlay(alignment: .bottom) { ReadingUndoOffer(reading: reading).padding(.bottom, Design.Space.l) }

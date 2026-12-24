@@ -21,7 +21,7 @@ import FileManagerCore
     static func joined(_ changes: [ReversibleChange]) -> [ReversibleChange] {
         var result: [ReversibleChange] = [], at = 0
         while at < changes.count {
-            var paths: [String] = [], pairs: [ReversibleChange.PathPair] = [], ids: [UUID] = [], next = at
+            var paths: [String] = [], tones: [ReversibleChange.PublicTone] = [], pairs: [ReversibleChange.PathPair] = [], ids: [UUID] = [], next = at
             switch changes[at] {
             case .publicAdded:
                 while next < changes.count, case .publicAdded(let more) = changes[next] { paths += more; next += 1 }
@@ -32,6 +32,9 @@ import FileManagerCore
             case .vaultAdded:
                 while next < changes.count, case .vaultAdded(let more) = changes[next] { ids += more; next += 1 }
                 result.append(.vaultAdded(ids))
+            case .publicToned:
+                while next < changes.count, case .publicToned(let more) = changes[next] { tones += more; next += 1 }
+                result.append(.publicToned(tones))
             default: result.append(changes[at]); next += 1
             }
             at = next
@@ -53,6 +56,10 @@ import FileManagerCore
     func renamed(_ pairs: [ReversibleChange.PathPair], identities: [String: PublicFileIdentity]) {
         for pair in pairs { witnesses[pair.to] = identities[pair.from] }
         add(.publicRenamed(pairs))
+    }
+    func toned(_ path: String, _ identity: PublicFileIdentity, from: String?, to: String?) {
+        witnesses[path] = identity
+        add(.publicToned([.init(path: path, from: from, to: to)]))
     }
     func added(_ receipts: ImportReceipts) {
         let all = receipts.snapshot()

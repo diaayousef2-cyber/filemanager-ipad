@@ -90,7 +90,7 @@ struct WebsiteDataView: View {
             else if records.isEmpty { EmptyState("No website data", symbol: "externaldrive", tint: BrowserSettingsPage.privacy.tint) }
             else if shown.isEmpty { NoResults(query: query) }
         }
-        .searchable(text: $query, prompt: "Find a website")
+        .searchable(text: $query, prompt: "Find a website").searchBeforeDone()
         .appNavigationTitle("Website Data") {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Remove All", role: .destructive) {

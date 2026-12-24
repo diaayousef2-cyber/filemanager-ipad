@@ -74,7 +74,6 @@ struct BrowserAddressPill: View {
         let shape = RoundedRectangle.rounded(Self.height / 2), marked = model.visibleTabs.count > 1 && tab == model.selectedTab
         return ZStack {
             shape.fill(Design.panel)
-            LoadingLight(page: model.page(tab), tint: Design.accent).clipShape(shape)
             shape.strokeBorder(focused ? Design.accent.opacity(0.75) : marked ? Design.accent.opacity(0.45) : Design.border, lineWidth: focused ? 1.5 : 0.75)
         }
         .elevation(focused ? .floating : .flat)
@@ -176,46 +175,6 @@ private struct BrowserHostLabel: View {
         .id(url?.host)
         .transition(.opacity)
         .motion(Design.Motion.fade, value: url?.host)
-    }
-}
-
-/// Light that fills the address as its page arrives, with a bright edge along the bottom; it runs to the end and fades
-/// when the page is there. The only view that follows the progress.
-private struct LoadingLight: View {
-    let page: BrowserPageState
-    let tint: Color
-    @State private var value = 0.0
-    @State private var shown = false
-    @State private var ending: Task<Void, Never>?
-
-    var body: some View {
-        GeometryReader { bounds in
-            let width = max(0, min(1, value)) * bounds.size.width
-            ZStack(alignment: .bottomLeading) {
-                LinearGradient(colors: [tint.opacity(0.04), tint.opacity(0.24)], startPoint: .leading, endPoint: .trailing).frame(width: width)
-                LinearGradient(colors: [tint.opacity(0.5), tint], startPoint: .leading, endPoint: .trailing).frame(width: width, height: 2.5)
-            }
-            .frame(maxHeight: .infinity, alignment: .bottomLeading)
-        }
-        .opacity(shown ? 1 : 0)
-        .accessibilityHidden(true)
-        .onChange(of: page.loading, initial: true) { _, now in
-            ending?.cancel()
-            if now {
-                value = max(0.06, min(0.95, page.progress))
-                Design.Motion.run(Design.Motion.fade) { shown = true }
-            } else if shown {
-                Design.Motion.run(Design.Motion.fade) { value = 1 }
-                ending = Task {
-                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-                    Design.Motion.run(Design.Motion.fade) { shown = false }
-                }
-            }
-        }
-        .onChange(of: page.progress) { _, now in
-            // Small steps are left out: each one is a whole animation.
-            if page.loading, now > value + 0.03 || now >= 0.98 { Design.Motion.run(Design.Motion.progress) { value = min(0.98, now) } }
-        }
     }
 }
 

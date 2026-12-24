@@ -193,7 +193,8 @@ extension PublicStore {
         let values = try payload.freshResourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isSymbolicLink != true else { throw FMError.invalidData }
         let folder = values.isDirectory == true
-        return (TrashedEntry(id: id, name: name, originalPath: record.path, date: record.date, folder: folder, size: folder ? 0 : Int64(values.fileSize ?? 0)), payload)
+        return (TrashedEntry(id: id, name: name, originalPath: record.path, date: record.date, folder: folder, size: folder ? 0 : Int64(values.fileSize ?? 0),
+                             folderTone: folder ? ItemAttributes.annotation(at: payload.path)?.folderTone : nil), payload)
     }
     func prepareTrash() throws {
         try FileManager.default.createDirectory(at: trashRoot, withIntermediateDirectories: true)

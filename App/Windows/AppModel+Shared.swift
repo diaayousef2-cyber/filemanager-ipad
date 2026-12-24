@@ -6,6 +6,7 @@ extension AppModel {
     // Settings
     var muteAllMedia: Bool { get { center.muteAllMedia } set { center.muteAllMedia = newValue } }
     var hardwareMonitor: Bool { get { center.hardwareMonitor } set { center.hardwareMonitor = newValue } }
+    var showTouches: Bool { get { center.showTouches } set { center.showTouches = newValue } }
     var privacyTimeout: PrivacyTimeout { get { center.privacyTimeout } set { center.privacyTimeout = newValue } }
     var lockFaceDown: Bool { get { center.lockFaceDown } set { center.lockFaceDown = newValue } }
     var hideFromScreenshots: Bool { get { center.hideFromScreenshots } set { center.hideFromScreenshots = newValue } }

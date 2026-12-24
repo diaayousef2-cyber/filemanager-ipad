@@ -191,6 +191,12 @@ public enum ThumbnailPlan {
         guard pixels.isFinite else { return buckets[3] }
         return buckets.first { Double($0) >= pixels - 0.5 } ?? buckets[buckets.count - 1]
     }
+    /// What may stand in for a picture of `bucket` pixels that is not at hand, the best first: the next larger ones,
+    /// which hold everything it shows, then the smaller ones from the largest down.
+    public static func standIns(for bucket: Int) -> [Int] { buckets.filter { $0 > bucket } + buckets.filter { $0 < bucket }.reversed() }
+    /// A picture of `side` pixels is as good as one of `bucket`: large enough, and not so large that drawing it small would flicker.
+    public static func satisfies(_ side: Int, bucket: Int) -> Bool { side >= bucket && side <= bucket * 3 }
+
     /// Keep all of the chosen moments, reducing spatial resolution instead of dropping
     /// frames from long loops. At 60 frames this bounds a tile to 8.44 MiB rather
     /// than 33.75 MiB of decoded pixels; shorter loops still get the full 384 px. Past 144

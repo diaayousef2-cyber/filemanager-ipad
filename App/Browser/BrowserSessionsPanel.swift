@@ -39,7 +39,7 @@ struct BrowserSessionsPanel: View {
                         row(session)
                         Button { ask(session) } label: { RowLabel("End Incognito", symbol: "eye.slash", destructive: true) }
                     } else {
-                        Button { model.enterIncognito(); close() } label: { RowLabel("Open Incognito", symbol: "eye.slash.fill", tint: Design.Topic.videos.color) }
+                        Button { model.enterIncognito(); close() } label: { RowLabel("Open Incognito", symbol: "eye.slash.fill", tint: Design.Topic.calm.color) }
                             .accessibilityIdentifier("browser.incognito.start")
                     }
                 } footer: { Text("Incognito tabs and site data are temporary. Files you choose to save stay in Downloads.") }
@@ -64,7 +64,7 @@ struct BrowserSessionsPanel: View {
     }
 
     private func row(_ session: BrowserSession) -> some View {
-        let open = session.id == model.selectedSession, tint = session.incognito == true ? Design.Topic.videos.color : model.privateLibrary ? Design.Topic.security.color : Design.Topic.web.color
+        let open = session.id == model.selectedSession, tint = Design.Topic.calm.color
         return Button { model.switchSession(session.id); close() } label: {
             HStack(spacing: Design.Space.m) {
                 SymbolTile(symbol: session.incognito == true ? "eye.slash.fill" : "person.fill", tint: tint, filled: open, scale: 1.2)

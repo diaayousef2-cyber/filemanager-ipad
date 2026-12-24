@@ -79,6 +79,7 @@ private struct Anchors: View {
             CaptureObserver { model.center.captureChanged() }
             PanicGesture(enabled: model.inVault || model.unlockPrompt) { model.panicLock() }
             AppHUD(monitoring: model.hardwareMonitor)
+            TouchDots(on: model.showTouches && !model.inVault && !model.unlockPrompt)
         }
         .accessibilityHidden(true)
     }

@@ -37,6 +37,8 @@ struct DownloadSettings: Codable, Equatable, Sendable {
     var notifyWhenDone = true
     /// The screen stays on while something downloads and the app is in front.
     var keepAwake = true
+    /// Whether the saved file goes with its entry.
+    var whenRemoving = DownloadRemoval.ask
 
     static let key = "downloadSettings"
     static let limits: [Int64] = [250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 25_000_000]
@@ -64,7 +66,7 @@ struct DownloadSettings: Codable, Equatable, Sendable {
     init() {}
     private enum CodingKeys: String, CodingKey {
         case activeDownloads, connections, speedLimit, limited, schedule, retries, organizeByKind, rules, quality, subtitles, subtitlePlace, artwork, publicFolder, cellular,
-             notifyWhenDone, keepAwake
+             notifyWhenDone, keepAwake, whenRemoving
         // The former switch was on for everyone; a tap now downloads the quality chosen last.
         case askQuality = "chooseQuality"
     }
@@ -89,6 +91,7 @@ struct DownloadSettings: Codable, Equatable, Sendable {
         cellular = value(.cellular, defaults.cellular)
         notifyWhenDone = value(.notifyWhenDone, defaults.notifyWhenDone)
         keepAwake = value(.keepAwake, defaults.keepAwake)
+        whenRemoving = value(.whenRemoving, defaults.whenRemoving)
     }
 
     /// The folder inside the download folder for a file of this kind.

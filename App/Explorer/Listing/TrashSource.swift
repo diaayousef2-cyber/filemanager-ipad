@@ -19,7 +19,7 @@ struct TrashSource: ListingSource {
     private nonisolated static func rows(store: PublicStore) async throws -> [ExplorerEntry] {
         try await store.trashedItems().map { item in
             ExplorerEntry(id: "trash:" + item.id.uuidString, name: item.name, kind: item.kind, size: item.size, modified: item.date,
-                          location: PublicStore.parent(of: item.originalPath), trashedID: item.id, deleted: item.date)
+                          annotation: item.folderTone.map { ItemAnnotation(folderTone: $0) }, location: PublicStore.parent(of: item.originalPath), trashedID: item.id, deleted: item.date)
         }
     }
     private nonisolated static func rows(vault: VaultStore) async throws -> [ExplorerEntry] {

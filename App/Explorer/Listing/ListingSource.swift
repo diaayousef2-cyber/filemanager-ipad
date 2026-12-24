@@ -80,7 +80,7 @@ struct ListingAbilities: OptionSet, Sendable {
 /// How a place shows its rows. Folders share one set of choices; an album keeps its own.
 struct ListingDisplay: Equatable {
     var layout = ExplorerLayout.grid
-    var tileSize = 180.0
+    var tileSize = TileSize.usual
     var hideNames = false
     var showExtensions = true
     var largeVideos = true
@@ -167,6 +167,13 @@ extension AppModel {
     var display: ListingDisplay {
         get { source.display }
         set { source.display = newValue }
+    }
+    /// A slider for the size begins or ends. Meanwhile the list only draws its tiles larger or smaller, and nothing is stored.
+    func changeSize(_ began: Bool) {
+        if began { sizing = display.tileSize; return }
+        guard let size = sizing else { return }
+        sizing = nil
+        if display.tileSize != TileSize.settled(size) { display.tileSize = TileSize.settled(size) }
     }
     /// The look of every folder, as one value.
     var folderDisplay: ListingDisplay {

@@ -3,16 +3,17 @@ import SwiftUI
 // What everything lies on: a page with light falling on it from above, cards on the page, and a shade deeper
 // for what lies on a card.
 
-/// The page: the canvas with a quiet light from above in the color of its topic.
+/// The page: the canvas with a quiet light from above in the color of its topic. On a plain background (pure black,
+/// dark gray) it is that color and nothing else.
 struct PageBackground: View {
     var tint: Color?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let light = tint ?? Design.accent, dark = scheme == .dark
+        let look = AppearanceStore.shared.background, light = look.light ?? tint ?? Design.accent, dark = scheme == .dark
         ZStack(alignment: .top) {
             Design.canvas
-            if contrast != .increased {
+            if look.lit, contrast != .increased {
                 LinearGradient(colors: [light.opacity(dark ? 0.20 : 0.17), light.opacity(dark ? 0.06 : 0.05), light.opacity(0)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 460)
                 // The light has a source: brighter toward one corner.

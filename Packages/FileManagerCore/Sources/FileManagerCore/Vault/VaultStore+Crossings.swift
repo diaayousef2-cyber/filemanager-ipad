@@ -104,7 +104,7 @@ extension VaultStore {
                 } else { annotation.folderArtwork = nil }
             }
             let kind = nodes[index].folder ? FileKind.folder : FileKind(extension: (nodes[index].name as NSString).pathExtension)
-            if kind != .folder { annotation.folderArtwork = nil }
+            if kind != .folder { annotation.folderArtwork = nil; annotation.folderTone = nil }
             if kind != .video && kind != .audio { annotation.alwaysLoop = nil }
             if !annotation.isEmpty { nodes[index].annotation = annotation }
         }
@@ -354,7 +354,7 @@ extension VaultStore {
             if let expected = node.thumbnailData,
                try ItemAttributes.strictGet(ItemAttributes.thumbnail, at: url.path) != expected { return false }
             if var expected = node.annotation {
-                expected.folderArtwork = nil  // Same projection as decryptNode.
+                expected.folderArtwork = nil; expected.folderTone = nil  // Same projection as decryptNode.
                 if !expected.isEmpty, try ItemAttributes.strictAnnotation(at: url.path) != expected { return false }
             }
             return true

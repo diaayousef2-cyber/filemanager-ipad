@@ -166,6 +166,8 @@ final class AppModel: ObservableObject {
     var searchFocusRequest = 0
     /// Where the finger is, nothing takes them: shown by `DragRefusalView`.
     var dragRefusal: DragRefusal?
+    /// The size of the tiles while a slider changes it (`changeSize`).
+    var sizing: Double?
     /// Item to scroll to and highlight after "Show in Folder".
     var highlighted: String?
 

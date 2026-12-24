@@ -21,8 +21,11 @@ private struct ViewOptionsPanel: View {
                 Section {
                     FilterPills(options: ExplorerLayout.allCases.map { .init(value: $0, title: $0.title, symbol: $0.symbol) }, selection: $model.display.layout)
                     if display.layout == .grid {
-                        ValueSlider("Size", value: $model.display.tileSize, in: 100...320, step: 20, usual: 180, typed: 100...320, low: "square.grid.3x3", high: "square.grid.2x2",
-                                    id: "view.size", format: { "\(Int($0)) pt" })
+                        ValueSlider("Size", value: Binding(get: { model.sizing ?? model.display.tileSize }, set: { if model.sizing != nil { model.sizing = $0 } else { model.display.tileSize = TileSize.settled($0) } }),
+                                    in: TileSize.range, usual: TileSize.usual, typed: TileSize.range, low: "square.grid.3x3", high: "square.grid.2x2",
+                                    id: "view.size", format: { "\(Int($0.rounded())) pt" }, editing: { model.changeSize($0) })
+                            // Closed under the finger: what it showed last counts.
+                            .onDisappear { model.changeSize(false) }
                     }
                 }
                 Section("Sort By") {

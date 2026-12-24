@@ -2,7 +2,7 @@ import SwiftUI
 import FileManagerCore
 
 /// The + of the browser. It stands at the end of the tabs, directly left of the lock (in the window's corner while there
-/// is none), and stays there whatever the bars do: it does not lie in the strip but over it, on a piece of glass of its
+/// is none), and leaves and returns with the bars like those corners: it does not lie in the strip but over it, on a piece of glass of its
 /// own like the two corners, and takes its place from the same measures (`CornerBar`). The strip only keeps the room free
 /// (`BrowserNewTabRoom`). So it cannot be covered by the lock, pushed out by tabs, squeezed or scrolled away.
 struct BrowserNewTabCorner: View {
@@ -29,7 +29,7 @@ struct BrowserNewTabCorner: View {
 struct BrowserNewTabFace: View {
     var turns = 0
     var body: some View {
-        IconLabel(symbol: "plus", tint: Design.accent)
+        IconLabel(symbol: "plus")
             .symbolEffect(.bounce, value: turns)
             .frame(width: Design.Size.touch, height: Design.Size.touch)
             .floatingGlass(in: Circle(), interactive: true)
