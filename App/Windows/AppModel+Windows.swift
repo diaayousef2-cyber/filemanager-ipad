@@ -134,7 +134,7 @@ extension AppModel {
         if let path = place.document, !inVault, let url = try? publicStore.fileURL(path) {
             let origin = fileInteractionSession
             let found = await BackgroundWork.runOrEmpty { () -> ExplorerEntry? in
-                guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]), values.isRegularFile == true else { return nil }
+                guard let values = try? url.freshResourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]), values.isRegularFile == true else { return nil }
                 return ExplorerEntry(id: path, name: url.lastPathComponent, kind: FileKind(extension: url.pathExtension), size: Int64(values.fileSize ?? 0),
                                      modified: values.contentModificationDate ?? .distantPast, publicPath: path, publicIdentity: PublicFileIdentity.read(url))
             }

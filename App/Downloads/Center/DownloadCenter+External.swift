@@ -79,7 +79,7 @@ extension DownloadCenter {
         update(id) { $0.state = .finishing; $0.speed = 0 }
         let record = DownloadRecord(id: id, source: item.source ?? URL(string: "https://localhost")!, kind: .file, name: name)
         do {
-            let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            let size = Int64((try? file.freshResourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             let saved: Saved
             if item.isPrivate {
                 guard let owner = externalOwners[id], owner == activeVaultSession, vaultOpen else { throw FMError.locked }

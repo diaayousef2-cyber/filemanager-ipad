@@ -21,7 +21,7 @@ final class FolderStreamFiles: StreamFiles {
     init(root: URL) { self.root = root }
     func open(_ path: [String]) async throws -> StreamFile {
         let url = try PathPolicy.child(path.joined(separator: "/"), of: root)
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        let values = try url.freshResourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw FMError.invalidPath }
         return try HandleStreamFile(url: url)
     }

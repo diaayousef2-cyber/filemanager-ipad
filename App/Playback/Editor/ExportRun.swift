@@ -41,7 +41,7 @@ import FileManagerCore
                 Task { @MainActor in self?.progress(run, fraction) }
             }
             try await Self.check(pending, choice.format, seconds: seconds)
-            let size = (try? pending.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }
+            let size = (try? pending.freshResourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }
             try await model.saveGeneratedFile(pending, name: name, source: source, session: session)
             let text = "Saved “" + name + "”" + (size.map { " · " + Format.bytes($0) } ?? "")
             if let self { self.finish(run, .done(text)); job.outcome = text } else { model.announce(job, text, symbol: "film", undo: nil) }
@@ -53,7 +53,7 @@ import FileManagerCore
 
     /// A file that cannot be read back, or is much shorter than what was asked for, is not saved as a result.
     private static func check(_ url: URL, _ format: ExportFormat, seconds: Double) async throws {
-        let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let bytes = try url.freshResourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         var whole = bytes > 0
         if whole, format != .gif {
             let length = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0

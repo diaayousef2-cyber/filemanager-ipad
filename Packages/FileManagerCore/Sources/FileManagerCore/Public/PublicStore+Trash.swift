@@ -190,7 +190,7 @@ extension PublicStore {
         let record = stored.flatMap { (try? PathPolicy.validate($0.path)) != nil ? $0 : nil }
             ?? TrashRecord(path: name, date: (try? container.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date())
         let payload = container.appendingPathComponent(name)
-        let values = try payload.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
+        let values = try payload.freshResourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isSymbolicLink != true else { throw FMError.invalidData }
         let folder = values.isDirectory == true
         return (TrashedEntry(id: id, name: name, originalPath: record.path, date: record.date, folder: folder, size: folder ? 0 : Int64(values.fileSize ?? 0)), payload)

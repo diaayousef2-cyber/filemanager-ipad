@@ -3,7 +3,7 @@ import Foundation
 public enum BoundedIO {
     public static func read(_ url: URL, limit: Int) throws -> Data {
         guard limit >= 0, limit < Int.max else { throw FMError.tooLarge }
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        let values = try url.freshResourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, size >= 0 else { throw FMError.invalidPath }
         guard size <= limit else { throw FMError.tooLarge }
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
@@ -25,6 +25,17 @@ public enum BoundedIO {
             result.append(piece)
         }
         return result
+    }
+}
+
+extension URL {
+    /// Apple's systems remember on the URL itself what was asked once, off the main thread for as long as the URL lives.
+    /// Of a file that may have been written since, that is the old size and date: this asks the disk.
+    /// In a listing with prefetched values the ordinary call is right.
+    public func freshResourceValues(forKeys keys: Set<URLResourceKey>) throws -> URLResourceValues {
+        var url = self
+        url.removeAllCachedResourceValues()
+        return try url.resourceValues(forKeys: keys)
     }
 }
 

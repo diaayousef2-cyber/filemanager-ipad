@@ -65,7 +65,7 @@ extension DownloadCenter {
         let staged = "caption-" + output.uuidString
         let file = try PathPolicy.child(staged, of: job)
         guard FileManager.default.fileExists(atPath: file.path) else { return false }
-        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        let values = try file.freshResourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, let bytes = values.fileSize else { throw FMError.invalidData }
         _ = try await publicStore.publishDownload(staged: staged, bytes: Int64(bytes), named: name, in: publicSidecarFolder(saved), job: job, output: output)
         return true

@@ -26,13 +26,13 @@ struct PickedMedia: Transferable {
     }
     init(staging source: URL) throws {
         try Task.checkCancellation()
-        let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        let values = try source.freshResourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw FMError.invalidData }
         let witness = try DuplicateFileStamp(source)
         let directory = try PhotoStaging()
         let target = directory.directory.appendingPathComponent(Self.name(for: source))
         try FileManager.default.copyItem(at: source, to: target)
-        let copy = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        let copy = try target.freshResourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard copy.isRegularFile == true, copy.isSymbolicLink != true, let size = copy.fileSize, size >= 0,
               values.fileSize == nil || values.fileSize == size, try DuplicateFileStamp(source) == witness else { throw FMError.conflict }
         try Task.checkCancellation()
@@ -58,7 +58,7 @@ struct PickedPrivateMedia: Transferable {
     }
     init(receiving url: URL) throws {
         try Task.checkCancellation()
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        let values = try url.freshResourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw FMError.invalidPath }
         if let size = values.fileSize, (0...VaultImportSource.memoryLimit).contains(size),
            let small = try VaultImportSource.capturingSmallFile(url, named: PickedMedia.name(for: url)),

@@ -108,12 +108,12 @@ extension PublicStore {
         defer { try? FileManager.default.removeItem(at: staged) }
         let isFolder = Self.isDirectory(source)
         let stamp = isFolder ? nil : try FileSystemSupport.Stamp(source)
-        let folderDate = isFolder ? try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate : nil
+        let folderDate = isFolder ? try source.freshResourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate : nil
         try FileManager.default.copyItem(at: source, to: staged)
         try Task.checkCancellation()
         if isFolder { try prepareReplacementArtwork(from: source, staged: staged, to: path) }
         if let stamp, try FileSystemSupport.Stamp(source) != stamp { throw FMError.conflict }
-        if isFolder, try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate != folderDate { throw FMError.conflict }
+        if isFolder, try source.freshResourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate != folderDate { throw FMError.conflict }
         guard PublicFileIdentity.read(source) == incoming,
               let stagedID = PublicFileIdentity.read(staged) else { throw FMError.conflict }
         return PublicPublication(path: path, identity: stagedID, displacedTrash: try await publishReplacement(staged, sourceID: stagedID, at: path, expected: expected))
