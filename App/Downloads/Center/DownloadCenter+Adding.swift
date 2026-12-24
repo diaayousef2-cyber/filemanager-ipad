@@ -12,7 +12,7 @@ extension DownloadCenter {
     @discardableResult
     func enqueue(_ request: DownloadRequest, again: Bool = false) -> UUID? {
         guard HTTPPolicy.allowed(request.url) else { notice = "Enter a valid HTTP or HTTPS address."; return nil }
-        guard !request.privately || vaultOpen else { notice = "Open the private library to download into it."; return nil }
+        guard !request.privately || vaultOpen else { notice = "Open the private library to download into it."; noticeSecret = true; return nil }
         notice = nil
         let tap = (again ? "again\n" : "") + mark(request)
         if let entry = unfinished(request, among: entries), continues(entry, with: request) {

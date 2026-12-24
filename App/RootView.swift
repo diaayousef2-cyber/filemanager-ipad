@@ -59,7 +59,7 @@ private struct OpenDocument: View {
 private struct Feedback: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        ToastHost(model.toasts, bottom: model.selecting ? 76 : 20) { OperationCapsule(center: model.operations) }
+        ToastHost(model.toasts, bottom: model.selecting ? 76 : 20) { OperationCapsule(center: model.operations) { model.operationsShown = true } }
     }
 }
 

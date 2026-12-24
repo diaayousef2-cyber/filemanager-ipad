@@ -69,6 +69,7 @@ struct ItemActionGroup: Identifiable {
                 model.openedFrom = nil
                 if entry.folder { model.openFolder(entry) } else { model.openItem(entry) }
             })
+            if model.canOpenWindows { list.append(ItemAction("openWindow", "Open in New Window", "macwindow.badge.plus") { model.openInNewWindow(entry) }) }
             if model.showsLocations { list.append(ItemAction("reveal", "Show in Enclosing Folder", "folder.badge.questionmark") { model.reveal(entry) }) }
         }
         list.append(ItemAction("info", "Get Info", "info.circle") { model.sheet = .info(targets) })
@@ -78,8 +79,8 @@ struct ItemActionGroup: Identifiable {
         var list = [ItemAction("copy", "Copy", "doc.on.doc") { model.copyToClipboard(targets, cut: false) }]
         if movable { list.append(ItemAction("cut", "Cut", "scissors") { model.copyToClipboard(targets, cut: true) }) }
         // Into the folder itself, without opening it.
-        if let entry = single, entry.folder, let clipboard = model.clipboard, clipboard.vault == model.inVault, !clipboard.entries.contains(where: { $0.id == entry.id }) {
-            list.append(ItemAction("pasteInto", "Paste into Folder", "doc.on.clipboard") { model.drop(clipboard.entries, on: .folder(FolderSource.target(of: entry)), copy: clipboard.copiesFiles) })
+        if let entry = single, entry.folder, let clipboard = model.clipboard, model.takesClipboard(on: .folder(FolderSource.target(of: entry))), !clipboard.entries.contains(where: { $0.id == entry.id }) {
+            list.append(ItemAction("pasteInto", "Paste into Folder", "doc.on.clipboard") { model.drop(clipboard.entries, on: .folder(FolderSource.target(of: entry)), copy: clipboard.copiesFiles, from: clipboard.vault) })
         }
         list.append(ItemAction("duplicate", "Duplicate", "plus.square.on.square") { model.duplicate(targets) })
         if movable {

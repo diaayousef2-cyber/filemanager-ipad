@@ -93,10 +93,14 @@ extension BrowserModel {
     }
 
     func changePreference<Value>(_ key: WritableKeyPath<BrowserPreferences, Value>, to value: Value) {
-        let before = Dictionary(uniqueKeysWithValues: views.keys.compactMap { id in options(for: id).map { (id, $0) } })
+        let before = family.map { browser in
+            (browser, Dictionary(uniqueKeysWithValues: browser.views.keys.compactMap { id in browser.options(for: id).map { (id, $0) } }))
+        }
         preferences[keyPath: key] = value
-        reapplyOptions(Array(views.keys), previous: before)
-        if !preferences.collapseBars { resetBars() }
+        for (browser, options) in before {
+            browser.reapplyOptions(Array(browser.views.keys), previous: options)
+            if !preferences.collapseBars { browser.resetBars() }
+        }
         save(.library)
     }
 
@@ -118,8 +122,10 @@ extension BrowserModel {
     /// Changes a website's settings: saved, or in memory while browsing privately.
     func changeSite(_ key: String, privately: Bool? = nil, _ change: (inout BrowserSiteSettings) -> Void) {
         let privateSite = privately ?? incognito
-        let affected = views.keys.filter { siteKey(for: views[$0]?.url ?? pageURL($0)) == key }
-        let before = Dictionary(uniqueKeysWithValues: affected.compactMap { id in options(for: id).map { (id, $0) } })
+        let before = family.map { browser in
+            let affected = browser.views.keys.filter { browser.siteKey(for: browser.views[$0]?.url ?? browser.pageURL($0)) == key }
+            return (browser, affected, Dictionary(uniqueKeysWithValues: affected.compactMap { id in browser.options(for: id).map { (id, $0) } }))
+        }
         var value = siteSettings(key, privately: privateSite) ?? BrowserSiteSettings()
         change(&value)
         value = value.normalized()
@@ -132,7 +138,7 @@ extension BrowserModel {
             siteSettings[key] = value.isEmpty ? nil : value
             save(.library)
         }
-        reapplyOptions(affected, previous: before)
+        for (browser, affected, options) in before { browser.reapplyOptions(affected, previous: options) }
     }
 
     func resetSite(_ key: String, privately: Bool? = nil) {

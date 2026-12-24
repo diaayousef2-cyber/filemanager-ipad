@@ -117,7 +117,7 @@ extension EnvironmentValues {
         let mounted = surfaces.allObjects.filter { $0.presentationVisible && $0.window != nil }
         var modals: [ObjectIdentifier: [UIView]] = [:]
         let next = allowed ? mounted.filter { surface in
-            guard surface.nearViewport, let window = surface.window else { return false }
+            guard surface.nearViewport, let window = surface.window, window.windowScene?.activationState != .background else { return false }
             let key = ObjectIdentifier(window)
             let covers: [UIView]
             if let cached = modals[key] { covers = cached }

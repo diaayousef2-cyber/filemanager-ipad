@@ -5,7 +5,20 @@ import FileManagerCore
 // A browser whose state is sealed by the open private library: locking, drafts, cookies and website storage.
 
 extension BrowserModel {
+    /// Closes the browsers of every window of the library.
     func beginVaultLock() {
+        for browser in family where browser !== self { browser.silence() }
+        silence()
+        readingList?.beginClosing()
+        if privateLibrary, finalStorageCapture == nil {
+            finalStorageCapture = Task { [weak self] in guard let self else { return }; await self.captureLiveStorage() }
+        }
+        for browser in family { browser.cancelWebTransfers() }
+        persistence?.cancel()
+        persistence = nil
+        armedDeadline = nil
+    }
+    private func silence() {
         vaultClosing = true
         for item in pageExports.values { item.task.cancel() }; pageExports.removeAll()
         for id in views.keys { translator.stop(id) }
@@ -20,13 +33,6 @@ extension BrowserModel {
             if view.microphoneCaptureState != .none { view.setMicrophoneCaptureState(.none, completionHandler: nil) }
             view.stopLoading()
         }
-        if privateLibrary, finalStorageCapture == nil {
-            finalStorageCapture = Task { [weak self] in guard let self else { return }; await self.captureLiveStorage() }
-        }
-        cancelWebTransfers()
-        persistence?.cancel()
-        persistence = nil
-        armedDeadline = nil
     }
 
     @discardableResult func finishVaultLock() async -> BrowserLockDrafts {
@@ -40,6 +46,7 @@ extension BrowserModel {
         if !capturedCookies || before != vaultSiteData.cookies { dirtyParts.insert(.websiteData) }
         persistNow()
         await vaultWrites?.value
+        await readingList?.finishClosing()
         var outcome = BrowserLockDrafts()
         if !dirtyCookies.isEmpty { outcome.unsaved.insert(.websiteData) }
         for part in dirtyParts {
@@ -54,6 +61,7 @@ extension BrowserModel {
                 outcome.sealed[part] = try await vault.sealWorkspace(encoder.encode(draft), session: vaultSession)
             } catch { outcome.unsaved.insert(part) }
         }
+        for browser in family where browser !== self { browser.tearDown() }
         tearDown()
         return outcome
     }
@@ -64,10 +72,10 @@ extension BrowserModel {
     func captureLiveStorage() async {
         var seen = Set<String>()
         var reads: [Task<Void, Never>] = []
-        func collect(_ view: WKWebView, tab: UUID, profile: UUID, origin: String, frame: WKFrameInfo?) {
+        func collect(_ view: WKWebView, of browser: BrowserModel, tab: UUID, profile: UUID, origin: String, frame: WKFrameInfo?) {
             guard seen.insert(profile.uuidString + "|" + origin).inserted else { return }
             let generation = storageEpoch(profile, origin: origin)
-            reads.append(Task { @MainActor [weak self, weak view] in
+            reads.append(Task { @MainActor [weak self = browser, weak view] in
                 guard let self, let view, self.views[tab] === view,
                       let values = await self.readVaultStorage(view, frame: frame, origin: origin, generation: generation),
                       self.views[tab] === view, let index = self.tabLocation(tab)?.0, self.sessions[index].id == profile,
@@ -76,16 +84,17 @@ extension BrowserModel {
             })
         }
         var tabSet = Set<UUID>()
-        let ordered = ([selectedTab] + Array(viewRecency.reversed())).filter { tabSet.insert($0).inserted }
+        let ordered = (family.map(\.selectedTab) + Array(viewRecency.reversed())).filter { tabSet.insert($0).inserted }
+            .compactMap { tab in family.first { $0.views[tab] != nil }.map { (tab, $0) } }
         // Prefer a top-level document over a possibly detached subframe.
-        for tab in ordered {
-            guard let view = views[tab], let (index, _) = tabLocation(tab), sessions[index].incognito != true,
+        for (tab, browser) in ordered {
+            guard let view = browser.views[tab], let (index, _) = browser.tabLocation(tab), browser.sessions[index].incognito != true,
                   let origin = view.url.flatMap(VaultBrowserWebsiteData.origin) else { continue }
-            collect(view, tab: tab, profile: sessions[index].id, origin: origin, frame: nil)
+            collect(view, of: browser, tab: tab, profile: browser.sessions[index].id, origin: origin, frame: nil)
         }
-        for tab in ordered {
-            guard let view = views[tab], let (index, _) = tabLocation(tab), sessions[index].incognito != true else { continue }
-            for (origin, frame) in storageFrames[tab] ?? [:] { collect(view, tab: tab, profile: sessions[index].id, origin: origin, frame: frame) }
+        for (tab, browser) in ordered {
+            guard let view = browser.views[tab], let (index, _) = browser.tabLocation(tab), browser.sessions[index].incognito != true else { continue }
+            for (origin, frame) in browser.storageFrames[tab] ?? [:] { collect(view, of: browser, tab: tab, profile: browser.sessions[index].id, origin: origin, frame: frame) }
         }
         for read in reads { await read.value }
     }
@@ -115,7 +124,8 @@ extension BrowserModel {
 
     func downloadProfileCookies(for profile: UUID) async throws -> [HTTPCookie] {
         try Task.checkCancellation()
-        guard browsingAvailable, let session = sessions.first(where: { $0.id == profile }) else { throw FMError.locked }
+        if let lead { return try await lead.downloadProfileCookies(for: profile) }
+        guard browsingAvailable, let session = self.profile(profile) else { throw FMError.locked }
         if privateLibrary {
             guard !protectedParts.contains(.sessions), !protectedParts.contains(.websiteData) else {
                 throw FMError.unsupported("The saved browser profile could not be read. Its data was kept.")
@@ -159,12 +169,12 @@ extension BrowserModel {
 
     func dataStore(for profile: UUID) -> WKWebsiteDataStore? {
         if let store = stores[profile] { return store }
-        guard !vaultClosing, !tornDown, let session = sessions.first(where: { $0.id == profile }) else { return nil }
+        guard !vaultClosing, !tornDown, let session = self.profile(profile) else { return nil }
         let store: WKWebsiteDataStore = privateLibrary || session.incognito == true ? .nonPersistent() : WKWebsiteDataStore(forIdentifier: profile)
         stores[profile] = store
         if privateLibrary, session.incognito != true {
             let cookies = store.httpCookieStore
-            let observer = VaultCookieObserver { [weak self] in
+            let observer = VaultCookieObserver { [weak self = root] in
                 guard let self, !self.tornDown, self.stores[profile] != nil else { return }
                 self.cookieRevision[profile, default: 0] &+= 1
                 self.dirtyCookies.insert(profile)
@@ -172,7 +182,7 @@ extension BrowserModel {
             }
             cookieObservers[profile] = observer
             let saved = vaultSiteData.cookies[profile] ?? []
-            cookieRestorations[profile] = Task { [weak self] in
+            cookieRestorations[profile] = Task { [weak self = root] in
                 for cookie in saved {
                     guard !Task.isCancelled else { return }
                     if let value = cookie.cookie { await cookies.setCookie(value) }
@@ -182,7 +192,7 @@ extension BrowserModel {
                 self.cookieRestorations[profile] = nil
             }
         }
-        if !privateLibrary, session.incognito != true, !sessionsSaved { save(.sessions); persistSoon() }
+        if !privateLibrary, session.incognito != true, !root.sessionsSaved { save(.sessions); persistSoon() }
         return store
     }
 
@@ -235,8 +245,10 @@ extension BrowserModel {
 
     func replaceStorageScripts(in profile: UUID) {
         storageScripts[profile] = nil
-        for tab in sessions.first(where: { $0.id == profile })?.tabs ?? [] {
-            if let view = views[tab.id] { installScripts(view.configuration.userContentController, tab: tab.id) }
+        for browser in family {
+            for tab in browser.sessions.first(where: { $0.id == profile })?.tabs ?? [] {
+                if let view = browser.views[tab.id] { browser.installScripts(view.configuration.userContentController, tab: tab.id) }
+            }
         }
     }
 
@@ -297,10 +309,12 @@ extension BrowserModel {
             view.callAsyncJavaScript("return globalThis.fmVaultStorageRearm?.(origin, epoch)", arguments: ["origin": origin, "epoch": String(storageEpoch(profile, origin: origin))],
                                      in: frame, in: VaultBrowserWebsiteData.world, completionHandler: nil)
         }
-        for tab in sessions.first(where: { $0.id == profile })?.tabs ?? [] {
-            guard let view = views[tab.id] else { continue }
-            if let origin = view.url.flatMap(VaultBrowserWebsiteData.origin) { rearm(view, origin: origin, frame: nil) }
-            for (origin, frame) in storageFrames[tab.id] ?? [:] { rearm(view, origin: origin, frame: frame) }
+        for browser in family {
+            for tab in browser.sessions.first(where: { $0.id == profile })?.tabs ?? [] {
+                guard let view = browser.views[tab.id] else { continue }
+                if let origin = view.url.flatMap(VaultBrowserWebsiteData.origin) { rearm(view, origin: origin, frame: nil) }
+                for (origin, frame) in browser.storageFrames[tab.id] ?? [:] { rearm(view, origin: origin, frame: frame) }
+            }
         }
     }
 
@@ -341,7 +355,7 @@ extension BrowserModel {
         dirtyCookies.subtract(profiles)
         var reads: [Task<Void, Never>] = []
         for id in profiles {
-            guard let store = stores[id], sessions.contains(where: { $0.id == id && $0.incognito != true }) else { continue }
+            guard let store = stores[id], let known = profile(id), known.incognito != true else { continue }
             // Navigation is gated on initial restore. An unfinished restore must
             // not replace a complete saved cookie jar with its partial WebKit copy.
             if cookieRestorations[id] != nil { if originallyDirty.contains(id) { dirtyCookies.insert(id) }; continue }
@@ -370,10 +384,12 @@ extension BrowserModel {
         persistence = nil
         armedDeadline = nil
         foregroundReturn = nil; memoryWarning = nil
+        if lead != nil { endFollowing(); return }
         // Pictures of private pages do not outlive the open library.
         HistoryPictures.removeAll()
         snapshots.removeAll()
         icons.removeAll()
+        readingList?.close(); readingList = nil; pendingChoice = nil
         if privateLibrary { shield.closePrivateRules() }
         for id in Array(views.keys) { unloadView(id) }
         cancelWebTransfers()

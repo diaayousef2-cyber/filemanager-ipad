@@ -20,11 +20,12 @@ extension VaultStore {
         static let groups = Document("groups.dat", "FileManager/picture-groups/v1", limit: PictureGroups.storageLimit)
         static let positions = Document("resume.dat", "FileManager/resume/v2", limit: ResumeBook.maximumEncodedBytes)
         static let order = Document("order.dat", "FileManager/order/v1", limit: FolderOrdering.byteLimit)
+        static let reading = Document("reading.dat", "FileManager/reading/v1", limit: 16 * 1_048_576)
         static let downloads = Document("downloads.dat", "FileManager/downloads/v1", limit: 1_048_000)
         /// Written only by one intermediate version; its contents move into the inventory.
         static let annotations = Document("annotations.dat", "FileManager/annotations/v1", limit: 32 * 1_048_576)
         /// Everything a backup carries besides the files, their records and the catalog.
-        static let all = [albums, groups, positions, order, downloads, annotations] + VaultBrowserPart.allCases.map { Document($0) }
+        static let all = [albums, groups, positions, order, downloads, reading, annotations] + VaultBrowserPart.allCases.map { Document($0) }
 
         /// The sealed bytes, after checking that they open and still mean something to this version.
         func verified(at url: URL, master: SymmetricKey) throws -> Data {

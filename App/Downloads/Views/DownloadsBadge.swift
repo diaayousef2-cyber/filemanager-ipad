@@ -6,9 +6,10 @@ import FileManagerCore
 struct DownloadsButton: View {
     let center: DownloadCenter
     var action: () -> Void
+    @Environment(\.privateRealm) private var privately
 
     var body: some View {
-        let summary = center.summary
+        let summary = center.summary(privately: privately)
         Button(action: action) {
             DownloadsMark(summary: summary)
                 .frame(width: Design.Size.touch, height: Design.Size.touch)
@@ -34,8 +35,9 @@ struct DownloadsButton: View {
 struct DownloadsBadge: View {
     let center: DownloadCenter
     var action: () -> Void
+    @Environment(\.privateRealm) private var privately
     var body: some View {
-        if center.badged {
+        if center.badged(privately: privately) {
             DownloadsButton(center: center, action: action).accessibilityIdentifier("downloads.badge").arrives(scale: 0.6)
         }
     }

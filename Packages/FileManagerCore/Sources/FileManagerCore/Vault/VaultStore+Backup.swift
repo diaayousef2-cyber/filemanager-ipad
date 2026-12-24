@@ -53,6 +53,8 @@ extension VaultStore {
             var done: Int64 = 0, damaged: [String] = []
             for source in sources {
                 try Self.copyData(of: source, done: &done, total: total, damaged: &damaged, progress: progress)
+                let lost = try Self.copyReading(from: source.directory, to: source.target) { try source.lease.master() }
+                if lost > 0 { damaged.append(source.main ? "Saved web pages (\(lost))" : "Second library file") }
                 try FileSystemSupport.synchronizeDirectory(source.target)
             }
             try Self.sealStage(staging, index: index)

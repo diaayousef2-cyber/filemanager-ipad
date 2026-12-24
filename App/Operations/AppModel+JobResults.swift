@@ -9,9 +9,11 @@ extension AppModel {
     /// screen apply only while the job's library is still the one shown.
     func announce(_ job: FileJob, _ text: String, symbol: String, undo: UUID?) {
         job.outcome = text
+        // The window it was started in is gone: another one of the same library says it.
+        if windowClosed { center.window(privately: job.privateLibrary)?.announce(job, text, symbol: symbol, undo: undo); return }
         guard job.privateLibrary == inVault else { return }
         if !job.failures.isEmpty {
-            showToast(text + ". " + Format.count(job.failures.count, "item") + " could not be completed.", symbol: "exclamationmark.triangle.fill", actionTitle: "Review") { [weak self] in self?.operations.shown = true }
+            showToast(text + ". " + Format.count(job.failures.count, "item") + " could not be completed.", symbol: "exclamationmark.triangle.fill", actionTitle: "Review") { [weak self] in self?.operationsShown = true }
         } else if let undo {
             showToast(text, symbol: symbol, actionTitle: "Undo") { [weak self] in self?.undo(step: undo) }
         } else {

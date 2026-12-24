@@ -314,6 +314,9 @@ extension VaultStore {
                 defer { try? handle.close() }
                 try FileSystemSupport.synchronizeData(handle, at: output)
             }
+            // Saved web pages: one that cannot be read is left out and named, never a reason to give up the files.
+            let lostPages = try Self.copyReading(from: directory, to: target) { master }
+            if lostPages > 0 { report.incomplete = true; if counted { report.missing.append("Saved web pages (\(lostPages))") } }
             try FileSystemSupport.synchronizeDirectory(target)
         }
         try copyLibrary(from: source, to: staged, master: master, counted: true, prechecked: checkedMain)

@@ -39,7 +39,7 @@ struct SettingsTile: View {
         case .appearance: return AppearanceStore.shared.mode.title
         case .files: return "\(Int(model.tileSize)) pt"
         case .playback: return model.muteAllMedia ? "Muted" : nil
-        case .downloads: return model.downloads.badged ? "Busy" : nil
+        case .downloads: return model.downloads.badged(privately: model.inVault) ? "Busy" : nil
         case .storage: return StorageLook.shared.summary(of: model).map { Format.bytes($0.bytes) }
         case .security: return model.privacyTimeout.title
         case .duplicates, .backup, .device: return nil
@@ -57,7 +57,7 @@ private struct SettingsPicture: View {
             case .appearance: Windows()
             case .files: Tiles(size: model.tileSize, tint: page.tint)
             case .playback: SoundBars(muted: model.muteAllMedia, tint: page.tint)
-            case .downloads: Arriving(busy: model.downloads.badged, tint: page.tint)
+            case .downloads: Arriving(busy: model.downloads.badged(privately: model.inVault), tint: page.tint)
             case .storage: Shares(summary: StorageLook.shared.summary(of: model))
             case .duplicates: Twins(tint: page.tint)
             case .security: Ripples(active: true, tint: page.tint, rings: 2).overlay { Image(systemName: "lock.fill").font(.title2.weight(.semibold)).foregroundStyle(page.tint) }

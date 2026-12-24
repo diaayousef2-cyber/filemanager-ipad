@@ -16,7 +16,7 @@ for path in "$@"; do
   if [ -e "$path" ]; then mkdir -p "$(dirname "$work/$path")"; cp -r "$path" "$work/$path"; fi
 done
 # How a tour runs belongs to it: the only file of .github that is taken from here.
-cp .github/workflows/screens.yml "$work/.github/workflows/screens.yml"; cp scripts/tour.sh "$work/scripts/tour.sh"
+cp .github/workflows/screens.yml "$work/.github/workflows/screens.yml"; cp scripts/tour.sh scripts/simulator-device.sh "$work/scripts/"
 rm -rf "$work/audit" "$work/docs" "$work/.claude" "$work/report.txt"; find "$work" -name '*.md' -not -path '*/.git/*' -delete
 python - "$work" "$scope" <<'PY'
 import pathlib, sys
@@ -37,7 +37,7 @@ for try in 1 2 3 4 5 6 7 8; do
   sleep 60; gh run rerun "$id" -R $repo; sleep 20
 done
 echo "tour: $(gh run view "$id" -R $repo --json conclusion -q .conclusion)"
-for part in tour-build tour-look tour-units; do gh run download "$id" -R $repo -n $part -D "$out/$part" 2>/dev/null || true; done
+for part in tour-build look-0-boot look-1-plain look-2-still look-3-moving look-4-busy tour-units; do gh run download "$id" -R $repo -n $part -D "$out/$part" 2>/dev/null || true; done
 gh run download "$id" -R $repo -n tour -D "$out" || { echo "no pictures; build log:"; gh run view "$id" -R $repo --log-failed | tail -40; exit 4; }
 python - "$out" <<'PY'
 # Gives the pictures the names of their steps, and prints compile errors and missing controls.

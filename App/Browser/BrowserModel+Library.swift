@@ -40,7 +40,7 @@ extension BrowserModel {
     /// end). Only this browser's own drags count; a folder dropped into itself is simply put back.
     @discardableResult
     func dropBookmarks(_ drags: [BookmarkDrag], in parent: UUID?, atListed index: Int?) -> Bool {
-        guard browsingAvailable, !drags.isEmpty, drags.allSatisfy({ $0.owner == tabDragToken }),
+        guard browsingAvailable, !drags.isEmpty, drags.allSatisfy({ $0.owner == common.token }),
               !bookmarks.path(to: parent).contains(where: { item in drags.contains { $0.id == item.id } }) else { return false }
         return editBookmarks { try $0.place(drags.map(\.id), in: parent, atListed: index) } != nil
     }
@@ -48,6 +48,13 @@ extension BrowserModel {
     func deleteBookmarks(_ ids: Set<UUID>) { editBookmarks { try $0.remove(ids) } }
 
     // MARK: History and browsing data
+
+    /// A page was chosen from the suggestions for what was typed: next time it comes first for the same letters.
+    func noteChoice(typed: String, address: String) {
+        guard !incognito else { return }
+        if history.choose(typed: typed, address: address, session: selectedSession) { pendingChoice = nil; save(.history) }
+        else { pendingChoice = (typed, address, selectedSession) }
+    }
 
     func deleteHistory(_ ids: Set<UUID>) {
         history.remove(ids: ids)
@@ -57,7 +64,7 @@ extension BrowserModel {
     /// Clears the current session's history from `since` on (nil: all of it).
     func clearHistory(since: Date? = nil) {
         history.remove(session: selectedSession, since: since)
-        clearRecentlyClosed(selectedSession, since: since)
+        for browser in family { browser.clearRecentlyClosed(selectedSession, since: since) }
         if !incognito { save(.history) }
     }
 
@@ -76,7 +83,7 @@ extension BrowserModel {
         for profile in unique {
             if clearHistory {
                 history.remove(session: profile, since: since)
-                clearRecentlyClosed(profile, since: since)
+                for browser in family { browser.clearRecentlyClosed(profile, since: since) }
             }
             if siteData {
                 trustExceptions[profile] = nil
@@ -97,9 +104,10 @@ extension BrowserModel {
             HistoryPictures.removeAll()
             if since == nil, !preferences.shield.learned.isEmpty { changeShieldSettings { $0.learned = [:] } }
         }
-        snapshots.removeAll()
-        if browsingAvailable, siteData, unique.contains(selectedSession) {
-            for id in visibleTabs where pageURL(id) != nil { reload(id) }
+        for browser in family {
+            browser.snapshots.removeAll()
+            guard browser.browsingAvailable, siteData, unique.contains(browser.selectedSession) else { continue }
+            for id in browser.visibleTabs where browser.pageURL(id) != nil { browser.reload(id) }
         }
     }
 
@@ -140,8 +148,8 @@ extension BrowserModel {
         }
         finishVaultPurge(pending, profile: profile)
         let rule = BrowserStoragePurge(hosts: hosts)
-        if browsingAvailable, selectedSession == profile {
-            for id in visibleTabs where pageURL(id)?.host.map(rule.matches) == true { reload(id) }
+        for browser in family where browser.browsingAvailable && browser.selectedSession == profile {
+            for id in browser.visibleTabs where browser.pageURL(id)?.host.map(rule.matches) == true { browser.reload(id) }
         }
     }
 }

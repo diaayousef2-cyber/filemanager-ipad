@@ -108,7 +108,9 @@ import FileManagerCore
         }
         var playbackState = playbackState
         // A picture opened beside audible media starts quiet; its speaker button gives it sound.
-        if asPicture, items.values.contains(where: { $0.playback?.playing == true && $0.playback?.audible == true }) { playbackState.edits.muted = true }
+        if asPicture, app.center.openWindows.contains(where: { $0.stage.heard }) { playbackState.edits.muted = true }
+        // A player opened in this window takes the sound from the other windows; their speaker buttons give it back.
+        else if !asPicture, file.entry.kind != .image { for window in app.center.openWindows where window !== app { window.stage.quiet() } }
         let item = MediaItem(id: id ?? UUID(), file: file, state: playbackState, vault: vault, queue: queue.isEmpty ? [file.entry] : queue, playlistID: playlist)
         if !asPicture {
             // It grows out of what was tapped; a document that opens next must not.
@@ -153,6 +155,10 @@ import FileManagerCore
         } else { teardown(item) }
         if items.isEmpty { stopTicker(); live.shelfOpen = false; revealing = false }
     }
+
+    /// Something plays with sound.
+    var heard: Bool { items.values.contains { $0.playback?.playing == true && $0.playback?.audible == true } }
+    func quiet() { for item in items.values where item.playback?.playing == true { item.playback?.mute() } }
 
     func closeAll() {
         spreads = [:]

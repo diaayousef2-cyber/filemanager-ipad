@@ -69,6 +69,7 @@ extension AppModel {
                 self.notice = "The transfer stopped: " + FileJob.message(error) + " It can be resumed from Operations."
             }
             self.refreshSoon()
+            self.center.everyWindow { if $0 !== self { $0.refreshSoon() } }
         })
     }
 

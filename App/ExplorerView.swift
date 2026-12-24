@@ -90,7 +90,7 @@ private struct ExplorerChrome: ViewModifier {
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             // Only while something downloads or needs a look.
-            if model.downloads.badged { ToolbarItem(placement: .topBarTrailing) { DownloadsPanelButton() } }
+            if model.downloads.badged(privately: model.inVault) { ToolbarItem(placement: .topBarTrailing) { DownloadsPanelButton() } }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 AlbumToolbarButton()
                 PictureGroupsToolbarButton()

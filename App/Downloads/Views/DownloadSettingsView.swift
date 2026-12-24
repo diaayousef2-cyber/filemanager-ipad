@@ -39,29 +39,29 @@ struct DownloadSettingsView: View {
     private var place: some View {
         Section {
             Button { choosing = true } label: {
-                RowLabel(center.vaultOpen ? "Private download folder" : "Download folder", symbol: center.vaultOpen ? "lock.shield" : "folder", tint: .teal, value: folderName).contentShape(Rectangle())
+                RowLabel(app.inVault ? "Private download folder" : "Download folder", symbol: app.inVault ? "lock.shield" : "folder", tint: .teal, value: folderName).contentShape(Rectangle())
             }
             .foregroundStyle(.primary).accessibilityIdentifier("downloads.folder").setting("downloads.folder")
-            if center.vaultOpen ? center.vaultFolder?.id != nil : center.settings.publicFolder != "Downloads" {
+            if app.inVault ? center.vaultFolder?.id != nil : center.settings.publicFolder != "Downloads" {
                 Button("Use the Downloads Folder", systemImage: "arrow.uturn.backward") {
-                    if center.vaultOpen { center.setVaultFolder(nil) } else { center.change { $0.publicFolder = "Downloads" } }
+                    if app.inVault { center.setVaultFolder(nil) } else { center.change { $0.publicFolder = "Downloads" } }
                 }
             }
             Toggle(isOn: binding(\.organizeByKind)) { RowLabel("Sort into folders by kind", symbol: "square.grid.3x3.square", tint: .orange) }
                 .accessibilityIdentifier("downloads.organize").setting("downloads.organize")
-            if !center.vaultOpen {
+            if !app.inVault {
                 NavigationLink { DownloadRulesView(center: center) } label: {
                     RowLabel("Folders for sites and kinds", symbol: "arrow.triangle.branch", tint: .indigo, value: center.settings.rules.isEmpty ? "None" : center.settings.rules.count.formatted())
                 }
                 .accessibilityIdentifier("downloads.rules").setting("downloads.rules")
             }
         } header: { Text("Where Downloads Go") } footer: {
-            Text(center.vaultOpen ? "While the private library is open, everything you download is saved inside it, in this folder (made when needed)."
+            Text(app.inVault ? "While the private library is open, everything you download is saved inside it, in this folder (made when needed)."
                  : "Sorting puts files into Videos, Music, Pictures, Documents, Compressed, Apps and General. A folder chosen for one download always comes first, then the folders for sites and kinds.")
         }
     }
     private var folderName: String {
-        if center.vaultOpen { return center.vaultFolder?.name ?? "Downloads" }
+        if app.inVault { return center.vaultFolder?.name ?? "Downloads" }
         return center.settings.publicFolder.split(separator: "/").joined(separator: " › ")
     }
 
@@ -118,7 +118,7 @@ struct DownloadSettingsView: View {
             SettingToggle("Keep the screen on while downloading", symbol: "sun.max.fill", isOn: binding(\.keepAwake)).accessibilityIdentifier("downloads.awake")
             SettingToggle("Notify when a download finishes", symbol: "bell.badge.fill", isOn: binding(\.notifyWhenDone)).accessibilityIdentifier("downloads.notify")
         } header: { Text("While You Are Away") } footer: {
-            Text("Downloads and long file jobs go on after you leave the app or turn the screen off, as long as iPadOS allows; Device Capabilities shows how it does here. Whatever is stopped continues where it was." + (center.vaultOpen ? " Private downloads stop when the library locks, and never show their names." : ""))
+            Text("Downloads and long file jobs go on after you leave the app or turn the screen off, as long as iPadOS allows; Device Capabilities shows how it does here. Whatever is stopped continues where it was." + (app.inVault ? " Private downloads stop when the library locks, and never show their names." : ""))
         }
     }
 

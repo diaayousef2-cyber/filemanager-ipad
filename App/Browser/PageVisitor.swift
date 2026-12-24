@@ -12,8 +12,12 @@ import FileManagerCore
     private var links: [MediaLink] = [], captions: [ExtractedSubtitle] = []
     private var protection: String?, player = false
     private var changed = Date(), failure: Error?, loaded = false, ended = false
+    /// The address turned out to be a file.
+    private var file = false
     private let begun = Date()
     private var moves = 0
+    /// When its last document had loaded.
+    private var arrived = Date()
 
     /// What videos a page has. Waits until its player has shown where they come from.
     static func read(_ visit: PageVisit, in model: BrowserModel) async throws -> PageFindings {
@@ -32,7 +36,44 @@ import FileManagerCore
         }
     }
 
-    private init(_ visit: PageVisit, model: BrowserModel, from: Double?, collector: PlayerCollector?) async throws {
+    /// Hands over a page once it has loaded and come to rest, for as long as `body` works with it. Its players stay still.
+    static func hold<Value>(_ visit: PageVisit, in model: BrowserModel, progress: (Double) -> Void, _ body: (WKWebView) async throws -> Value) async throws -> Value {
+        let visitor = try await PageVisitor(visit, model: model, from: nil, collector: nil, still: true)
+        defer { visitor.close() }
+        visitor.view.load(URLRequest(url: visit.page))
+        while true {
+            try await Task.sleep(for: .milliseconds(200))
+            guard model.browsingAvailable else { throw FMError.locked }
+            if let failure = visitor.failure { throw failure }
+            if visitor.file { throw FMError.unsupported("This address is a file, not a page. Download it instead.") }
+            progress(visitor.view.estimatedProgress)
+            let time = Date().timeIntervalSince(visitor.begun)
+            if visitor.loaded, Date().timeIntervalSince(visitor.arrived) > 0.6 { break }
+            // Something small that never arrives must not keep a page that is there.
+            if time > 25 {
+                guard visitor.view.url != nil, visitor.view.estimatedProgress > 0.4 else { throw URLError(.timedOut) }
+                break
+            }
+        }
+        return try await body(visitor.view)
+    }
+
+    /// The compiled lists the browser would use for this page.
+    static func installLists(for page: URL, session: UUID, of model: BrowserModel, in controller: WKUserContentController) {
+        model.ensureShield()
+        let privately = model.profile(session)?.incognito == true
+        let effective = model.effectiveShield(for: page, privately: privately)
+        guard effective.shields else { return }
+        let kinds = BrowserModel.listKinds(effective)
+        for entry in model.shield.installableLists where kinds.contains(entry.kind) { controller.add(entry.list) }
+    }
+    /// Pages work fully only in a window: this one lies behind everything the app shows.
+    static func placeBehind(_ view: WKWebView) {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        (windows.first(where: \.isKeyWindow) ?? windows.first)?.insertSubview(view, at: 0)
+    }
+
+    private init(_ visit: PageVisit, model: BrowserModel, from: Double?, collector: PlayerCollector?, still: Bool = false) async throws {
         let session = visit.session ?? model.selectedSession
         guard model.browsingAvailable, let store = model.dataStore(for: session) else { throw FMError.locked }
         await model.awaitProfileCookies(session)
@@ -44,7 +85,7 @@ import FileManagerCore
         configuration.applicationNameForUserAgent = BrowserIdentity.desktopName
         configuration.allowsInlineMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = false
-        configuration.mediaTypesRequiringUserActionForPlayback = []
+        configuration.mediaTypesRequiringUserActionForPlayback = still ? .all : []
         configuration.dataDetectorTypes = []
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop
         let effective = model.effectiveShield(for: visit.page, privately: false), controller = configuration.userContentController
@@ -52,11 +93,8 @@ import FileManagerCore
         world.refusesPasskeys = true
         world.defended = effective.shields && effective.antiAdblock
         controller.addUserScript(ShieldScripts.pageWorld(world))
-        controller.addUserScript(ShieldScripts.player(capture: collector != nil, from: from ?? 0))
-        if effective.shields {
-            let kinds = BrowserModel.listKinds(effective)
-            for entry in model.shield.installableLists where kinds.contains(entry.kind) { controller.add(entry.list) }
-        }
+        if !still { controller.addUserScript(ShieldScripts.player(capture: collector != nil, from: from ?? 0)) }
+        Self.installLists(for: visit.page, session: session, of: model, in: controller)
         // Players choose the quality by the size they are shown in, never smaller than a page for computers.
         let lines = min(2160, max(1152, visit.height ?? 2160)), height = CGFloat(lines) / max(1, UITraitCollection.current.displayScale)
         view = WKWebView(frame: CGRect(x: 0, y: 0, width: max(1024, height * 16 / 9), height: height), configuration: configuration)
@@ -67,9 +105,7 @@ import FileManagerCore
         view.navigationDelegate = self
         view.isUserInteractionEnabled = false
         view.accessibilityElementsHidden = true
-        // Players load only in a page that is in a window: it lies behind everything the app shows.
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        (windows.first(where: \.isKeyWindow) ?? windows.first)?.insertSubview(view, at: 0)
+        Self.placeBehind(view)
     }
 
     private func close() {
@@ -148,13 +184,14 @@ extension PageVisitor: WKNavigationDelegate {
             let kind = BrowserMediaKind.from(mime: response.response.mimeType)
             if kind != .other {
                 _ = BrowserModel.insert(MediaLink(url: url, kind: kind, title: url.lastPathComponent, page: nil, mime: response.response.mimeType, size: BrowserModel.resourceLength(response.response), priority: 22), into: &links)
-                loaded = true; return decisionHandler(.cancel)
+                loaded = true; file = true; return decisionHandler(.cancel)
             }
             if let http = response.response as? HTTPURLResponse, http.statusCode >= 400 { failure = HTTPStatusError(status: http.statusCode, retryAfter: nil) }
         }
+        if response.isForMainFrame, !response.canShowMIMEType { file = true }
         decisionHandler(response.canShowMIMEType ? .allow : .cancel)
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true; changed = max(changed, Date().addingTimeInterval(-8)) }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true; arrived = Date(); changed = max(changed, Date().addingTimeInterval(-8)) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { stopped(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { stopped(error) }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failure = failure ?? URLError(.networkConnectionLost) }

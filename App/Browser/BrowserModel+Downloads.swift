@@ -345,7 +345,7 @@ extension BrowserModel {
 
     /// Cookies of a profile of this browser.
     func cookies(for session: UUID?) async -> [HTTPCookie] {
-        guard let session, sessions.contains(where: { $0.id == session }) else { return [] }
+        guard let session, profile(session) != nil else { return [] }
         guard let store = dataStore(for: session)?.httpCookieStore else { return [] }
         await awaitProfileCookies(session)
         return await Self.cookies(from: store)
@@ -392,11 +392,11 @@ extension BrowserModel {
         else { staging = try await downloads.publicWebDestination(id, name: filename, source: original?.url) }
         guard webTransfers[key]?.item == id else { throw CancellationError() }
         active.staging = staging
-        active.meter = Task { [weak self, weak download] in
+        active.meter = Task { [weak downloads, weak download] in
             while !Task.isCancelled {
-                guard let progress = download?.progress, let self else { return }
+                guard let progress = download?.progress, let downloads else { return }
                 let done = max(0, progress.completedUnitCount), total = max(0, progress.totalUnitCount)
-                self.downloads?.externalProgress(id, received: done, total: total > 0 ? total : nil)
+                downloads.externalProgress(id, received: done, total: total > 0 ? total : nil)
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             }
         }
@@ -424,6 +424,9 @@ extension BrowserModel {
 
     /// Starts a request through WebKit when the server refused the download engine.
     func startWebKitDownload(_ request: URLRequest, session: UUID?, media: Bool = false) -> Bool {
+        // A page of that session, in whichever window it is.
+        if let owner = family.first(where: { browser in browser.sessions.contains { $0.id == session && $0.tabs.contains { browser.views[$0.id] != nil } } }) ??
+            family.first(where: { $0.sessions.contains { $0.id == session } }), owner !== self { return owner.startWebKitDownload(request, session: session, media: media) }
         guard let url = request.url, let session, let profile = sessions.first(where: { $0.id == session }),
               let tab = profile.selected ?? profile.tabs.first?.id,
               let view = liveWebView(tab), let delegate = delegates[tab] else { return false }

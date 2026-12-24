@@ -3,7 +3,7 @@ import WebKit
 import FileManagerCore
 
 enum BrowserPanel: String, Identifiable {
-    case sessions, bookmarks, history, media, downloads, settings, addBookmark, clearData, images, site, popups
+    case sessions, bookmarks, history, reading, media, downloads, settings, addBookmark, clearData, images, site, popups
     var id: Self { self }
     /// Opens out of its button; the others are sheets.
     var floating: Bool { self == .media || self == .downloads || self == .site }
@@ -54,6 +54,7 @@ struct BrowserView: View {
             .modifier(BrowserSurroundings(model: model, colorScheme: colorScheme, showFiles: showFiles))
             .coordinateSpace(name: "browserDrag")
             .background(Design.canvas)
+            .onAppear { model.common.front = model }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: presentationBinding(sheet, value: $sheet), onDismiss: showQueued) { request in
                 if request.available(in: model) { panelView(request.panel, close: { closeSheet(request.id) }) }
@@ -163,6 +164,7 @@ struct BrowserView: View {
 
     private var undoOffer: some View {
         ZStack {
+            if let reading = model.root.readingList, sheet == nil, overview == nil { ReadingUndoOffer(reading: reading) }
             if let batch = model.closedBatch, batch.session == model.selectedSession, overview == nil {
                 HStack(spacing: Design.Space.m) {
                     SymbolTile(symbol: "square.on.square.dashed", tint: model.tint)
@@ -250,6 +252,7 @@ struct BrowserView: View {
         case .sessions: BrowserSessionsPanel(model: model, close: close)
         case .bookmarks: BrowserBookmarksPanel(model: model, close: close)
         case .history: BrowserHistoryPanel(model: model, close: close)
+        case .reading: ReadingListPanel(model: model, reading: model.reading, close: close)
         case .settings: BrowserSettingsPanel(model: model, close: close)
         case .addBookmark: BookmarkEditor(model: model, existing: model.bookmark(for: model.selectedTab), close: close)
         case .clearData: BrowsingDataView(model: model, close: close)

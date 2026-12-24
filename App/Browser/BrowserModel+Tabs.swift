@@ -20,7 +20,7 @@ extension BrowserModel {
 
     /// Adds a tab, after `sibling` and the tabs already opened from the same page.
     func insertTab(_ tab: BrowserTab, after sibling: UUID? = nil, select: Bool = true) {
-        guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
+        guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
         var offset = sibling.flatMap { id in tabs.firstIndex(where: { $0.id == id }).map { $0 + 1 } } ?? tabs.endIndex
         if let opener = tab.opener {
             while offset < tabs.count, tabs[offset].opener == opener { offset += 1 }
@@ -88,6 +88,8 @@ extension BrowserModel {
             session.split = value
         }
         session.selected = id
+        // A tab used here stays here, also when the window it came from returns.
+        for index in session.tabs.indices where session.tabs[index].id == id && session.tabs[index].window != nil { session.tabs[index].window = nil }
         land(on: id)
         sessions[sessionIndex] = session
         resetBars()
@@ -99,7 +101,7 @@ extension BrowserModel {
         guard var entry = tabs.first(where: { $0.id == id }) else { return }
         entry.id = UUID()
         entry.opener = nil
-        if let history = pageHistory(id), tabs.count < Self.tabLimit { keepInteraction(history, for: entry.id) }
+        if let history = pageHistory(id), hasRoom { keepInteraction(history, for: entry.id) }
         insertTab(entry, after: id)
     }
 

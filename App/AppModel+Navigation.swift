@@ -294,45 +294,9 @@ extension AppModel {
     }
     // MARK: Downloads
 
-    /// Connects the download center to the browsers and the explorer.
-    func configureDownloads() {
-        downloads.cookies = { [weak self] session in
-            guard let session else { return [] }
-            guard let self else { throw CancellationError() }
-            if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) {
-                return try await privateBrowser.downloadProfileCookies(for: session)
-            }
-            return try await self.browser.downloadProfileCookies(for: session)
-        }
-        downloads.webFallback = { [weak self] request, session, media in
-            guard let self else { return false }
-            if let privateBrowser = self.privateBrowser, privateBrowser.sessions.contains(where: { $0.id == session }) { return privateBrowser.startWebKitDownload(request, session: session, media: media) }
-            return self.browser.startWebKitDownload(request, session: session, media: media)
-        }
-        downloads.pageReader = { [weak self] visit in
-            guard let browser = visit.privately ? self?.privateBrowser : self?.browser else { throw FMError.locked }
-            return try await PageVisitor.read(visit, in: browser)
-        }
-        downloads.pagePlayer = { [weak self] visit, from, collector in
-            guard let browser = visit.privately ? self?.privateBrowser : self?.browser else { throw FMError.locked }
-            try await PageVisitor.play(visit, from: from, into: collector, in: browser)
-        }
-        downloads.connectSystem()
-        downloads.holdLost = { [weak self] in self?.backgroundHoldLost() }
-        downloads.follower = { [weak self] item, action in self?.followDownload(item, action) }
-        downloads.opener = { [weak self] item in self?.openDownload(item) }
-        downloads.revealer = { [weak self] item in self?.revealDownload(item) }
-        downloads.pageOpener = { [weak self] page in
-            guard let self else { return }
-            let browser = self.activeBrowser
-            if self.destination != .browser { self.openBrowser() }
-            if browser.usesStartPage { browser.loadPage(page) } else { browser.newTab(url: page) }
-        }
-    }
-
     /// What was asked for once a file is there. Only in front, and only in the library it was saved to.
-    private func followDownload(_ item: DownloadItem, _ action: DownloadAfterwards) {
-        guard item.isPrivate == inVault, inactiveSince == nil else { return }
+    func followDownload(_ item: DownloadItem, _ action: DownloadAfterwards) {
+        guard item.isPrivate == inVault else { return }
         switch action {
         case .nothing: break
         case .open: openDownload(item)

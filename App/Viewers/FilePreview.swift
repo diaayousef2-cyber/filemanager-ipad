@@ -20,6 +20,12 @@ struct FilePreview: View {
         }
         .confirmation($question)
         .message("Not Saved", $draft.problem)
+        .onChange(of: draft.clash) { _, clash in
+            guard clash else { return }
+            draft.clash = false
+            question = Confirmation("Save your text as a copy?", message: "“" + file.entry.displayedName + "” was changed in another window or app while you were editing. A copy keeps both versions; nothing is overwritten.",
+                                    action: "Save as a Copy", destructive: false) { draft.saveCopy(model) }
+        }
         .onDisappear { model.previewDisappeared(file) }
     }
 

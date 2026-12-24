@@ -96,6 +96,7 @@ struct BrowserStartPage: View {
         FilledGrid(minimum: 170) {
             let saved = model.bookmarks.items.count { !$0.isFolder }
             tile("Bookmarks", symbol: "book.fill", tint: Design.Topic.documents.color, fact: saved > 0 ? saved.formatted() : nil) { present(.bookmarks) }
+            StartReadingTile(reading: model.reading) { present(.reading) }
             if !model.incognito { tile("History", symbol: "clock.fill", tint: Design.Topic.tools.color.mix(with: Design.Topic.music.color, by: 0.6), fact: nil) { present(.history) } }
             StartDownloadsTile(model: model) { present(.downloads) }
         }
@@ -134,6 +135,22 @@ struct BrowserStartPage: View {
     private func row(_ title: String, address: String, sign: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { SiteRow(icons: model.icons, address: address, title: title) { RowSign(sign) } }
             .buttonStyle(.pressCard).hovers()
+    }
+}
+
+/// The reading list, with what is still to be read.
+private struct StartReadingTile: View {
+    let reading: ReadingList
+    let action: () -> Void
+    var body: some View {
+        let unread = reading.shelf.unread
+        Button(action: action) {
+            TopicTile(title: "Reading List", symbol: "eyeglasses", tint: Design.Topic.text.color, fact: unread > 0 ? "\(unread) unread" : nil)
+                .shimmer(!reading.progress.isEmpty)
+        }
+        .buttonStyle(.pressCard).hovers(.lift, radius: Design.Radius.card)
+        .accessibilityIdentifier("browser.startReading")
+        .task { await reading.prepare() }
     }
 }
 

@@ -5,7 +5,8 @@ import FileManagerCore
 // Sound, speed and controls of the videos on a page.
 
 extension BrowserModel {
-    func setGlobalMute(_ value: Bool) {
+    func setGlobalMute(_ value: Bool) { for browser in family { browser.muteEverything(value) } }
+    private func muteEverything(_ value: Bool) {
         globallyMuted = value
         let script = BrowserMediaScript.call("mute", value ? "true" : "false")
         for (id, view) in views {

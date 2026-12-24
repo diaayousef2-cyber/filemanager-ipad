@@ -23,6 +23,8 @@ enum BrowserChecks {
         bookmarkFuzz(seed: seed &+ 6, cases: max(400, cases / 100))
         historyFuzz(seed: seed &+ 7, cases: max(400, cases / 100))
         suggestionChecks(seed: seed &+ 8, cases: max(1_000, cases / 50))
+        suggestionRanking()
+        if ProcessInfo.processInfo.environment["FM_BENCH"] != nil { suggestionBench() }
         decodingFuzz(seed: seed &+ 9, cases: max(1_000, cases / 50))
     }
 
@@ -596,9 +598,88 @@ enum BrowserChecks {
             let query = random.pick(["a", "ab", "b c", "z", "https", ".com/1"])
             let list = BrowserSuggestion.rank(query, tabs: [], bookmarks: tree.items, history: history.entries, limit: 6)
             check(list.count <= 6 && Set(list.map(\.id)).count == list.count, "bounded and unique")
-            let words = query.lowercased().split(separator: " ")
-            check(list.allSatisfy { item in words.allSatisfy { (item.title + item.address).lowercased().contains($0) } }, "every word matches")
+            check(Set(list.map { bare($0.address) }).count == list.count, "no address twice")
+            let words = bare(query).split(separator: " ")
+            check(list.allSatisfy { item in words.allSatisfy { (item.title + " " + item.address).lowercased().contains($0) } }, "every word matches")
+            // The same as looking at every page one by one, however the search takes its short cuts.
+            let every = Set(history.entries.filter { entry in words.allSatisfy { bare(entry.address).contains($0) || entry.title.lowercased().contains($0) } }.map(\.address))
+            let all = BrowserSuggestion.rank(query, tabs: [], bookmarks: [], history: history.entries, limit: 500)
+            check(words.isEmpty ? all.isEmpty : Set(all.map(\.address)) == every, "finds every page for \(query): \(all.count) of \(every.count)")
+            check(Array(all.prefix(3)) == BrowserSuggestion.rank(query, tabs: [], bookmarks: [], history: history.entries, limit: 3), "a short list is the start of the long one")
+            // Letter after letter in one address bar, as against each text by itself.
+            let index = BrowserSuggestion.Index(tabs: [], bookmarks: tree.items, history: history.entries)
+            var typed = ""
+            for letter in random.pick(["ab.com/1", "docs", "zz", "b com", "a.com/33"]) {
+                typed.append(letter)
+                check(index.rank(typed, limit: 5) == BrowserSuggestion.rank(typed, tabs: [], bookmarks: tree.items, history: history.entries, limit: 5), "typed on: \(typed)")
+            }
         }
+    }
+
+    private static func bare(_ text: String) -> String {
+        var text = text.lowercased()
+        for start in ["https://", "http://", "www."] where text.hasPrefix(start) { text.removeFirst(start.count) }
+        return text
+    }
+
+    static func suggestionRanking() {
+        let session = UUID(), other = UUID(), now = Date(timeIntervalSince1970: 1_800_000_000)
+        func visit(_ title: String, _ address: String, _ visits: Int, daysAgo: Double = 1, session at: UUID? = nil) -> HistoryEntry {
+            HistoryEntry(title: title, address: address, date: now.addingTimeInterval(-daysAgo * 86_400), session: at ?? session, visits: visits)
+        }
+        func order(_ query: String, _ entries: [HistoryEntry], tabs: [BrowserSuggestion.OpenTab] = [], bookmarks: [BrowserBookmark] = []) -> [String] {
+            BrowserSuggestion.Index(tabs: tabs, bookmarks: bookmarks, history: entries, session: session, now: now).rank(query).map(\.address)
+        }
+        let middle = visit("Plain", "https://a.com/swift", 900), word = visit("Learn Swift", "https://b.com/", 50), host = visit("Home", "https://swift.org/", 1, daysAgo: 300)
+        check(order("swift", [middle, word, host]) == [host, word, middle].map(\.address), "host name, then a title's word, then the middle")
+        check(order("sw", [visit("", "https://sw-old.com/", 40, daysAgo: 60), visit("", "https://sw-new.com/", 12), visit("", "https://sw-once.com/", 1)]) == ["https://sw-new.com/", "https://sw-old.com/", "https://sw-once.com/"], "often and lately")
+        check(order("swift", [host, visit("Theirs", "https://swift.com/", 99, session: other)]) == [host.address], "never another session's visits")
+        check(order("mail", [visit("", "https://xmail.com/", 90), visit("", "https://www.mail.com/", 1), visit("", "https://my.mail.net/", 1)]) == ["https://www.mail.com/", "https://my.mail.net/", "https://xmail.com/"], "a word of the host before the middle of one")
+        check(order("https://www.swift.org/", [host]) == [host.address] && order("https://www.swift.org", [host]) == [host.address] && order("cafe grosse", [visit("Café Größe", "https://c.de/", 1)]).count == 1, "typed in full; accents")
+        // One page under four addresses keeps the chip of its tab, its visits together and every title.
+        let tab = UUID(), page = ["http://www.one.com/a/", "https://one.com/a", "http://one.com/a", "https://www.ONE.com/a/"]
+        let merged = BrowserSuggestion.Index(tabs: [(id: tab, title: "Open", address: page[0])], bookmarks: [BrowserBookmark(title: "Kept", address: page[1], parent: nil)],
+                                             history: [visit("Seen", page[2], 3), visit("Seen", page[3], 3), visit("Case", "https://one.com/A", 1)], now: now)
+        check(merged.count == 2 && merged.rank("one").map(\.source) == [.tab(tab), .history] && merged.rank("kept").first?.source == .tab(tab) && merged.rank("seen").first?.address == page[0], "one row for one page")
+        // Chosen before.
+        var history = BrowsingHistory()
+        for (title, address) in [("One", "https://github.com/one"), ("Two", "https://github.com/two"), ("Three", "https://github.com/three")] {
+            for _ in 0..<(title == "Three" ? 1 : 9) { history.record(title: title, address: address, session: session, date: now) }
+        }
+        func first(_ text: String) -> String? { BrowserSuggestion.rank(text, tabs: [], bookmarks: [], history: history.entries).first?.title }
+        check(first("git") != "Three" && history.choose(typed: " Git ", address: "http://www.github.com/three/", session: session), "a choice is noted at its page")
+        check(first("git") == "Three" && first("gi") == "Three" && first("gith") != "Three", "it comes first for the same letters, and on the way to them")
+        history.record(title: "Three", address: "https://github.com/three", session: session, date: now.addingTimeInterval(1))
+        check(first("git") == "Three", "a visit keeps it")
+        check((try? JSONDecoder().decode(BrowsingHistory.self, from: JSONEncoder().encode(history))) == history, "and it is saved")
+        check(history.choose(typed: "git", address: "https://github.com/one", session: session) && first("git") == "One" && history.entries.filter { $0.typed != nil }.count == 1, "the last choice counts")
+        check(!history.choose(typed: "git", address: "https://nowhere.com/", session: session) && !history.choose(typed: "git", address: "https://github.com/one", session: other), "only a page of this session")
+        history.remove(session: session, since: nil)
+        check(history.entries.isEmpty, "choices go with the history")
+        let old = Data("[{\"id\":\"\(UUID().uuidString)\",\"title\":\"Old\",\"address\":\"https://old.com/\",\"date\":1,\"session\":\"\(session.uuidString)\",\"visits\":2}]".utf8)
+        check((try? JSONDecoder().decode(BrowsingHistory.self, from: old))?.entries.first?.typed == nil && (try? JSONDecoder().decode(BrowsingHistory.self, from: old))?.entries.count == 1, "older history opens")
+    }
+
+    /// FM_BENCH=1: one keystroke with 200,000 visits, 5,000 bookmarks and 500 tabs.
+    static func suggestionBench() {
+        var random = Random(state: 7)
+        let words = "news video garden world recipe music swift apple review weather travel market photo forum library history build house river mountain quick simple guide open source science".split(separator: " ").map(String.init)
+        let hosts = (0..<9_000).map { random.pick(["www.", "", "m."]) + random.pick(words) + random.pick(words) + "\($0 % 700)." + random.pick(["com", "org", "net"]) }
+        func title() -> String { (0..<random.int(3...8)).map { _ in random.pick(words) }.joined(separator: " ").capitalized }
+        func address() -> String { "https://" + random.pick(hosts) + "/" + random.pick(words) + "/" + random.pick(words) + "-\(random.int(0...99_999_999))" }
+        let session = UUID(), clock = ContinuousClock()
+        let history = (0..<200_000).map { HistoryEntry(title: title(), address: address(), date: Date(timeIntervalSinceNow: -Double($0) * 60), session: session, visits: random.int(1...30)) }
+        let bookmarks = (0..<5_000).map { _ in BrowserBookmark(title: title(), address: address(), parent: nil) }, tabs = (0..<500).map { _ in (id: UUID(), title: title(), address: address()) }
+        var index: BrowserSuggestion.Index?, worst = Duration.zero, slowest = ""
+        let built = clock.measure { index = BrowserSuggestion.Index(tabs: tabs, bookmarks: bookmarks, history: history, session: session) }
+        for word in ["garden", "zzqx", "github.com/swift", "house river", "www.news", "ing"] {
+            var typed = ""
+            for letter in word { typed.append(letter); 
+                let spent = clock.measure { _ = index?.rank(typed, limit: 7) }
+                if spent > worst { worst = spent; slowest = typed }
+            }
+        }
+        print("Suggestions, 200,000 visits: prepared in \(built), slowest keystroke \(worst) (\(slowest))")
     }
 
     // MARK: Decoding

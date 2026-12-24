@@ -3,34 +3,29 @@ import XCTest
 @testable import FileManagerCore
 
 final class BrowserSuggestionIndexTests: XCTestCase {
-    func testSwitchAndVisitAreSeparateButCompetingVisitsKeepBestTitle() {
+    func testOnePageIsOfferedOnceAndKeepsTheChipOfItsTab() {
         let address = "https://example.test/document", tab = UUID(), session = UUID()
         let index = BrowserSuggestion.Index(tabs: [(id: tab, title: "Blue sky", address: address)], bookmarks: [
-            BrowserBookmark(title: "A blue thing", address: address, parent: nil),
-            BrowserBookmark(title: "Blue bookmark", address: address, parent: nil)
-        ], history: [HistoryEntry(title: "Blue visit", address: address, date: Date(), session: session, visits: 20)])
-        let expected = [BrowserSuggestion(title: "Blue sky", address: address, source: .tab(tab)),
-                        BrowserSuggestion(title: "Blue bookmark", address: address, source: .bookmark)]
-        XCTAssertEqual(index.rank("BLUE"), expected)
-        XCTAssertEqual(index.rank("blue", limit: 1), [expected[0]])
-        XCTAssertEqual(index.rank("blue", limit: 65), expected)
+            BrowserBookmark(title: "A green thing", address: "http://www.example.test/document/", parent: nil),
+            BrowserBookmark(title: "Blue bookmark", address: "https://example.test/other", parent: nil)
+        ], history: [HistoryEntry(title: "Red visit", address: address, date: Date(), session: session, visits: 20)])
+        let open = BrowserSuggestion(title: "Blue sky", address: address, source: .tab(tab))
+        XCTAssertEqual(index.count, 2)
+        XCTAssertEqual(index.rank("BLUE"), [open, BrowserSuggestion(title: "Blue bookmark", address: "https://example.test/other", source: .bookmark)])
+        XCTAssertEqual(index.rank("blue", limit: 1), [open])
+        XCTAssertEqual(index.rank("green"), [open])
+        XCTAssertEqual(index.rank("red"), [open])
         XCTAssertTrue(index.rank("", limit: 7).isEmpty)
         XCTAssertTrue(index.rank("blue", limit: -5).isEmpty)
     }
 
-    func testEveryRowStillMatchesAtZeroOrPartialBudgetAndPreservesStableOrdering() {
+    func testTextOutsideAsciiMatchesAndEqualPagesKeepTheirOrder() {
         let books = (0..<145).map { i in BrowserBookmark(title: "موسيقى DÍA \(i)", address: "https://www.site.test/collection/\(i)", parent: nil) }
-        let base = BrowserSuggestion.Index(tabs: [], bookmarks: books, history: [])
-        for bytes in [0, 13, 300, 4_096] {
-            let index = BrowserSuggestion.Index(tabs: [], bookmarks: books, history: [], maxFoldedBytes: bytes)
-            XCTAssertLessThanOrEqual(index.foldedByteCount, bytes)
-            for query in ["dÍA", " collection   موسيقى ", "site", "140", "absent"] {
-                for limit in [1, 7, 64, 65, 200] { XCTAssertEqual(index.rank(query, limit: limit), base.rank(query, limit: limit)) }
-            }
-            XCTAssertEqual(index.rank("collection د", limit: 3), [])
-            XCTAssertEqual(index.rank("موسيقى", limit: 3).map(\.title), Array(books.prefix(3)).map(\.title))
-            XCTAssertEqual(index.rank("140").first?.title, books[140].title)
-        }
+        let index = BrowserSuggestion.Index(tabs: [], bookmarks: books, history: [])
+        XCTAssertEqual(index.rank("collection د", limit: 3), [])
+        XCTAssertEqual(index.rank("موسيقى", limit: 3).map(\.title), Array(books.prefix(3)).map(\.title))
+        XCTAssertEqual(index.rank(" collection   dia ", limit: 200).count, 145)
+        XCTAssertEqual(index.rank("140").first?.title, books[140].title)
     }
 
     func testRevisitKeepsHistoryIdentityAndRecentLimitNeverLeaksAnotherProfile() {

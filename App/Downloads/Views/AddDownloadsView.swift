@@ -147,7 +147,7 @@ struct AddDownloadsView: View {
         }
     }
     private var folder: String {
-        if center.vaultOpen { return center.vaultFolder?.name ?? "Downloads" }
+        if app.inVault { return center.vaultFolder?.name ?? "Downloads" }
         return (center.settings.publicFolder as NSString).lastPathComponent + (center.settings.organizeByKind ? ", by kind" : "")
     }
 

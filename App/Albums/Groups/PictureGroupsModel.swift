@@ -41,75 +41,77 @@ struct PictureGroupWrite {
 extension AppModel {
     /// A library opened or closed: its groups are read again when next needed.
     func forgetPictureGroups() {
-        pictureGroupRead?.task.cancel(); pictureGroupRead = nil; pictureGroupOpenGeneration = UUID()
-        pictureGroupGeneration = UUID(); pictureGroups = []; pictureGroupsState = .unread; pictureGroupsShown = false
+        let shelf = shelf
+        shelf.groupRead?.task.cancel(); shelf.groupRead = nil; pictureGroupOpenGeneration = UUID()
+        shelf.groupGeneration = UUID(); shelf.groups = []; shelf.groupsState = .unread; pictureGroupsShown = false
     }
 
-    func loadPictureGroups(force: Bool = false) async {
-        let token = pictureGroupGeneration, privateMode = inVault
-        if let existing = pictureGroupRead, existing.generation == token { await existing.task.value; return }
-        guard force || pictureGroupsState == .unread || pictureGroupsState == .failed || pictureGroupsState == .loading else { return }
-        pictureGroupsState = .loading
-        let task = Task { [weak self] in
-            guard let self else { return }
-            await self.readPictureGroups(token: token, privateMode: privateMode)
-        }
-        pictureGroupRead = (token, task)
+    func loadPictureGroups(force: Bool = false) async { await loadPictureGroups(in: shelf, force: force) }
+    private func loadPictureGroups(in shelf: LibraryShelf, force: Bool) async {
+        let token = shelf.groupGeneration
+        if let existing = shelf.groupRead, existing.generation == token { await existing.task.value; return }
+        guard force || shelf.groupsState != .loaded else { return }
+        shelf.groupsState = .loading
+        let task = Task { await self.readPictureGroups(shelf, token: token) }
+        shelf.groupRead = (token, task)
         await task.value
-        if pictureGroupRead?.generation == token { pictureGroupRead = nil }
+        if shelf.groupRead?.generation == token { shelf.groupRead = nil }
     }
-    private func readPictureGroups(token: UUID, privateMode: Bool) async {
-        await pictureGroupSave?.value
-        guard token == pictureGroupGeneration, privateMode == inVault else { return }
+    private func readPictureGroups(_ shelf: LibraryShelf, token: UUID) async {
+        let privateMode = shelf.privately
+        await shelf.groupSave?.value
+        func current() -> Bool { token == shelf.groupGeneration && !shelf.closed }
+        guard current() else { return }
         do {
             // Groups remain usable even if an unrelated album document could not load.
             var session = privateAlbumSession
             if privateMode, session == nil { session = try await vault.metadataSession() }
             let groups = privateMode ? try await vault.pictureGroups() : try await publicPictureGroups.load()
-            guard token == pictureGroupGeneration, privateMode == inVault else { return }
-            if privateMode { privateAlbumSession = session }
-            pictureGroups = groups; pictureGroupsState = .loaded
+            guard current() else { return }
+            if privateMode, inVault { privateAlbumSession = session }
+            shelf.groups = groups; shelf.groupsState = .loaded
             if !privateMode, await publicPictureGroups.takeRepair() {
                 notice = "Some picture groups could not be read. " + Format.count(groups.count, "group") + " could, and a copy of the damaged list was kept."
             }
         } catch {
-            guard token == pictureGroupGeneration, privateMode == inVault else { return }
-            pictureGroupsState = .failed; notice = "Picture groups could not be read: " + error.localizedDescription
+            guard current() else { return }
+            shelf.groupsState = .failed; notice = "Picture groups could not be read: " + error.localizedDescription
         }
     }
 
-    /// Saves the whole list; the screen shows `next` at once. Never saves over data that could not
+    /// Saves the whole list; every window of the library shows `next` at once. Never saves over data that could not
     /// be read.
-    func savePictureGroups(_ next: [PictureGroup]) {
-        guard pictureGroupsState == .loaded else {
-            if pictureGroupsState == .failed { notice = "The saved picture groups could not be verified, so nothing was changed. Back up the library before trying again." }
+    func savePictureGroups(_ next: [PictureGroup]) { savePictureGroups(next, in: shelf) }
+    private func savePictureGroups(_ next: [PictureGroup], in shelf: LibraryShelf) {
+        guard shelf.groupsState == .loaded else {
+            if shelf.groupsState == .failed { notice = "The saved picture groups could not be verified, so nothing was changed. Back up the library before trying again." }
             return
         }
-        let privateMode = inVault, session = privateAlbumSession
-        guard next != pictureGroups, !privateMode || session != nil else { return }
-        pictureGroupGeneration = UUID()
-        pictureGroups = next
-        pendingPictureGroupWrite = PictureGroupWrite(groups: next, privateMode: privateMode, session: session, generation: pictureGroupGeneration, epoch: epoch)
-        guard pictureGroupSave == nil else { return }
-        pictureGroupSave = Task { await self.drainPictureGroupWrites() }
+        let privateMode = shelf.privately, session = privateMode ? privateAlbumSession : nil
+        guard next != shelf.groups, !shelf.closed, !privateMode || session != nil else { return }
+        shelf.groupGeneration = UUID()
+        shelf.groups = next
+        shelf.pendingGroups = PictureGroupWrite(groups: next, privateMode: privateMode, session: session, generation: shelf.groupGeneration, epoch: epoch)
+        guard shelf.groupSave == nil else { return }
+        shelf.groupSave = Task { await self.drainPictureGroupWrites(shelf) }
     }
 
-    private func drainPictureGroupWrites() async {
-        defer { pictureGroupSave = nil }
-        while let write = pendingPictureGroupWrite {
-            pendingPictureGroupWrite = nil
+    private func drainPictureGroupWrites(_ shelf: LibraryShelf) async {
+        defer { shelf.groupSave = nil }
+        while let write = shelf.pendingGroups {
+            shelf.pendingGroups = nil
             do {
                 if write.privateMode { try await vault.savePictureGroups(write.groups, session: write.session) }
                 else { try await publicPictureGroups.save(write.groups) }
             } catch {
-                guard write.generation == pictureGroupGeneration, write.epoch == epoch, write.privateMode == inVault else { continue }
+                guard write.generation == shelf.groupGeneration, !shelf.closed else { continue }
                 // The preceding optimistic revision need not have reached disk either. Recover
                 // the actual committed list (including external edits), never a guessed rollback.
                 let saved = write.privateMode ? try? await vault.pictureGroups() : try? await publicPictureGroups.load()
-                guard write.generation == pictureGroupGeneration, write.epoch == epoch, write.privateMode == inVault else { continue }
-                if let saved { pictureGroups = saved }
-                else { pictureGroupsState = .failed }
-                notice = FileJob.message(error)
+                guard write.generation == shelf.groupGeneration, !shelf.closed else { continue }
+                if let saved { shelf.groups = saved }
+                else { shelf.groupsState = .failed }
+                (windowClosed ? center.window(privately: write.privateMode) : self)?.notice = FileJob.message(error)
             }
         }
     }
@@ -287,21 +289,22 @@ extension AppModel {
     /// manager merges into its current optimistic snapshot, never an older disk read.
     func rebindPublicGroupOriginal(path: String, from old: PublicFileIdentity, to new: PublicFileIdentity) async throws {
         guard old != new else { return }
-        if !inVault, pictureGroupsState == .loaded {
-            guard let next = PictureGroups.rebind(pictureGroups, path: path, from: old, to: new) else { return }
-            savePictureGroups(next); await pictureGroupSave?.value
+        let shelf = center.publicShelf
+        if shelf.groupsState == .loaded {
+            guard let next = PictureGroups.rebind(shelf.groups, path: path, from: old, to: new) else { return }
+            savePictureGroups(next, in: shelf); await shelf.groupSave?.value
             // A failed optimistic save may have rolled back. Validate the actual
             // store, and repair it if still bound to the old identity.
-        } else { await pictureGroupSave?.value }
+        } else { await shelf.groupSave?.value }
         // Invalidate a load started before the replacement: its old snapshot
         // cannot later overwrite the repaired one.
-        let loading = !inVault && pictureGroupsState == .loading
-        if loading { pictureGroupGeneration = UUID(); pictureGroupsState = .unread }
-        let token = pictureGroupGeneration
+        let loading = shelf.groupsState == .loading
+        if loading { shelf.groupGeneration = UUID(); shelf.groupsState = .unread }
+        let token = shelf.groupGeneration
         let fixed = try await publicPictureGroups.rebind(path: path, from: old, to: new)
-        if !inVault, token == pictureGroupGeneration {
-            if let fixed, pictureGroupsState == .loaded || loading { pictureGroups = fixed; pictureGroupsState = .loaded }
-            else if loading { await loadPictureGroups(force: true) }
+        if token == shelf.groupGeneration {
+            if let fixed, shelf.groupsState == .loaded || loading { shelf.groups = fixed; shelf.groupsState = .loaded }
+            else if loading { await loadPictureGroups(in: shelf, force: true) }
         }
     }
 
@@ -310,10 +313,12 @@ extension AppModel {
         await relocatePictureGroups(using: PublicPathMap([(source, destination)]))
     }
     func relocatePictureGroups(using map: PublicPathMap) async {
-        let token = inVault ? nil : pictureGroupGeneration
-        await pictureGroupSave?.value
+        let shelf = center.publicShelf, token = shelf.groupGeneration
+        await shelf.groupSave?.value
         guard let next = try? await publicPictureGroups.relocate(using: map) else { return }
-        if let token, !inVault, token == pictureGroupGeneration, pictureGroupsState == .loaded { pictureGroups = next }
+        if token == shelf.groupGeneration, shelf.groupsState == .loaded { shelf.groups = next }
+        // Changed or being read meanwhile: read again rather than keep the old places.
+        else if shelf.groupsState != .unread { shelf.groupGeneration = UUID(); shelf.groupsState = .unread; await loadPictureGroups(in: shelf, force: true) }
     }
 }
 

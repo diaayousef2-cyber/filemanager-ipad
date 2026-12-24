@@ -23,6 +23,7 @@ enum DownloadSheet: Identifiable {
 struct DownloadsView: View {
     let center: DownloadCenter
     @ObservedObject var browser: BrowserModel
+    @Environment(\.privateRealm) private var privately
     @State private var filter = DownloadFilter.all
     @State private var category: DownloadCategory?
     @State private var sort = DownloadSort.newest
@@ -38,7 +39,7 @@ struct DownloadsView: View {
     @State private var asked: Confirmation?
 
     var body: some View {
-        let listing = DownloadListing(center.entries, privately: center.vaultOpen, filter: filter, category: category, query: query, sort: sort)
+        let listing = DownloadListing(center.entries, privately: privately, filter: filter, category: category, query: query, sort: sort)
         NavigationStack(path: $path) {
             list(listing)
                 .searchable(text: $query, prompt: "Name or site")
@@ -56,12 +57,12 @@ struct DownloadsView: View {
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             if center.pasted != nil, sheet == nil { sheet = .add }
         }
-        .onChange(of: center.vaultOpen) { selecting = false; selection = []; path = []; sheet = nil }
+        .onChange(of: privately) { selecting = false; selection = []; path = []; sheet = nil }
     }
 
     private var title: String {
         if selecting { return selection.isEmpty ? "Select Downloads" : Format.count(selection.count, "download") }
-        return center.vaultOpen ? "Private Downloads" : "Downloads"
+        return privately ? "Private Downloads" : "Downloads"
     }
     @ViewBuilder private func details(_ id: UUID) -> some View {
         if let entry = center.entry(id) { DownloadDetailsView(entry: entry, center: center, present: { sheet = $0 }) }
@@ -87,19 +88,19 @@ struct DownloadsView: View {
             .environment(\.editMode, .constant(selecting ? .active : .inactive))
             .motion(value: listing.all.map(\.id))
             .motion(value: center.refreshing)
-            .motion(value: center.notice)
+            .motion(value: center.notice(privately: privately))
     }
 
     @ViewBuilder private func content(_ listing: DownloadListing) -> some View {
         if !selecting {
             Section { addRow.listRowBackground(Design.panel) } footer: {
                 if center.entries.isEmpty {
-                    Text(center.vaultOpen ? "Downloads are saved inside the private library and never touch the public one." : "Paste any address. Unfinished downloads always continue where they stopped.")
+                    Text(privately ? "Downloads are saved inside the private library and never touch the public one." : "Paste any address. Unfinished downloads always continue where they stopped.")
                 }
             }
-            if center.summary.count > 0 { Section { DownloadsOverview(center: center) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
+            if center.summary(privately: privately).count > 0 { Section { DownloadsOverview(center: center) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
             if let id = center.refreshing, let entry = center.entry(id) { Section { refreshBanner(entry) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
-            if let notice = center.notice ?? browser.error {
+            if let notice = center.notice(privately: privately) ?? browser.error {
                 Section {
                     NoticeBanner(notice) { center.notice = nil; browser.error = nil }
                 }
@@ -216,14 +217,14 @@ struct DownloadsView: View {
                 Picker(selection: $sort) { ForEach(DownloadSort.allCases) { Text($0.rawValue).tag($0) } } label: { Label("Sort Finished", systemImage: "arrow.up.arrow.down") }.pickerStyle(.menu)
             }
             Section {
-                Button("Pause All", systemImage: "pause.circle", action: center.pauseAll).disabled(listing.running.isEmpty && listing.waiting.isEmpty)
-                Button("Resume All", systemImage: "play.circle", action: center.resumeAll).disabled(listing.stopped.isEmpty)
-                Button("Clear Finished", systemImage: "checkmark.circle.badge.xmark", action: center.clearFinished).disabled(listing.finished.isEmpty)
+                Button("Pause All", systemImage: "pause.circle", action: { center.pauseAll(privately: privately) }).disabled(listing.running.isEmpty && listing.waiting.isEmpty)
+                Button("Resume All", systemImage: "play.circle", action: { center.resumeAll(privately: privately) }).disabled(listing.stopped.isEmpty)
+                Button("Clear Finished", systemImage: "checkmark.circle.badge.xmark", action: { center.clearFinished(privately: privately) }).disabled(listing.finished.isEmpty)
             }
             Section {
                 SpeedLimitMenu(center: center)
-                Button("Dark Screen", systemImage: "moon.fill") { dark = true }.disabled(center.summary.count == 0)
-                if !center.vaultOpen { Button("Statistics", systemImage: "chart.bar") { sheet = .statistics } }
+                Button("Dark Screen", systemImage: "moon.fill") { dark = true }.disabled(center.summary(privately: privately).count == 0)
+                if !privately { Button("Statistics", systemImage: "chart.bar") { sheet = .statistics } }
                 Button("Download Settings", systemImage: "gearshape") { sheet = .settings }
             }
         } label: { Label("Download options", systemImage: "ellipsis") }
@@ -239,7 +240,7 @@ struct DownloadsView: View {
                 Button("Start Later…", systemImage: "clock") { sheet = .startAt(ids) }
                 Button("Move to Top", systemImage: "arrow.up.to.line") { center.moveToTop(ids); finish() }
                 Menu("Priority") { ForEach(DownloadPriority.allCases.reversed()) { priority in Button(priority.title) { center.setPriority(priority, for: ids); finish() } } }
-                if !center.vaultOpen {
+                if !privately {
                     // One on each line: the same list can be pasted or loaded from a file again.
                     let addresses = ids.compactMap { center.entry($0)?.item.source?.absoluteString }.joined(separator: "\n")
                     Button("Copy Addresses", systemImage: "doc.on.doc") { UIPasteboard.general.string = addresses; finish() }
@@ -287,10 +288,11 @@ struct DownloadsView: View {
 /// All running downloads together: how far, how fast, how long, and the switches for all of them.
 private struct DownloadsOverview: View {
     let center: DownloadCenter
+    @Environment(\.privateRealm) private var privately
     /// The speed of the last minute, a sample a second while the list is open.
     @State private var speeds: [Double] = []
     var body: some View {
-        let summary = center.summary, stopped = summary.running == 0, tint = stopped ? Design.Topic.calm.color : Design.Topic.downloads.color
+        let summary = center.summary(privately: privately), stopped = summary.running == 0, tint = stopped ? Design.Topic.calm.color : Design.Topic.downloads.color
         VStack(alignment: .leading, spacing: Design.Space.m) {
             HStack(spacing: Design.Space.l) {
                 LiquidGauge(level: summary.fraction ?? (stopped ? 0 : 0.5), tint: tint, moving: !stopped) {
@@ -309,7 +311,7 @@ private struct DownloadsOverview: View {
                 }
                 Spacer(minLength: 0)
                 VStack(spacing: 0) {
-                    IconButton("Pause All", symbol: "pause.fill", action: center.pauseAll).disabled(stopped && summary.count == 0)
+                    IconButton("Pause All", symbol: "pause.fill", action: { center.pauseAll(privately: privately) }).disabled(stopped && summary.count == 0)
                     SymbolToggle("Speed Limit", on: "tortoise.fill", off: "tortoise", isOn: Binding(get: { center.settings.limited }, set: { value in center.change { $0.limited = value } }))
                         .accessibilityIdentifier("downloads.limit")
                 }
@@ -323,7 +325,7 @@ private struct DownloadsOverview: View {
             guard !stopped else { speeds = []; return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                speeds = Array((speeds + [center.summary.speed]).suffix(40))
+                speeds = Array((speeds + [center.summary(privately: privately).speed]).suffix(40))
             }
         }
         .accessibilityElement(children: .contain)

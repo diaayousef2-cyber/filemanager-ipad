@@ -40,7 +40,7 @@ extension BrowserModel {
         }
         let open = draft.existing == nil && draft.members.isEmpty
         if open {
-            guard state.tabs.count < Self.tabLimit else {
+            guard hasRoom else {
                 throw FMError.unsupported("This session already has \(Self.tabLimit) tabs. Choose an existing tab for the group, or close a tab first.")
             }
             var entry = newTabEntry(privateBrowsing: state.incognito == true)

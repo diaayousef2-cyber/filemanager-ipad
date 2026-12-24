@@ -48,67 +48,69 @@ extension AppModel {
 
     func loadPlaylists() async {
         albumMoveIndex.clear()
-        let token = UUID(), privateMode = inVault
-        playlistGeneration = token; loadingPlaylists = true; albumsRead = ProcessInfo.processInfo.systemUptime
-        defer { if token == playlistGeneration { loadingPlaylists = false } }
-        await playlistSave?.value
-        guard token == playlistGeneration, privateMode == inVault else { return }
+        let shelf = shelf, token = UUID(), privateMode = inVault
+        shelf.generation = token; shelf.loading = true; shelf.read = ProcessInfo.processInfo.systemUptime
+        await shelf.save?.value
+        // Another window can ask for the same list meanwhile; the newest answer counts. Until one has come the list
+        // counts as unread, and nothing can be saved over it.
+        guard token == shelf.generation, !shelf.closed else { return }
         do {
             let lists: [FileAlbum]
             if privateMode {
                 let snapshot = try await vault.albumSnapshot()
-                guard token == playlistGeneration, inVault else { return }
+                guard token == shelf.generation, inVault, !shelf.closed else { return }
                 privateAlbumSession = snapshot.token; lists = snapshot.albums
             } else {
                 lists = try await publicPlaylists.load()
-                guard token == playlistGeneration, !inVault else { return }
-                privateAlbumSession = nil
+                guard token == shelf.generation else { return }
+                if !inVault { privateAlbumSession = nil }
             }
-            recordAlbumSourceChanges(lists, old: [:])
-            playlists = lists; playlistLoadFailed = false
+            Self.recordAlbumSourceChanges(lists, old: [:], in: shelf)
+            shelf.albums = lists; shelf.loadFailed = false; shelf.loading = false
             if !privateMode, await publicPlaylists.takeRepair() {
                 notice = "Some albums could not be read. " + Format.count(lists.count, "album") + " could, and a copy of the damaged list was kept."
             }
         } catch {
-            guard token == playlistGeneration, privateMode == inVault else { return }
-            playlistLoadFailed = true; notice = "Albums could not be read: " + error.localizedDescription
+            guard token == shelf.generation, !shelf.closed else { return }
+            shelf.loadFailed = true; shelf.loading = false
+            if privateMode == inVault { notice = "Albums could not be read: " + error.localizedDescription }
         }
     }
 
     // MARK: Saving
 
-    /// Optimistically display each mutation immediately, so several fast edits are
+    /// Optimistically display each mutation immediately, in every window of the library, so several fast edits are
     /// based on the latest in-memory state, not a stale disk completion. Writes
     /// are serialized; the vault actor also requires the exact open-session token.
-    func savePlaylists(_ next: [FileAlbum]) {
-        guard !playlistLoadFailed else { notice = "Saved albums could not be verified; nothing was overwritten."; return }
-        guard next != playlists else { return }
+    func savePlaylists(_ next: [FileAlbum]) { savePlaylists(next, in: shelf) }
+    private func savePlaylists(_ next: [FileAlbum], in shelf: LibraryShelf) {
+        guard !shelf.loadFailed else { notice = "Saved albums could not be verified; nothing was overwritten."; return }
+        guard next != shelf.albums, !shelf.closed else { return }
         // Nothing read yet to add this to: say so rather than dropping it.
-        guard !loadingPlaylists else { showToast("The albums are still being read. Try again in a moment.", symbol: "hourglass"); return }
-        let privateMode = inVault, session = privateAlbumSession
+        guard !shelf.loading else { showToast("The albums are still being read. Try again in a moment.", symbol: "hourglass"); return }
+        let privateMode = shelf.privately, session = privateMode ? privateAlbumSession : nil
         guard !privateMode || session != nil else { return }
-        let before = playlists
-        let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
-        let changedQueues = recordAlbumSourceChanges(next, old: old)
-        playlistGeneration = UUID(); playlists = next
-        if !changedQueues.isEmpty { stage.playlistsChanged(next, changed: changedQueues) }
-        pendingAlbumWrite = AlbumWrite(albums: next, privateMode: privateMode, session: session,
-                                       generation: playlistGeneration, epoch: epoch)
-        guard playlistSave == nil else { return }
+        let old = Dictionary(uniqueKeysWithValues: shelf.albums.map { ($0.id, $0) })
+        let changedQueues = Self.recordAlbumSourceChanges(next, old: old, in: shelf)
+        shelf.generation = UUID(); shelf.albums = next
+        if !changedQueues.isEmpty { center.everyWindow { if $0.shelf === shelf { $0.stage.playlistsChanged(next, changed: changedQueues) } } }
+        shelf.pending = AlbumWrite(albums: next, privateMode: privateMode, session: session,
+                                   generation: shelf.generation, epoch: epoch)
+        guard shelf.save == nil else { return }
         // No timer or artificial persistence delay: immediately write the first
         // snapshot, then replace queued superseded snapshots with the latest.
-        playlistSave = Task { await self.drainAlbumWrites() }
+        shelf.save = Task { await self.drainAlbumWrites(shelf) }
     }
 
-    private func drainAlbumWrites() async {
-        defer { playlistSave = nil }
-        while let write = pendingAlbumWrite {
-            pendingAlbumWrite = nil
+    private func drainAlbumWrites(_ shelf: LibraryShelf) async {
+        defer { shelf.save = nil }
+        while let write = shelf.pending {
+            shelf.pending = nil
             do {
                 if write.privateMode { try await vault.savePlaylists(write.albums, session: write.session) }
                 else { try await publicPlaylists.save(write.albums) }
             } catch {
-                guard write.generation == playlistGeneration, write.privateMode == inVault, write.epoch == epoch else { continue }
+                guard write.generation == shelf.generation, !shelf.closed else { continue }
                 // Reconcile from the persisted state rather than overwriting an
                 // external change or presenting an unsaved optimistic snapshot.
                 let saved: [FileAlbum]?
@@ -116,23 +118,41 @@ extension AppModel {
                     let snapshot = try? await vault.albumSnapshot()
                     saved = snapshot?.token == write.session ? snapshot?.albums : nil
                 } else { saved = try? await publicPlaylists.load() }
-                guard write.generation == playlistGeneration, write.privateMode == inVault, write.epoch == epoch else { continue }
+                guard write.generation == shelf.generation, !shelf.closed else { continue }
                 if let saved {
-                    recordAlbumSourceChanges(saved, old: [:])
-                    playlistGeneration = UUID(); playlists = saved; stage.playlistsChanged(saved)
-                } else { playlistLoadFailed = true }
-                notice = FileJob.message(error)
+                    Self.recordAlbumSourceChanges(saved, old: [:], in: shelf)
+                    shelf.generation = UUID(); shelf.albums = saved
+                    center.everyWindow { if $0.shelf === shelf { $0.stage.playlistsChanged(saved) } }
+                } else { shelf.loadFailed = true }
+                (windowClosed ? center.window(privately: write.privateMode) : self)?.notice = FileJob.message(error)
             }
+        }
+    }
+
+    // MARK: Public files that moved
+
+    /// Changes the public albums, wherever they are asked for: through the list in memory when it has been read, so that
+    /// no window's next edit brings an old one back, else in the file. Returns once it is written.
+    func editPublicAlbums(_ edit: ([FileAlbum]) -> [FileAlbum]?, stored: () async throws -> Void) async rethrows {
+        let shelf = center.publicShelf
+        if !shelf.loading, !shelf.loadFailed {
+            if let next = edit(shelf.albums) { savePlaylists(next, in: shelf); await shelf.save?.value }
+        } else {
+            await shelf.save?.value
+            try await stored()
+            // A read that was under way may have the old list: it no longer counts.
+            shelf.generation = UUID(); shelf.loading = true
+            if let window = center.openWindows.first(where: { !$0.inVault }) { await window.loadPlaylists() }
         }
     }
 
     /// Do not make SwiftUI compare a potentially enormous shortcut array for
     /// each selection, scroll, or editor update. Invalidate its sources once.
-    @discardableResult private func recordAlbumSourceChanges(_ next: [FileAlbum], old: [UUID: FileAlbum]) -> Set<UUID> {
+    @discardableResult private static func recordAlbumSourceChanges(_ next: [FileAlbum], old: [UUID: FileAlbum], in shelf: LibraryShelf) -> Set<UUID> {
         var sources: [UUID: UUID] = [:], rows: [UUID: UUID] = [:], queueChanges = Set<UUID>()
         sources.reserveCapacity(next.count); rows.reserveCapacity(next.count)
         for album in next {
-            guard let prior = old[album.id], let source = albumSourceRevisions[album.id], let row = albumRowRevisions[album.id] else {
+            guard let prior = old[album.id], let source = shelf.sourceRevisions[album.id], let row = shelf.rowRevisions[album.id] else {
                 sources[album.id] = UUID(); rows[album.id] = UUID(); queueChanges.insert(album.id); continue
             }
             // Unrelated albums share COW buffers. Most importantly, do not
@@ -148,7 +168,7 @@ extension AppModel {
             if !sameRows || prior.mode != album.mode { queueChanges.insert(album.id) }
         }
         for id in old.keys where sources[id] == nil { queueChanges.insert(id) }
-        albumSourceRevisions = sources; albumRowRevisions = rows
+        shelf.sourceRevisions = sources; shelf.rowRevisions = rows
         return queueChanges
     }
 }

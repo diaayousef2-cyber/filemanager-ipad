@@ -81,7 +81,7 @@ struct BrowserSettingsPanel: View {
         case .shields: model.shieldTotal > 0 ? model.shieldTotal.formatted(.number.notation(.compactName)) + " blocked" : "On"
         case .popups: { let count = model.preferences.shield.popupRules.rules.count; return count > 0 ? Format.count(count, "rule") : nil }()
         case .privacy: nil
-        case .downloads: model.downloads?.badged == true ? "Busy" : nil
+        case .downloads: model.downloads?.badged(privately: model.privateLibrary) == true ? "Busy" : nil
         }
     }
     private func detail(_ page: BrowserSettingsPage) -> String {

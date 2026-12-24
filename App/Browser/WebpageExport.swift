@@ -25,10 +25,7 @@ extension BrowserModel {
             let data: Data
             switch format {
             case .pdf:
-                let size = view.scrollView.contentSize
-                guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0, size.width <= 20_000, size.height <= 200_000 else { throw FMError.tooLarge }
-                let configuration = WKPDFConfiguration(); configuration.rect = CGRect(origin: .zero, size: size)
-                data = try await view.pdf(configuration: configuration)
+                data = try await Self.pagePDF(view)
             case .html:
                 guard let html = try await view.callAsyncJavaScript(Self.htmlSnapshot, arguments: [:], in: nil, contentWorld: .defaultClient) as? String else { throw FMError.invalidData }
                 data = Data(html.utf8)
@@ -42,8 +39,17 @@ extension BrowserModel {
         }
     }
 
+    /// The whole page, also what lies outside of the screen.
+    static func pagePDF(_ view: WKWebView) async throws -> Data {
+        let size = view.scrollView.contentSize
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0, size.width <= 20_000, size.height <= 200_000 else { throw FMError.tooLarge }
+        let configuration = WKPDFConfiguration(); configuration.rect = CGRect(origin: .zero, size: size)
+        return try await view.pdf(configuration: configuration)
+    }
+
     /// Saves a Reader article as a clean PDF (from the reader view) or a self-contained HTML page.
     func saveReader(_ article: ReaderArticle, tab: UUID, format: WebpageFormat, view: WKWebView?) {
+        if article.saved != nil { exportSaved(article, format: format, view: view); return }
         let filename = Self.pageFilename(article.title.isEmpty ? (article.url.host ?? "Article") : article.title, ext: format == .pdf ? "pdf" : "html")
         let style = preferences.reader
         saveCapture(filename, tab: tab, source: article.url, article: article.id) {

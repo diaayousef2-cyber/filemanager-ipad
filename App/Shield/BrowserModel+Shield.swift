@@ -15,7 +15,7 @@ extension BrowserModel {
     func ensureShield() {
         guard !shieldStarted else { return }
         shieldStarted = true
-        shield.onChange = { [weak self] in self?.reapplyShield() }
+        shield.onChange = { [weak common] in for browser in common?.members ?? [] { browser.reapplyShield() } }
         shield.prepare(preferences.shield, user: userCompile())
         shield.setPersonalRules(personalRules())
         scheduleAutomaticListUpdate()
@@ -53,12 +53,14 @@ extension BrowserModel {
         let listsChanged = settings.lists != preferences.shield.lists || settings.custom != preferences.shield.custom || settings.myFilters != preferences.shield.myFilters
         changePreference(\.shield, to: settings)
         let compiling = shieldStarted && shield.prepare(settings, user: userCompile())
-        for (id, view) in views {
-            if let url = view.url, Self.allowed(url) { prepareShield(view, tab: id, destination: url) }
-            else { applyShield(to: view, tab: id); installScripts(view.configuration.userContentController, tab: id) }
+        for browser in family {
+            for (id, view) in browser.views {
+                if let url = view.url, Self.allowed(url) { browser.prepareShield(view, tab: id, destination: url) }
+                else { browser.applyShield(to: view, tab: id); browser.installScripts(view.configuration.userContentController, tab: id) }
+            }
+            // Switches apply from the next load; list changes once they are compiled.
+            if compiling && listsChanged { browser.pendingShieldReload.formUnion(browser.views.keys) }
         }
-        // Switches apply from the next load; list changes once they are compiled.
-        if compiling && listsChanged { pendingShieldReload.formUnion(views.keys) }
     }
 
     func setFilterList(_ id: String, enabled: Bool) {

@@ -37,7 +37,7 @@ struct ExplorerDialogs: ViewModifier {
                 }
             }
             .modifier(ConflictAlert(model: model))
-            .modifier(OperationsPresenter(center: model.operations))
+            .modifier(OperationsPresenter(model: model))
     }
 }
 
@@ -85,8 +85,8 @@ private struct ConfirmationButtons: View {
 
 /// The operations sheet, shown from the capsule, a toast's Review button or ⌘K.
 struct OperationsPresenter: ViewModifier {
-    @ObservedObject var center: OperationCenter
+    @Bindable var model: AppModel
     func body(content: Content) -> some View {
-        content.sheet(isPresented: $center.shown) { OperationCenterView(center: center) }
+        content.sheet(isPresented: $model.operationsShown) { OperationCenterView(center: model.operations) }
     }
 }

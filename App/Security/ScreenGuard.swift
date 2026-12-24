@@ -21,6 +21,8 @@ import UIKit
     static let shared = ScreenGuard()
 
     private(set) var active = false
+    /// Whether a window belongs to one that shows the private library (or its passcode screen); set by `AppCenter`.
+    var guards: @MainActor (UIWindow) -> Bool = { _ in true }
     private var mask: UInt32 = 0
     private var probed: Support?
     /// Windows with the mask, and what their layer had before.
@@ -48,13 +50,25 @@ import UIKit
         if showing, wanted {
             release?.cancel(); release = nil
             cover()
+            // A window that went back to My Files beside one that stays: after its last private picture has left.
+            if covered.keyEnumerator().allObjects.contains(where: { ($0 as? UIWindow).map { !guards($0) } ?? false }) { farewell(all: false) }
         } else if !wanted {
             uncover()
         } else if active, release == nil {
-            release = Task { [weak self] in
-                do { try await Task.sleep(for: Self.farewell) } catch { return }
-                self?.uncover()
-            }
+            farewell(all: true)
+        }
+    }
+    private func farewell(all: Bool) {
+        release = Task { [weak self] in
+            do { try await Task.sleep(for: Self.farewell) } catch { return }
+            if all { self?.uncover() } else { self?.uncoverPublic() }
+        }
+    }
+    private func uncoverPublic() {
+        release = nil
+        for case let window as UIWindow in covered.keyEnumerator().allObjects where !guards(window) {
+            if let before = covered.object(forKey: window) { Self.write(before.uint32Value, to: window.layer) }
+            covered.removeObject(forKey: window)
         }
     }
 
@@ -75,7 +89,7 @@ import UIKit
     }
     private func cover(_ window: UIWindow) {
         // The neutral cover says nothing and has to stay visible in the app switcher's picture.
-        guard active, covered.object(forKey: window) == nil, !PrivacyShield.shared.owns(window) else { return }
+        guard active, covered.object(forKey: window) == nil, !PrivacyShield.shared.owns(window), guards(window) else { return }
         let before = Self.read(window.layer) ?? 0
         Self.write(before | mask, to: window.layer)
         covered.setObject(NSNumber(value: before), forKey: window)
@@ -120,9 +134,6 @@ import UIKit
 }
 
 extension AppModel {
-    /// Called by every change of `inVault`, `unlockPrompt` and the switch, before the change is drawn.
-    func updateScreenGuard() { ScreenGuard.shared.update(showing: inVault || unlockPrompt, wanted: hideFromScreenshots) }
-
     func screenshotTaken() {
         guard inVault else { return }
         if ScreenGuard.shared.active, ScreenGuard.shared.support == .confirmed {

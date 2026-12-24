@@ -11,19 +11,20 @@ import FileManagerCore
     static let shared = DocumentPickerPresenter()
     private var finish: (([URL]) -> Void)?
     private var current: UIDocumentPickerViewController?
+    private weak var owner: AppModel?
 
     /// `picked` runs with the chosen URLs, or with none when the picker is cancelled.
-    func present(_ picker: UIDocumentPickerViewController, picked: @escaping ([URL]) -> Void) {
+    func present(_ picker: UIDocumentPickerViewController, for owner: AppModel, picked: @escaping ([URL]) -> Void) {
         if let current { current.dismiss(animated: false); let previous = finish; finish = nil; previous?([]) }
-        guard let presenter = Self.topController() else { picked([]); return }
+        guard let presenter = Self.topController(in: owner.scene) else { picked([]); return }
         picker.delegate = self
         picker.modalPresentationStyle = .formSheet
-        current = picker; finish = picked
+        current = picker; finish = picked; self.owner = owner
         presenter.present(picker, animated: true)
     }
     /// Closes an open picker (the library locked); its owner hears nothing was chosen.
-    func dismiss() {
-        guard let current else { return }
+    func dismiss(for owner: AppModel) {
+        guard let current, self.owner == nil || self.owner === owner else { return }
         let handler = finish
         finish = nil; self.current = nil
         current.dismiss(animated: false)
@@ -37,8 +38,9 @@ import FileManagerCore
         finish = nil; current = nil
         handler?(urls)
     }
-    static func topController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    /// The front controller of the window that asks; of any, when that one's scene is not known.
+    static func topController(in scene: UIWindowScene? = nil) -> UIViewController? {
+        let scenes = scene.map { [$0] } ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let windows = scenes.sorted { ($0.activationState == .foregroundActive ? 0 : 1) < ($1.activationState == .foregroundActive ? 0 : 1) }.flatMap(\.windows)
         // The privacy cover lives in its own window above the app; never present onto it.
         guard let window = windows.first(where: { $0.isKeyWindow && $0.windowLevel == .normal }) ?? windows.first(where: { $0.windowLevel == .normal }) else { return nil }
@@ -57,7 +59,7 @@ extension AppModel {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.shouldShowFileExtensions = true
-        DocumentPickerPresenter.shared.present(picker) { [weak self] urls in
+        DocumentPickerPresenter.shared.present(picker, for: self) { [weak self] urls in
             guard let self, !urls.isEmpty else { return }
             self.importURLs(urls, into: target, cleanup: urls, startedIn: origin, completed: arrival)
         }
@@ -68,7 +70,7 @@ extension AppModel {
         let target = creationTarget, origin = fileInteractionSession, arrival = arrival(in: creationAlbum)
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
         picker.allowsMultipleSelection = true
-        DocumentPickerPresenter.shared.present(picker) { [weak self] urls in
+        DocumentPickerPresenter.shared.present(picker, for: self) { [weak self] urls in
             guard let self, !urls.isEmpty else { return }
             self.importURLs(urls, into: target, startedIn: origin, completed: arrival)
         }
@@ -102,7 +104,7 @@ extension AppModel {
             let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
             let disposable = scratch
             handedToPicker = true
-            DocumentPickerPresenter.shared.present(picker) { [weak self] exported in
+            DocumentPickerPresenter.shared.present(picker, for: self) { [weak self] exported in
                 if let disposable { try? FileManager.default.removeItem(at: disposable) }
                 guard let self, origin == self.fileInteractionSession, request == self.exportPresentation, !exported.isEmpty else { return }
                 self.selecting = false

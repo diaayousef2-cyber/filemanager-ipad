@@ -110,6 +110,7 @@ struct TabCard: View {
                 Label(tab.title, systemImage: "globe").padding(Design.Space.m).background(Design.panel, in: .rounded(Design.Radius.control))
             }
             .dropDestination(for: BrowserTabDrag.self) { payload, point in
+                if payload.count == 1, let item = payload.first, model.bringHere(item) { return true }
                 guard payload.count == 1, let item = payload.first, model.ownsDrag(item), !item.fromAddress else { return false }
                 return model.moveTab(item.tab, beside: tab.id, after: point.x > 100)
             } isTargeted: { target = $0 }

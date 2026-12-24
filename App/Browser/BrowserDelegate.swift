@@ -450,6 +450,7 @@ import FileManagerCore
                     if !incognito { open.append(UIAction(title: "Open in Incognito", image: UIImage(systemName: "eye.slash")) { _ in model.openIncognito(link) }) }
                     sections.append(UIMenu(options: .displayInline, children: open))
                     sections.append(UIMenu(options: .displayInline, children: [
+                        UIAction(title: "Add to Reading List", image: UIImage(systemName: "eyeglasses")) { _ in model.addToReadingList(link, title: nil) },
                         UIAction(title: "Download Linked File", image: UIImage(systemName: "arrow.down.circle")) { _ in model.downloadLinked(link, page: page, tab: tab) },
                         UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = link },
                         UIAction(title: "Share Link…", image: UIImage(systemName: "square.and.arrow.up")) { _ in webView.map { Self.share([link], from: $0) } },

@@ -21,7 +21,7 @@ extension BrowserModel {
         if partner == nil { partner = viewRecency.reversed().first { id in id != current && tabs.contains { $0.id == id } } }
         if partner == nil { partner = tabs.first { $0.id != current }?.id }
         if partner == nil {
-            guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
+            guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
             let entry = newTabEntry(privateBrowsing: incognito)
             sessions[sessionIndex].tabs.insert(entry, at: (tabs.firstIndex { $0.id == current } ?? tabs.count - 1) + 1)
             partner = entry.id

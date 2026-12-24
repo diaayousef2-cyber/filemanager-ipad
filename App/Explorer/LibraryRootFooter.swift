@@ -135,24 +135,25 @@ struct LibraryRootFooter: View {
 @MainActor @Observable final class StorageLook {
     static let shared = StorageLook()
     struct Request: Equatable { let session: UUID, library: Bool, listing: Int }
-    private var counted: (session: UUID, library: Bool, summary: StorageSummary)?
+    private struct Counted { let session: UUID?, summary: StorageSummary, at: TimeInterval }
+    /// One count for each library, whichever windows show it.
+    private var counted: [Bool: Counted] = [:]
     private(set) var capacity: Int64 = 0
     private(set) var free: Int64 = 0
-    @ObservationIgnored private var at: TimeInterval = 0
     var used: Double { Self.used(free: free, of: capacity) }
     static func used(free: Int64?, of capacity: Int64) -> Double { capacity > 0 ? min(1, max(0, 1 - Double(free ?? capacity) / Double(capacity))) : 0 }
 
     func summary(of model: AppModel) -> StorageSummary? {
-        guard let counted, counted.session == model.presentationID, counted.library == model.inVault, !model.obscured else { return nil }
+        guard let counted = counted[model.inVault], counted.session == model.privateAlbumSession || !model.inVault, !model.obscured else { return nil }
         return counted.summary
     }
-    func forget() { counted = nil; at = 0 }
+    func forget() { counted = [:] }
 
     func read(_ model: AppModel) async {
         let session = model.presentationID, library = model.inVault, known = summary(of: model) != nil
         let now = ProcessInfo.processInfo.systemUptime
         // Small libraries are counted in no time; a large one keeps its numbers for a while.
-        guard !known || now - at > ((counted?.summary.count ?? 0) > 5_000 ? 300 : 3) else { return }
+        guard !known || now - (counted[library]?.at ?? 0) > ((counted[library]?.summary.count ?? 0) > 5_000 ? 300 : 3) else { return }
         // After the page has arrived.
         do { try await Task.sleep(for: .milliseconds(known ? 1_500 : 450)) } catch { return }
         let space = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
@@ -160,10 +161,9 @@ struct LibraryRootFooter: View {
         let next: StorageSummary?
         if library { next = try? await Self.count(vault) } else { next = try? await Self.count(store) }
         guard let next, !Task.isCancelled, session == model.presentationID, library == model.inVault else { return }
-        at = now
         if let total = space?.volumeTotalCapacity { capacity = Int64(total) }
         if let left = space?.volumeAvailableCapacityForImportantUsage, left > 0 { free = left }
-        counted = (session, library, next)
+        counted[library] = Counted(session: library ? model.privateAlbumSession : nil, summary: next, at: now)
     }
     private nonisolated static func count(_ vault: VaultStore) async throws -> StorageSummary {
         let files = try await vault.allFiles()

@@ -112,7 +112,7 @@ extension BrowserModel {
     }
 
     private var pinnedTabs: Set<UUID> {
-        Set(visibleTabs).union(prompts.compactMap { $0.value.isEmpty ? nil : $0.key })
+        family.reduce(into: Set()) { $0.formUnion($1.visibleTabs); $0.formUnion($1.prompts.compactMap { $0.value.isEmpty ? nil : $0.key }) }
     }
 
     /// Puts the least recently used pages to sleep. A few that hold text the person typed and has not sent stay
@@ -120,11 +120,11 @@ extension BrowserModel {
     func evict(keeping id: UUID) async {
         var drafts = 0
         for old in BrowserResidency.victims(recency: viewRecency, pinned: pinnedTabs.union([id]), limit: residentLimit) {
-            guard let view = views[old] else { continue }
+            guard let owner = family.first(where: { $0.views[old] != nil }), let view = owner.views[old] else { continue }
             if drafts < 3, await PageTouch.holdsDraft(view) { drafts += 1; continue }
             // The person can have come back to it, or closed it, meanwhile.
-            guard views[old] === view, viewRecency.count > residentLimit + drafts, viewRecency.last != old, !pinnedTabs.contains(old) else { continue }
-            unloadView(old, preserveHistory: true)
+            guard owner.views[old] === view, viewRecency.count > residentLimit + drafts, viewRecency.last != old, !pinnedTabs.contains(old) else { continue }
+            owner.unloadView(old, preserveHistory: true)
         }
     }
 
@@ -134,7 +134,7 @@ extension BrowserModel {
         icons.removeAll()
         HistoryPictures.removeAll()
         for id in forwardTabs.keys { forwardTabs[id]?.picture = nil }
-        for old in BrowserResidency.victims(recency: viewRecency, pinned: pinnedTabs, limit: 0) { unloadView(old, preserveHistory: true) }
+        for old in BrowserResidency.victims(recency: viewRecency.filter { views[$0] != nil }, pinned: pinnedTabs, limit: 0) { unloadView(old, preserveHistory: true) }
     }
 
     func discardInteraction(_ id: UUID) {
@@ -185,7 +185,8 @@ extension BrowserModel {
         if zapper?.tab == id { zapper = nil }
         pageErrors[id] = nil
         userAgents[id] = nil
-        readerArticles[id] = nil
+        // A saved page needs no website: it stays while its tab sleeps.
+        if readerArticles[id]?.saved == nil { readerArticles[id] = nil }
         pagingOffers.clear(id)
         loadingTabs.remove(id)
         audibleTabs.remove(id)

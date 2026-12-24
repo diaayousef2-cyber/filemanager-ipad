@@ -171,8 +171,8 @@ extension BrowserModel {
     func applyShieldChoices(reloading: [UUID]) {
         let personal = shield.setPersonalRules(personalRules())
         let compiling = (shieldStarted && shield.prepare(preferences.shield, user: userCompile())) || personal
-        for (id, view) in views {
-            if let url = view.url, Self.allowed(url) { prepareShield(view, tab: id, destination: url) }
+        for browser in family {
+            for (id, view) in browser.views { if let url = view.url, Self.allowed(url) { browser.prepareShield(view, tab: id, destination: url) } }
         }
         if compiling { pendingShieldReload.formUnion(reloading) }
         else { for id in reloading { reloadForShield(id) } }

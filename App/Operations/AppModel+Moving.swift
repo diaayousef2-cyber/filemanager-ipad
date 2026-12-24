@@ -198,7 +198,8 @@ extension AppModel {
         showToast((cut ? "Ready to move " : "Copied ") + Format.count(items.count, "item") + ". Open a folder and choose Paste.", symbol: cut ? "scissors" : "doc.on.doc")
     }
     func paste() {
-        guard let clipboard, clipboard.vault == inVault, browsingFolder else { return }
+        guard let clipboard, browsingFolder else { return }
+        if clipboard.vault != inVault { drop(clipboard.entries, on: .folder(openFolderTarget), copy: clipboard.copiesFiles, from: clipboard.vault); return }
         transfer(clipboard.entries, to: openFolderTarget, copy: clipboard.copy)
     }
 }

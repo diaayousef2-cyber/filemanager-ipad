@@ -32,7 +32,7 @@ extension MediaStage {
         }
         withAnimation(nil) { state = next }
         // Back while the app is in the background (the library locked on its timer), nothing starts playing unseen.
-        let shown = visible(state), active = UIApplication.shared.applicationState == .active
+        let shown = visible(state), active = UIApplication.shared.applicationState == .active && app?.away != true
         for id in adopted {
             guard let item = items[id] else { continue }
             activate(item, shown: active && shown.contains(id))

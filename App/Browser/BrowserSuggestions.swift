@@ -15,8 +15,8 @@ struct AddressSuggestionsKey: PreferenceKey {
     }
 }
 
-/// Finds open tabs, bookmarks and history for what is typed. A new keystroke cancels only its predecessor's search: the
-/// immutable snapshot of the profile is built once for each time the address is edited.
+/// Finds open tabs, bookmarks and history for what is typed. The immutable snapshot of the profile is prepared off the
+/// main thread as soon as the address is edited; a keystroke then only reads it, and cancels its predecessor's search.
 @MainActor @Observable final class SuggestionFinder {
     private(set) var found: [BrowserSuggestion] = []
     @ObservationIgnored private var lookup: Task<Void, Never>?
@@ -31,18 +31,22 @@ struct AddressSuggestionsKey: PreferenceKey {
         if !found.isEmpty { found = [] }
     }
 
+    /// The address is about to be edited: by the first letter everything is ready.
+    func prepare(in model: BrowserModel, tab: UUID) {
+        guard model.preferences.suggestions, model.browsingAvailable else { return }
+        _ = index(model, session: model.selectedSession, tab: tab)
+    }
+
     func look(for text: String, in model: BrowserModel, tab: UUID) {
         lookup?.cancel()
-        guard model.preferences.suggestions, !text.isEmpty, text != model.pageURL(tab)?.absoluteString else { if !found.isEmpty { found = [] }; return }
-        let session = model.selectedSession
+        guard model.preferences.suggestions, model.browsingAvailable, !text.isEmpty, text != model.pageURL(tab)?.absoluteString else { if !found.isEmpty { found = [] }; return }
+        let session = model.selectedSession, running = index(model, session: session, tab: tab)
+        // Cancelled by the next letter: a late answer never takes the place of a newer one.
         lookup = Task {
-            do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
-            guard model.browsingAvailable, model.selectedSession == session else { return }
-            let running = index(model, session: session, tab: tab)
             guard let index = await running.value, !Task.isCancelled,
                   let result = try? await BackgroundWork.run({ index.rank(text, limit: 7) }),
                   !Task.isCancelled, model.browsingAvailable, model.selectedSession == session else { return }
-            found = result
+            if found != result { found = result }
         }
     }
 
@@ -50,9 +54,10 @@ struct AddressSuggestionsKey: PreferenceKey {
         if profile == session, let build { return build }
         build?.cancel()
         let tabs = model.tabs.filter { $0.id != tab }.map { (id: $0.id, title: $0.title, address: $0.address) }
+        // Handed over as they are: choosing this session's visits happens on the worker too.
         let bookmarks = model.incognito ? [] : model.bookmarks.items
-        let history = model.incognito ? [] : model.sessionEntries
-        let next = Task { try? await BackgroundWork.run { BrowserSuggestion.Index(tabs: tabs, bookmarks: bookmarks, history: history) } }
+        let history = model.incognito ? [] : model.history.entries
+        let next = Task { () -> BrowserSuggestion.Index? in try? await BackgroundWork.run { BrowserSuggestion.Index(tabs: tabs, bookmarks: bookmarks, history: history, session: session) } }
         profile = session; build = next
         return next
     }
@@ -111,6 +116,7 @@ struct AddressSuggestionList: View {
     }
     private func open(_ item: BrowserSuggestion) {
         done()
+        model.noteChoice(typed: entry, address: item.address)
         if case .tab(let id) = item.source, model.tabs.contains(where: { $0.id == id && $0.address == item.address }) { model.selectTab(id) }
         else { model.navigate(item.address, in: tab) }
     }

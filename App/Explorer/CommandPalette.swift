@@ -144,7 +144,7 @@ struct CommandPalette: View {
             Self(id: "browser", title: "Browser", symbol: "globe", detail: "⌘3") { m.openBrowser() },
             Self(id: "playlists", title: "Albums", symbol: "rectangle.stack") { m.showAlbums() },
             Self(id: "pictureGroups", title: "Picture Groups", symbol: "rectangle.on.rectangle.angled") { m.pictureGroupsShown = true },
-            Self(id: "operations", title: "Operations", symbol: "list.bullet.rectangle") { m.operations.shown = true },
+            Self(id: "operations", title: "Operations", symbol: "list.bullet.rectangle") { m.operationsShown = true },
             Self(id: "settings", title: "Settings", symbol: "gearshape", detail: "⌘,") { m.openSettings() }
         ]
         if m.canGoUp { list.append(Self(id: "up", title: "Enclosing Folder", symbol: "chevron.up", detail: "⌘↑") { m.up() }) }

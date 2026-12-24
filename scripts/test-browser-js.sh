@@ -17,3 +17,4 @@ node Tests/Browser/pagination-fuzz.mjs "${1:-0x5eed2026}" "${4:-300}"
 node Tests/Browser/translation-fuzz.mjs "${1:-0x5eed2026}" "${5:-300}"
 node Tests/Browser/passkey-check.mjs
 node Tests/Browser/vault-storage-check.mjs
+node Tests/Browser/media-cost.mjs

@@ -37,7 +37,14 @@ extension AppModel {
     /// which then hold them too.
     var canImport: Bool { destination.explorer && source.abilities.contains(.importFiles) }
     /// Something copied or cut in the app can be put here.
-    var pasteReady: Bool { clipboard?.vault == inVault && source.abilities.contains(.paste) }
+    var pasteReady: Bool { source.abilities.contains(.paste) && source.target.map(takesClipboard) == true }
+    /// What was copied or cut here or in another window can go to `target`.
+    func takesClipboard(on target: DropTarget) -> Bool {
+        guard let clipboard else { return false }
+        guard clipboard.vault != inVault else { return true }
+        let rows = Self.handoverRows(clipboard.entries)
+        return handover(rows.rows, secret: rows.secret, from: clipboard.vault, on: target) != .refuse
+    }
     /// The folder that receives imports, for labels.
     var importTargetName: String {
         if browsingFolder { return breadcrumbs.last?.name ?? rootName }

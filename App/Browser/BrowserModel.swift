@@ -8,14 +8,23 @@ import FileManagerCore
 /// browser in `stage`; both are tracked value by value (`BrowserPageState.swift`), so progress in one tab never
 /// redraws the others.
 @MainActor final class BrowserModel: ObservableObject {
+    /// For each session, in all windows together.
     static let tabLimit = 40
+    /// What a saved session may hold: every window can add an empty tab to a full session.
+    static let savedTabLimit = 400
     static let sessionLimit = 30
 
     @Published var sessions: [BrowserSession] = [BrowserSession(name: "Everyday")]
     @Published var selectedSession = UUID()
-    @Published var bookmarks = BookmarkTree() { didSet { bookmarkCounts = nil; bookmarkRevision &+= 1 } }
-    var bookmarkRevision: UInt64 = 0
-    var bookmarkCounts: [UUID: Int]?
+    /// What the browsers of all windows share (`BrowserCommon.swift`): this one's own unless it follows another.
+    let common: BrowserCommon
+    /// The library's first browser, which saves for all of them; nil for itself (`BrowserModel+Windows.swift`).
+    private(set) var lead: BrowserModel?
+    /// The window whose tabs these are, in the saved sessions.
+    var windowID: UUID?
+    private var commonChanges: AnyCancellable?
+    /// Opens a tab in a window of its own; nil where there is only one window.
+    var newWindow: ((UUID) -> Void)?
     /// Folder badges share one lightweight projection, rebuilt only when bookmarks
     /// change, not once per row on every WebKit progress or animation update.
     func bookmarkChildCount(_ folder: UUID) -> Int {
@@ -25,12 +34,6 @@ import FileManagerCore
         bookmarkCounts = counts
         return counts[folder, default: 0]
     }
-    @Published var history = BrowsingHistory()
-    @Published var preferences = BrowserPreferences()
-    /// Saved website settings by registrable domain; Incognito changes stay in `incognitoSites`.
-    @Published var siteSettings: [String: BrowserSiteSettings] = [:]
-    @Published var incognitoSites: [String: BrowserSiteSettings] = [:]
-    @Published var incognitoPopupRules = PopupRuleBook()
     /// What each tab's page is doing (use `page(_:)`).
     var pages: [UUID: BrowserPageState] = [:]
     let stage = BrowserStage()
@@ -44,37 +47,19 @@ import FileManagerCore
     let vaultSession: UUID?
     var pageExports: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
     var webTransfers: [ObjectIdentifier: WebTransfer] = [:]
-    /// Addresses handed back to WebKit after the download engine was refused.
-    var webKitOnly: Set<URL> = []
-    /// Those of them that must be media: a web page in reply is a refusal, not a file.
-    var webKitMedia: Set<URL> = []
     var views: [UUID: WKWebView] = [:]
     var delegates: [UUID: BrowserDelegate] = [:]
-    var stores: [UUID: WKWebsiteDataStore] = [:]
     let vault: VaultStore?
     var recoveryMemory: BrowserDraftMemory?
     var recoveryOwner: UUID?
     var vaultWrites: Task<Void, Never>?
     var vaultClosing = false
-    var vaultSiteData = VaultBrowserWebsiteData()
-    var cookieObservers: [UUID: VaultCookieObserver] = [:]
-    // Only a profile that actually changed needs a WebKit cookie round trip.
-    var dirtyCookies: Set<UUID> = []
-    var cookieRevision: [UUID: UInt64] = [:]
-    var cookieRestorations: [UUID: Task<Void, Never>] = [:]
-    // Only the encrypted snapshot loaded at unlock seeds WebKit. Changes made
-    // during this run must never become a startup script for its next document.
-    var storageSeeds: [UUID: [String: [String: String]]] = [:]
-    var storageEpochs: [UUID: BrowserStorageEpochs] = [:]
-    var activePurges: [UUID: [UUID: BrowserStoragePurge]] = [:]
-    var storageScripts: [UUID: WKUserScript] = [:]
     var storageFrames: [UUID: [String: WKFrameInfo]] = [:]
     var finalStorageCapture: Task<Void, Never>?
     var batchTimer: Task<Void, Never>?
     var landingTimer: Task<Void, Never>?
     /// The iPad's dark mode, which pages set to match the iPad follow.
     var systemDark = UITraitCollection.current.userInterfaceStyle == .dark
-    var viewRecency: [UUID] = []
     var interactionStates: [UUID: Any] = [:]
     var interactionRecency: [UUID] = []
     var userAgents: [UUID: String] = [:]
@@ -84,32 +69,17 @@ import FileManagerCore
     var auxiliaryTabs: Set<UUID> = []
     // Shield (see BrowserModel+Shield.swift). Everything here is memory only except the settings.
     let shield: BrowserShield
-    var shieldStarted = false
     var shieldTabs: [UUID: ShieldTabState] = [:]
     var noticeTimers: [UUID: Task<Void, Never>] = [:]
     var popupLimiter = ShieldRateLimiter()
     var statsFlush: Task<Void, Never>?
-    /// Incognito copies of shield scopes (memory only; replace saved ones while private sessions use them).
-    var incognitoScopes: [String: ShieldScopeSettings] = [:]
-    var incognitoLearned: [String: ShieldLearned] = [:]
-    /// How often a website's page was loaded again because of a wall, this app session.
-    var wallReloads: [String: Int] = [:]
-    /// Anti-adblock methods being tried on sites after a wall (this app session), and those already tried.
-    var antiAdblockTrial: [String: ShieldAntiAdblockMethod] = [:]
-    var antiAdblockTried: [String: Set<ShieldAntiAdblockMethod>] = [:]
     /// Tabs that reload once a personal shield change has compiled.
     var pendingShieldReload: Set<UUID> = []
-    /// Everything the shield stopped since install; written with the next library write.
-    var shieldTotal = 0
     var savedShieldTotal = 0
     // Web platform (BrowserModel+Web.swift); memory only.
     var dialogGates: [UUID: BrowserDialogGate] = [:]
     /// Tabs whose current navigation the person started (typed, tapped, Reload, Back, Forward).
     var userNavigations: Set<UUID> = []
-    /// Sign-ins remembered until the app quits, by profile, protection space and user.
-    var credentials: [String: URLCredential] = [:]
-    /// Hosts whose certificate the person chose to trust, per profile, until the app quits.
-    var trustExceptions: [UUID: Set<String>] = [:]
     /// "Allow while visiting" grants: tab → `site|kind`.
     var visitGrants: [UUID: Set<String>] = [:]
     var bannerTimers: [UUID: Task<Void, Never>] = [:]
@@ -117,7 +87,6 @@ import FileManagerCore
     let pagingOffers = BrowserPagingOffers()
     let translator = PageTranslator()
     let snapshots = BrowserSnapshotCache()
-    let icons = SiteIconCache()
     var lastRegularSession = UUID()
     var removedStores: Set<UUID> = []
     var storeRemoval: Task<Void, Never>?
@@ -145,12 +114,14 @@ import FileManagerCore
     var recoverOnReturn: Set<UUID> = []
     /// Addresses typed without a scheme, tried securely first (`http` follows when nothing answers there).
     var assumedSecure: [UUID: URL] = [:]
-    /// Hosts that answered only without encryption, this app session.
-    var plainHosts: Set<String> = []
     var knownAgents: [String: String] = [:]
     var tornDown = false
     var browsingAvailable: Bool { !tornDown && !vaultClosing }
     var globallyMuted = false
+    /// Made when it is first asked for (use `reading`).
+    var readingList: ReadingList?
+    /// What was typed and chosen from the suggestions, until the page chosen has its visit.
+    var pendingChoice: (typed: String, address: String, session: UUID)?
     // Lazily created, ephemeral transport shared only within this browser. Cookie
     // context is supplied per request. Image loading has a separate gate so a
     // slow website cannot starve the library's local thumbnail workers.
@@ -169,6 +140,7 @@ import FileManagerCore
         historyURL = folder.appendingPathComponent(stem + " History.json")
         libraryURL = folder.appendingPathComponent(stem + " Library.json")
         self.shield = shield ?? BrowserShield()
+        common = BrowserCommon()
         vault = nil
         privateLibrary = false
         vaultSession = nil
@@ -200,6 +172,7 @@ import FileManagerCore
         historyURL = sessionsURL
         libraryURL = sessionsURL
         self.shield = shield ?? BrowserShield(volatile: true)
+        common = BrowserCommon()
         privateLibrary = true
         vaultSession = session
         self.vault = vault
@@ -208,11 +181,30 @@ import FileManagerCore
         ready()
     }
 
+    /// Another window's browser of the same library. It holds the tabs that carry the window's name (after a restart),
+    /// and an empty one in each of the other sessions.
+    init(following lead: BrowserModel, window: UUID) {
+        self.lead = lead; windowID = window
+        common = lead.common; shield = lead.shield; vault = lead.vault
+        privateLibrary = lead.privateLibrary; vaultSession = lead.vaultSession
+        sessionsURL = lead.sessionsURL; historyURL = lead.historyURL; libraryURL = lead.libraryURL
+        recoveryMemory = lead.recoveryMemory; recoveryOwner = lead.recoveryOwner
+        downloads = lead.downloads; systemDark = lead.systemDark; globallyMuted = lead.globallyMuted
+        sessions = lead.sessions.filter { $0.incognito != true }.map { BrowserSession(id: $0.id, name: $0.name) }
+        selectedSession = lead.lastRegularSession
+        ready()
+        claimTabs()
+    }
+
     private func ready() {
         lastRegularSession = selectedSession
-        shieldTotal = preferences.shield.totalBlocked
-        savedShieldTotal = shieldTotal
-        expireHistory()
+        common.join(self)
+        commonChanges = common.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        if lead == nil {
+            shieldTotal = preferences.shield.totalBlocked
+            savedShieldTotal = shieldTotal
+            expireHistory()
+        }
         memoryWarning = NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.trimMemory() } }
         foregroundReturn = NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)

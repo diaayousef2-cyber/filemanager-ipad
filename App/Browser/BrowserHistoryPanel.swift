@@ -74,6 +74,7 @@ struct BrowserHistoryPanel: View {
             if let url {
                 Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false); close() }
                 Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
+                Button("Add to Reading List", systemImage: "eyeglasses") { model.addToReadingList(url, title: entry.title) }
                 if !model.incognito { Button("Add Bookmark", systemImage: "bookmark") { model.addBookmark(title: entry.title, address: entry.address, in: nil) } }
             }
             Button("Delete", systemImage: "trash", role: .destructive) { model.deleteHistory([entry.id]) }

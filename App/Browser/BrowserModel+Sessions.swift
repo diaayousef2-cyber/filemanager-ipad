@@ -11,7 +11,7 @@ extension BrowserModel {
         suspend()
         closedBatch = nil
         selectedSession = id
-        if current.incognito != true { lastRegularSession = id; save() }
+        if current.incognito != true { lastRegularSession = id; root.lastRegularSession = id; save() }
         resetBars()
         touch(selectedTab)
     }
@@ -22,6 +22,7 @@ extension BrowserModel {
         guard !cleaned.isEmpty else { return }
         let value = BrowserSession(name: String(cleaned.prefix(60)), tabs: [newTabEntry()])
         sessions.append(value)
+        for other in family where other !== self { other.sessions.append(BrowserSession(id: value.id, name: value.name)) }
         switchSession(value.id)
         save()
         persistNow()
@@ -29,8 +30,10 @@ extension BrowserModel {
 
     func renameSession(_ id: UUID, name: String) {
         let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, let index = sessions.firstIndex(where: { $0.id == id && $0.incognito != true }) else { return }
-        sessions[index].name = String(cleaned.prefix(60))
+        guard !cleaned.isEmpty else { return }
+        for browser in family {
+            if let index = browser.sessions.firstIndex(where: { $0.id == id && $0.incognito != true }) { browser.sessions[index].name = String(cleaned.prefix(60)) }
+        }
         save()
     }
 
@@ -46,7 +49,7 @@ extension BrowserModel {
         let regular = sessions.filter { $0.incognito != true && $0.id != id }
         guard let fallback = regular.first else { return }
         // Incognito shield and website choices are shared by private sessions and end with the last one.
-        if session.incognito == true, !sessions.contains(where: { $0.incognito == true && $0.id != id }) {
+        if session.incognito == true, !family.flatMap(\.sessions).contains(where: { $0.incognito == true && $0.id != id }) {
             incognitoScopes = [:]
             incognitoPopupRules = PopupRuleBook()
             incognitoSites = [:]
@@ -61,24 +64,29 @@ extension BrowserModel {
         if let observer = cookieObservers.removeValue(forKey: id) { stores[id]?.httpCookieStore.remove(observer) }
         cookieRestorations.removeValue(forKey: id)?.cancel()
         stores[id] = nil
-        clearRecentlyClosed(id)
         trustExceptions[id] = nil
         credentials = credentials.filter { !$0.key.hasPrefix(id.uuidString) }
-        sessions.removeAll { $0.id == id }
         history.remove(session: id, since: nil)
-        if lastRegularSession == id { lastRegularSession = fallback.id }
-        if selectedSession == id { selectedSession = lastRegularSession; resetBars(); touch(selectedTab) }
-        for tab in session.tabs { forgetTab(tab.id) }
+        for browser in family { browser.dropSession(id, fallback: fallback.id) }
         if session.incognito != true {
             if privateLibrary {
                 let purge = beginVaultPurge(id); finishVaultPurge(purge, profile: id)
                 storageEpochs[id] = nil; activePurges[id] = nil
-            } else { removedStores.insert(id) }
+            } else { root.removedStores.insert(id) }
             save(.history)
             save()
             persistNow()
-            removeWebDataWhenReleased()
+            root.removeWebDataWhenReleased()
         }
+    }
+    /// The session goes from this window; its tabs were asked about already.
+    private func dropSession(_ id: UUID, fallback: UUID) {
+        clearRecentlyClosed(id)
+        if lastRegularSession == id { lastRegularSession = fallback }
+        guard let session = sessions.first(where: { $0.id == id }) else { return }
+        sessions.removeAll { $0.id == id }
+        if selectedSession == id { selectedSession = lastRegularSession; resetBars(); touch(selectedTab) }
+        for tab in session.tabs { forgetTab(tab.id) }
     }
 
     func removeWebDataWhenReleased() {

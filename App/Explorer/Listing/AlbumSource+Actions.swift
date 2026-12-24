@@ -42,6 +42,7 @@ extension AlbumSource {
         var groups: [ItemActionGroup] = []
         var first: [ItemAction] = []
         if !open { first.append(ItemAction("open", "Open", "rectangle.stack") { model.navigateToAlbum(id) }) }
+        if !open, model.canOpenWindows { first.append(ItemAction("openWindow", "Open in New Window", "macwindow.badge.plus") { model.openInNewWindow(AlbumSource.row(album, in: album.parentID)) }) }
         first.append(ItemAction("playAlbum", "Play", "play.fill") { model.playAlbum(id) })
         first.append(ItemAction("info", "Get Info", "info.circle") { model.albumSheet = .info(id) })
         groups.append(ItemActionGroup("open", first))

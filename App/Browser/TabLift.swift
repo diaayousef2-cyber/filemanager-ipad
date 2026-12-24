@@ -432,12 +432,16 @@ struct BrowserTabActions: View {
         let index = model.tabs.firstIndex { $0.id == tab.id } ?? 0, count = model.tabs.count
         if model.pageURL(tab.id) != nil {
             row("Reload", "arrow.clockwise") { model.reload(tab.id) }
+            row("Add to Reading List", "eyeglasses") { model.addToReadingList(tab: tab.id) }
             row("Copy Link", "link") { UIPasteboard.general.url = model.pageURL(tab.id) }
             let translated = model.translator.translating(tab.id)
             row(translated ? "Show Original" : "Translate Page", "translate") { model.toggleTranslation(tab.id) }
         }
         row("Duplicate", "plus.square.on.square") { model.duplicateTab(tab.id) }
-            .disabled(count >= BrowserModel.tabLimit)
+            .disabled(!model.hasRoom)
+        if let open = model.newWindow, model.tab(tab.id)?.address != "about:blank" {
+            row("Open in New Window", "macwindow.badge.plus") { open(tab.id) }.accessibilityIdentifier("tabMenu.newWindow")
+        }
         if roomy {
             if model.split != nil, model.visibleTabs.contains(tab.id) {
                 row("Swap Sides", "rectangle.2.swap") { Design.Motion.run { model.swapSplit() } }

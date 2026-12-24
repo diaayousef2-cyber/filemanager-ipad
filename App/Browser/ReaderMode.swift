@@ -60,6 +60,25 @@ struct ReaderArticle: Equatable {
     let rightToLeft: Bool
     let minutes: Int
     let translationText: String
+    let published: Date?
+    /// The picture the page names for itself.
+    let picture: URL?
+    /// Of the reading list: its entry, where reading stopped, and a page kept whole.
+    var saved: UUID?
+    var position = 0.0
+    var pdf: Data?
+
+    /// An article never changes; a new one is another one.
+    static func == (first: ReaderArticle, second: ReaderArticle) -> Bool { first.id == second.id }
+
+    /// A page of the reading list. `body`: Reader's HTML, or the PDF.
+    init(_ entry: ReadingEntry, url: URL, body: Data, text: String) {
+        self.url = url; self.text = text
+        title = entry.title; byline = entry.byline; site = entry.site; language = entry.language; rightToLeft = entry.rightToLeft; minutes = max(1, entry.minutes)
+        published = entry.published; picture = nil; saved = entry.id; position = entry.position > 0.97 ? 0 : entry.position
+        html = entry.kind == .article ? String(decoding: body, as: UTF8.self) : ""; pdf = entry.kind == .page ? body : nil
+        translationText = title + "\n\n" + text.prefix(20_000 - title.count - 2)
+    }
 
     init?(_ value: Any?, url: URL) {
         guard let info = value as? [String: Any], let html = info["html"] as? String, let text = info["text"] as? String,
@@ -75,15 +94,23 @@ struct ReaderArticle: Equatable {
         language = lang.isEmpty ? nil : lang
         rightToLeft = field("dir", 3) == "rtl"
 
+        let time = (info["published"] as? NSNumber)?.doubleValue ?? 0
+        published = time > 0 && time < Date().timeIntervalSince1970 + 2 * 86_400 ? Date(timeIntervalSince1970: time) : nil
+        picture = (info["picture"] as? String).flatMap(URL.init(string:)).flatMap { HTTPPolicy.allowed($0) ? $0 : nil }
+
         // These are immutable per article. An unrelated toolbar or speech-state update
         // must not split or concatenate the whole (up to 300,000 characters) body.
+        minutes = Self.minutes(self.text)
+        translationText = title + "\n\n" + self.text.prefix(20_000 - title.count - 2)
+    }
+
+    static func minutes(_ text: String) -> Int {
         var words = 0, inWord = false
-        for character in self.text {
+        for character in text {
             if character.isWhitespace { inWord = false }
             else if !inWord { words += 1; inWord = true }
         }
-        minutes = max(1, words / 230)
-        translationText = title + "\n\n" + self.text.prefix(20_000 - title.count - 2)
+        return max(1, words / 230)
     }
 
     static func escape(_ text: String) -> String {
@@ -94,10 +121,13 @@ struct ReaderArticle: Equatable {
     /// A self-contained page: a strict content policy, no scripts; typography from CSS variables.
     func page(style: ReaderStyle) -> String {
         let lang = language.map { " lang=\"\(Self.escape($0))\"" } ?? ""
-        let details = [byline, site].filter { !$0.isEmpty }.map(Self.escape).joined(separator: " · ")
+        let details = [byline, site, published?.formatted(date: .long, time: .omitted) ?? ""].filter { !$0.isEmpty }.map(Self.escape).joined(separator: " · ")
+        // A saved page has nothing to load: its pictures come from the list, and nothing else is let through.
+        let pictures = saved == nil ? "http: https: data:" : SavedPictures.scheme + ": data:"
         return """
         <!doctype html><html\(lang) dir="\(rightToLeft ? "rtl" : "ltr")"><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src http: https: data:; style-src 'unsafe-inline'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src \(pictures); style-src 'unsafe-inline'">
+        <meta http-equiv="x-dns-prefetch-control" content="off">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>\(Self.css(style))</style></head><body><article>
         <h1 class="fm-title">\(Self.escape(title))</h1>

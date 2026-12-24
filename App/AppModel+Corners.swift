@@ -33,7 +33,7 @@ extension AppModel {
 
     private func closePresented() {
         sheet = nil; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; playlistCandidate = nil; albumSheet = nil
-        operations.shown = false; pictureGroupsShown = false
+        operationsShown = false; pictureGroupsShown = false
     }
     private func parkDocument() {
         guard let file = opened else { return }

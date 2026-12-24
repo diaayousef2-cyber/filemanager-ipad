@@ -72,6 +72,8 @@ struct BrowserPageMenu: View {
     private func places(_ url: URL?) -> some View {
         Section {
             Button("Bookmarks", systemImage: "book") { context.present(.bookmarks) }.accessibilityIdentifier("menu.bookmarks")
+            Button("Reading List", systemImage: "eyeglasses") { context.present(.reading) }.accessibilityIdentifier("menu.reading")
+            if url != nil { Button("Add to Reading List", systemImage: "text.badge.plus") { model.addToReadingList(tab: tab) }.accessibilityIdentifier("menu.addReading") }
             if url != nil, !model.incognito {
                 let saved = model.bookmark(for: tab) != nil
                 Button(saved ? "Edit Bookmark…" : "Add Bookmark…", systemImage: saved ? "bookmark.fill" : "bookmark") { model.focus(tab); context.present(.addBookmark) }.accessibilityIdentifier("menu.bookmark")

@@ -28,17 +28,21 @@ struct BrowserTab: Identifiable, Codable, Equatable {
     /// The tab this one was opened from; Back returns to it.
     var opener: UUID?
     var popup: BrowserPopupAttribution?
-    private enum CodingKeys: String, CodingKey { case id, title, address, options, group, opener, popup }
+    /// The window it is open in, when that is not the leading one (`BrowserModel+Windows.swift`).
+    var window: UUID?
+    private enum CodingKeys: String, CodingKey { case id, title, address, options, group, opener, popup, window }
 }
 
 extension BrowserTab {
     /// A tab keeps its page even when one of its choices cannot be read.
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(id: try values.decode(UUID.self, forKey: .id), title: (try? values.decode(String.self, forKey: .title)) ?? "New Tab",
-                  address: (try? values.decode(String.self, forKey: .address)) ?? "about:blank", options: try? values.decode(BrowserTabOptions.self, forKey: .options),
+        let address = (try? values.decode(String.self, forKey: .address)) ?? "about:blank"
+        // An empty tab may have shown a saved page, which is not opened again by itself.
+        self.init(id: try values.decode(UUID.self, forKey: .id), title: address == "about:blank" ? "New Tab" : (try? values.decode(String.self, forKey: .title)) ?? "New Tab",
+                  address: address, options: try? values.decode(BrowserTabOptions.self, forKey: .options),
                   group: try? values.decode(UUID.self, forKey: .group), opener: try? values.decode(UUID.self, forKey: .opener),
-                  popup: try? values.decode(BrowserPopupAttribution.self, forKey: .popup))
+                  popup: try? values.decode(BrowserPopupAttribution.self, forKey: .popup), window: try? values.decode(UUID.self, forKey: .window))
     }
 }
 

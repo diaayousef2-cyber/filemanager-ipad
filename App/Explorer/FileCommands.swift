@@ -8,6 +8,8 @@ import FileManagerCore
 struct FileCommands: Commands {
     @FocusedObject private var model: AppModel?
     var body: some Commands {
+        // With several windows iPadOS adds Close Window here, on the keys that close a tab in the browser.
+        CommandGroup(replacing: .saveItem) {}
         CommandGroup(after: .newItem) { if let model { NewCommands(model: model) } }
         CommandMenu("Items") { if let model { ItemCommands(model: model) } }
         CommandGroup(before: .toolbar) { if let model { ViewCommands(model: model) } }
@@ -23,6 +25,9 @@ private struct NewCommands: View {
         Button("Import from Files…") { model.presentFileImporter() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(!model.canImport)
         Button("Import from Photos…") { model.importingPhotos = true }.keyboardShortcut("o", modifiers: [.command, .shift, .option]).disabled(!model.canImport)
         Divider()
+        if model.canOpenWindows {
+            Button("Open in New Window") { model.openInNewWindow() }.keyboardShortcut("o", modifiers: [.command, .control]).disabled(model.unlockPrompt)
+        }
         Button("Command Palette…") { model.showPalette() }.keyboardShortcut("k", modifiers: .command)
     }
 }
@@ -49,7 +54,7 @@ private struct ItemCommands: View {
         Button(model.source.removal.title) { model.source.remove(model.selectedEntries) }.keyboardShortcut(.delete, modifiers: .command).disabled(!some)
         Divider()
         Button("Refresh") { Task { await model.refresh() } }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(!explorer)
-        Button("Operations") { model.operations.shown = true }.keyboardShortcut("o", modifiers: [.command, .option])
+        Button("Operations") { model.operationsShown = true }.keyboardShortcut("o", modifiers: [.command, .option])
     }
     /// Only what the selected rows allow; anything else does nothing.
     private func run(_ id: String) {

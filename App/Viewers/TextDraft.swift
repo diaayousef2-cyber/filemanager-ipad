@@ -16,6 +16,8 @@ import FileManagerCore
     private(set) var failure: String?
     /// Why it was not saved.
     var problem: String?
+    /// The file was changed in another window or app since it was read: the owner decides what happens to this text.
+    var clash = false
     /// The bytes and the file the text was read from: only these may be replaced.
     @ObservationIgnored private var baseline: Data?
     @ObservationIgnored private var identity: PublicFileIdentity?
@@ -69,15 +71,28 @@ import FileManagerCore
         return .init(text: text as String, encoding: String.localizedName(of: String.Encoding(rawValue: found)))
     }
 
+    /// Keeps this text as a file of its own beside the one that was changed meanwhile.
+    func saveCopy(_ model: AppModel) {
+        guard unsaved, !saving, model.opened?.id == file.id else { return }
+        let content = text, session = session, origin = model.fileInteractionSession, entry = file.entry
+        let stem = (entry.name as NSString).deletingPathExtension, ext = (entry.name as NSString).pathExtension
+        let name = stem + " (my version)" + (ext.isEmpty ? "" : "." + ext)
+        saving = true
+        model.startJob("Saving " + name, symbol: "square.and.arrow.down", weight: .light, onError: { [self] in problem = FileJob.message($0) }, cleanup: { [self] in saving = false }) { [self] job in
+            try await model.saveGeneratedData(Data(content.utf8), name: name, source: entry, session: session)
+            guard origin == model.fileInteractionSession, model.opened?.id == file.id else { return }
+            original = content; keep()
+            model.announce(job, "Saved as “" + name + "”", symbol: "doc.badge.plus", undo: nil)
+        }
+    }
+
     func save(_ model: AppModel) {
         guard savable, let expected = baseline else { return }
         let content = text, identity = identity, origin = model.fileInteractionSession, session = session, file = file
         guard model.opened?.id == file.id, file.reader == nil || (session != nil && session == model.privateAlbumSession) else { return }
         saving = true
         model.startJob("Saving " + file.entry.name, symbol: "square.and.arrow.down", weight: .light, onError: { [self] error in
-            problem = (error as? FMError) == .conflict
-                ? "The file was changed elsewhere while you were editing. Your text is still here: copy it, then open the file again."
-                : FileJob.message(error)
+            if (error as? FMError) == .conflict { clash = true } else { problem = FileJob.message(error) }
         }, cleanup: { [self] in saving = false }) { [self] _ in
             let digest = try await BackgroundWork.run { Checksum.sha256(Data(content.utf8)) }
             guard origin == model.fileInteractionSession else { throw CancellationError() }

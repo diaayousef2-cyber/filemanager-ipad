@@ -17,18 +17,20 @@ extension AppModel {
         operations.start(job, body: { job in
             guard token == self.epoch || !privateMode else { throw CancellationError() }
             try await action(job)
-        }, ended: { [weak self] job, error in
-            // Temporary copies go whatever happened, also when the job never got its turn.
+        }, ended: { [self] job, error in
+            // Temporary copies go whatever happened, also when the job never got its turn. The job keeps this model until
+            // then, also when its window was closed: the others hear of the changes from it.
             cleanup?()
-            guard let self else { return }
             // A private job that ends after its library locked leaves no trace (its title names files).
             if privateMode, !self.inVault || token != self.epoch { self.operations.remove(job); return }
             let current = token == self.epoch && privateMode == self.inVault
             if let error, !(error is CancellationError), current {
-                if let onError { onError(error) } else { self.notice = FileJob.message(error) }
+                if let onError, !self.windowClosed { onError(error) } else { (self.windowClosed ? self.center.window(privately: privateMode) : self)?.notice = FileJob.message(error) }
             }
             if error is CancellationError, current, job.weight == .heavy { self.showToast("Cancelled", symbol: "xmark.circle") }
-            if current { self.refreshSoon() }
+            if current, !self.windowClosed { self.refreshSoon() }
+            // The other windows show it too: public folders are watched, but not private ones, albums or what lies deeper.
+            self.center.filesChanged(privately: privateMode, by: self)
         })
         return job
     }

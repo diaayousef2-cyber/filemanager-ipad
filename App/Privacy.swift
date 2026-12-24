@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// Covers everything the app shows, sheets, Quick Look and full-screen players included, with a plain opaque
+/// Covers everything a window shows, sheets, Quick Look and full-screen players included, with a plain opaque
 /// window. Shown at once (iPadOS takes its picture for the app switcher right after); it fades when it goes.
 @MainActor final class PrivacyShield {
     static let shared = PrivacyShield()
     private var windows: [UIWindow] = []
 
-    func show() {
-        for window in windows { window.layer.removeAllAnimations(); window.alpha = 1; window.isUserInteractionEnabled = true }
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) where !windows.contains(where: { $0.windowScene === scene }) {
+    /// - Parameter scene: whose window to cover; nil (not known yet): all of them.
+    func show(_ scene: UIWindowScene? = nil) {
+        for window in windows where scene == nil || window.windowScene === scene { window.layer.removeAllAnimations(); window.alpha = 1; window.isUserInteractionEnabled = true }
+        let scenes = scene.map { [$0] } ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes where !windows.contains(where: { $0.windowScene === scene }) {
             let window = UIWindow(windowScene: scene)
             window.windowLevel = .alert + 2
             window.backgroundColor = Design.uiCanvas
@@ -20,8 +22,9 @@ import SwiftUI
         }
     }
     func owns(_ window: UIWindow) -> Bool { windows.contains { $0 === window } }
-    func hide() {
-        let leaving = windows
+    func hide(_ scene: UIWindowScene? = nil) {
+        // Covers of scenes that are gone go along.
+        let leaving = windows.filter { scene == nil || $0.windowScene === scene || $0.windowScene == nil }
         guard !leaving.isEmpty else { return }
         leaving.forEach { $0.isUserInteractionEnabled = false }
         Design.Motion.fadeViews({ leaving.forEach { $0.alpha = 0 } }, then: { [weak self] _ in

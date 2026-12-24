@@ -159,7 +159,14 @@ function fmReaderExtract(doc, baseHref) {
   const html5 = doc.documentElement;
   const lang = html5 && html5.getAttribute('lang') ? html5.getAttribute('lang').slice(0, 35) : '';
   const dir = html5 && html5.getAttribute('dir') === 'rtl' ? 'rtl' : 'ltr';
-  return { title, byline, site, html, text, lang, dir };
+  // When it was published, and the picture the page names for itself.
+  const stated = meta('article:published_time') || meta('datePublished') || meta('date')
+    || (doc.querySelector('[itemprop="datePublished"]') || { getAttribute: () => '' }).getAttribute('content')
+    || (doc.querySelector('[itemprop="datePublished"][datetime], article time[datetime], time[pubdate]') || { getAttribute: () => '' }).getAttribute('datetime')
+    || (Array.from(doc.querySelectorAll('script[type="application/ld+json"]')).slice(0, 12).map(e => /"datePublished"\s*:\s*"([^"]{4,40})"/.exec(e.textContent.slice(0, 262144))).find(Boolean) || [])[1] || '';
+  const time = Date.parse(String(stated).slice(0, 40)), published = Number.isFinite(time) ? time / 1000 : 0;
+  const picture = absolute(meta('og:image') || meta('twitter:image'), false) || '';
+  return { title, byline, site, html, text, lang, dir, published, picture };
 }
 
 if (typeof module !== 'undefined') module.exports = { fmReaderExtract };

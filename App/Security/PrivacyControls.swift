@@ -88,13 +88,3 @@ struct PanicGesture: UIViewRepresentable {
     }
     func stop() { manager.stopDeviceMotionUpdates() }
 }
-
-extension AppModel {
-    func updateFaceDownLock() {
-        if lockFaceDown && inVault {
-            if faceDownMonitor == nil { faceDownMonitor = FaceDownMonitor { [weak self] in self?.panicLock() } }
-        } else {
-            faceDownMonitor?.stop(); faceDownMonitor = nil
-        }
-    }
-}

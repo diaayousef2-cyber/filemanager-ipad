@@ -18,37 +18,44 @@ struct ReaderView: View {
     var body: some View {
         VStack(spacing: 0) {
             bar
-            ReaderWebView(model: model, tab: tab, article: article, style: model.preferences.reader, surface: surface)
+            if article.pdf != nil { SavedPDF(model: model, tab: tab, article: article) }
+            else { ReaderWebView(model: model, tab: tab, article: article, style: model.preferences.reader, surface: surface) }
         }
         .background(ReaderPaper(theme: model.preferences.reader.theme).background)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.view")
         .translationPresentation(isPresented: $translating, text: article.translationText)
         .onChange(of: article.id) { old, _ in speech.stop(article: old) }
-        .onDisappear { speech.stop(article: article.id) }
+        .onDisappear { speech.stop(article: article.id); if article.saved != nil { model.reading.left(article.id) } }
     }
 
     private var bar: some View {
         HStack(spacing: 0) {
-            IconButton("Close Reader", symbol: "doc.plaintext.fill", tint: Design.accent) { model.closeReader(tab) }
+            IconButton(article.saved == nil ? "Close Reader" : "Close Saved Page", symbol: article.saved == nil ? "doc.plaintext.fill" : "eyeglasses", tint: Design.accent) { model.closeReader(tab) }
                 .accessibilityIdentifier("reader.close")
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             VStack(alignment: .leading, spacing: 0) {
                 Text(article.site.isEmpty ? "Reader" : article.site).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text("\(article.minutes) min read").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text((article.saved == nil ? "" : "Saved · ") + "\(article.minutes) min read").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: Design.Space.xs)
-            IconButton("Reader text options", symbol: "textformat.size") { styling = true }
-                .accessibilityIdentifier("reader.style")
-                .popover(isPresented: $styling) { ReaderStylePanel(model: model) }
+            if article.pdf == nil {
+                IconButton("Reader text options", symbol: "textformat.size") { styling = true }
+                    .accessibilityIdentifier("reader.style")
+                    .popover(isPresented: $styling) { ReaderStylePanel(model: model) }
+            }
             IconButton(reading && !speech.paused ? "Pause reading aloud" : "Listen", symbol: reading ? (speech.paused ? "play.fill" : "pause.fill") : "speaker.wave.2", tint: reading ? Design.accent : nil) { speech.toggle(article) }
             IconButton("Translate", symbol: "translate") { translating = true }
             Menu {
+                if let saved = article.saved { savedActions(saved) } else if model.pageURL(tab) != nil {
+                    Button("Add to Reading List", systemImage: "eyeglasses") { model.addToReadingList(tab: tab) }
+                }
                 Button("Save as PDF", systemImage: "doc.richtext") { save(.pdf) }
-                Button("Save as HTML", systemImage: "chevron.left.forwardslash.chevron.right") { save(.html) }
+                if article.pdf == nil { Button("Save as HTML", systemImage: "chevron.left.forwardslash.chevron.right") { save(.html) } }
                 ShareLink(item: article.url) { Label("Share Page", systemImage: "square.and.arrow.up") }
-            } label: { IconLabel(symbol: "square.and.arrow.down") }.buttonStyle(.press).accessibilityLabel("Save article")
+            } label: { IconLabel(symbol: article.saved == nil ? "square.and.arrow.down" : "ellipsis") }.buttonStyle(.press)
+                .accessibilityLabel(article.saved == nil ? "Save article" : "Saved page actions").accessibilityIdentifier("reader.actions")
         }
         .padding(.horizontal, Design.Space.s).padding(.vertical, Design.Space.xxs)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -57,9 +64,19 @@ struct ReaderView: View {
         .motion(Design.Motion.quick, value: reading)
     }
 
+    @ViewBuilder private func savedActions(_ id: UUID) -> some View {
+        let read = model.reading.shelf[id]?.read == true
+        Section {
+            Button("Open the Website", systemImage: "globe") { model.openOriginal(article, tab: tab) }
+            Button(read ? "Mark as Unread" : "Mark as Read", systemImage: read ? "circle" : "checkmark.circle") { model.reading.mark([id], read: !read) }
+            Button("Delete from Reading List", systemImage: "trash", role: .destructive) { model.closeReader(tab); model.reading.delete([id]) }
+        }
+    }
+
     private func save(_ format: WebpageFormat) {
         switch format {
         case .pdf:
+            if article.pdf != nil { model.saveReader(article, tab: tab, format: .pdf, view: nil); return }
             guard let view = surface.view else { return }
             model.saveReader(article, tab: tab, format: .pdf, view: view)
         default: model.saveReader(article, tab: tab, format: .html, view: nil)

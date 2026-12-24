@@ -73,7 +73,7 @@ import FileManagerCore
 
         func update(_ parent: BookmarkShelf, in table: UITableView) {
             self.parent = parent
-            let next = Version(owner: parent.model.tabDragToken, revision: parent.model.bookmarkRevision, folder: parent.folder, query: parent.query)
+            let next = Version(owner: parent.model.common.token, revision: parent.model.bookmarkRevision, folder: parent.folder, query: parent.query)
             guard next != version else { return }
             let animate = version != nil && table.window != nil && !UIAccessibility.isReduceMotionEnabled
             version = next
@@ -167,6 +167,7 @@ import FileManagerCore
                     actions += [
                         UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: false); self?.parent.close() },
                         UIAction(title: "Open in Background", image: UIImage(systemName: "square.on.square.dashed")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: true) },
+                        UIAction(title: "Add to Reading List", image: UIImage(systemName: "eyeglasses")) { [weak self] _ in self?.parent.model.addToReadingList(url, title: row.title) },
                         UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = url }
                     ]
                 } else {
@@ -181,7 +182,7 @@ import FileManagerCore
                     for (offset, title, symbol) in [(-1, "Move Up", "arrow.up"), (1, "Move Down", "arrow.down")] where rows.indices.contains(index + offset) {
                         actions.append(UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
                             guard let self, parent.query.isEmpty, let current = rows.firstIndex(where: { $0.id == row.id }), rows.indices.contains(current + offset) else { return }
-                            let token = BookmarkDrag(owner: parent.model.tabDragToken, id: row.id)
+                            let token = BookmarkDrag(owner: parent.model.common.token, id: row.id)
                             parent.model.dropBookmarks([token], in: parent.folder, atListed: current + (offset > 0 ? 2 : -1))
                         })
                     }
@@ -199,7 +200,7 @@ import FileManagerCore
                 completion(Data(row.id.uuidString.utf8), nil); return nil
             }
             let item = UIDragItem(itemProvider: provider)
-            item.localObject = BookmarkDrag(owner: parent.model.tabDragToken, id: row.id)
+            item.localObject = BookmarkDrag(owner: parent.model.common.token, id: row.id)
             // Capture the presentation configuration before the lift hides the source. The
             // system asks lazily for the preview; never snapshot the now-invisible source.
             if let cell = table.cellForRow(at: path), let config = cell.contentConfiguration as? UIListContentConfiguration {
@@ -233,7 +234,7 @@ import FileManagerCore
 
         func tableView(_ table: UITableView, canHandle session: any UIDropSession) -> Bool {
             session.localDragSession != nil && !session.items.isEmpty && session.items.allSatisfy {
-                ($0.localObject as? BookmarkDrag)?.owner == parent.model.tabDragToken
+                ($0.localObject as? BookmarkDrag)?.owner == parent.model.common.token
             }
         }
 

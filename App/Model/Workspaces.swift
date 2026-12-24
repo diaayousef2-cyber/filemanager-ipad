@@ -43,6 +43,11 @@ struct VaultWorkspace: Codable {
     var opened: UUID?
     var preview: PreviewWorkspace?
     var media: MediaStageSnapshot?
+    /// Unsaved texts of the library's other windows; each becomes a file of its own when the library opens again.
+    var drafts: [Draft]? = nil
+    /// Nothing but `drafts`.
+    var textsOnly: Bool? = nil
+    struct Draft: Codable { let item: UUID, name: String, text: String }
 }
 
 /// My Files while a private library is open: its folder, search and open document. Its media

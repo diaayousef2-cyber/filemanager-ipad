@@ -90,7 +90,7 @@ extension BrowserModel {
 
     func openInNewTab(_ url: URL, background: Bool) {
         guard Self.allowed(url) else { return }
-        guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
+        guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
         let opener = selectedTab
         insertTab(BrowserTab(title: url.host ?? "New Tab", address: url.absoluteString, group: activeTab.group, opener: opener), after: opener, select: !background)
     }
@@ -118,7 +118,11 @@ extension BrowserModel {
         }
     }
 
-    func closeReader(_ tab: UUID? = nil) { readerArticles[tab ?? selectedTab] = nil }
+    func closeReader(_ tab: UUID? = nil) {
+        let id = tab ?? selectedTab
+        if readerArticles[id]?.saved != nil { nameSavedTab(id, "New Tab") }
+        readerArticles[id] = nil
+    }
 
     func toggleReader(_ tab: UUID? = nil) {
         let id = tab ?? selectedTab

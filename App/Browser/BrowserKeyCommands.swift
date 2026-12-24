@@ -46,6 +46,8 @@ struct BrowserKeyCommands: View {
     @ViewBuilder private var panels: some View {
         key("Add or Edit Bookmark", "d") { if model.currentPageURL != nil, !model.incognito { present(.addBookmark) } }
         key("Bookmarks", "b", [.command, .option]) { present(.bookmarks) }
+        key("Add to Reading List", "d", [.command, .shift]) { model.addToReadingList(tab: model.selectedTab) }
+        key("Reading List", "r", [.command, .control]) { present(.reading) }
         key("History", "y") { present(.history) }
         key("Show Downloads", "l", [.command, .option]) { present(.downloads) }
         key("Site Controls", ",", [.command, .shift]) { present(.site) }

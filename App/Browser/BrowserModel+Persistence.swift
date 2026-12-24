@@ -6,12 +6,13 @@ import FileManagerCore
 
 extension BrowserModel {
     func save(_ part: BrowserFilePart = .sessions) {
+        if let lead { lead.save(part); return }
         guard !tornDown, privateLibrary || part != .websiteData else { return }
         dirtyParts.insert(part)
         guard !protectedParts.contains(part) else {
             // Once: it stays true for the whole run, and every page visit saves something.
             if protectedNotices.insert(part).inserted {
-                error = "The saved browser " + part.rawValue + " could not be read, so it is left as it is. Changes made now are kept in memory until the app closes."
+                told.error = "The saved browser " + part.rawValue + " could not be read, so it is left as it is. Changes made now are kept in memory until the app closes."
             }
             return
         }
@@ -38,6 +39,7 @@ extension BrowserModel {
 
     /// Hands over everything waiting now, without waiting for it.
     func persistSoon() {
+        if let lead { lead.persistSoon(); return }
         guard !tornDown else { return }
         persistence?.cancel()
         persistence = nil
@@ -50,21 +52,22 @@ extension BrowserModel {
     /// Writes everything waiting now, and returns once the public files are written (leaving the foreground,
     /// deleting a profile, test checkpoints).
     func persistNow() {
+        if let lead { lead.persistNow(); return }
         persistSoon()
         guard !privateLibrary, !tornDown else { return }
         files.finish()
         collectWrites()
     }
 
-    var hasUnsavedChanges: Bool { !dirtyParts.isEmpty || !writing.isEmpty }
+    var hasUnsavedChanges: Bool { if let lead { return lead.hasUnsavedChanges }; return !dirtyParts.isEmpty || !writing.isEmpty }
 
     /// A part as it is now.
     func document(_ part: BrowserFilePart) -> BrowserDocument {
         switch part {
         case .sessions:
-            return .sessions(sessions.filter { $0.incognito != true }, selected: lastRegularSession, removed: removedStores.sorted { $0.uuidString < $1.uuidString })
+            return .sessions(allSessions, selected: lastRegularSession, removed: removedStores.sorted { $0.uuidString < $1.uuidString })
         case .history:
-            let regular = Set(sessions.filter { $0.incognito != true }.map(\.id)), incognito = Set(sessions.filter { $0.incognito == true }.map(\.id))
+            let regular = Set(sessions.filter { $0.incognito != true }.map(\.id)), incognito = Set(family.flatMap(\.sessions).filter { $0.incognito == true }.map(\.id))
             // While the sessions themselves could not be read, no visit is taken for an orphan.
             return .history(history, keeping: protectedParts.contains(.sessions) ? nil : regular, leaving: incognito)
         case .library:
@@ -76,6 +79,7 @@ extension BrowserModel {
     }
 
     func write(_ parts: Set<BrowserFilePart>) {
+        if let lead { lead.write(parts); return }
         let parts = parts.intersection(dirtyParts).subtracting(protectedParts)
         guard !parts.isEmpty else { return }
         for part in parts { due[part] = nil; dirtyParts.remove(part) }
@@ -143,7 +147,7 @@ extension BrowserModel {
 
     func errorDuringSave(_ part: BrowserFilePart, error: Error) {
         dirtyParts.insert(part)
-        self.error = "The browser could not save its data: " + error.localizedDescription
+        told.error = "The browser could not save its data: " + error.localizedDescription
         // Keep changes in RAM. A temporary file-protection or filesystem error
         // gets three bounded attempts, not a silent drop or a permanent write loop.
         guard !vaultClosing, !tornDown, (error as? FMError) != .tooLarge, due[part] == nil else { return }
@@ -158,6 +162,7 @@ extension BrowserModel {
     func suspend() {
         guard !vaultClosing, !tornDown else { return }
         for view in views.values { view.pauseAllMediaPlayback(completionHandler: nil) }
+        root.readingList?.notePositions()
         if UIApplication.shared.applicationState == .background { persistNow() } else { persistSoon() }
     }
 

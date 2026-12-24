@@ -172,8 +172,6 @@ final class ProgressSink: @unchecked Sendable {
 /// Every job of this session, newest first: the running ones and the last few that ended.
 @MainActor final class OperationCenter: ObservableObject {
     @Published private(set) var jobs: [FileJob] = []
-    /// The operations sheet.
-    @Published var shown = false
     /// Heavy jobs at once per library: the public library copies with APFS clones and can
     /// overlap; the private library encrypts and is limited by its single journal.
     static func limit(privateLibrary: Bool) -> Int { privateLibrary ? 1 : 2 }
@@ -232,6 +230,9 @@ final class ProgressSink: @unchecked Sendable {
             return !job.active && job.state != .paused
         }
     }
+
+    /// Finished jobs leave the list; a public window clears only what it shows.
+    func clearFinished(privately: Bool) { jobs.removeAll { !$0.active && $0.state != .paused && (privately || !$0.privateLibrary) } }
 
     // MARK: Turns
 

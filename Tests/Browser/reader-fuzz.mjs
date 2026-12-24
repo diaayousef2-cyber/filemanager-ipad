@@ -130,6 +130,21 @@ function verify(result, window, label) {
   dispose(window);
 }
 
+{
+  // When it was published and its own picture, in the ways websites write them; nonsense is left out.
+  const text = '<article>' + '<p>The harbour is quiet, the boats are resting, and the gulls keep circling.</p>'.repeat(6);
+  for (const [head, inner, expected] of [
+    ['<meta property="article:published_time" content="2026-03-04T10:00:00Z"><meta property="og:image" content="/lead.jpg">', '', 1772618400],
+    ['<script type="application/ld+json">{"@type":"NewsArticle", "datePublished" : "2026-03-04T10:00:00Z"}</script>', '', 1772618400],
+    ['', '<time datetime="2026-03-04T10:00:00Z">4 March</time>', 1772618400],
+    ['<meta itemprop="datePublished" content="soon">', '', 0], ['', '', 0]]) {
+    const { result, window } = extract('<html><head>' + head + '</head><body>' + text + inner + '</article></body></html>', 'https://news.example/a');
+    check(result?.published === expected, 'published ' + head + inner + ': ' + result?.published);
+    check(result?.picture === (head.includes('og:image') ? 'https://news.example/lead.jpg' : ''), 'lead picture ' + result?.picture);
+    dispose(window);
+  }
+}
+
 const rand = random(seed);
 const pick = list => list[Math.floor(rand() * list.length)];
 const tags = ['div', 'section', 'article', 'main', 'p', 'span', 'ul', 'li', 'aside', 'nav', 'footer', 'figure', 'table', 'tr', 'td', 'blockquote',

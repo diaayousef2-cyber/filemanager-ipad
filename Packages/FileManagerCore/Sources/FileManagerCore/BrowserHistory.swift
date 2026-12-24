@@ -10,6 +10,9 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     /// The browsing session (profile) the page was visited in.
     public var session: UUID
     public var visits: Int
+    /// What was typed when this page was chosen from the suggestions, the latest first. It lives and goes with the visit.
+    public var typed: [String]?
+    static let typedLimit = 6
 
     public init(id: UUID = UUID(), title: String, address: String, date: Date, session: UUID, visits: Int = 1) {
         self.id = id; self.title = title; self.address = address; self.date = date; self.session = session; self.visits = visits
@@ -23,6 +26,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         date = try values.decode(Date.self, forKey: .date)
         session = try values.decode(UUID.self, forKey: .session)
         visits = min(1_000_000, max(1, (try? values.decodeIfPresent(Int.self, forKey: .visits)) ?? 1))
+        typed = (try? values.decodeIfPresent([String].self, forKey: .typed)).map { Array($0.prefix(Self.typedLimit).map { String($0.prefix(BrowsingHistory.typedLength)) }) }
     }
 }
 
@@ -67,6 +71,21 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
             entries.insert(HistoryEntry(title: name, address: address, date: date, session: session), at: 0)
         }
         if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
+    }
+
+    static let typedLength = 64
+
+    /// A page was chosen from the suggestions for `typed`: it comes first when the same letters are typed again, and no
+    /// longer for any other page. False when the page has no visit yet.
+    public mutating func choose(typed: String, address: String, session: UUID) -> Bool {
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !typed.isEmpty, typed.count <= Self.typedLength,
+              let index = entries.firstIndex(where: { $0.session == session && BrowserSuggestion.Index.samePage($0.address, address) }) else { return false }
+        for other in entries.indices where other != index && entries[other].session == session {
+            if let list = entries[other].typed, list.contains(typed) { entries[other].typed = list.count == 1 ? nil : list.filter { $0 != typed } }
+        }
+        entries[index].typed = Array(([typed] + (entries[index].typed ?? []).filter { $0 != typed }).prefix(HistoryEntry.typedLimit))
+        return true
     }
 
     /// A later title for the newest visit of a page (titles often arrive after the load).

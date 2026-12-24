@@ -1,7 +1,8 @@
 #!/bin/bash
 # The parts of a screen tour on the GitHub Mac, each a step of its own with its own limit and its own saved log:
 #   build   compiles the app and its tests; no simulator runs meanwhile
-#   look    starts the app by itself in the simulator: pictures, what it is busy with and what it logs
+#   boot    starts the simulator and installs the app
+#   look    starts the app by itself, from plain to busy: pictures, what it is busy with and what it logs
 #   units   runs the unit tests named in scripts/tour-scope.txt
 #   walk    runs the tours named there, with a recording
 set -uo pipefail
@@ -39,27 +40,31 @@ build)
   status=$?; stage "Build ended: $status" | tee -a build/log/build.log
   grep -E '(error|fatal error):' build/log/build.log | sort -u | cut -c1-300 | head -40
   exit $status;;
+boot)
+  # The owner's size; the 13-inch screen has a third more to draw on a Mac without a real graphics card.
+  out=build/look/0-boot; mkdir -p $out; exec > >(tee "$out/steps.txt") 2>&1
+  sysctl -n hw.memsize hw.ncpu; FM_SIM_SIZE=11-inch bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"
+  limit 60 xcrun simctl boot "$(device)"; limit 300 xcrun simctl bootstatus "$(device)" -b | tail -2; stage "Started"
+  sleep 20; limit 25 xcrun simctl io "$(device)" screenshot "$out/empty.png"; uptime; vm_stat | head -8
+  app=$(find "$products" -maxdepth 2 -name FileManager.app | head -1)
+  limit 120 xcrun simctl install "$(device)" "$app"; stage "Installed: $?"; exit 0;;
 look)
-  out=build/look; mkdir -p $out; exec > >(tee "$out/steps.txt") 2>&1
-  bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"
-  limit 30 xcrun simctl boot "$(device)"; limit 240 xcrun simctl bootstatus "$(device)" -b | tail -2; stage "Started"
+  # look <name> <argument ...>: the app alone, from plain to everything, each in its own step: the last one that saved its folder was harmless.
+  out=build/look/$2; mkdir -p "$out"; exec > >(tee "$out/steps.txt") 2>&1; shift 2
   app=$(find "$products" -maxdepth 2 -name FileManager.app | head -1); bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
-  limit 90 xcrun simctl install "$(device)" "$app"; stage "Installed $bundle: $?"
-  fixture; guard $out
-  for mode in dark light; do
-    limit 20 xcrun simctl ui "$(device)" appearance $mode
-    limit 40 xcrun simctl launch --terminate-running-process "$(device)" "$bundle" --look-ui-fixture --look-ui-busy; stage "Launched ($mode): $?"
-    for n in 1 2 3 4 5; do
-      sleep 5; limit 25 xcrun simctl io "$(device)" screenshot "$out/$mode-$n.png" >/dev/null 2>&1
-      pid=$(pgrep -f 'FileManager.app/FileManager' | head -1)
-      if [ -z "$pid" ]; then stage "The app is not running"; else
-        echo "cpu, memory, time: $(ps -o %cpu=,rss=,time= -p "$pid")"
-        [ $n = 4 ] && limit 30 sample "$pid" 2 -file "$out/$mode-sample.txt" >/dev/null 2>&1
-      fi
-    done
+  fixture; guard "$out"
+  limit 40 xcrun simctl launch --terminate-running-process "$(device)" "$bundle" "$@"; stage "Launched ($*): $?"
+  for n in 1 2 3 4 5; do
+    sleep 4; pid=$(pgrep -f 'FileManager.app/FileManager' | head -1)
+    if [ -z "$pid" ]; then stage "The app is not running"; else
+      renice 15 -p "$pid" >/dev/null 2>&1; stage "cpu, KB, time: $(ps -o %cpu=,rss=,time= -p "$pid")"
+      [ $n = 3 ] && limit 30 sample "$pid" 2 -file "$out/sample.txt" >/dev/null 2>&1
+    fi
+    limit 25 xcrun simctl io "$(device)" screenshot "$out/$n.png" >/dev/null 2>&1 || stage "No picture"
+    ps -Aro %cpu=,rss=,comm= | head -4
   done
-  limit 40 xcrun simctl spawn "$(device)" log show --last 2m --style compact --predicate 'process == "FileManager" AND messageType >= 16' 2>/dev/null | tail -n 200 > "$out/log.txt"
-  cp "$HOME"/Library/Logs/DiagnosticReports/FileManager* $out/ 2>/dev/null
+  limit 40 xcrun simctl spawn "$(device)" log show --last 1m --style compact --predicate 'process == "FileManager" AND messageType >= 16' 2>/dev/null | tail -n 200 > "$out/log.txt"
+  cp "$HOME"/Library/Logs/DiagnosticReports/FileManager* "$out/" 2>/dev/null
   limit 20 xcrun simctl terminate "$(device)" "$bundle"; stage "Done"; exit 0;;
 units)
   filters=(); while read -r item; do filters+=("$item"); done < <(scope FileManagerTests)

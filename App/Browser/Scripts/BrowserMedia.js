@@ -231,7 +231,7 @@
         if (value.length<65536 && /\.(?:m3u8|mpd|mp4|webm|mkv|mov)/i.test(value)) {
           if (!/[\s{[]/.test(value)) report(value,'','element'); else scanText(value);
         }
-    } else if (tag==='script' && !e.src && e.textContent.length<=2097152 && scannedCount<64 && !scannedScripts.has(e)) {
+    } else if (tag==='script' && !e.src && e.textContent.length>=12 && e.textContent.length<=2097152 && scannedCount<64 && !scannedScripts.has(e)) {
       scannedScripts.add(e); scannedCount++;
       scanText(e.textContent);
     } else if (tag==='iframe' || tag==='embed' || tag==='object') {
@@ -241,38 +241,102 @@
   }
   const scannedScripts = new WeakSet(), owners = new WeakMap();
   let scannedCount = 0;
-  const selectors = 'video,audio,video source,audio source,video track,audio track,meta[property],meta[itemprop],meta[name],link[as],a[href],script,iframe[src],embed[src],object[data],' + holders;
-  // Links and tags are looked at once, until their address changes: a later sweep costs a table lookup each.
+  // Everything is looked at in slices of a few milliseconds, so a long page never waits for this script.
+  const everything = 'video,audio,source,track,meta,link[as],a[href],script,iframe[src],embed[src],object[data],' + holders;
+  // A whole document is walked in one pass, which can stop anywhere and stays right when elements leave; asking
+  // for this many names at once takes too long on 50,000 elements. Players named by an attribute are asked for.
+  const names = holders.split(','), marks = names.filter(name=>name[0]==='['), markParts = [marks.splice(0,4).join(','), marks.splice(0,4).join(','), marks.join(',')];
+  const playerTags = new Set(['video','audio','source','track',...names.filter(name=>name[0]!=='[')]);
+  const allTags = new Set([...playerTags,'meta','link','a','script','iframe','embed','object']);
+  const slice = 4, now = () => performance.now();
+  // Most links lead to no media and are passed over at a glance; tags are looked at again when they change.
   const inspected = new WeakMap();
-  function unchanged(e) {
+  function glance(e) {
     const tag = e.localName;
-    if (tag!=='a' && tag!=='link' && tag!=='meta') return false;
-    const address = e.getAttribute(tag==='meta' ? 'content' : 'href') || '';
-    if (inspected.get(e)===address) return true;
-    inspected.set(e,address);
-    return false;
+    if (tag==='a') {
+      const address = e.getAttribute('href');
+      if (address && (mediaHint.test(address) || e.hasAttribute('type'))) inspectElement(e);
+    } else if (tag==='link' || tag==='meta') {
+      const address = e.getAttribute(tag==='meta' ? 'content' : 'href') || '';
+      if (inspected.get(e)===address) return;
+      inspected.set(e,address);
+      inspectElement(e);
+    } else inspectElement(e);
   }
-  function scan(root=document, limit=2400) {
-    inspectElement(root);
-    if (!root.querySelectorAll) return 1;
-    const nodes=root.querySelectorAll(selectors);
-    let count=0, i=0;
-    for (;i<nodes.length && count<limit;i++) if (!unchanged(nodes[i])) { inspectElement(nodes[i]); count++; }
-    if (i<nodes.length) scheduleScan();
-    return count+1;
+  function* sweep(root, wanted) {
+    const walk = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+    for (let count=1, node; (node = walk.nextNode()); count++) {
+      if (wanted.has(node.localName)) glance(node);
+      if ((count & 63)===0) yield;
+    }
+    for (const part of markParts) {
+      yield;
+      const nodes = root.querySelectorAll(part);
+      for (let i=0;i<nodes.length;i++) { inspectElement(nodes[i]); if ((i & 7)===7) yield; }
+    }
   }
+  // An element that came new, with all it holds.
+  function* look(node) {
+    glance(node);
+    if (!node.firstElementChild) return;
+    if (node.childElementCount>400) { yield* sweep(node, allTags); return; }
+    const nodes = node.querySelectorAll(everything);
+    for (let i=0;i<nodes.length;i++) {
+      glance(nodes[i]);
+      if ((i & 7)===7) yield;
+    }
+  }
+  const waiting = [];
+  let spent = 0;
+  let working = false, rescanWhenVisible = false;
+  function* fresh(changed, nodes) {
+    for (const node of changed) { if (node.isConnected) glance(node); yield; }
+    if (!nodes.length) return;
+    // The first screenful of a page, or a list filled at once, is asked as a whole.
+    const parent = nodes[0].parentElement;
+    if (nodes.length>16 && parent && nodes.length*2>=parent.childElementCount && nodes.at(-1).parentElement===parent) yield* sweep(parent, allTags);
+    else for (const node of nodes) { if (node.isConnected) yield* look(node); yield; }
+  }
+  /// Works for `time` milliseconds; true when nothing is left.
+  function work(time) {
+    const begun = now(), end = begun+time;
+    while (waiting.length) {
+      try { if (waiting[0].next().done) waiting.shift(); } catch (_) { waiting.shift(); }
+      if (now()>=end) { spent += now()-begun; return !waiting.length; }
+    }
+    return true;
+  }
+  function goOn() {
+    if (working) return;
+    working = true;
+    setTimeout(()=>{
+      working = false;
+      if (document.hidden) { waiting.length = 0; rescanWhenVisible = true; return; }
+      if (!work(slice)) goOn();
+    }, 24);
+  }
+  function later(job) { waiting.push(job); goOn(); }
+  let missed = false, slowPage = 0;
   const observer = new MutationObserver(records => {
     if (players.size || current && !current.isConnected) checkPlaying();
-    let count=0;
+    // While the page itself arrives its end is waited for; players that start before tell by themselves.
+    if (document?.readyState==='loading') { if (!slowPage) slowPage = setTimeout(()=>{ if (document.readyState==='loading') scheduleScan(); },2000); return; }
+    const nodes = new Set(), changed = new Set();
     for (const mutation of records) {
-      if (!mutation.target.isConnected) continue;
-      if (count>=128) { scheduleScan(); return; }
-      if (mutation.type==='attributes') { inspectElement(mutation.target); count++; }
-      else for (const node of mutation.addedNodes) {
-        if (++count>128) { scheduleScan(); return; }
-        if (node.nodeType===Node.ELEMENT_NODE) count += scan(node, Math.max(0,128-count));
-      }
+      const target = mutation.target;
+      if (mutation.type==='attributes') {
+        // Pictures change their address all the time, and never name a video with it.
+        if (target.localName!=='img' || mutation.attributeName!=='src') changed.add(target);
+      } else if (target.localName==='script') changed.add(target);
+      else for (const node of mutation.addedNodes) if (node.nodeType===1) nodes.add(node);
     }
+    if (!nodes.size && !changed.size) return;
+    // What came inside something new is seen with it.
+    const top = [];
+    for (const node of nodes) if (!nodes.has(node.parentNode)) top.push(node);
+    if (waiting.length>200) { waiting.length = 0; missed = true; scheduleScan(); return; }
+    waiting.push(fresh(changed, top));
+    if (document.hidden || !working && !work(2)) goOn();
   });
   const observation = {subtree:true,childList:true,attributes:true,attributeFilter:['src','href','data-src','data-video-src','data-audio-src','data-hls','data-hls-src','data-hls-url','data-stream','data-stream-url','data-video-url','data-dash','data-mp4','data-m3u8','data-file','data-url','data-setup','content']};
   observer.observe(document,observation);
@@ -283,24 +347,33 @@
       else if (root.host.isConnected) yield root;
     }
   }
-  let rescanWhenVisible = false;
-  // A page that never stops changing (a feed, a chat, a live player) is swept less and less often, down to
-  // every six seconds; one that rested starts over. New elements themselves are looked at as they come.
-  let sweeps = 0, lastSweep = -Infinity;
+  // New elements are looked at as they come. A sweep finds what changed without a sign, such as the source a player
+  // took; a page that never rests is swept less and less often, down to every six seconds, and never for more than
+  // about one percent of the time.
+  let sweeps = 0, lastSweep = -Infinity, planned = false, cost = 0;
   function scheduleScan() {
     if (document.hidden) { rescanWhenVisible = true; return; }
-    if (scanning) return;
-    scanning=true;
-    if (performance.now()-lastSweep > 12000) sweeps = 0;
+    if (planned) return;
+    planned = true;
+    if (now()-lastSweep > 12000) sweeps = 0;
     setTimeout(()=>{
-      scanning=false;
+      planned = false;
       if (document.hidden) { rescanWhenVisible = true; return; }
-      sweeps++; lastSweep = performance.now();
-      scan(); for (const root of connectedRoots()) scan(root,250);
-    }, Math.min(6000, 300 * 2 ** Math.max(0, sweeps - 3)));
+      sweeps++; lastSweep = now();
+      const wanted = missed ? allTags : playerTags;
+      missed = false;
+      later(sweepAll(wanted));
+    }, Math.max(Math.min(6000, 300 * 2 ** Math.max(0, sweeps - 3)), Math.min(12000, lastSweep + cost*100 - now())));
   }
+  function* sweepAll(wanted) {
+    spent = 0;
+    yield* sweep(document, wanted);
+    for (const root of connectedRoots()) yield* sweep(root, wanted);
+    cost = spent;
+  }
+  function scanEverything() { missed = true; scheduleScan(); }
   document.addEventListener('visibilitychange',()=>{
-    if (!document.hidden && rescanWhenVisible) { rescanWhenVisible = false; scheduleScan(); }
+    if (!document.hidden && rescanWhenVisible) { rescanWhenVisible = false; scanEverything(); }
   });
   kit.method(Element.prototype, 'attachShadow', (attach, self, args) => {
     const root=apply(attach,self,args);
@@ -355,8 +428,8 @@
   }
   watchPlayers(document);
   window.addEventListener('pagehide',()=>checkPlaying(true));
-  document.addEventListener('DOMContentLoaded',scheduleScan,{once:true});
-  window.addEventListener('pageshow',scheduleScan);
+  document.addEventListener('DOMContentLoaded',scanEverything,{once:true});
+  window.addEventListener('pageshow',e=>{ if (e.persisted) scanEverything(); else scheduleScan(); });
   // Video speed: applied here and in every frame below; the page's own speed control still works.
   let speed = 0;
   function setSpeed(value) {
@@ -389,8 +462,9 @@
   });
   if (window.parent!==window) tell(window.parent,['speed?']);
   const scanNow = (descendants=false) => {
-    scan();
-    for (const root of connectedRoots()) scan(root);
+    // At once as far as it goes, the rest right after.
+    waiting.unshift(sweepAll(allTags));
+    if (!work(8)) { waiting.splice(1, 0, (function* () { flush(); })()); goOn(); }
     for (const entry of (performance.getEntriesByType?.('resource') ?? []).slice(-400)) inspectTiming(entry);
     if (descendants) for (let i=0;i<Math.min(48,window.frames.length);i++) tell(window.frames[i],['scan']);
     flush();

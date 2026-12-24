@@ -12,12 +12,15 @@ struct ExplorerDragIndex {
     var home: DropTarget?
     /// Albums among them, and rows that only refer to an original.
     var albums = false, references = false
+    /// Items of the private library among them.
+    var secret = false
     @MainActor init(_ entries: [ExplorerEntry] = []) {
         guard let first = entries.first else { return }
         home = AppModel.home(of: first)
         ids.reserveCapacity(entries.count)
         for entry in entries {
             ids.insert(entry.id)
+            if entry.vaultID != nil { secret = true }
             if entry.albumID != nil { albums = true } else if entry.presentationAlbumID != nil { references = true }
             if let home, AppModel.home(of: entry) != home { self.home = nil }
         }
@@ -72,20 +75,52 @@ extension AppModel {
     /// What dropping the dragged rows on a place would do.
     func dropEffect(on target: DropTarget) -> DropEffect {
         if case .album(let id?) = target, playlists.first(where: { $0.id == id })?.smart != false { return .none }
-        return DropEffect.of(dragIndex, pointed: target, open: nil, canArrange: false)
+        return allowed(DropEffect.of(dragIndex, pointed: target, open: nil, canArrange: false))
+    }
+    /// The library of the window the dragged rows come from.
+    var dragRealm: Bool { center.dragSource?.inVault ?? inVault }
+    /// Between a window of My Files and one of the private library only files and folders pass, and only into folders.
+    func allowed(_ effect: DropEffect) -> DropEffect {
+        guard dragRealm != inVault else { return effect }
+        switch effect {
+        case .none, .arrange: return .none
+        case .move(let target), .copy(let target): return handover(dragIndex.albums ? .albums : dragIndex.references ? .albumItems : .files, secret: dragIndex.secret, from: dragRealm, on: target) == .refuse ? .none : effect
+        }
+    }
+    func handover(_ rows: WindowHandover.Rows, secret: Bool, from source: Bool, on target: DropTarget) -> WindowHandover.Answer {
+        let place: WindowHandover.Place = switch target { case .folder: .folder; case .album: .album; case .trash: .trash }
+        return WindowHandover.decide(rows: rows, secret: secret, from: source, to: inVault, place: place)
+    }
+    static func handoverRows(_ entries: [ExplorerEntry]) -> (rows: WindowHandover.Rows, secret: Bool) {
+        let index = ExplorerDragIndex(entries)
+        return (index.albums ? .albums : index.references ? .albumItems : .files, index.secret)
     }
     /// Drops what is being dragged, on the path, a tile or the strip. False when nothing was dropped.
     func dropDragged(_ ids: [String], into target: DropTarget) -> Bool {
         guard ids.contains(where: dragIndex.ids.contains) else { return false }
         switch dropEffect(on: target) {
         case .none, .arrange: return false
-        case .move: drop(draggedEntries, on: target, copy: false)
-        case .copy: drop(draggedEntries, on: target, copy: true)
+        case .move: drop(draggedEntries, on: target, copy: false, from: dragRealm)
+        case .copy: drop(draggedEntries, on: target, copy: true, from: dragRealm)
         }
         return true
     }
     /// Puts rows into a folder, an album or Recently Deleted.
-    func drop(_ entries: [ExplorerEntry], on target: DropTarget, copy: Bool) {
+    /// - Parameter source: the library of the window they come from, when it is another one.
+    func drop(_ entries: [ExplorerEntry], on target: DropTarget, copy: Bool, from source: Bool? = nil) {
+        if let source, source != inVault {
+            let rows = Self.handoverRows(entries)
+            switch handover(rows.rows, secret: rows.secret, from: source, on: target) {
+            case .here: break
+            case .refuse: showToast("These can only go into a folder here.", symbol: "exclamationmark.triangle"); return
+            case .source:
+                // Out of the private library: its own window runs the transfer, with the same questions, journal and Undo
+                // as a move into its Public folder.
+                guard case .folder(let folder) = target else { return }
+                center.window(privately: true)?.transfer(entries.filter { !$0.anchor }, to: folder, copy: copy)
+                return
+            }
+        }
         let rows = entries.filter { !$0.anchor && !$0.inTrash && ofOpenLibrary($0) }
         guard !rows.isEmpty else { return }
         switch target {
@@ -137,7 +172,7 @@ extension ExplorerCoordinator: UICollectionViewDragDelegate {
     }
     func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
         guard let origin = session.localContext as? ExplorerDragContext, origin.session == model.fileInteractionSession else { return }
-        model.activeExplorerDrag = origin.id
+        model.activeExplorerDrag = origin.id; model.center.dragSource = model
         model.draggedEntries = origin.entries
         lift(true)
     }
@@ -145,7 +180,7 @@ extension ExplorerCoordinator: UICollectionViewDragDelegate {
         // However it ended, nothing stays lifted, refused or pointed at.
         defer { endDrop(); lift(false) }
         guard let origin = session.localContext as? ExplorerDragContext, model.activeExplorerDrag == origin.id else { return }
-        model.activeExplorerDrag = nil; model.draggedEntries = []
+        model.activeExplorerDrag = nil; model.draggedEntries = []; model.center.dragSource = nil
     }
     func collectionView(_ collectionView: UICollectionView, dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool {
         // Private items never leave the app by dragging.
@@ -228,7 +263,9 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
     }
     private func isOwn(_ session: UIDropSession) -> Bool {
         guard let origin = session.localDragSession?.localContext as? ExplorerDragContext else { return false }
-        return origin.session == model.fileInteractionSession && model.activeExplorerDrag == origin.id
+        guard model.activeExplorerDrag == origin.id else { return false }
+        // From this window, or another one whose library has not changed since.
+        return origin.session == model.fileInteractionSession || model.center.openWindows.contains { $0.fileInteractionSession == origin.session }
     }
     /// The folder or album under the finger, when it is not one of the dragged rows.
     private func container(at session: UIDropSession, in collectionView: UICollectionView) -> (id: String, target: DropTarget)? {
@@ -237,7 +274,7 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
         if case .album(let id?) = target, model.playlists.first(where: { $0.id == id })?.smart != false { return nil }
         return (entry.id, target)
     }
-    private func effect(_ pointed: DropTarget?) -> DropEffect { DropEffect.of(model.dragIndex, pointed: pointed, open: model.source.target, canArrange: model.canArrange) }
+    private func effect(_ pointed: DropTarget?) -> DropEffect { model.allowed(DropEffect.of(model.dragIndex, pointed: pointed, open: model.source.target, canArrange: model.canArrange && model.center.dragSource === model)) }
 
     func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
         guard currentRows else { endDrop(); dropActive = true; return UICollectionViewDropProposal(operation: .forbidden) }
@@ -283,8 +320,8 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
             switch effect {
             case .none: endDrop()
             case .arrange: dropIntoGap(rows, coordinator)
-            case .move(let target): land(coordinator, on: pointed?.id); endDrop(); model.drop(rows, on: target, copy: false)
-            case .copy(let target): land(coordinator, on: pointed?.id); endDrop(); model.drop(rows, on: target, copy: true)
+            case .move(let target): land(coordinator, on: pointed?.id); endDrop(); model.drop(rows, on: target, copy: false, from: model.dragRealm)
+            case .copy(let target): land(coordinator, on: pointed?.id); endDrop(); model.drop(rows, on: target, copy: true, from: model.dragRealm)
             }
             return
         }

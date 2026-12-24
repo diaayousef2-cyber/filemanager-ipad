@@ -22,12 +22,41 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: tour-build, path: build/log, retention-days: 3, if-no-files-found: ignore }
-      - name: First look
+      - name: Start the simulator
         timeout-minutes: 9
-        run: bash scripts/tour.sh look
+        run: bash scripts/tour.sh boot
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: tour-look, path: build/look, retention-days: 3, if-no-files-found: ignore }
+        timeout-minutes: 3
+        with: { name: look-0-boot, path: build/look/0-boot, retention-days: 3, if-no-files-found: ignore }
+      - name: Look 1, plain
+        timeout-minutes: 5
+        run: bash scripts/tour.sh look 1-plain --still-ui
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 3
+        with: { name: look-1-plain, path: build/look/1-plain, retention-days: 3, if-no-files-found: ignore }
+      - name: Look 2, example library
+        timeout-minutes: 5
+        run: bash scripts/tour.sh look 2-still --still-ui --look-ui-fixture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 3
+        with: { name: look-2-still, path: build/look/2-still, retention-days: 3, if-no-files-found: ignore }
+      - name: Look 3, moving
+        timeout-minutes: 5
+        run: bash scripts/tour.sh look 3-moving --look-ui-fixture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 3
+        with: { name: look-3-moving, path: build/look/3-moving, retention-days: 3, if-no-files-found: ignore }
+      - name: Look 4, busy
+        timeout-minutes: 5
+        run: bash scripts/tour.sh look 4-busy --look-ui-fixture --look-ui-busy
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 3
+        with: { name: look-4-busy, path: build/look/4-busy, retention-days: 3, if-no-files-found: ignore }
       - name: Unit tests
         timeout-minutes: 8
         continue-on-error: true

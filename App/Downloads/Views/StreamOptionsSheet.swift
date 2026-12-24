@@ -104,7 +104,7 @@ struct StreamOptionsSheet: View {
             }
             Section("Save To") {
                 Button { choosing = true } label: {
-                    RowLabel(destinationName ?? defaultFolder, symbol: center.vaultOpen ? "lock.shield" : "folder", tint: .teal, value: "Change").contentShape(Rectangle())
+                    RowLabel(destinationName ?? defaultFolder, symbol: app.inVault ? "lock.shield" : "folder", tint: .teal, value: "Change").contentShape(Rectangle())
                 }
                 .foregroundStyle(.primary).accessibilityIdentifier("streamOptions.destination")
             }
@@ -115,7 +115,7 @@ struct StreamOptionsSheet: View {
 
     private func language(_ code: String?) -> String? { code.map { Locale.current.localizedString(forLanguageCode: $0) ?? $0 } }
     private var defaultFolder: String {
-        let base = center.vaultOpen ? (center.vaultFolder?.name ?? "Downloads") : (center.settings.publicFolder as NSString).lastPathComponent
+        let base = app.inVault ? (center.vaultFolder?.name ?? "Downloads") : (center.settings.publicFolder as NSString).lastPathComponent
         return center.settings.organizeByKind ? base + " › Videos" : base
     }
 

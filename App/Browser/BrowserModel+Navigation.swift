@@ -127,6 +127,7 @@ extension BrowserModel {
         let privateSession = sessions[session].incognito == true
         if !privateSession {
             history.record(title: title, address: url.absoluteString, session: sessions[session].id)
+            if let choice = pendingChoice, choice.session == sessions[session].id, history.choose(typed: choice.typed, address: choice.address, session: choice.session) { pendingChoice = nil }
             save(.history)
             if changed { save() }
             expireHistory()

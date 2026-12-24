@@ -62,6 +62,7 @@ struct PanelSheet<Content: View>: View {
     /// What waits for the answer to "Discard your changes?"; nil when only this panel closes.
     @State private var afterDiscard: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.corners) private var corners
 
     /// - Parameters:
     ///   - unsaved: closing asks first, and swiping down is off.
@@ -84,9 +85,9 @@ struct PanelSheet<Content: View>: View {
             Button("Discard Changes", role: .destructive) { if let next = afterDiscard { afterDiscard = nil; next() } else { leave() } }
             Button("Keep Editing", role: .cancel) { afterDiscard = nil }
         }
-        .onAppear { PanelRegistry.shared.opened(.init(id: id, unsaved: unsaved, ask: { next in afterDiscard = next; asking = true }, leave: leave)) }
-        .onDisappear { PanelRegistry.shared.closed(id) }
-        .onChange(of: unsaved) { _, now in PanelRegistry.shared.changed(id, unsaved: now) }
+        .onAppear { corners.panels.opened(.init(id: id, unsaved: unsaved, ask: { next in afterDiscard = next; asking = true }, leave: leave)) }
+        .onDisappear { corners.panels.closed(id) }
+        .onChange(of: unsaved) { _, now in corners.panels.changed(id, unsaved: now) }
         .modifier(PanelFrame(size: size))
     }
 

@@ -6,6 +6,7 @@ import FileManagerCore
 /// pixels lit, and moving a little so nothing burns in. A tap ends it. Shows no names.
 struct DownloadNightView: View {
     let center: DownloadCenter
+    @Environment(\.privateRealm) private var privately
     @State private var place = 0
     @State private var hint = true
     @State private var before: CGFloat?
@@ -14,7 +15,7 @@ struct DownloadNightView: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        let summary = center.summary
+        let summary = center.summary(privately: privately)
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: Design.Space.l) {

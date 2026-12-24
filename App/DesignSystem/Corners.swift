@@ -4,8 +4,8 @@ import SwiftUI
 import UIKit
 
 // The two corners the owner reaches for without looking: the browser (in the browser itself, Files) at the
-// window's top left, the lock at its top right while the private library is open. There is exactly one of
-// each in the whole app. They live in two tiny windows above everything the app shows, sheets and covers
+// window's top left, the lock at its top right while it shows the private library. There is exactly one of
+// each in every window of the app (`AppModel.corners`). They live in two tiny windows above everything the app shows, sheets and covers
 // included, so no screen, transition or sheet ever moves, repeats or covers them.
 //
 // Every other screen only leaves the place free:
@@ -16,7 +16,13 @@ import UIKit
 /// What the corners show and where they stand, in points of the app's window.
 @MainActor @Observable final class Corners {
     enum Place: Equatable { case browser, files }
-    static let shared = Corners()
+    /// The two little windows, and the panels open over this window.
+    @ObservationIgnored private(set) lazy var windows = CornerWindows(self)
+    @ObservationIgnored let panels = PanelRegistry()
+    private static let scenes = NSMapTable<UIWindowScene, Corners>.weakToWeakObjects()
+    fileprivate func belong(to scene: UIWindowScene) { Self.scenes.setObject(self, forKey: scene) }
+    /// For UIKit views, which know their window and nothing else.
+    fileprivate static func of(_ window: UIWindow) -> Corners? { window.windowScene.flatMap { scenes.object(forKey: $0) } }
 
     /// Nil on the passcode screen and behind the privacy cover.
     fileprivate(set) var place: Place?
@@ -83,9 +89,10 @@ struct CornerRoom: Equatable {
 
 // MARK: The two windows
 
-/// Owns the corners for the life of the app. `follow` once at the app's root, outside anything rebuilt when the library locks.
+/// Owns the corners for the life of a window. `follow` once at its root, outside anything rebuilt when the library locks.
 @MainActor final class CornerWindows {
-    static let shared = CornerWindows()
+    private unowned let corners: Corners
+    fileprivate init(_ corners: Corners) { self.corners = corners }
     private var stageWatch: AnyCancellable?
     private var shown = false, dragging = false, library = false, inBrowser = false, covering = false, bare = false
     private weak var model: AppModel?
@@ -98,8 +105,9 @@ struct CornerRoom: Equatable {
             windows.forEach { $0.isHidden = true }
             windows = []
             if let scene = host.windowScene {
-                windows = [CornerWindow(scene: scene, side: .leading, action: { [weak self] in self?.browse() }),
-                           CornerWindow(scene: scene, side: .trailing, action: { [weak self] in self?.model?.lockFromCorner() })]
+                corners.belong(to: scene)
+                windows = [CornerWindow(scene: scene, corners: corners, side: .leading, action: { [weak self] in self?.browse() }),
+                           CornerWindow(scene: scene, corners: corners, side: .trailing, action: { [weak self] in self?.model?.lockFromCorner() })]
             }
         }
         if self.model !== model {
@@ -131,7 +139,6 @@ struct CornerRoom: Equatable {
         show()
     }
     private func show() {
-        let corners = Corners.shared
         let place: Corners.Place? = !shown ? nil : inBrowser && !covering ? .files : .browser
         if corners.place != place { corners.place = place }
         if corners.lock != (shown && library) { corners.lock = shown && library }
@@ -142,7 +149,6 @@ struct CornerRoom: Equatable {
     /// Stands the windows at their corners; also after the window changed size.
     func arrange() {
         guard let host, host.bounds.width > 0 else { return }
-        let corners = Corners.shared
         if !corners.measuredMiddle {
             let guess = max(host.safeAreaInsets.top, 0) + 27
             if corners.middle != guess { corners.middle = guess }
@@ -163,8 +169,8 @@ struct CornerRoom: Equatable {
     }
 
     private func browse() {
-        guard let model, let place = Corners.shared.place else { return }
-        PanelRegistry.shared.leaveAll { [weak model] in
+        guard let model, let place = corners.place else { return }
+        corners.panels.leaveAll { [weak model] in
             if place == .files { model?.leaveBrowser() } else { model?.openBrowser() }
         }
     }
@@ -176,12 +182,12 @@ struct CornerRoom: Equatable {
     let side: HorizontalEdge
     private static let margin: CGFloat = 14
 
-    init(scene: UIWindowScene, side: HorizontalEdge, action: @escaping () -> Void) {
+    init(scene: UIWindowScene, corners: Corners, side: HorizontalEdge, action: @escaping () -> Void) {
         self.side = side
         super.init(windowScene: scene)
         windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 2)
         backgroundColor = .clear
-        let host = UIHostingController(rootView: CornerFace(side: side, action: action))
+        let host = UIHostingController(rootView: CornerFace(corners: corners, side: side, action: action))
         host.view.backgroundColor = .clear
         host.safeAreaRegions = []
         rootViewController = host
@@ -201,9 +207,9 @@ struct CornerRoom: Equatable {
 }
 
 private struct CornerFace: View {
+    let corners: Corners
     let side: HorizontalEdge
     let action: () -> Void
-    private let corners = Corners.shared
 
     var body: some View {
         let shown = corners.suspensions.isEmpty && (side == .leading ? corners.place != nil : corners.lock)
@@ -228,8 +234,8 @@ private struct CornerFace: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .motion(Design.Motion.quick, value: shown)
         .motion(Design.Motion.fade, value: concealed)
-        .onChange(of: [corners.leading, corners.trailing, corners.middle]) { _, _ in CornerWindows.shared.arrange() }
-        .onChange(of: shown) { _, _ in CornerWindows.shared.arrange() }
+        .onChange(of: [corners.leading, corners.trailing, corners.middle]) { _, _ in corners.windows.arrange() }
+        .onChange(of: shown) { _, _ in corners.windows.arrange() }
     }
     private var symbol: String { side == .trailing ? "lock.fill" : corners.place == .files ? "folder" : "globe" }
     private var title: String { side == .trailing ? "Lock library" : corners.place == .files ? "Files" : "Browser" }
@@ -246,8 +252,8 @@ struct CornerAnchor: UIViewRepresentable {
         var model: AppModel?
         override func didMoveToWindow() { super.didMoveToWindow(); follow() }
         override func layoutSubviews() { super.layoutSubviews(); follow() }
-        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); CornerWindows.shared.arrange() }
-        private func follow() { if let window, let model { CornerWindows.shared.follow(model, in: window) } }
+        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); model?.corners.windows.arrange() }
+        private func follow() { if let window, let model { model.corners.windows.follow(model, in: window) } }
     }
 }
 
@@ -255,7 +261,6 @@ struct CornerAnchor: UIViewRepresentable {
 
 /// The panels on screen, outermost first, so the browser corner can close them all and ask about unsaved work.
 @MainActor final class PanelRegistry {
-    static let shared = PanelRegistry()
     struct Panel {
         let id: UUID
         var unsaved: Bool
@@ -314,8 +319,8 @@ private struct BarRoomReader: UIViewRepresentable {
         }
         override func layoutSubviews() { super.layoutSubviews(); read() }
         func read() {
-            guard let window, let room = Corners.shared.room(of: self) else { return }
-            let height = max(Design.Size.touch, 2 * (Corners.shared.middle - convert(bounds, to: window).minY))
+            guard let window, let corners = Corners.of(window), let room = corners.room(of: self) else { return }
+            let height = max(Design.Size.touch, 2 * (corners.middle - convert(bounds, to: window).minY))
             if let last, last == (room, height) { return }
             last = (room, height)
             Task { @MainActor [weak self] in self?.changed?(room, height) }
@@ -329,25 +334,27 @@ private struct BarRoomReader: UIViewRepresentable {
 struct CornerBar<Content: View>: View {
     private let spacing: CGFloat
     private let content: Content
-    @State private var room: CornerRoom
+    @Environment(\.corners) private var corners
+    @State private var measured: CornerRoom?
     @State private var height: CGFloat = 54
 
     init(spacing: CGFloat = Design.Space.s, @ViewBuilder content: () -> Content) {
         self.spacing = spacing; self.content = content()
-        // Until it is measured, as across the whole window: what stands at its ends must not slide in from under the corners.
-        let corners = Corners.shared, beside = Corners.size / 2 + Design.Space.s
-        _room = State(initialValue: CornerRoom(leading: corners.leading + beside, trailing: corners.lock ? corners.trailing + beside : 0))
+    }
+    /// Until it is measured, as across the whole window: what stands at its ends must not slide in from under the corners.
+    private var room: CornerRoom {
+        let beside = Corners.size / 2 + Design.Space.s
+        return measured ?? CornerRoom(leading: corners.leading + beside, trailing: corners.lock ? corners.trailing + beside : 0)
     }
     var body: some View {
         // Read here so the bar moves over the moment a corner comes or goes.
-        let corners = Corners.shared
         let _ = (corners.place, corners.lock, corners.leading, corners.trailing, corners.middle)
         HStack(spacing: spacing) { content }
             .padding(.leading, max(Design.Space.m, room.leading)).padding(.trailing, max(Design.Space.m, room.trailing))
             .frame(maxWidth: .infinity)
             .frame(height: height < 90 ? height : 54)
             // Only measures: never takes a touch from what lies under the bar.
-            .background { BarRoomReader { room = $0; height = $1 }.allowsHitTesting(false).accessibilityHidden(true) }
+            .background { BarRoomReader { measured = $0; height = $1 }.allowsHitTesting(false).accessibilityHidden(true) }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .motion(Design.Motion.quick, value: room)
     }
@@ -366,7 +373,7 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
     /// True on a pushed page from its first moment, before anything of it can be measured.
     @Environment(\.isPresented) private var isPresented
     @Environment(\.dismiss) private var dismiss
-    private let corners = Corners.shared
+    @Environment(\.corners) private var corners
 
     init(@ToolbarContentBuilder items: () -> Items) { self.items = items() }
 
@@ -467,7 +474,7 @@ private struct CornerProbe: UIViewRepresentable {
             let middle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
             let fromLeft = (side == .leading) == (bar.effectiveUserInterfaceLayoutDirection == .leftToRight)
             let inset = fromLeft ? middle.x : window.bounds.width - middle.x
-            Corners.shared.measured(leading: side == .leading ? inset : nil, trailing: side == .trailing ? inset : nil, middle: middle.y, width: window.bounds.width)
+            Corners.of(window)?.measured(leading: side == .leading ? inset : nil, trailing: side == .trailing ? inset : nil, middle: middle.y, width: window.bounds.width)
         }
     }
 }
@@ -499,7 +506,7 @@ private struct PageProbe: UIViewControllerRepresentable {
             guard let navigation = navigationController else { return }
             var page: UIViewController = self
             while let parent = page.parent, parent !== navigation { page = parent }
-            let now = (navigation.viewControllers.firstIndex(of: page) ?? 0, Corners.shared.room(of: navigation.navigationBar))
+            let now = (navigation.viewControllers.firstIndex(of: page) ?? 0, navigation.navigationBar.window.flatMap { Corners.of($0)?.room(of: navigation.navigationBar) })
             if let last, last == now { return }
             last = now
             let covers = navigation.presentingViewController != nil
@@ -523,17 +530,21 @@ private struct NoItems: ToolbarContent {
     var shown = false
     var body: some ToolbarContent { if shown { ToolbarItem(placement: .topBarTrailing) { EmptyView() } } }
 }
+private struct CornersKey: @preconcurrency EnvironmentKey { @MainActor static let defaultValue = Corners() }
 private struct InsidePanelKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
+    /// The corners of the window this view is in; set at the window's root.
+    @MainActor var corners: Corners { get { self[CornersKey.self] } set { self[CornersKey.self] = newValue } }
     /// Set by `PanelSheet`: the page starts without room for the corners until measured.
     var insidePanel: Bool { get { self[InsidePanelKey.self] } set { self[InsidePanelKey.self] = newValue } }
 }
 
 private struct CornerSuspension: ViewModifier {
     @State private var id = UUID()
+    @Environment(\.corners) private var corners
     func body(content: Content) -> some View {
-        content.onAppear { Corners.shared.suspend(id); CornerWindows.shared.arrange() }
-            .onDisappear { Corners.shared.resume(id); CornerWindows.shared.arrange() }
+        content.onAppear { corners.suspend(id); corners.windows.arrange() }
+            .onDisappear { corners.resume(id); corners.windows.arrange() }
     }
 }
 

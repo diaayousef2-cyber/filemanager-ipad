@@ -53,7 +53,7 @@ extension BrowserModel {
             if let failed = blockedPages[id] ?? pageErrors[id]?.url, let current = list?.currentItem, current.url != failed { return .page(current) }
             return list?.backItem.map(PageStep.page) ?? origin(of: id).map(PageStep.origin)
         }
-        if let forward = forwardTabs[id], tabs.count < Self.tabLimit, place(of: forward.mark, in: id) == .here { return .reopen(forward) }
+        if let forward = forwardTabs[id], hasRoom, place(of: forward.mark, in: id) == .here { return .reopen(forward) }
         return list?.forwardItem.map(PageStep.page)
     }
 
@@ -62,7 +62,7 @@ extension BrowserModel {
 
     func goBack(_ id: UUID? = nil) {
         let tab = id ?? selectedTab
-        if readerArticles[tab] != nil { readerArticles[tab] = nil; return }
+        if readerArticles[tab] != nil { closeReader(tab); return }
         if let step = step(tab, backward: true) { take(step, in: tab) }
     }
 
@@ -191,7 +191,7 @@ extension BrowserModel {
         guard browsingAvailable, selectedSession == closed.session, tabLocation(closed.id) == nil,
               recentlyClosed[selectedSession]?.contains(where: { $0.event == closed.event }) == true ||
               forwardTabs.values.contains(where: { $0.closed.event == closed.event }) else { return false }
-        guard tabs.count < Self.tabLimit else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return false }
+        guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return false }
         recentlyClosed[selectedSession]?.removeAll { $0.id == closed.id }
         var tab = closed.tab
         if let group = tab.group, !groups.contains(where: { $0.id == group }) { tab.group = nil }

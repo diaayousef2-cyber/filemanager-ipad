@@ -4,6 +4,7 @@ import FileManagerCore
 /// A picture's own controls, as many as its size holds (`PaneControls`), always in the same order. The ones
 /// it has no room for are in its menu, with everything the full-screen player's menu offers for playing.
 struct PictureControls: View {
+    @Environment(\.corners) private var windowCorners
     @ObservedObject var stage: MediaStage
     @ObservedObject var item: MediaItem
     let window: StageWindow
@@ -46,7 +47,7 @@ struct PictureControls: View {
     /// The window's two corners belong to the browser button and the lock. A picture that reaches one puts its
     /// top row in line with it, beside it, or below it where it is too narrow.
     private func corners(_ fit: PaneControls) -> (down: CGFloat, room: CornerRoom) {
-        let corners = Corners.shared, half = Corners.size / 2, margin = CGFloat(fit.margin)
+        let corners = windowCorners, half = Corners.size / 2, margin = CGFloat(fit.margin)
         let down = max(0, corners.middle - half - frame.minY - margin)
         guard frame.minY < corners.middle + half, size.height > down + 2 * Corners.size + 2 * margin else { return (0, CornerRoom()) }
         let room = corners.room(in: CGRect(x: frame.minX, y: frame.minY + margin + down, width: frame.width, height: Corners.size), window: CGSize(width: full.width, height: full.height))

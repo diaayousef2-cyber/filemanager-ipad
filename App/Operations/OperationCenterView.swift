@@ -5,10 +5,13 @@ import FileManagerCore
 /// many others run. Tapping it opens the operations sheet.
 struct OperationCapsule: View {
     @ObservedObject var center: OperationCenter
+    let open: () -> Void
+    @Environment(\.privateRealm) private var privately
     var body: some View {
-        let active = center.active
+        // Jobs of the private library show only in its own windows: their titles name files.
+        let active = center.active.filter { privately || !$0.privateLibrary }
         if let job = active.first {
-            JobCapsule(job: job, others: active.count - 1) { center.shown = true }
+            JobCapsule(job: job, others: active.count - 1, open: open)
                 .id(job.id)
         }
     }
@@ -72,8 +75,10 @@ private struct JobCapsule: View {
 /// what happened, failed items and Retry. Memory only; private jobs leave the list at lock.
 struct OperationCenterView: View {
     @ObservedObject var center: OperationCenter
+    @Environment(\.privateRealm) private var privately
     var body: some View {
-        let active = center.active, paused = center.paused, finished = center.jobs.filter { !$0.active && $0.state != .paused }
+        let jobs = center.jobs.filter { privately || !$0.privateLibrary }
+        let active = jobs.filter(\.active), paused = jobs.filter { $0.state == .paused }, finished = jobs.filter { !$0.active && $0.state != .paused }
         PanelSheet("Operations", size: .small, close: .done) {
             CardList {
                 if !active.isEmpty { Section("Running") { ForEach(active) { JobRow(job: $0) } } }
@@ -92,10 +97,10 @@ struct OperationCenterView: View {
                     }
                 }
             }
-            .motion(value: center.jobs.map(\.id))
-            .overlay { if center.jobs.isEmpty { EmptyState("No operations", symbol: "checkmark.circle", message: "Copies, imports and other file operations appear here while they run.") } }
+            .motion(value: jobs.map(\.id))
+            .overlay { if jobs.isEmpty { EmptyState("No operations", symbol: "checkmark.circle", message: "Copies, imports and other file operations appear here while they run.") } }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Clear") { Design.Motion.run { center.clear() } }.disabled(finished.isEmpty) }
+                ToolbarItem(placement: .topBarLeading) { Button("Clear") { Design.Motion.run { center.clearFinished(privately: privately) } }.disabled(finished.isEmpty) }
             }
         }
     }

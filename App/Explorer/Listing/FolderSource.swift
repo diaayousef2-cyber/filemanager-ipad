@@ -68,7 +68,8 @@ struct FolderSource: ListingSource {
     }
 
     func paste() {
-        guard let clipboard = model.clipboard, clipboard.vault == model.inVault else { return }
+        guard let clipboard = model.clipboard else { return }
+        if clipboard.vault != model.inVault { model.paste(); return }
         if clipboard.copiesFiles == clipboard.copy { model.paste() } else { model.drop(clipboard.entries, on: .folder(model.openFolderTarget), copy: true) }
     }
     func ranks(for entries: [ExplorerEntry]) async -> [String: Int] {

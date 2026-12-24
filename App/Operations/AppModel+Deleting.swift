@@ -25,7 +25,7 @@ extension AppModel {
                 let current = self.fileInteractionSession == origin
                 if !moved.isEmpty, current {
                     if let opened = self.opened, moved.contains(opened.entry.id) { self.closePreview() }
-                    self.stage.close(showing: moved)
+                    self.center.everyWindow { $0.stage.close(showing: moved) }
                     self.selecting = false
                 }
                 let change: ReversibleChange = useVault ? .vaultTrashed(trashIDs) : .publicTrashed(trashIDs)

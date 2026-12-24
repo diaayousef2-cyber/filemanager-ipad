@@ -15,6 +15,7 @@ struct TabOverview: View {
     @State private var query = ""
     @State private var filter: UUID?
     @State private var draft: TabGroupDraft?
+    @State private var choosing = false
     @State private var hero: Hero?
     @State private var shown = false
     @State private var closing = false
@@ -68,6 +69,7 @@ struct TabOverview: View {
         .sheet(item: $draft) { draft in
             TabGroupEditor(model: model, draft: draft) { self.draft = nil }
         }
+        .sheet(isPresented: $choosing) { ReadingTabChooser(model: model) { choosing = false } }
         .onChange(of: model.groups.map(\.id)) { _, groups in if let filter, !groups.contains(filter) { self.filter = nil } }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -112,7 +114,7 @@ struct TabOverview: View {
     private func open(_ id: UUID) { leave(from: frames.cards[id].map(CardMetrics.picture), to: id) { model.selectTab(id) } }
 
     private func openNew() {
-        guard model.tabs.count < BrowserModel.tabLimit, filter == nil || model.group(filter) != nil else { return }
+        guard model.hasRoom, filter == nil || model.group(filter) != nil else { return }
         let group = filter
         leave(from: frames.newTab, to: nil) { model.newTab(group: group) }
     }
@@ -163,7 +165,7 @@ struct TabOverview: View {
                 .help("Done").accessibilityLabel("Done")
                 .keyboardShortcut(.cancelAction).accessibilityIdentifier("overview.done")
                 Button { added += 1; openNew() } label: { BrowserNewTabFace(turns: added) }
-                    .accessibilityLabel(model.group(filter).map { "New tab in \($0.name)" } ?? "New tab").disabled(model.tabs.count >= BrowserModel.tabLimit)
+                    .accessibilityLabel(model.group(filter).map { "New tab in \($0.name)" } ?? "New tab").disabled(!model.hasRoom)
                     .accessibilityIdentifier("overview.add")
             }
             if sizeClass == .compact { searchField.padding(.horizontal, Design.Space.l).padding(.top, Design.Space.xs) }
@@ -185,6 +187,8 @@ struct TabOverview: View {
                 .disabled(model.tabs.count < 2)
             Button("Close Duplicate Tabs", systemImage: "square.on.square.dashed") { Design.Motion.run { model.closeDuplicateTabs() } }
                 .disabled(model.duplicateTabs.isEmpty)
+            Button("Add Tabs to Reading List…", systemImage: "eyeglasses") { choosing = true }
+                .disabled(!model.tabs.contains { model.pageURL($0.id) != nil }).accessibilityIdentifier("overview.addReading")
             if model.tabs.count > 1 {
                 Button("Close Other Tabs", systemImage: "rectangle.on.rectangle.slash", role: .destructive) { Design.Motion.run { model.closeTabs(named: model.selectedTab, scope: .others) } }
                 Button("Close All Tabs", systemImage: "xmark.square", role: .destructive) { model.closeTabs(named: model.selectedTab, scope: .all) }
@@ -221,6 +225,7 @@ struct TabOverview: View {
                     chip(group.name, tint: group.tint.color, count: model.tabs.count { $0.group == group.id }, selected: filter == group.id) { show(group: group.id) }
                         .contextMenu {
                             Button("Edit Group…", systemImage: "pencil") { draft = TabGroupDraft(editing: group, in: model) }
+                            Button("Add to Reading List", systemImage: "eyeglasses") { model.addToReadingList(tabs: model.tabs.filter { $0.group == group.id }.map(\.id)) }
                             Button("Ungroup Tabs", systemImage: "folder.badge.minus") { Design.Motion.run { model.deleteGroup(group.id, closingTabs: false) } }
                             Button("Close Group’s Tabs", systemImage: "xmark", role: .destructive) { Design.Motion.run { model.deleteGroup(group.id, closingTabs: true) } }
                         }
@@ -281,7 +286,9 @@ struct TabOverview: View {
                     }
                     let elsewhere = query.isEmpty ? [] : model.findTabs(query).filter { $0.session.id != model.selectedSession }
                     if !elsewhere.isEmpty { otherSessions(elsewhere).arrives(y: 16) }
-                    if cards.isEmpty, elsewhere.isEmpty, !query.isEmpty { NoResults(query: query).arrives(scale: 0.96) }
+                    if cards.isEmpty, elsewhere.isEmpty, windowTabs.isEmpty, !query.isEmpty { NoResults(query: query).arrives(scale: 0.96) }
+                    let others = filter == nil ? windowTabs : []
+                    if !others.isEmpty { otherWindows(others).arrives(y: 16) }
                     if query.isEmpty, filter == nil, !model.recentlyClosedTabs.isEmpty { recentlyClosed.arrives(y: 16) }
                 }
                 .padding(Design.Space.l)
@@ -309,7 +316,7 @@ struct TabOverview: View {
                 .contentShape(shape)
         }
         .buttonStyle(.pressCard).hovers(.lift, radius: Design.Radius.tile).accessibilityLabel("New tab")
-        .disabled(model.tabs.count >= BrowserModel.tabLimit)
+        .disabled(!model.hasRoom)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("browserDrag")) } action: { frames.newTab = $0 }
         .accessibilityIdentifier("overview.newTab")
     }
@@ -325,6 +332,27 @@ struct TabOverview: View {
                         SiteRow(icons: model.icons, address: match.tab.address, title: match.tab.title) { FactChip(match.session.name, symbol: "person.fill", tint: model.tint) }
                     }
                     .buttonStyle(.pressCard).accessibilityIdentifier("overview.otherSession")
+                }
+            }
+        }
+        .frame(maxWidth: Design.Size.column)
+    }
+
+    /// Tabs open in other windows that fit the search. Each is in one window only, so choosing one moves it here.
+    private var windowTabs: [BrowserTabElsewhere] {
+        guard model.family.count > 1 else { return [] }
+        let words = SearchWords(query)
+        return model.tabsElsewhere.filter { words.isEmpty || words.match($0.tab.title, $0.tab.address) }
+    }
+    private func otherWindows(_ tabs: [BrowserTabElsewhere]) -> some View {
+        Card("In Other Windows", symbol: "macwindow.on.rectangle", tint: model.tint) {
+            VStack(spacing: 0) {
+                ForEach(tabs.prefix(40)) { item in
+                    Button { leave(from: nil, to: nil) { model.take(item.id) } } label: {
+                        SiteRow(icons: model.icons, address: item.tab.address, title: item.tab.title) { FactChip("Move Here", symbol: "arrow.down.left.square", tint: model.tint) }
+                    }
+                    .buttonStyle(.pressCard).accessibilityLabel(item.tab.title + ", in another window").accessibilityHint("Moves the tab to this window")
+                    .accessibilityIdentifier("overview.moveHere")
                 }
             }
         }

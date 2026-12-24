@@ -21,6 +21,11 @@ import FileManagerCore
     var summary = DownloadSummary()
     /// Whether there is something for a badge to show. Changes rarely, unlike `summary`.
     var badged = false
+    /// The public library's own numbers, for its windows beside one that shows the private library.
+    var publicSummary = DownloadSummary()
+    func summary(privately: Bool) -> DownloadSummary { privately == vaultOpen ? summary : privately ? DownloadSummary() : publicSummary }
+    func badged(privately: Bool) -> Bool { privately == vaultOpen ? badged : Self.shows(summary(privately: privately)) }
+    private static func shows(_ summary: DownloadSummary) -> Bool { summary.count > 0 || summary.problems > 0 }
     var statistics = DownloadStatistics()
     /// A download waiting for a fresh link (the person opened its page again).
     var refreshing: UUID?
@@ -29,7 +34,10 @@ import FileManagerCore
     /// Links pasted into the list, for the sheet that adds several.
     @ObservationIgnored var pasted: String?
     /// A short message for the downloads screen.
-    var notice: String?
+    var notice: String? { didSet { if notice == nil { noticeSecret = false } } }
+    /// It names something of the private library: only its windows show it.
+    var noticeSecret = false
+    func notice(privately: Bool) -> String? { noticeSecret && !privately ? nil : notice }
 
     @ObservationIgnored let transferRoot: URL
     @ObservationIgnored let publicStore: PublicStore
@@ -138,7 +146,8 @@ import FileManagerCore
     /// Every row as a value.
     var items: [DownloadItem] { entries.map(\.item) }
     /// The rows of the library that is open.
-    var visible: [DownloadItem] { items.filter { $0.isPrivate == vaultOpen } }
+    var visible: [DownloadItem] { visible(privately: vaultOpen) }
+    func visible(privately: Bool) -> [DownloadItem] { items.filter { $0.isPrivate == privately } }
     var hasBackgroundWork: Bool { !running.isEmpty || !externalCancels.isEmpty || !externalPublications.isEmpty }
     func hasResumableRecord(_ id: UUID) -> Bool { records[id] != nil }
     func entry(_ id: UUID) -> DownloadEntry? { index[id] }
@@ -217,8 +226,10 @@ import FileManagerCore
     func summarize() {
         let next = DownloadSummary(visible)
         if next != summary { summary = next }
-        let shown = next.count > 0 || next.problems > 0
+        let shown = Self.shows(next)
         if shown != badged { badged = shown }
+        let open = vaultOpen ? DownloadSummary(visible(privately: false)) : next
+        if open != publicSummary { publicSummary = open }
     }
 
     func save(_ id: UUID) {

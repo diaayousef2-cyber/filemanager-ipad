@@ -76,7 +76,7 @@ extension BrowserModel {
     static func valid(_ sessions: [BrowserSession]) -> Bool {
         let tabs = sessions.flatMap(\.tabs)
         return !sessions.isEmpty && sessions.count <= sessionLimit + 1 && Set(sessions.map(\.id)).count == sessions.count
-            && sessions.allSatisfy { !$0.tabs.isEmpty && $0.tabs.count <= tabLimit } && Set(tabs.map(\.id)).count == tabs.count
+            && sessions.allSatisfy { !$0.tabs.isEmpty && $0.tabs.count <= savedTabLimit } && Set(tabs.map(\.id)).count == tabs.count
     }
 
     /// Groups bounded and unique, tabs pointing only at existing groups, a split only over two of its own tabs.

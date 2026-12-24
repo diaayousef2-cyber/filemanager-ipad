@@ -97,8 +97,10 @@ extension BrowserModel {
     }
 
     private func prepareSite(_ site: String) {
-        for (id, view) in views {
-            if let url = view.url, Self.allowed(url), shield.site(url.host ?? "") == site { prepareShield(view, tab: id, destination: url) }
+        for browser in family {
+            for (id, view) in browser.views {
+                if let url = view.url, Self.allowed(url), shield.site(url.host ?? "") == site { browser.prepareShield(view, tab: id, destination: url) }
+            }
         }
     }
 

@@ -34,8 +34,8 @@ extension DownloadCenter {
         save(id)
     }
     func pause(_ ids: [UUID]) { ids.forEach { pause($0) } }
-    func pauseAll() { for item in visible where item.state.active || item.state == .queued { pause(item.id) } }
-    func resumeAll() { resume(visible.filter { $0.state == .paused || $0.state.needsAttention }.map(\.id)) }
+    func pauseAll(privately: Bool? = nil) { for item in visible(privately: privately ?? vaultOpen) where item.state.active || item.state == .queued { pause(item.id) } }
+    func resumeAll(privately: Bool? = nil) { resume(visible(privately: privately ?? vaultOpen).filter { $0.state == .paused || $0.state.needsAttention }.map(\.id)) }
     /// Ends a live recording and saves what was recorded.
     func stopRecording(_ id: UUID) {
         running[id]?.recording?.finish()
@@ -116,7 +116,7 @@ extension DownloadCenter {
         initialCookies[id] = nil; limiters[id] = nil; fromZero.remove(id); linkTries[id] = nil; forgetFound(id)
         if index[id]?.item.isPrivate != true { secrets.delete(id) }
     }
-    func clearFinished() { remove(visible.filter { $0.state == .completed }.map(\.id)) }
+    func clearFinished(privately: Bool? = nil) { remove(visible(privately: privately ?? vaultOpen).filter { $0.state == .completed }.map(\.id)) }
 
     // MARK: Changing one
 
@@ -193,7 +193,7 @@ extension DownloadCenter {
     // MARK: New links
 
     /// The next media the person picks gives this download its new address.
-    func beginRefresh(_ id: UUID) { refreshing = id; notice = "Play or pick the file again on its page; the download continues with the new link." }
+    func beginRefresh(_ id: UUID) { refreshing = id; notice = "Play or pick the file again on its page; the download continues with the new link."; noticeSecret = index[id]?.item.isPrivate == true }
 
     func isRefreshing(session: UUID, privately: Bool) -> Bool {
         guard let id = refreshing else { return false }
@@ -221,6 +221,7 @@ extension DownloadCenter {
         records[id] = record
         update(id) { $0.source = url; $0.wantsLogin = false; $0.detail = nil }
         notice = "Continuing “\(record.name)” with the new link."
+        noticeSecret = index[id]?.item.isPrivate == true
         save(id)
         if let task = running[id]?.task { newLinks[id] = url; requeue.insert(id); task.cancel() }
         else { update(id) { $0.state = .queued }; drain() }

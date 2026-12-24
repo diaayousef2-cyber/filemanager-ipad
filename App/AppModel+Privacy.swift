@@ -4,6 +4,8 @@ import FileManagerCore
 /// Opening the private library, locking it, and covering it when the app leaves the
 /// screen.
 ///
+/// Locking, and the app's phases for all its windows: `AppCenter+Library.swift`.
+///
 /// Lifecycle (B-32):
 /// - **Inactive** (Control Center, Notification Center, Siri, system alerts): only a cover
 ///   window, and only while the private library or its passcode screen is visible.
@@ -81,7 +83,9 @@ extension AppModel {
     private func withVaultAccess<T>(_ authenticate: @MainActor () async throws -> (UUID, T)) async throws -> T {
         let token = epoch
         guard !captured else { throw FMError.unsupported("Stop recording or mirroring the screen first.") }
-        guard !inVault, openingVaultEpoch != token else { throw FMError.locked }
+        guard !inVault, openingVaultEpoch != token, !center.openWindows.contains(where: { $0 !== self && $0.openingVaultEpoch == $0.epoch }) else { throw FMError.locked }
+        // Open in another window: it closes there and moves here, with its workspace.
+        if center.libraryShown { center.lock(.lock, keeping: self) }
         openingVaultEpoch = token
         defer { if openingVaultEpoch == token { openingVaultEpoch = nil } }
         await pendingLock?.value
@@ -126,11 +130,14 @@ extension AppModel {
         }
         // Identify the matching sealed snapshot before exposing this realm. A lock
         // during setup must not seal a half-restored workspace in its place.
-        var found: (sealed: Data, snapshot: VaultWorkspace)?
+        var found: (sealed: Data, snapshot: VaultWorkspace)?, texts: [VaultWorkspace.Draft] = [], opened: [Data] = []
         for sealed in sealedWorkspaces {
             guard token == epoch, !captured else { throw FMError.locked }
             guard let data = try? await vault.openWorkspace(sealed), let snapshot = try? JSONDecoder().decode(VaultWorkspace.self, from: data) else { continue }
-            found = (sealed, snapshot); break
+            opened.append(sealed); texts += snapshot.drafts ?? []
+            // Normally there is one. Of several, the newest is shown and what was typed in the others is kept.
+            if let old = found?.snapshot, let note = old.preview?.note, let id = old.opened { texts.append(.init(item: id, name: "Text.txt", text: note)) }
+            if found == nil || snapshot.textsOnly != true { found = (sealed, snapshot) }
         }
         try await verify()
         if found != nil { restoringWorkspace = true }
@@ -143,12 +150,15 @@ extension AppModel {
         }
         privateBrowser.downloads = downloads
         privateBrowser.setGlobalMute(muteAllMedia)
-        self.privateBrowser = privateBrowser
+        privateBrowser.windowID = windowID
+        self.privateBrowser = privateBrowser; center.privateBrowser = privateBrowser; center.opener = self
+        connectBrowser(privateBrowser)
         stepPublicAside()
         activeExplorerDrag = nil; draggedEntries = []; dragRefusal = nil; dropConflicts()
         hasVault = true; inVault = true; breadcrumbs = []; destination = .files
         searchResults = nil; searchEverywhere = false; searchTokens = []; selecting = false; forgetHistory()
-        if clipboard?.vault == false { clipboard = nil }
+        // What was copied in My Files stays for the windows that still show it.
+        if clipboard?.vault == false, center.openWindows.count == 1 { clipboard = nil }
         privateAlbumSession = session
         folderOrder.beginPrivate(session: session)
         _ = try? await vault.purgeTrashOnOpen(olderThan: Date().addingTimeInterval(-Self.trashRetention), session: session)
@@ -208,7 +218,8 @@ extension AppModel {
             try await verify()
             // A lock during asynchronous restore must leave the sealed original for
             // the next unlock, not replace it with the partially restored workspace.
-            sealedWorkspaces.removeAll { $0 == found.sealed }; restoringWorkspace = false
+            sealedWorkspaces.removeAll { opened.contains($0) }; restoringWorkspace = false
+            await rescueTexts(texts, session: session)
         }
         try await verify()
         unlockPrompt = false
@@ -254,81 +265,77 @@ extension AppModel {
 
     // MARK: Locking
 
-    func lock() {
-        let workspace: Data?
-        if inVault && !restoringWorkspace {
-            // A document parked behind the browser is sealed like an open one, so its draft is not lost.
-            let parked = opened == nil ? parkedDocument : nil
-            let snapshot = VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), album: breadcrumbs.last?.albumID, destination: destination, query: search,
-                                          opened: opened?.entry.vaultID ?? parked?.entry.vaultID,
-                                          preview: opened == nil ? parked?.preview : previewWorkspace, media: stage.snapshot())
-            workspace = try? JSONEncoder().encode(snapshot)
-        } else { workspace = nil }
+    /// Closes the library, in every window that shows it.
+    func lock() { center.lock(asker: self) }
+
+    /// Everything private leaves this window. The library itself, and what windows share, is closed by `AppCenter`.
+    func leaveLibrary() {
         restoringWorkspace = false
         if inVault { parkedDocument = nil }
-        // The private windows close with the library (sealed above, they reopen with it).
+        // The private windows close with the library (sealed before, they reopen with it).
         stage.closePrivate()
-        activeExplorerDrag = nil; draggedEntries = []; dragRefusal = nil
-        epoch = UUID(); operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true); dropConflicts(); recentDestinations.removeAll(where: \.privateLibrary); loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); loading = false; searching = false; closePreview()
+        dragRefusal = nil
+        epoch = UUID(); dropConflicts(); loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); loading = false; searching = false; closePreview()
         inVault = false; searchResults = nil; entries = []; breadcrumbs = []; sequence.reset(); unlockPrompt = false
-        let closingBrowser = privateBrowser
-        closingBrowser?.beginVaultLock()
         privateBrowser = nil
-        let pendingAlbums = playlistSave, pendingPictures = pictureGroupSave, pendingOrders = folderOrder.pendingWrite
-        playlistGeneration = UUID(); privateAlbumSession = nil; albumSourceRevisions = [:]; playlists = []; playlistLoadFailed = false; loadingPlaylists = true; playlistCandidate = nil; albumSheet = nil; albumMissing = nil
-        forgetPictureGroups()
-        destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; question = nil; textQuestion = nil; listingFailure = nil; entriesArtwork = [:]; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil
-        if clipboard?.vault == true { clipboard = nil }
+        privateAlbumSession = nil; playlistCandidate = nil; albumSheet = nil; albumMissing = nil
+        pictureGroupOpenGeneration = UUID(); pictureGroupsShown = false
+        destination = .files; selecting = false; selection = []; sheet = nil; prompt = nil; confirmation = nil; question = nil; textQuestion = nil; listingFailure = nil; entriesArtwork = [:]; toast = nil; highlighted = nil; settingsShown = false; trashCount = nil; operationsShown = false
         searchEverywhere = false; search = ""; searchTokens = []; notice = nil; forgetHistory()
         returnPublic()
-        importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; DocumentPickerPresenter.shared.dismiss()
-        presentationID = UUID()
-        ThumbnailLoader.shared.purge(); FolderPeeks.shared.forget(); StorageLook.shared.forget(); DurationStore.shared.purge(); folderOrder.forgetPrivate(); manualOrder = [:]; Waveform.shared.clear()
-        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
-        // Closing the preview above stopped the players, which noted their positions.
-        let positions = ResumeCenter.shared.takePrivate()
-        let previous = pendingLock
-        let downloads = downloads
-        let closingEpoch = epoch
-        let barrier = Task {
-            await previous?.value
-            // Private downloads stop and save their sealed state before the library closes.
-            await downloads.closePrivate()
-            if let closingBrowser {
-                let result = await closingBrowser.finishVaultLock()
-                if let owner = closingBrowser.recoveryOwner {
-                    await browserDrafts.remember(result, owner: owner, vault: vault)
-                    if (!result.sealed.isEmpty || !result.unsaved.isEmpty), epoch == closingEpoch, !inVault, !captured, !obscured {
-                        // No private content or library name on the locked surface.
-                        showToast("Some changes could not be saved. Keep the app open.", symbol: "exclamationmark.triangle")
-                    }
-                }
-            }
-            await pendingAlbums?.value
-            await pendingPictures?.value
-            await pendingOrders?.value
-            await positions.pending?.value
-            if let book = positions.book { try? await vault.saveResumeBook(book) }
-            if let workspace, let sealed = try? await vault.sealWorkspace(workspace) {
-                sealedWorkspaces.append(sealed)
-                if sealedWorkspaces.count > 4 { sealedWorkspaces.removeFirst() }
-            }
-            await vault.lock()
+        importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; DocumentPickerPresenter.shared.dismiss(for: self)
+        presentationID = UUID(); manualOrder = [:]
+        neutralTitle()
+    }
+
+    /// What this window shows of the library, to seal with it.
+    func workspace() -> VaultWorkspace {
+        // A document parked behind the browser is sealed like an open one, so its draft is not lost.
+        let parked = opened == nil ? parkedDocument : nil
+        return VaultWorkspace(folders: breadcrumbs.compactMap(\.vaultID), album: breadcrumbs.last?.albumID, destination: destination, query: search,
+                              opened: opened?.entry.vaultID ?? parked?.entry.vaultID,
+                              preview: opened == nil ? parked?.preview : previewWorkspace, media: stage.snapshot())
+    }
+    /// The private text typed in this window and not saved.
+    func unsavedText() -> VaultWorkspace.Draft? {
+        let parked = opened == nil ? parkedDocument : nil
+        guard let entry = opened?.entry ?? parked?.entry, let id = entry.vaultID else { return nil }
+        let preview = opened == nil ? parked?.preview : previewWorkspace
+        return preview?.note.map { VaultWorkspace.Draft(item: id, name: entry.name, text: $0) }
+    }
+    /// Texts of the other windows that were open when the library locked: each becomes a file beside its original.
+    private func rescueTexts(_ drafts: [VaultWorkspace.Draft], session: UUID) async {
+        guard !drafts.isEmpty else { return }
+        var kept: [String] = []
+        for draft in drafts {
+            let name = "Recovered " + draft.name, parent = (try? await vault.item(draft.item))?.parent
+            do { try await vault.importData(Data(draft.text.utf8), name: name, parent: parent, uniquing: true, session: session) }
+            catch { do { try await vault.importData(Data(draft.text.utf8), name: name, parent: nil, uniquing: true, session: session) } catch { sealDraft(draft, session: session); continue } }
+            kept.append("“" + name + "”")
         }
-        pendingLock = barrier
-        let token = epoch
-        Task { await barrier.value; guard epoch == token else { return }; hasVault = await vault.exists; await loadPlaylists(); await refresh() }
+        guard !kept.isEmpty, privateAlbumSession == session else { return }
+        let text = "Text that was not saved in another window when the library locked was kept as " + kept.joined(separator: ", ") + "."
+        notice = notice.map { $0 + "\n\n" + text } ?? text
+        await refresh()
+    }
+    /// It could not be written now: the next time the library opens it is tried again.
+    private func sealDraft(_ draft: VaultWorkspace.Draft, session: UUID) {
+        notice = "The unsaved text of “" + draft.name + "” could not be written. It is tried again the next time the library opens; keep the app open."
+        Task {
+            let waiting = VaultWorkspace(folders: [], destination: .files, query: "", drafts: [draft], textsOnly: true)
+            if let data = try? JSONEncoder().encode(waiting), let sealed = try? await vault.sealWorkspace(data, session: session) { sealedWorkspaces.append(sealed) }
+        }
     }
     /// A private library opens: My Files steps aside as it is (folder, search, open document), its
     /// media windows paused off the stage and the public browser's media paused.
-    private func stepPublicAside() {
+    func stepPublicAside() {
         guard publicPlace == nil, !inVault else { return }
         let document = opened.flatMap { $0.reader == nil ? $0 : nil }
         publicPlace = PublicPlace(breadcrumbs: breadcrumbs, destination: destination, search: search, opened: document, preview: previewWorkspace, parked: parkedDocument)
         parkedDocument = nil
         if document != nil { opened = nil; previewWorkspace = PreviewWorkspace() }
         stage.stepAside()
-        browser.suspend()
+        ownBrowser?.suspend()
     }
 
     /// Back in My Files after locking: it is as it was left (folders that went away meanwhile
@@ -347,150 +354,11 @@ extension AppModel {
         stage.stepBack()
     }
 
-    /// Locks at once from anywhere (three-finger swipe down, ⌘⇧L, face down) and shows
-    /// My Files.
-    func panicLock() {
-        guard inVault || unlockPrompt else { return }
-        lock()
-        Haptics.thud()
-    }
-    /// Device lock or protected data loss: cover and lock immediately.
-    func privacyLock() {
-        lifecycleID = UUID()
-        PrivacyShield.shared.show(); obscured = true
-        stage.setCovered(true, everything: true); browser.suspend(); privateBrowser?.suspend()
-        sequence.reset()
-        if inVault || unlockPrompt { lock() }
-        else { loadTask?.cancel(); loadTask = nil; loading = false }
-    }
-
-    // MARK: Scene phases
-
-    /// True while any of the app's screens is recorded or mirrored.
-    var captured: Bool {
-        UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.traitCollection.sceneCaptureState == .active }
-    }
-    func sceneInactive() {
-        sequence.reset()
-        // Face ID itself makes the app inactive: covering then would flash between the passcode screen and the library.
-        guard inVault || unlockPrompt, openingVaultEpoch != epoch else { return }
-        PrivacyShield.shared.show()
-    }
-    /// May be called twice for one trip (the scene's phase and UIKit's notification).
-    func sceneBackground() {
-        lifecycleID = UUID()
-        sequence.reset()
-        if inVault || unlockPrompt { PrivacyShield.shared.show(); obscured = true }
-        guard inactiveSince == nil else { return }
-        inactiveSince = MonotonicTime.now
-        returning = true
-        // Remember what was actually playing before VLC's background stop.
-        if obscured { stage.setCovered(true) }
-        stage.enteredBackground()
-        ResumeCenter.shared.flush()
-        browser.suspend(); privateBrowser?.suspend()
-        BackgroundKeeper.shared.left()
-        downloads.enteredBackground()
-        downloads.askForNotifications()
-        beginBackgroundDownloads()
-        if unlockPrompt { lock(); return }
-        guard inVault, privacyTimeout != .never else { return }
-        if privacyTimeout == .immediately { lock(); return }
-        let seconds = privacyTimeout.rawValue
-        privacyTimer?.cancel()
-        privacyTimer = Task {
-            do { try await Task.sleep(for: .seconds(seconds)); try Task.checkCancellation() }
-            catch { return }
-            if inactiveSince != nil { lock() }
-        }
-    }
-    /// May be called twice as well: only the newest call uncovers, and what a return needs is remembered until one does.
-    func becomeActive() async {
-        let activation = UUID(); lifecycleID = activation
-        BackgroundKeeper.shared.returned()
-        endBackgroundDownloads()
-        privacyTimer?.cancel(); privacyTimer = nil
-        if let start = inactiveSince, inVault, privacyTimeout.expired(since: start, now: MonotonicTime.now) { lock() }
-        inactiveSince = nil
-        closeForCapture()
-        // Wait for the private tree to be cleared before uncovering an expired session.
-        await pendingLock?.value
-        guard lifecycleID == activation, inactiveSince == nil else { return }
-        guard UIApplication.shared.isProtectedDataAvailable else { privacyLock(); return }
-        obscured = false; stage.setCovered(false); PrivacyShield.shared.hide(); downloads.becameActive()
-        hasVault = await vault.exists
-        // Set only by a real trip to the background, never by a Control Center glance: files may have
-        // changed through the Files app meanwhile.
-        if returning {
-            returning = false
-            albumFilesystemRevision = UUID()
-            if destination.explorer { await refresh() }
-        }
-    }
-    func captureChanged() {
-        closeForCapture()
-        if UIApplication.shared.applicationState == .active { Task { await becomeActive() } }
-    }
-    /// Recording and mirroring never show the private library: it closes at once, covered while it does.
-    /// Everything public can be recorded and shown on a television.
-    private func closeForCapture() {
-        guard captured, inVault || unlockPrompt else { return }
-        PrivacyShield.shared.show(); obscured = true
-        lock()
-    }
-
-    // MARK: Downloads while in the background
-
-    /// Downloads keep running for the time iPadOS grants, then are checkpointed so they
-    /// resume where they stopped.
-    private func beginBackgroundDownloads() {
-        guard backgroundTask == .invalid, downloads.hasBackgroundWork else { return }
-        let lease = UUID()
-        downloadLease = lease
-        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Downloads") { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.downloadLease == lease else { return }
-                // This half minute is over, but another way keeps the app running: downloads go on.
-                if BackgroundKeeper.shared.holds { self.releaseDownloadLease(); return }
-                // No waiting inside UIKit's expiration callback. Normal
-                // checkpoints and the early drain retain the last durable state.
-                self.downloads.suspend(); self.endBackgroundDownloads()
-            }
-        }
-        guard backgroundTask != .invalid else { downloadLease = nil; if !BackgroundKeeper.shared.holds { downloads.suspend() }; return }
-        downloads.onBackgroundIdle = { [weak self] in
-            guard let self, self.downloadLease == lease else { return }
-            self.endBackgroundDownloads()
-        }
-        downloadCheckpointTimer = Task { @MainActor [weak self] in
-            repeat {
-                let delay = DownloadCenter.backgroundCheckpointDelay(UIApplication.shared.backgroundTimeRemaining)
-                do { try await Task.sleep(for: .seconds(delay)); try Task.checkCancellation() } catch { return }
-                guard let self, self.downloadLease == lease else { return }
-                // While something else keeps the app running, nothing has to stop; look again later.
-            } while BackgroundKeeper.shared.holds
-            guard let self else { return }
-            await self.downloads.checkpointForBackground()
-            guard !Task.isCancelled, self.downloadLease == lease, !self.downloads.hasBackgroundWork else { return }
-            self.endBackgroundDownloads()
-        }
-    }
-    /// The keeper lost its hold while downloads were running: save where everything is within the time left.
-    func backgroundHoldLost() {
-        guard inactiveSince != nil, downloads.hasBackgroundWork else { return }
-        releaseDownloadLease()
-        beginBackgroundDownloads()
-    }
-    /// Gives UIKit's background task back; the downloads and the way they are kept alive stay as they are.
-    private func releaseDownloadLease() {
-        guard backgroundTask != .invalid else { return }
-        let finished = backgroundTask; backgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(finished)
-    }
-    private func endBackgroundDownloads() {
-        downloadCheckpointTimer?.cancel(); downloadCheckpointTimer = nil; downloadLease = nil; downloads.onBackgroundIdle = nil
-        guard backgroundTask != .invalid else { return }
-        let finished = backgroundTask; backgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(finished)
-    }
+    func panicLock() { center.panicLock() }
+    func privacyLock() { center.privacyLock() }
+    /// This window's phases. May be called twice for one trip (the scene's phase and UIKit's notification).
+    func sceneInactive() { center.inactive(self) }
+    func sceneBackground() { center.background(self) }
+    func becomeActive() async { await center.active(self) }
+    func stopLoading() { loadTask?.cancel(); loadTask = nil; loading = false }
 }
