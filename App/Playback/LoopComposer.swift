@@ -16,7 +16,10 @@ enum LoopComposer {
         let index: Int?
     }
 
-    static func make(asset: AVURLAsset, timeline: LoopTimeline, audio: Selection?, legible: Selection?) async throws -> AVComposition {
+    nonisolated(unsafe) private static var copyKey: UInt8 = 0
+
+    /// `backward` holds the pictures of the timeline's way back, which is silent.
+    static func make(asset: AVURLAsset, timeline: LoopTimeline, audio: Selection?, legible: Selection?, backward: BackwardCopy? = nil) async throws -> AVComposition {
         var sources: [AVAssetTrack] = []
         if let video = try await asset.loadTracks(withMediaType: .video).first {
             // A trimmed or retimed recording (Photos keeps what was cut away and plays a window of it;
@@ -40,6 +43,13 @@ enum LoopComposer {
         // own mapping, so the picture and the clock always agree).
         let lead = CMTime(seconds: timeline.lead, preferredTimescale: LoopTimeline.timescale)
         let length = end - start
+        var way: (source: AVAssetTrack, range: CMTimeRange)?
+        if let back = timeline.back {
+            guard let backward, let source = try await backward.movie.asset.loadTracks(withMediaType: .video).first else { throw FMError.invalidData }
+            // Cut a hair inside its first picture: rounding must not show the one before it.
+            way = (source, CMTimeRange(start: CMTime(seconds: backward.pictures.place(of: back.upperBound) + LoopTimeline.inside, preferredTimescale: LoopTimeline.timescale),
+                                       duration: CMTime(seconds: timeline.backLength, preferredTimescale: LoopTimeline.timescale)))
+        }
         for source in sources {
             guard let track = composition.addMutableTrack(withMediaType: source.mediaType, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
             track.naturalTimeScale = LoopTimeline.timescale
@@ -67,16 +77,29 @@ enum LoopComposer {
             }
             try place(lead, end, at: .zero)
             var at = end - lead
+            func goBack() throws {
+                guard let way else { return }
+                if picture {
+                    try wait(until: at, moment: end - CMTime(value: 1, timescale: 600))
+                    try track.insertTimeRange(way.range, of: way.source, at: at)
+                    filled = at + way.range.duration
+                }
+                at = at + way.range.duration
+            }
             for _ in 0..<timeline.repeats {
                 try Task.checkCancellation()
+                try goBack()
                 try place(start, end, at: at)
                 at = at + length
             }
+            try goBack()
             if filled < at { track.insertEmptyTimeRange(CMTimeRange(start: filled, end: at)) }
             if picture { track.preferredTransform = try await source.load(.preferredTransform) }
             try Task.checkCancellation()
         }
         guard let frozen = composition.copy() as? AVComposition else { throw FMError.invalidData }
+        // The copy lives as long as anything plays it.
+        if let backward, timeline.back != nil { objc_setAssociatedObject(frozen, &copyKey, backward, .OBJC_ASSOCIATION_RETAIN) }
         return frozen
     }
 

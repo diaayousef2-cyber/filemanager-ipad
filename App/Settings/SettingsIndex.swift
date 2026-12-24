@@ -69,7 +69,7 @@ struct SettingsEntry: Identifiable, Equatable, Sendable {
         .init(id: "files.confirm", title: "Ask Before Deleting", page: .files, words: "confirm recently deleted trash"),
         .init(id: "playback.mute", title: "Mute All Media", page: .playback, words: "sound silent volume"),
         .init(id: "playback.resume", title: "Resume Where I Left Off", page: .playback, words: "position continue"),
-        .init(id: "playback.repeat", title: "Repeat", page: .playback, words: "loop shuffle play next"),
+        .init(id: "playback.repeat", title: "Repeat", page: .playback, words: "loop back and forth backward reverse shuffle play next"),
         .init(id: "playback.skip", title: "Double-Tap Skip", page: .playback, words: "seconds forward back jump"),
         .init(id: "playback.remaining", title: "Time Remaining", page: .playback, words: "clock duration"),
         .init(id: "playback.subtitles", title: "Subtitles", page: .playback, words: "captions size yellow background text"),

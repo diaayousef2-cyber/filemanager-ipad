@@ -2,12 +2,16 @@ import Foundation
 import CGuard
 
 public enum PlaylistMode: String, Codable, CaseIterable, Sendable {
-    case once, repeatAll, repeatOne, shuffle
+    case once, repeatAll, repeatOne, backAndForth, shuffle
     public var title: String {
-        switch self { case .once: return "Play once"; case .repeatAll: return "Repeat all"; case .repeatOne: return "Repeat one"; case .shuffle: return "Shuffle" }
+        switch self { case .once: return "Play once"; case .repeatAll: return "Repeat all"; case .repeatOne: return "Repeat one"; case .backAndForth: return "Back and forth"; case .shuffle: return "Shuffle" }
     }
     public var symbol: String {
-        switch self { case .once: return "play"; case .repeatAll: return "repeat"; case .repeatOne: return "repeat.1"; case .shuffle: return "shuffle" }
+        switch self { case .once: return "play"; case .repeatAll, .repeatOne, .backAndForth: return repeatMode.symbol; case .shuffle: return "shuffle" }
+    }
+    /// How a player repeats what it opens from the album.
+    public var repeatMode: PlaybackRepeat {
+        switch self { case .once: return .off; case .repeatAll, .shuffle: return .all; case .repeatOne: return .one; case .backAndForth: return .backAndForth }
     }
 }
 /// A public file's on-volume identity. Renames preserve it without writing an

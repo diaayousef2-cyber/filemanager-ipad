@@ -374,6 +374,28 @@ enum PlaybackChecks {
         check(SwipeSeek.moved(10, by: .nan, width: 1000, duration: 60, rate: 1) == 10 && SwipeSeek.moved(.nan, by: 1, width: 1, duration: 60, rate: 1) == 0, "swipe ignores bad input")
     }
 
+    /// The same timeline with a way back: neighbours meet at every turn, up and down, and seeks go forward.
+    static func backAndForthChecks(start: Double, end: Double, lead: Double, quick: Bool, random: inout Random) {
+        let frame = (end - start) / Double(random.int(3...60))
+        guard let line = LoopTimeline(start: start, end: end, lead: lead, back: (start + frame)...(end - frame), quick: quick), line.back != nil else {
+            check(end - start < ABLoop.minimumLength || frame * 2 >= end - start, "a way back inside the loop"); return
+        }
+        let near = LoopTimeline.inside + 1e-6
+        let time = Double(random.int(0...Int(min(line.total, 1e6) * 10))) / 10, media = line.media(at: time)
+        check(media >= min(line.start, line.lead) - 1e-9 && media <= line.end + 1e-9, "inside the loop's reach")
+        let around = line.segment(at: min(time, line.total)), middle = (around.lowerBound + around.upperBound) / 2
+        let step = (around.upperBound - around.lowerBound) / 8, back = line.goesBack(at: middle)
+        check(abs(line.media(at: middle + step) - line.media(at: middle) - (back ? -step : step)) < near, "a stretch runs one way")
+        check(back == (line.pass(at: middle) % 2 == 1), "ways back and passes in turn")
+        if around.upperBound < line.total - 1e-6 {
+            let after = line.media(at: around.upperBound + 1e-6), before = line.media(at: around.upperBound - 1e-6)
+            check(abs(after - before) <= frame + near, "one picture on at a turn \(before) \(after)")
+        }
+        if let place = line.time(of: start + (end - start) * 0.4) {
+            check(!line.goesBack(at: place) && abs(line.media(at: place) - (start + (end - start) * 0.4)) < 1e-6, "a seek lands on a way forward")
+        } else { check(false, "every place in the loop can be shown") }
+    }
+
     /// The loop rules both decoders share: seeks inside an A–B loop, the timed turn, the waiting copy.
     static func loopTimingChecks(start: Double, end: Double, length: Double, random: inout Random) {
         let time = Double(random.int(-100...Int(length * 12))) / 10
@@ -420,6 +442,7 @@ enum PlaybackChecks {
                 check(time >= 0 && time < line.total && abs(line.media(at: time) - place) < 1e-6, "a place maps there and back \(place)")
             } else { check(place >= line.end || place < min(line.lead, line.start), "only places the copy cannot show have no time") }
         }
+        backAndForthChecks(start: start, end: end, lead: lead, quick: quick, random: &random)
         check(LoopTiming.target(.nan, start: start, end: end, full: full) == start, "a bad seek lands at A")
         // The turn: never negative, sooner for later reports and faster rates.
         let reported = Double(random.int(0...Int(end * 100))) / 100
@@ -446,7 +469,7 @@ enum PlaybackChecks {
         let movedEnd = moved.end ?? -1
         check(moved.start >= 0 && movedEnd <= length + 1e-9 && movedEnd - moved.start >= ABLoop.minimumLength - 1e-9, "a moved loop stays valid \(start)–\(end) → \(moved.start)–\(movedEnd)")
         if choice == 0, edge >= 0, edge <= end - ABLoop.minimumLength { check(moved.start == edge && moved.end == end, "A moves alone") }
-        if choice == 1, edge + 1 >= start + ABLoop.minimumLength, edge + 1 <= length { check(moved.end == edge + 1 && moved.start == start, "B moves alone") }
+        if choice == 1, edge + 1 >= start + ABLoop.minimumLength, edge + 1 <= length { check(moved.end == edge + 1 && abs(moved.start - start) < 1e-9, "B moves alone \(start) → \(moved.start)") }
         if choice == 3 { check(moved == ABLoop(start: start, end: end), "a bad edge changes nothing") }
         check(ABLoop(start: start).placing(end: 5, duration: length).end == nil, "B is not set by fine-tuning an open loop")
     }

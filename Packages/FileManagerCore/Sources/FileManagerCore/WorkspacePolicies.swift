@@ -30,14 +30,20 @@ public enum PrecisionScrub {
 }
 
 public enum PlaybackRepeat: String, CaseIterable, Codable, Sendable {
-    case off, all, one
-    public var title: String { switch self { case .off: return "Repeat off"; case .all: return "Repeat all"; case .one: return "Repeat one" } }
-    public var symbol: String { self == .one ? "repeat.1" : "repeat" }
+    case off, all, one, backAndForth
+    public var title: String {
+        switch self { case .off: return "Repeat off"; case .all: return "Repeat all"; case .one: return "Repeat one"; case .backAndForth: return "Back and forth" }
+    }
+    public var symbol: String {
+        switch self { case .off, .all: return "repeat"; case .one: return "repeat.1"; case .backAndForth: return "arrow.left.arrow.right" }
+    }
+    /// The item plays again instead of going on to the next one. (Back and forth, music repeats as it is.)
+    public var staysOnItem: Bool { self == .one || self == .backAndForth }
 }
 public enum PlaybackNavigator {
     public static func next(current: Int, count: Int, direction: Int, automatic: Bool, repeatMode: PlaybackRepeat, shuffle: Bool, entropy: UInt64) -> Int? {
         guard count > 0, current >= 0, current < count, direction == 1 || direction == -1 else { return nil }
-        if automatic && repeatMode == .one { return current }
+        if automatic && repeatMode.staysOnItem { return current }
         if shuffle && count > 1 { let choice = Int(entropy % UInt64(count - 1)); return choice >= current ? choice + 1 : choice }
         let proposed = current + direction
         if (0..<count).contains(proposed) { return proposed }

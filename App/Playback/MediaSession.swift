@@ -195,7 +195,7 @@ import FileManagerCore
         let center = MPNowPlayingInfoCenter.default()
         guard var info = center.nowPlayingInfo else { publish(); return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = controller.seconds
-        info[MPNowPlayingInfoPropertyPlaybackRate] = controller.timelineRate
+        info[MPNowPlayingInfoPropertyPlaybackRate] = controller.goingBackward ? -controller.timelineRate : controller.timelineRate
         info[MPMediaItemPropertyPlaybackDuration] = controller.duration
         center.nowPlayingInfo = info
         MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = controller.duration > 0 && controller.seekable
@@ -211,7 +211,7 @@ import FileManagerCore
             MPMediaItemPropertyTitle: reveal ? (player.file.entry.name as NSString).deletingPathExtension : "File Manager",
             MPMediaItemPropertyPlaybackDuration: player.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: player.seconds,
-            MPNowPlayingInfoPropertyPlaybackRate: player.timelineRate,
+            MPNowPlayingInfoPropertyPlaybackRate: player.goingBackward ? -player.timelineRate : player.timelineRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: player.file.entry.kind == .audio ? MPNowPlayingInfoMediaType.audio.rawValue : MPNowPlayingInfoMediaType.video.rawValue,
         ]

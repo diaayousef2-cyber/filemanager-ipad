@@ -8,6 +8,8 @@ extension PlaybackController {
         var start: Double
         var end: Double
         var full: Bool
+        /// Back and forth: the media the way back runs through, once its pictures are ready.
+        var back: ClosedRange<Double>?
     }
 
     // MARK: Setting it
@@ -65,15 +67,17 @@ extension PlaybackController {
     // MARK: Running it
 
     /// The loop playback should run now: a complete A–B loop, else the whole item when the stage
-    /// says it plays itself again (repeat one, Play Next off, a picture with nothing else to play).
+    /// says it plays itself again (repeat one, back and forth, Play Next off, a picture with nothing else to play).
     func wantedLoop(length: Double? = nil) -> LoopRange? {
         let duration = length ?? self.duration
         guard duration > 0 else { return nil }
         if let loop, let end = loop.end {
             let start = min(max(0, loop.start), duration), stop = min(max(0, end), duration)
-            if stop - start >= ABLoop.minimumLength { return LoopRange(start: start, end: stop, full: false) }
+            if stop - start >= ABLoop.minimumLength { return LoopRange(start: start, end: stop, full: false, back: wayBack(start: start, end: stop)) }
         }
-        return loopsItself() ? LoopRange(start: 0, end: wholeEnd(duration), full: true) : nil
+        guard loopsItself() else { return nil }
+        let end = wholeEnd(duration)
+        return LoopRange(start: 0, end: end, full: true, back: wayBack(start: 0, end: end))
     }
 
     /// Where a repeated item starts over: with its last picture. Sound goes on a few hundredths of
@@ -97,7 +101,10 @@ extension PlaybackController {
         if let vlc {
             let cue = wanted?.start ?? loop.flatMap { $0.end == nil ? min(max(0, $0.start), duration) : nil }
             syncVLCLoop(vlc, wanted: wanted, cue: cue)
-        } else if player != nil, wanted != loopApplied {
+            leaveVLCForBackward()
+        } else if player != nil {
+            prepareBackward(for: wanted)
+            guard wanted != loopApplied else { return }
             loopApplied = wanted
             if clock.turns != 0 { clock.turns = 0 }
             updateBoundary()

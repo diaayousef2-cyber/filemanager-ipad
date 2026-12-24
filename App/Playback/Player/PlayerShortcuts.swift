@@ -2,7 +2,7 @@ import SwiftUI
 import FileManagerCore
 
 /// Hardware keyboard: Space/K play, J/L ±10 s, arrows ±5 s and volume, Shift-arrows chapters, Escape close,
-/// M mute, comma/period frames, [ ] = speed, A loop, R repeat one, F fill, C subtitles, N/P next and
+/// M mute, comma/period frames, [ ] = speed, A loop, R repeat one, Shift-R back and forth, F fill, C subtitles, N/P next and
 /// previous, I picture.
 struct PlayerShortcuts: View {
     let stage: MediaStage
@@ -30,7 +30,8 @@ struct PlayerShortcuts: View {
                     key("Faster", "]") { playback.stepSpeed(1); tellSpeed(playback) }
                     key("Normal Speed", "=") { playback.setSpeed(1); tellSpeed(playback) }
                     key("A–B Loop", "a") { playback.toggleLoop() }
-                    key("Repeat One", "r") { repeatOne(playback) }
+                    key("Repeat One", "r") { toggle(.one, playback) }
+                    key("Back and Forth", "r", .shift) { toggle(.backAndForth, playback) }
                     key("Subtitles", "c") { cycleSubtitles(playback) }
                     key("Mute", "m") { playback.toggleSound() }
                 }
@@ -54,9 +55,10 @@ struct PlayerShortcuts: View {
     }
     private func tellSpeed(_ playback: PlaybackController) { live.flash("Speed " + PlaybackSpeed.label(playback.speed)) }
     /// An album has its own playing order, chosen in its menu.
-    private func repeatOne(_ playback: PlaybackController) {
+    private func toggle(_ mode: PlaybackRepeat, _ playback: PlaybackController) {
         guard stage.playlist(of: item) == nil else { return }
-        playback.repeatMode = playback.repeatMode == .one ? .off : .one
+        if mode == .backAndForth, playback.repeatMode != mode, let problem = playback.backwardProblem { live.flash(problem); return }
+        playback.repeatMode = playback.repeatMode == mode ? .off : mode
         live.flash(playback.repeatMode.title)
     }
     private func cycleSubtitles(_ playback: PlaybackController) {

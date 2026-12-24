@@ -31,7 +31,7 @@ extension PlaybackController {
 
     var canMeasureDrift: Bool {
         guard timelineRate > 0, seekable, !stopped, seeks.queue.inFlight == nil, !replacingForSeek,
-              positionTrusted, clockHold == nil, duration > 0 else { return false }
+              positionTrusted, clockHold == nil, duration > 0, loopApplied?.back == nil else { return false }
         if usingVLC {
             guard !buffering, let lastReport else { return false }
             return CACurrentMediaTime() - lastReport.at <= 0.35
@@ -147,7 +147,8 @@ extension PlaybackController {
         // Paused, a repeating item stays exactly where it was put, its very end included (its
         // last picture): it starts over only when it plays. VLC does not turn its own loop while
         // paused; a loop's timeline (Apple's decoder) holds its end a millisecond inside.
-        if loop.full, transport.intent == .paused { return usingVLC ? target : min(target, max(loop.start, loop.end - 0.001)) }
+        // Back and forth, the end leads on to the way back, also while it plays.
+        if loop.full, transport.intent == .paused || loop.back != nil { return usingVLC ? target : min(target, max(loop.start, loop.end - 0.001)) }
         return LoopTiming.target(target, start: loop.start, end: loop.end, full: loop.full)
     }
 
@@ -272,7 +273,10 @@ extension PlaybackController {
         pause(user: false); heldAt = nil
         clockHold = nil
         if let vlc { if direction > 0 { vlc.gotoNextFrame() } else { vlc.gotoPreviousFrame() } }
-        else if let item = player?.currentItem, direction > 0 ? item.canStepForward : item.canStepBackward {
+        else if timeline?.back != nil {
+            // The next picture of the video, also while it ran backward; the copy's own order is another one.
+            seek(FrameMath.time(ofFrame: currentFrame + direction, fps: fps, duration: duration))
+        } else if let item = player?.currentItem, direction > 0 ? item.canStepForward : item.canStepBackward {
             item.step(byCount: direction)
             if let time = playerSeconds { report(time) }
         }

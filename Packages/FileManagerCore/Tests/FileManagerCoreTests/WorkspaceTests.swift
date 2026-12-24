@@ -32,10 +32,10 @@ final class WorkspaceTests: XCTestCase {
             let result = PrecisionScrub.advance(position: position, delta: delta, width: width, duration: duration, rate: PrecisionScrub.rate(verticalDistance: Double(random() % 300)))
             XCTAssertTrue(result.isFinite); XCTAssertGreaterThanOrEqual(result, 0); XCTAssertLessThanOrEqual(result, duration)
             let count = Int(random() % 100 + 1), current = Int(random() % UInt64(count)), direction = random() % 2 == 0 ? 1 : -1
-            let repeatMode = PlaybackRepeat.allCases[Int(random() % 3)]
+            let repeatMode = PlaybackRepeat.allCases[Int(random() % 4)]
             if let next = PlaybackNavigator.next(current: current, count: count, direction: direction, automatic: true, repeatMode: repeatMode, shuffle: true, entropy: random()) {
                 XCTAssertTrue((0..<count).contains(next))
-                if repeatMode == .one { XCTAssertEqual(next, current) } else if count > 1 { XCTAssertNotEqual(next, current) }
+                if repeatMode.staysOnItem { XCTAssertEqual(next, current) } else if count > 1 { XCTAssertNotEqual(next, current) }
             }
         }
         for value in [Double.nan, .infinity, -.infinity] { XCTAssertEqual(PrecisionScrub.advance(position: value, delta: 1, width: 100, duration: 100, rate: 1), 0) }

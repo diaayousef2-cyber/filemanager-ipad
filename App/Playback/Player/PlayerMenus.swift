@@ -40,15 +40,25 @@ struct RepeatMenu: View {
                 ForEach(PlaylistMode.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
             }
             .pickerStyle(.inline)
+            if list.mode == .backAndForth, item.kind == .video { backward }
         } else {
             Picker("Repeat", selection: $playback.repeatMode) {
-                ForEach(PlaybackRepeat.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                // Music has no way back.
+                ForEach(PlaybackRepeat.allCases.filter { $0 != .backAndForth || item.kind == .video }, id: \.self) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                        .selectionDisabled(mode == .backAndForth && playback.backwardProblem != nil)
+                }
             }
             .pickerStyle(.inline)
+            backward
             Toggle("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", isOn: Binding(get: { playback.playNext }, set: { playback.playNext = $0; if !$0 { playback.shuffle = false } }))
             // Shuffle only means something when the queue goes on.
             if playback.playNext { Toggle("Shuffle", systemImage: "shuffle", isOn: $playback.shuffle) }
         }
+    }
+    /// Why there is no way back, or that it is being made.
+    @ViewBuilder private var backward: some View {
+        if item.kind == .video, let line = playback.backwardProblem ?? playback.backwardNote { Text(line) }
     }
     private func set(_ mode: PlaylistMode, of id: UUID) {
         var next = model.playlists

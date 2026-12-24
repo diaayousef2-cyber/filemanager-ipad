@@ -14,7 +14,7 @@ extension PlaybackController {
     /// Whether the copy playing loops `loop` by itself.
     private func holds(_ loop: LoopRange) -> Bool {
         guard let timeline else { return false }
-        return abs(timeline.start - loop.start) < 0.01 && abs(timeline.end - loop.end) < 0.01
+        return abs(timeline.start - loop.start) < 0.01 && abs(timeline.end - loop.end) < 0.01 && timeline.back == loop.back
     }
 
     func cancelBuild() {
@@ -77,6 +77,7 @@ extension PlaybackController {
         // A plain item cannot join the queue at a nonzero source time. Keep
         // the current plain decoder when a composition couldn't be built.
         if built.timeline == nil, let loop = loopApplied {
+            if loop.back != nil { giveUpBackward(at: requested ? place : nil); return }
             unbuildable = loop
             if timeline == nil {
                 updateBoundary(); prepareNativeStandby()

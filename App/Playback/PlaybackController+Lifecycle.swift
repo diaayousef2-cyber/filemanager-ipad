@@ -29,13 +29,15 @@ extension PlaybackController {
             // Only QuickTime and MPEG-4 files can be edited recordings: anything else VLC opens at once.
             let ext = (file.entry.name as NSString).pathExtension.lowercased()
             let mayBeEdited = file.entry.kind == .video && !streamed && ["mov", "mp4", "m4v", "qt"].contains(ext)
-            if usingVLC, !mayBeEdited {
+            if usingVLC, !mayBeEdited, !wantsBackward || asset == nil {
                 startVLC()
                 if let asset { applePlayable = (try? await asset.load(.isPlayable)) == true && !stopped }
                 return
             }
-            guard let asset else { throw FMError.invalidData }
-            let playable = (try? await asset.load(.isPlayable)) == true
+            guard var asset else { throw FMError.invalidData }
+            var playable = (try? await asset.load(.isPlayable)) == true
+            try Task.checkCancellation(); guard !stopped else { return }
+            if !playable, wantsBackward, await convertForApple(), let plain = self.asset { asset = plain; playable = true }
             try Task.checkCancellation(); guard !stopped else { return }
             applePlayable = playable
             if playable, mayBeEdited {
@@ -47,7 +49,8 @@ extension PlaybackController {
             if editedRecording { usingVLC = false }
             // A loop is one long timeline on Apple's decoder: one decoder, no turn at all. VLC as a
             // general preference gives way to that where turns come often; VLC chosen for this very
-            // file does not.
+            // file does not, except back and forth, which only Apple's decoder plays.
+            if usingVLC, playable, wantsBackward { usingVLC = false }
             if usingVLC, vlcBySetting, playable, await turnsOften(asset) { usingVLC = false }
             try Task.checkCancellation(); guard !stopped else { return }
             if usingVLC || !playable {
@@ -66,6 +69,7 @@ extension PlaybackController {
     /// The file as Apple's decoder opens it: a private one is decrypted in memory as it is read.
     func makeAsset() -> AVURLAsset? {
         if let streamURL { return AVURLAsset(url: streamURL) }
+        if let plain = backward.converted?.again() { backward.converted = plain; return plain.asset }
         if let url = file.url { return AVURLAsset(url: url) }
         guard let reader = file.reader, let loader = EncryptedAssetLoader(reader: reader, name: file.entry.name, sourceID: file.id) else { return nil }
         self.loader = loader
@@ -81,6 +85,8 @@ extension PlaybackController {
         if scrubbing { endScrub() }
         transport.seekDropped()
         restoreSeconds = seconds; usingVLC = true; error = nil
+        // VLC cannot play backward, and the mode would lead straight back here.
+        if repeatMode == .backAndForth { repeatMode = .one }
         // A clip that repeats goes straight to its continuous source.
         guard let asset, transport.wantsPlay, loopApplied?.full == true, duration <= RepeatMovie.longest else { startVLC(); return }
         teardownNative()
@@ -116,7 +122,10 @@ extension PlaybackController {
     /// where it was, and one that still does not play goes to VLC.
     func nativeFailed(_ message: String?) {
         guard !stopped, !usingVLC else { return }
-        if timeline != nil, let loop = loopApplied, unbuildable != loop { unbuildable = loop; reopenNative(); return }
+        if timeline != nil, let loop = loopApplied, unbuildable != loop {
+            if loop.back != nil { backward.failures = 2 } else { unbuildable = loop }
+            reopenNative(); return
+        }
         if nativeReady, nativeRecoveries < (streamed ? 3 : 1) { nativeRecoveries += 1; reopenNative(); return }
         if !editedRecording, !fellBack { fellBack = true; switchDecoder(); return }
         error = message ?? "Apple's decoder could not play this file. Try VLC."
@@ -198,6 +207,7 @@ extension PlaybackController {
         teardownNative()
         teardownVLC()
         seeks.stop(); setWaiting(false); setSeeking(false)
+        backward.converted?.empty(); backward.converted = nil
         loader = nil; ended = nil; navigate = nil; intent = nil; persistLoop = nil
         server?.stop(); server = nil
     }

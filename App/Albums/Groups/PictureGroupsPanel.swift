@@ -190,7 +190,7 @@ enum PictureGroupSummary {
             parts.append(PlayerTime.text(member.playback.seconds))
             if let loop = member.playback.loop, let end = loop.end { parts.append("A–B " + PlayerTime.text(loop.start) + "–" + PlayerTime.text(end)) }
             if member.playback.rate != 1 { parts.append(PlaybackSpeed.label(member.playback.rate)) }
-            switch member.playback.repeatMode { case .one: parts.append("repeat one"); case .all: parts.append("repeat all"); case .off: break }
+            switch member.playback.repeatMode { case .one: parts.append("repeat one"); case .backAndForth: parts.append("back and forth"); case .all: parts.append("repeat all"); case .off: break }
             if member.playback.edits.muted { parts.append("muted") }
         }
         if member.minimized { parts.append("on the shelf") }

@@ -131,13 +131,13 @@ extension MediaStage {
 
     // MARK: Repeat and the queue
 
-    /// Whether `item` plays again from its own start when it ends: repeat one, repeating with Play
+    /// Whether `item` plays again from its own start when it ends: repeat one, back and forth, repeating with Play
     /// Next off, or a picture with nothing else to play. Such items loop without a pause.
     func loopsItself(_ item: MediaItem) -> Bool {
         guard items[item.id] === item, !(sleep == .endOfItem && item.id == fullItem?.id) else { return false }
         let list = playlist(of: item)
         let mode = repeatMode(for: item, list: list)
-        if mode == .one { return true }
+        if mode.staysOnItem { return true }
         let full = item.id == fullItem?.id
         if list == nil, item.playback?.playNext == false { return mode != .off || !full }
         guard !full else { return false }
@@ -145,7 +145,7 @@ extension MediaStage {
     }
 
     private func repeatMode(for item: MediaItem, list: FileAlbum?) -> PlaybackRepeat {
-        list.map { $0.mode == .repeatOne ? .one : ($0.mode == .once ? .off : .all) } ?? item.playback?.repeatMode ?? .off
+        list?.mode.repeatMode ?? item.playback?.repeatMode ?? .off
     }
 
     /// The queue an item plays through, its repeat mode and shuffle.
@@ -187,7 +187,7 @@ extension MediaStage {
                 item.deferredQueue = nil; item.needsAlbumQueue = true
             } else { wanted.insert(id) }
             if let playback = item.playback {
-                playback.repeatMode = list.mode == .repeatOne ? .one : (list.mode == .once ? .off : .all)
+                playback.repeatMode = list.mode.repeatMode
                 playback.shuffle = list.mode == .shuffle
             }
         }

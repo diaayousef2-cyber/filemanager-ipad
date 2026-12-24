@@ -14,7 +14,7 @@ extension PlaybackController {
         }
         systemPauseAt = nil; preparedOnly = false
         transport.play()
-        if duration > 0, seconds >= duration - 0.05, loop?.complete != true { seek(0) }
+        if duration > 0, seconds >= duration - 0.05, loop?.complete != true, timeline?.back == nil { seek(0) }
         transport.run()
         if user { resumedFrom = nil }
         if usingVLC, successor?.inStep == false {
@@ -34,7 +34,7 @@ extension PlaybackController {
             syncLoop()
         } else {
             if timeline == nil, loopApplied != nil { updateBoundary() }
-            player?.playImmediately(atRate: effectiveRate); prepareNativeStandby()
+            player?.playImmediately(atRate: effectiveRate); prepareNativeStandby(); prepareBackward(for: loopApplied)
         }
         announce()
         if user { intent?(.play) }

@@ -59,7 +59,7 @@ extension PlaybackController {
     /// to the file.
     /// `quick`: someone waits for the picture — a short timeline that opens at once.
     func playable(_ loop: LoopRange?, from asset: AVURLAsset, lead: Double, quick: Bool) async -> (item: AVPlayerItem, asset: AVAsset, timeline: LoopTimeline?) {
-        if let loop, !streamed, !playsWhole, unbuildable != loop, let line = LoopTimeline(start: loop.start, end: loop.end, lead: lead, quick: quick),
+        if let loop, !streamed, !playsWhole, unbuildable != loop, let line = LoopTimeline(start: loop.start, end: loop.end, lead: lead, back: loop.back, quick: quick),
            let looped = await composed(asset, line) {
             let item = AVPlayerItem(asset: looped)
             configure(item)
@@ -82,7 +82,7 @@ extension PlaybackController {
                 return LoopComposer.Selection(language: option.extendedLanguageTag ?? option.locale?.identifier,
                                               index: selection.group.options.firstIndex(of: option))
             }
-            return try await LoopComposer.make(asset: asset, timeline: line, audio: choice(.audible), legible: choice(.legible))
+            return try await LoopComposer.make(asset: asset, timeline: line, audio: choice(.audible), legible: choice(.legible), backward: line.back == nil ? nil : backward.copy)
         }
         catch is LoopComposer.Edited { playsWhole = true; return nil }
         catch { return nil }
@@ -177,7 +177,12 @@ extension PlaybackController {
             let size = item.presentationSize
             // A copy not yet decoding reports zero: the picture keeps its known shape meanwhile.
             guard size.width > 0, size.height > 0 else { return }
-            let owner = self; onMain { if item === owner?.currentItem, owner?.videoSize != size { owner?.videoSize = size } }
+            let owner = self; onMain {
+                guard let owner, item === owner.currentItem, owner.videoSize != size else { return }
+                // A long loop's way back may have fewer lines: the picture keeps its shape.
+                if owner.timeline?.back != nil, owner.videoSize != .zero { return }
+                owner.videoSize = size
+            }
         })
         if let legible, !item.outputs.contains(legible) { item.add(legible) }
     }
@@ -233,6 +238,7 @@ extension PlaybackController {
         currentItem = nil; timeline = nil; playingAsset = nil; loopApplied = nil
         if let queue = player as? AVQueuePlayer { queue.pause(); queue.removeAllItems() } else { player?.pause(); player?.replaceCurrentItem(with: nil) }
         player = nil
+        clearBackward()
     }
 
     func unobserveNative(_ player: AVPlayer) {
@@ -262,6 +268,8 @@ extension PlaybackController {
             if pass > lastPass {
                 loopTurned(whole: loopApplied?.full == true)
                 announceTime()
+                // Memory other videos held may be free by now.
+                prepareBackward(for: loopApplied)
             }
             lastPass = pass
             // Queue a longer composition before this one's final pass ends.

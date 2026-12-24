@@ -192,7 +192,7 @@ extension AppModel {
     /// How an album plays what is opened from it.
     static func playback(of album: FileAlbum) -> PreviewWorkspace {
         var state = PreviewWorkspace()
-        state.repeatMode = album.mode == .repeatOne ? .one : (album.mode == .once ? .off : .all)
+        state.repeatMode = album.mode.repeatMode
         state.shuffle = album.mode == .shuffle
         return state
     }

@@ -35,7 +35,7 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 /// - `+Transport`: play, pause, edits; `+Speed`; `+Seeking`: seeks, scrubbing, frames, the clock
 /// - `+Apple`, `+AppleLoops`, `+AppleStandby`: Apple's decoder
 /// - `+VLC`, `+VLCEvents`, `+VLCLoops`, `+VLCReplace`, `+VLCRepeat`: VLC
-/// - `+Loops`: A–B and repeat; `+Tracks`: subtitles, audio tracks, chapters; `+Choices`: what is
+/// - `+Loops`: A–B and repeat; `+BackAndForth`: the way back; `+Tracks`: subtitles, audio tracks, chapters; `+Choices`: what is
 ///   remembered for a file; `+Sound`: profiles, volume boost
 ///
 /// Loops (A–B, and an item that repeats itself) never pause at the loop point:
@@ -255,6 +255,9 @@ func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
 
     /// The loop in place now, compared with what is wanted.
     var loopApplied: LoopRange?
+    /// The copy for the way back and how it is made (`+BackAndForth`).
+    var backward = BackwardState()
+    @Published var backwardCrowded = false
 
     // MARK: VLC
 
