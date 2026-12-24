@@ -2,7 +2,7 @@ name: Simulator probe
 # How long this Mac needs until an iPad simulator can be used, without the app: which system and size are worth testing on.
 on:
   push:
-    branches: ['probe/**']
+    branches: ['simprobe/**']
 permissions:
   contents: read
 concurrency:
