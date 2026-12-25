@@ -36,7 +36,7 @@ calm() { # name, longest wait in seconds
   local end=$((SECONDS + $2)) quiet=0 now
   while [ $SECONDS -lt $end ]; do
     now=$(sysctl -n vm.loadavg | awk '{print int($2)}'); stage "$1: load $(sysctl -n vm.loadavg), $(memory_pressure -Q | tail -1)"
-    if [ "$now" -lt 5 ]; then quiet=$((quiet + 1)); [ $quiet -ge 2 ] && return 0; else quiet=0; fi
+    if [ "$now" -lt 20 ]; then quiet=$((quiet + 1)); [ $quiet -ge 2 ] && return 0; else quiet=0; fi
     sleep 15
   done
   stage "$1: not calm after $2 seconds"
@@ -47,7 +47,7 @@ nowidgets() {
   mkdir -p build/look/0-boot
   nohup bash -c 'end=$((SECONDS + 1500)); while [ $SECONDS -lt $end ]; do
       for pid in $(pgrep -x chronod); do case "$(ps -o state= -p "$pid")" in T*) ;; *) kill -STOP "$pid" 2>/dev/null || sudo kill -STOP "$pid"; echo "$(date -u +%H:%M:%S) froze chronod $pid";; esac; done
-      pkill -9 -f "simruntime/.*[.]appex/" && echo "$(date -u +%H:%M:%S) ended widgets"
+      pkill -9 -f "simruntime/.*/PlugIns/.*[.]appex/" && echo "$(date -u +%H:%M:%S) ended widgets"
       sleep 0.5; done' > build/look/0-boot/widgets.txt 2>&1 &
 }
 helpers=(); trap '[ ${#helpers[@]} -eq 0 ] || kill "${helpers[@]}" 2>/dev/null' EXIT
