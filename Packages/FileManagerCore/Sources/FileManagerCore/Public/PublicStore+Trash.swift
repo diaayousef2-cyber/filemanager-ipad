@@ -110,7 +110,7 @@ extension PublicStore {
             let original = try? PathPolicy.child(folder, of: root)
             if original.map(Self.isDirectory) != true { folder = "" }
         }
-        let published = try publishWitnessed(payload, named: entry.name, in: folder, style: .number)
+        let published = try publishWitnessed(payload, named: FileNaming.accepted(entry.name), in: folder, style: .number)
         try? FileManager.default.removeItem(at: payload.deletingLastPathComponent())
         try FileSystemSupport.synchronizeDirectory(trashRoot)
         return published
@@ -183,11 +183,11 @@ extension PublicStore {
         // The item is the one entry that is not ours; hidden files another app adds are ignored.
         let visible = names.filter { !$0.hasPrefix(".") }
         guard let name = visible.count == 1 ? visible.first : (names.count == 1 ? names.first : nil) else { throw FMError.invalidData }
-        try PathPolicy.filename(name)
+        try PathPolicy.existing(name)
         // A damaged or missing record still leaves a restorable item: it goes back to the
         // top level and is dated by its folder.
         let stored = try? JSONDecoder().decode(TrashRecord.self, from: BoundedIO.read(container.appendingPathComponent(".record"), limit: 64 * 1024))
-        let record = stored.flatMap { (try? PathPolicy.validate($0.path)) != nil ? $0 : nil }
+        let record = stored.flatMap { (try? PathPolicy.existing($0.path)) != nil ? $0 : nil }
             ?? TrashRecord(path: name, date: (try? container.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date())
         let payload = container.appendingPathComponent(name)
         let values = try payload.freshResourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])

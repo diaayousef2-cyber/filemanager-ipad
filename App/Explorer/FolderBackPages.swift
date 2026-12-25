@@ -114,7 +114,7 @@ extension AppModel {
             try Task.checkCancellation()
             guard let attrs = try? url.resourceValues(forKeys: keys), attrs.isSymbolicLink != true,
                   attrs.isDirectory == true || attrs.isRegularFile == true,
-                  (try? PathPolicy.filename(url.lastPathComponent)) != nil else { continue }
+                  (try? PathPolicy.existing(url.lastPathComponent)) != nil else { continue }
             let name = url.lastPathComponent, id = path.isEmpty ? name : path + "/" + name
             let isFolder = attrs.isDirectory == true
             result.append(ExplorerEntry(id: id, name: name, kind: isFolder ? .folder : FileKind(extension: url.pathExtension),

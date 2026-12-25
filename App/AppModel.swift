@@ -152,6 +152,8 @@ final class AppModel: ObservableObject {
     var confirmation: ExplorerConfirmation?
     /// A question before something that cannot be undone, and one that asks for a line of text, from any listing.
     var question: Confirmation?
+    /// Files other apps opened while the private library shows: they wait for the answer where to save them.
+    @ObservationIgnored var arrivals: [URL] = []
     var textQuestion: TextQuestion?
     @ObservationIgnored var photoImportContext: PhotoImportContext?
     var importingPhotos = false {

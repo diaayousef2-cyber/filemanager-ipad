@@ -79,6 +79,7 @@ struct PanelSheet<Content: View>: View {
                 .appNavigationTitle(title) { closing; confirming }
                 .navigationBarTitleDisplayMode(.inline)
         }
+        .leavesOnEscape(enabled: confirm?.busy != true || close == .cancel, tryToLeave)
         .environment(\.insidePanel, true)
         .environment(\.onPage, false)
         // To the edge of the panel, also while the keyboard comes and goes and where a page ends early.
@@ -103,7 +104,7 @@ struct PanelSheet<Content: View>: View {
                 Button(action: tryToLeave) { Label(close.title, systemImage: close == .done ? "checkmark" : "xmark") }
                     .labelStyle(.iconOnly)
                     .modifier(RoundCheck(active: close == .done))
-                    .keyboardShortcut(close == .done ? .defaultAction : .cancelAction)
+                    .keyboardShortcut(close == .done ? .defaultAction : nil)
                     .disabled(confirm?.busy == true && close != .cancel)
                     .accessibilityIdentifier(closeID ?? "panel." + close.title.lowercased())
             }

@@ -102,7 +102,14 @@ struct AppearanceApplier: View {
     }
     private final class DressingView: UIView {
         private var applied: (AppearanceMode, AccentChoice, AppBackground)?
-        override func didMoveToWindow() { super.didMoveToWindow(); if let window { AppearanceStore.shared.dress(window) } }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let window else { return }
+            // Light or dark before the first picture; the tint, which every view hears of, after the update under way.
+            let style = AppearanceStore.shared.mode.style
+            if window.overrideUserInterfaceStyle != style { window.overrideUserInterfaceStyle = style }
+            Task { [weak window] in if let window { AppearanceStore.shared.dress(window) } }
+        }
         func apply(_ mode: AppearanceMode, _ accent: AccentChoice, _ background: AppBackground) {
             if let applied, applied == (mode, accent, background) { return }
             let first = applied == nil

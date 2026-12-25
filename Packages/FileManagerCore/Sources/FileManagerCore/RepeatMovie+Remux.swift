@@ -9,7 +9,7 @@ extension RepeatMovie {
         guard data.startIndex == 0, data.count <= byteLimit else { return nil }
         let open: () throws -> MediaSampleSource
         if isTransportStream(data) { open = { TSSampleSource(DataByteSource(data)) } }
-        else if isFragmented(data) { open = { try FragmentSampleSource(DataByteSource(data)) } }
+        else if isFragmented(data) { open = { FragmentSampleSource(DataByteSource(data)) } }
         else { return nil }
         let muxer = MP4Muxer(inputs: [MP4Muxer.Input(open: open)])
         guard let summary = try? muxer.prepare(), summary.duration > 0, summary.duration <= longest + 1, summary.videoCodec != nil,

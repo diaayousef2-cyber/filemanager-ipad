@@ -161,13 +161,15 @@ extension AppModel {
 
     /// What was typed in this window's documents and not saved.
     func unsavedFiles() -> [(ExplorerEntry, PreviewWorkspace)] {
-        var found: [(ExplorerEntry, PreviewWorkspace)] = []
-        func add(_ entry: ExplorerEntry?, _ preview: PreviewWorkspace?) { if let entry, let preview, preview.note != nil { found.append((entry, preview)) } }
-        add(opened?.entry, previewWorkspace)
-        add(parkedDocument?.entry, parkedDocument?.preview)
-        add(publicPlace?.opened?.entry, publicPlace?.preview)
-        add(publicPlace?.parked?.entry, publicPlace?.parked?.preview)
-        return found
+        typedFiles + Self.typed([(publicPlace?.opened?.entry, publicPlace?.preview), (publicPlace?.parked?.entry, publicPlace?.parked?.preview)])
+    }
+    /// The same without My Files waiting behind the private library.
+    var typedFiles: [(ExplorerEntry, PreviewWorkspace)] { Self.typed([(opened?.entry, previewWorkspace), (parkedDocument?.entry, parkedDocument?.preview)]) }
+    private static func typed(_ documents: [(ExplorerEntry?, PreviewWorkspace?)]) -> [(ExplorerEntry, PreviewWorkspace)] {
+        documents.compactMap { entry, preview in
+            guard let entry, let preview, preview.note != nil else { return nil }
+            return (entry, preview)
+        }
     }
     /// Players, pages, readers and timers of a closed window end. Its file operations go on.
     func endWindow() {

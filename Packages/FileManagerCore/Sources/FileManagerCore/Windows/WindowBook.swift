@@ -20,8 +20,8 @@ public struct WindowPlace: Codable, Equatable, Sendable {
     /// Only what can be a public path is ever opened.
     public var checked: WindowPlace {
         var place = self
-        if !place.folder.isEmpty, (try? PathPolicy.validate(place.folder)) == nil { place.folder = "" }
-        if let document = place.document, (try? PathPolicy.validate(document)) == nil { place.document = nil }
+        if !place.folder.isEmpty, (try? PathPolicy.existing(place.folder)) == nil { place.folder = "" }
+        if let document = place.document, (try? PathPolicy.existing(document)) == nil { place.document = nil }
         return place
     }
 }

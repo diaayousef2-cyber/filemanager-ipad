@@ -26,7 +26,7 @@ extension PublicStore {
     private static func entry(_ url: URL, in folder: String, keys: Set<URLResourceKey>) -> PublicEntry? {
         guard let v = try? url.resourceValues(forKeys: keys), v.isSymbolicLink != true, v.isDirectory == true || v.isRegularFile == true else { return nil }
         let name = url.lastPathComponent, isFolder = v.isDirectory == true
-        guard (try? PathPolicy.filename(name)) != nil else { return nil }
+        guard (try? PathPolicy.existing(name)) != nil else { return nil }
         let identity = PublicFileIdentity.read(url), kind = isFolder ? FileKind.folder : FileKind(extension: url.pathExtension)
         var entry = PublicEntry(path: join(folder, name), name: name, folder: isFolder, size: isFolder ? 0 : Int64(v.fileSize ?? 0),
                                 modified: v.contentModificationDate ?? .distantPast, anchor: folder.isEmpty && isAnchor(name), created: v.creationDate,
@@ -47,7 +47,7 @@ extension PublicStore {
         for url in urls {
             guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isDirectory == true, v.isSymbolicLink != true else { continue }
             let path = Self.join(path, url.lastPathComponent)
-            if (try? PathPolicy.validate(path)) != nil { result.append(PublicFolder(path: path, name: url.lastPathComponent, folderTone: ItemAttributes.annotation(at: url.path)?.folderTone)) }
+            if (try? PathPolicy.existing(path)) != nil { result.append(PublicFolder(path: path, name: url.lastPathComponent, folderTone: ItemAttributes.annotation(at: url.path)?.folderTone)) }
         }
         return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -62,7 +62,7 @@ extension PublicStore {
         let directory = try folderURL(folder)
         var taken: [String: String] = [:]
         var present: [String: String]?
-        for name in names where (try? PathPolicy.filename(name)) != nil {
+        for name in names where !name.contains("/") && (try? PathPolicy.existing(name)) != nil {
             guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) else { continue }
             if present == nil {
                 let listed = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
@@ -72,10 +72,11 @@ extension PublicStore {
         }
         return taken
     }
-    /// Every regular file in the library. Saved adaptive streams count as one entry.
-    public nonisolated func allFiles(hidden: Bool = false) async throws -> [PublicEntry] {
+    /// Every regular file in the library. Saved adaptive streams count as one entry. Without `details` no file is asked for
+    /// its thumbnail choice.
+    public nonisolated func allFiles(hidden: Bool = false, details: Bool = true) async throws -> [PublicEntry] {
         try ensureLibrary()
-        return try walk(root: "", files: true, folders: false, hidden: hidden)
+        return try walk(root: "", files: true, folders: false, hidden: hidden, details: details)
     }
     /// One scan-only enumeration. Ordinary files do not read thumbnail/description
     /// xattrs; only directories collect artwork links, and only true matches need
@@ -83,7 +84,7 @@ extension PublicStore {
     public nonisolated func duplicateCatalog() async throws -> DuplicateCatalog<PublicEntry> {
         try ensureLibrary()
         var artwork: [PlaylistReference] = [], complete = true
-        let records = try walk(root: "", files: true, folders: false, scanArtwork: { source in
+        let records = try walk(root: "", files: true, folders: false, details: false, scanArtwork: { source in
             if let source { artwork.append(source) } else { complete = false }
         })
         let roots = Set(records.compactMap { DuplicatePackages.isManifest($0.name) ? Self.fileSystemKey(Self.parent(of: $0.path)) : nil })
@@ -135,7 +136,7 @@ extension PublicStore {
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
     private nonisolated func walk(root folder: String, files: Bool, folders: Bool, limit: Int = .max,
-                                  kinds: Set<FileKind>? = nil, hidden: Bool = false, annotationQuery: TextMatcher? = nil, scanArtwork: ((PlaylistReference?) -> Void)? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
+                                  kinds: Set<FileKind>? = nil, hidden: Bool = false, details: Bool = true, annotationQuery: TextMatcher? = nil, scanArtwork: ((PlaylistReference?) -> Void)? = nil, nameFilter: (String) -> Bool = { _ in true }) throws -> [PublicEntry] {
         let base = try folderURL(folder)
         guard let enumerator = FileManager.default.enumerator(atPath: base.path) else { throw FMError.invalidData }
         var result: [PublicEntry] = [], visited = 0
@@ -145,13 +146,12 @@ extension PublicStore {
             let relative = PublicPath.enumerated(entry)
             visited += 1
             if visited & 255 == 0 { try Task.checkCancellation() }
-            guard visited <= 500_000 else { throw FMError.tooLarge }
             let attributes = enumerator.fileAttributes ?? [:]
             let type = attributes[.type] as? FileAttributeType
             let name = (relative as NSString).lastPathComponent
             if (!hidden && name.hasPrefix(".")) || type == .typeSymbolicLink { enumerator.skipDescendants(); continue }
             let path = Self.join(folder, relative)
-            guard (try? PathPolicy.validate(path)) != nil else { enumerator.skipDescendants(); continue }
+            guard (try? PathPolicy.existing(path)) != nil else { enumerator.skipDescendants(); continue }
             let url = base.appendingPathComponent(relative)
             let directory = type == .typeDirectory
             if directory, let scanArtwork {
@@ -187,7 +187,7 @@ extension PublicStore {
                           let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
                     result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
                                               modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
-                                              thumbnail: scanArtwork == nil ? ItemAttributes.thumbnail(at: file.path, video: true) : nil, identity: PublicFileIdentity.read(file), annotation: manifestAnnotation))
+                                              thumbnail: details ? ItemAttributes.thumbnail(at: file.path, video: true) : nil, identity: PublicFileIdentity.read(file), annotation: manifestAnnotation))
                     if result.count >= limit { break }
                 }
                 continue
@@ -195,7 +195,7 @@ extension PublicStore {
             guard files, type == .typeRegular, matches else { continue }
             result.append(PublicEntry(path: path, name: name, folder: false, size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
                                       modified: attributes[.modificationDate] as? Date ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
-                                      thumbnail: scanArtwork == nil ? ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video, image: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .image) : nil, identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
+                                      thumbnail: details ? ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video, image: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .image) : nil, identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
             if result.count >= limit { break }
         }
         return result
@@ -216,7 +216,6 @@ extension PublicStore {
         for case let relative as String in enumerator {
             visited += 1
             if visited & 255 == 0 { try Task.checkCancellation() }
-            guard visited <= 1_000_000 else { throw FMError.tooLarge }
             let attributes = enumerator.fileAttributes ?? [:]
             let type = attributes[.type] as? FileAttributeType
             if (relative as NSString).lastPathComponent.hasPrefix(".") || type == .typeSymbolicLink { enumerator.skipDescendants(); continue }

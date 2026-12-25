@@ -36,11 +36,11 @@ public enum FMError: LocalizedError, Equatable {
 public enum PathPolicy {
     // The filesystem and CGuard use UTF-8 components. Borrow contiguous bytes
     // instead of allocating an Array and iterating Swift Characters per record.
-    private static func accepts(_ value: String, component: Bool) -> Bool {
+    private static func accepts(_ value: String, component: Bool, existing: Bool = false) -> Bool {
         guard value.utf8.count <= (component ? 255 : 4096) else { return false }
         var text = value
         return text.withUTF8 { bytes in
-            fm_safe_path(bytes.baseAddress, bytes.count) == 1 &&
+            (existing ? fm_existing_path(bytes.baseAddress, bytes.count) : fm_safe_path(bytes.baseAddress, bytes.count)) == 1 &&
                 (!component || !bytes.contains(UInt8(ascii: "/")))
         }
     }
@@ -50,8 +50,13 @@ public enum PathPolicy {
     public static func filename(_ name: String) throws {
         guard accepts(name, component: true) else { throw FMError.invalidPath }
     }
+    /// The path of something another app may have named. The Files app and computers allow names this app does not
+    /// give ("R.E.M.", "12:30"): what bears one must still be listed, opened, moved and deleted.
+    public static func existing(_ path: String) throws {
+        guard accepts(path, component: false, existing: true) else { throw FMError.invalidPath }
+    }
     public static func child(_ path: String, of root: URL) throws -> URL {
-        try validate(path)
+        try existing(path)
         #if os(Windows)
         return root.appendingPathComponent(path) // The host checks run where links need no refusing.
         #else
@@ -228,6 +233,16 @@ public enum FileNaming {
             while let last = stem.last, last == " " || last == "." { stem.removeLast() }
         }
         return (stem.isEmpty ? "Item" : stem) + tail
+    }
+    /// The nearest name this app gives: for files and folders that come with a name of their own.
+    public static func accepted(_ name: String, otherwise: String = "Item") -> String {
+        if (try? PathPolicy.filename(name)) != nil { return name }
+        var text = String(String.UnicodeScalarView(name.unicodeScalars.map { scalar in
+            scalar.value < 32 || scalar.value == 127 || "/\\:".unicodeScalars.contains(scalar) ? "_" : scalar
+        }))
+        while text.utf8.count > 255 { text.removeLast() }
+        while let last = text.last, last == "." || last == " " { text.removeLast() }
+        return (try? PathPolicy.filename(text)) != nil ? text : otherwise
     }
     /// `taken` receives a candidate and reports whether that name is unavailable.
     public static func unique(_ name: String, folder: Bool, style: Style = .number, limit: Int = 10_000, taken: (String) throws -> Bool) throws -> String {

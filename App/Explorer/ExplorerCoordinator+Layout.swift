@@ -122,7 +122,9 @@ extension ExplorerCoordinator {
         let top = top
         for view in supplements.allObjects where view.window != nil { if let section = view.section { pin(view, holdsTitle(section)) } }
         let gone = titleGone(top)
-        if header.gone != gone { header.gone = gone }
+        guard header.gone != gone else { return }
+        // Not while SwiftUI is updating its views.
+        if updating { DispatchQueue.main.async { [weak self] in self?.followScroll() } } else { header.gone = gone }
     }
     /// A title's own place is above the line it is held at, asked of its rows: where the title is now changes only later.
     func holdsTitle(_ section: Int) -> Bool {

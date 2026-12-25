@@ -129,7 +129,7 @@ struct ReadingPicture: Sendable {
         PageVisitor.installLists(for: page, session: session, of: model, in: configuration.userContentController)
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), configuration: configuration)
         view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
-        PageVisitor.placeBehind(view)
+        PageVisitor.placeBehind(view, of: model)
         defer { view.stopLoading(); view.removeFromSuperview() }
 
         var found: [URL: ReadingPicture] = [:], bytes = 0

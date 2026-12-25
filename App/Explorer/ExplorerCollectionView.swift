@@ -79,7 +79,11 @@ final class ExplorerUICollectionView: UICollectionView {
     override var inputAccessoryView: UIView? { nil }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, !(UIResponder.currentFirst is UITextInput) { becomeFirstResponder() }
+        // After SwiftUI's update that shows it: the change of focus asks SwiftUI for what it is still working out.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, window != nil, !isFirstResponder, !(UIResponder.currentFirst is UITextInput) else { return }
+            becomeFirstResponder()
+        }
     }
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {

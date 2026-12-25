@@ -89,7 +89,7 @@ extension BrowserModel {
         if folder, !privateLibrary {
             let name = DownloadPolicy.filename(title.isEmpty ? url.host ?? "Images" : String(title.prefix(80)), mime: nil)
             let path = downloads.settings.publicFolder + "/" + name
-            if (try? PathPolicy.validate(path)) != nil { destination = .publicFolder(path) }
+            if (try? PathPolicy.existing(path)) != nil { destination = .publicFolder(path) }
         }
         for image in images {
             startDownload(image.url, page: url, tab: tab, webFallback: true, destination: destination)

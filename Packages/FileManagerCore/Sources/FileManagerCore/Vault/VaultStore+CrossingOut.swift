@@ -171,7 +171,9 @@ extension VaultStore {
             for index in plan.nodes.indices.reversed() where plan.nodes[index].folder {
                 let node = plan.nodes[index]
                 guard let id = node.sourceID, let item = s.inventory[id],
-                      Self.privateMetadataMatches(node, item: item), s.inventory.childIDs(of: id).isEmpty else { continue }
+                      Self.privateMetadataMatches(node, item: item),
+                      // What was deleted from it before stays in Recently Deleted (`deletePermanently`).
+                      s.inventory.childIDs(of: id).allSatisfy({ s.inventory[$0]?.trashed != nil }) else { continue }
                 if unverified.contains(index) {
                     result.failures.append(ItemFailure(name: node.name, message: "The destination folder could not be identified. The private folder was kept."))
                     continue

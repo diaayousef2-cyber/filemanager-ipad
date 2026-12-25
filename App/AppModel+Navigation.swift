@@ -264,14 +264,15 @@ extension AppModel {
         }
         if destination.explorer { Task { await refresh() } }
     }
-    /// Settings, pushed over the explorer from anywhere.
     /// Settings, or one of its pages with Settings behind it.
     func openSettings(_ page: SettingsPage? = nil) {
         guard !unlockPrompt else { return }
+        // Not behind a film, and over the place the browser covered.
+        stepPlayerAside()
         settingsPage = page
         navigationRequest = UUID()
         selecting = false
-        if destination == .browser { destination = .files; Task { await refresh() } }
+        if destination == .browser { show(.files) }
         settingsShown = true
     }
     func open(_ entry: ExplorerEntry) async throws -> OpenFile {

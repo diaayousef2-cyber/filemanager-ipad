@@ -22,9 +22,10 @@ jobs:
     needs: parts
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         part: ${{ fromJSON(needs.parts.outputs.list) }}
+    name: ${{ matrix.part.name }}
     runs-on: xcode-27
     timeout-minutes: 100
     steps:

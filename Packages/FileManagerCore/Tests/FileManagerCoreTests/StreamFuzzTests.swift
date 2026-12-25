@@ -279,4 +279,26 @@ final class StreamFuzzTests: XCTestCase {
         }
         XCTAssertGreaterThan(joined, 0, "lightly damaged streams should still join")
     }
+
+    /// The start code after a parameter set is lost: what follows, more than an MP4 header can hold, belongs to it.
+    func testAnEndlessParameterSetIsSkipped() throws {
+        let original = try Data(contentsOf: Self.fixtures.appendingPathComponent("a10/h264ts/s000.ts"))
+        let start = try XCTUnwrap(original.range(of: Data([0, 0, 1, 0x67]))), rest = start.upperBound..<original.endIndex
+        let end = try XCTUnwrap(original.range(of: Data([0, 0, 1, 0x68]), in: rest))
+        let packet = (start.lowerBound / 188) * 188, tag = original.subdata(in: (packet + 1)..<(packet + 3))
+        var video = Data([0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1]) + original[start.lowerBound..<end.lowerBound]
+        video += Data(repeating: 0x55, count: 70_000) + Data([0, 0, 1, 0x68, 0xEE, 0x3C, 0x80, 0, 0, 1, 0x65, 0x88, 0x84, 0x21])
+        while video.count % 184 != 0 { video.append(0x55) }
+        var stream = original.subdata(in: 0..<packet)
+        for (index, at) in stride(from: 0, to: video.count, by: 184).enumerated() {
+            stream += Data([0x47, tag[0] & 0x1F | (index == 0 ? 0x40 : 0), tag[1], 0x10 | UInt8(index & 15)]) + video[at..<(at + 184)]
+        }
+        let broken = TSSampleSource(DataByteSource(stream))
+        while try broken.next() != nil {}
+        XCTAssertTrue(broken.tracks.allSatisfy { $0.descriptions.isEmpty })
+        // The next good start is read as always.
+        let healed = TSSampleSource(DataByteSource(stream + original))
+        while try healed.next() != nil {}
+        XCTAssertTrue(healed.tracks.contains { $0.kind == .video && !$0.descriptions.isEmpty })
+    }
 }

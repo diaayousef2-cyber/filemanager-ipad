@@ -40,7 +40,7 @@ extension VaultStore {
         let master = s.master
         /// Each file's future record and where its encrypted data is staged.
         let stages = try StagingArea.freshURLs(sources.count)
-        let drafts = zip(sources, stages).map { (item: LibraryItem(parent: parent, name: $0.name), stage: $1) }
+        let drafts = zip(sources, stages).map { (item: LibraryItem(parent: parent, name: FileNaming.accepted($0.name)), stage: $1) }
         defer { for draft in drafts { try? fm.removeItem(at: draft.stage) } }
         var ready: [(item: LibraryItem, stage: URL)] = [], result = VaultImport()
         var lastCommit = ProcessInfo.processInfo.systemUptime
@@ -107,7 +107,6 @@ extension VaultStore {
     /// Encrypts one file. Runs off the actor.
     private static func encrypt(_ source: VaultImportSource, to destination: URL, master: SymmetricKey, id: UUID) throws -> Encrypted {
         try Task.checkCancellation()
-        try PathPolicy.filename(source.name)
         func finite(_ date: Date?) -> Date? { date.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil } }
         switch source.payload {
         case .file(let url):

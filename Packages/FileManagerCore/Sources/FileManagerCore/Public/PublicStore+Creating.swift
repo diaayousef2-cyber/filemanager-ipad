@@ -30,7 +30,7 @@ extension PublicStore {
         try await importPublication(source, in: path, consumingCopy: owned).path
     }
     public nonisolated func importPublication(_ source: URL, in path: String, consumingCopy owned: PublicFileIdentity? = nil) async throws -> PublicPublication {
-        try PathPolicy.filename(source.lastPathComponent)
+        let name = FileNaming.accepted(source.lastPathComponent)
         let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
         guard values.isSymbolicLink != true, values.isRegularFile == true || values.isDirectory == true else {
             throw FMError.unsupported("Only files and folders can be imported.")
@@ -40,13 +40,13 @@ extension PublicStore {
             // The picker already made this private copy. Rename it into place instead
             // of allocating and writing a second multi-GB temporary payload.
             try Task.checkCancellation()
-            return try await publishWitnessed(source, named: source.lastPathComponent, in: path, style: .number, expectedSource: owned)
+            return try await publishWitnessed(source, named: name, in: path, style: .number, expectedSource: owned)
         }
         let pending = try StagingArea.freshURL()
         defer { try? FileManager.default.removeItem(at: pending) }
         try Self.copy(source, to: pending)
         try Task.checkCancellation()
-        return try await publishWitnessed(pending, named: source.lastPathComponent, in: path, style: .number)
+        return try await publishWitnessed(pending, named: name, in: path, style: .number)
     }
     /// Copies a file or folder into the staging area. Between volumes the bytes are also handed to the
     /// storage: the person may eject the drive, or delete the original, right after the import. Within

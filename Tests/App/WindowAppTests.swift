@@ -128,6 +128,52 @@ import FileManagerCore
         let kept = try a.publicStore.fileURL("Documents/Recovered note.txt")
         XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "typed"); XCTAssertNotNil(a.notice)
     }
+    /// A public file edited from inside the private library: a lock keeps what was typed.
+    func testLockKeepsTextTypedInAPublicFile() async throws {
+        let a = AppModel.testing(root); await a.start(); try await a.openTestVault()
+        try await a.publicStore.createText("start", path: "Documents/note.txt")
+        let entry = ExplorerEntry(id: "Documents/note.txt", name: "note.txt", kind: .text, size: 5, modified: Date(), publicPath: "Documents/note.txt")
+        a.presentPreview(try await a.open(entry)); a.previewWorkspace.note = "typed"
+        a.lock(); await a.center.rescues?.value; await a.pendingLock?.value
+        XCTAssertEqual(try String(contentsOf: a.publicStore.fileURL("Documents/Recovered note.txt"), encoding: .utf8), "typed")
+    }
+    /// My Files' document waits behind the private library; its file is gone when the library locks.
+    func testTextOfADocumentThatIsGoneIsKept() async throws {
+        let a = AppModel.testing(root); await a.start()
+        try await a.publicStore.createText("start", path: "Documents/note.txt")
+        let entry = ExplorerEntry(id: "Documents/note.txt", name: "note.txt", kind: .text, size: 5, modified: Date(), publicPath: "Documents/note.txt")
+        a.presentPreview(try await a.open(entry)); a.previewWorkspace.note = "typed"
+        try await a.openTestVault()
+        _ = try await a.publicStore.moveToTrash(["Documents/note.txt"])
+        a.lock(); await a.pendingLock?.value; await a.center.rescues?.value
+        XCTAssertEqual(try String(contentsOf: a.publicStore.fileURL("Documents/Recovered note.txt"), encoding: .utf8), "typed")
+    }
+    /// The private document was deleted in the meantime: its unsaved text comes back as a file.
+    func testUnsavedPrivateTextComesBackWithoutItsFile() async throws {
+        let a = AppModel.testing(root); await a.start(); try await a.openTestVault()
+        let item = try await a.vault.createText(name: "Diary.txt", text: "old", parent: nil)
+        a.presentPreview(try await a.open(AppModel.entry(item))); a.previewWorkspace.note = "typed"
+        try await a.vault.moveToTrash([item.id])
+        a.lock(); await a.pendingLock?.value
+        try await a.unlock("2468")
+        let names = try await a.vault.allFiles().map(\.name)
+        XCTAssertTrue(names.contains("Recovered Diary.txt"), "\(names)")
+        a.lock(); await a.pendingLock?.value
+    }
+    /// The browser button parks the open document; another one opened over the browser takes its place.
+    func testASecondParkedDocumentLosesNothing() async throws {
+        let a = AppModel.testing(root); await a.start()
+        var entries: [ExplorerEntry] = []
+        for name in ["one.txt", "two.txt"] {
+            try await a.publicStore.createText("start", path: "Documents/" + name)
+            entries.append(ExplorerEntry(id: "Documents/" + name, name: name, kind: .text, size: 5, modified: Date(), publicPath: "Documents/" + name))
+        }
+        a.presentPreview(try await a.open(entries[0])); a.previewWorkspace.note = "first"; a.openBrowser()
+        a.presentPreview(try await a.open(entries[1])); a.previewWorkspace.note = "second"; a.openBrowser()
+        await a.center.rescues?.value
+        XCTAssertEqual(try String(contentsOf: a.publicStore.fileURL("Documents/Recovered one.txt"), encoding: .utf8), "first")
+        XCTAssertEqual(a.parkedDocument?.preview.note, "second")
+    }
     func testPrivateNumbersStayOutOfPublicWindows() async throws {
         let (a, b) = try await twoWindows()
         try await a.openTestVault()

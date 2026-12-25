@@ -54,7 +54,7 @@ extension BrowserModel {
         var destination: DownloadDestination?
         if !privateLibrary, files.count > 1 {
             let path = downloads.settings.publicFolder + "/" + DownloadPolicy.filename(String(title.prefix(80)), mime: nil)
-            if (try? PathPolicy.validate(path)) != nil { destination = .publicFolder(path) }
+            if (try? PathPolicy.existing(path)) != nil { destination = .publicFolder(path) }
         }
         for file in files {
             let id = downloads.enqueue(DownloadRequest(url: file.url, page: page, session: session, userAgent: userAgent, destination: destination,

@@ -14,6 +14,15 @@ struct StatusBarClearance: ViewModifier {
     static func missingTop(requiredTop: CGFloat, viewTop: CGFloat, nativeInset: CGFloat) -> CGFloat {
         max(0, requiredTop - viewTop - max(0, nativeInset))
     }
+    /// How far the clock reaches down into a window, also where a guest window does not count it to its safe area.
+    @MainActor static func clock(in window: UIWindow) -> CGFloat {
+        max(window.safeAreaInsets.top, statusBar(in: window)?.maxY ?? 0)
+    }
+    @MainActor fileprivate static func statusBar(in window: UIWindow) -> CGRect? {
+        guard let scene = window.windowScene, let manager = scene.statusBarManager, !manager.isStatusBarHidden else { return nil }
+        let bar = window.convert(manager.statusBarFrame, from: scene.effectiveGeometry.coordinateSpace).intersection(window.bounds)
+        return bar.isNull || bar.height <= 0 ? nil : bar
+    }
 }
 
 private struct StatusBarProbe: UIViewRepresentable {
@@ -45,14 +54,8 @@ private struct StatusBarProbe: UIViewRepresentable {
             var covered = window.bounds
             covered.size.height = window.safeAreaInsets.top
             var requiredTop = convert(covered, from: window).maxY
-            if let manager = scene.statusBarManager, !manager.isStatusBarHidden {
-                let windowBar = window.convert(manager.statusBarFrame, from: scene.effectiveGeometry.coordinateSpace).intersection(window.bounds)
-                if !windowBar.isNull, windowBar.height > 0 {
-                    let localBar = convert(windowBar, from: window)
-                    if localBar.maxX > bounds.minX, localBar.minX < bounds.maxX {
-                        requiredTop = max(requiredTop, localBar.maxY)
-                    }
-                }
+            if let bar = StatusBarClearance.statusBar(in: window).map({ convert($0, from: window) }), bar.maxX > bounds.minX, bar.minX < bounds.maxX {
+                requiredTop = max(requiredTop, bar.maxY)
             }
             let inset = StatusBarClearance.missingTop(requiredTop: requiredTop, viewTop: bounds.minY, nativeInset: safeAreaInsets.top)
             let rounded = (inset * 2).rounded() / 2

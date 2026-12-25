@@ -5,6 +5,7 @@ import FileManagerCore
 /// explains it: rows come, go and move; a folder grows out of its picture; another size or order glides.
 extension ExplorerCoordinator {
     func update(_ new: ExplorerCollectionState) {
+        updating = true; defer { updating = false }
         let old = state
         let boundary = old.style.session != new.style.session || Self.library(old.context) != Self.library(new.context)
         let hidden = new.style.obscured || !new.style.presentationVisible

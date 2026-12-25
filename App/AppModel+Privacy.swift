@@ -201,6 +201,10 @@ extension AppModel {
                 let found = try? await vault.item(id)
                 if visible, let item = found, !item.folder, !MediaStage.supported(Self.entry(item)) { resumed = try? await open(Self.entry(item)) }
             }
+            // Its document cannot be shown again (deleted in another window, damaged): the text becomes a file.
+            if resumed == nil, let id = snapshot.opened, let note = snapshot.preview?.note {
+                texts.append(.init(item: id, name: (try? await vault.item(id))?.name ?? "Text.txt", text: note))
+            }
             do { try await verify() }
             catch { if let reader = resumed?.reader { await vault.release(reader) }; throw error }
             if let album = snapshot.album { folders = FileAlbum.chain(to: album, in: playlists).map { AlbumSource.row($0, in: $0.parentID) } }
@@ -288,6 +292,7 @@ extension AppModel {
         importingPhotos = false; paletteShown = false; thumbnailCandidate = nil; descriptionCandidate = nil; DocumentPickerPresenter.shared.dismiss(for: self)
         presentationID = UUID(); manualOrder = [:]
         neutralTitle()
+        saveArrivals(privately: false)
     }
 
     /// What this window shows of the library, to seal with it.
@@ -298,12 +303,15 @@ extension AppModel {
                               opened: opened?.entry.vaultID ?? parked?.entry.vaultID,
                               preview: opened == nil ? parked?.preview : previewWorkspace, media: stage.snapshot())
     }
-    /// The private text typed in this window and not saved.
-    func unsavedText() -> VaultWorkspace.Draft? {
-        let parked = opened == nil ? parkedDocument : nil
-        guard let entry = opened?.entry ?? parked?.entry, let id = entry.vaultID else { return nil }
-        let preview = opened == nil ? parked?.preview : previewWorkspace
-        return preview?.note.map { VaultWorkspace.Draft(item: id, name: entry.name, text: $0) }
+    /// The private texts typed in this window and not saved. - Parameter besideWorkspace: without the one `workspace` holds.
+    func unsavedTexts(besideWorkspace: Bool = false) -> [VaultWorkspace.Draft] {
+        // It holds the open document, else the parked one.
+        let parked = parkedDocument.flatMap { document in document.preview.note == nil ? nil : (document.entry, document.preview) }
+        let texts = !besideWorkspace ? typedFiles : opened == nil ? [] : parked.map { [$0] } ?? []
+        return texts.compactMap { entry, preview in
+            guard let id = entry.vaultID, let note = preview.note else { return nil }
+            return VaultWorkspace.Draft(item: id, name: entry.name, text: note)
+        }
     }
     /// Texts of the other windows that were open when the library locked: each becomes a file beside its original.
     private func rescueTexts(_ drafts: [VaultWorkspace.Draft], session: UUID) async {
@@ -316,7 +324,7 @@ extension AppModel {
             kept.append("“" + name + "”")
         }
         guard !kept.isEmpty, privateAlbumSession == session else { return }
-        let text = "Text that was not saved in another window when the library locked was kept as " + kept.joined(separator: ", ") + "."
+        let text = "Text that was not saved when the library locked was kept as " + kept.joined(separator: ", ") + "."
         notice = notice.map { $0 + "\n\n" + text } ?? text
         await refresh()
     }
@@ -353,6 +361,8 @@ extension AppModel {
         }
         breadcrumbs = folders; destination = place.destination; search = place.search; parkedDocument = place.parked
         if let document = place.opened, let url = document.url, FileManager.default.fileExists(atPath: url.path) { presentPreview(document, state: place.preview) }
+        // Moved or deleted meanwhile, from inside the library.
+        else if let document = place.opened { center.rescue(place.preview, of: document.entry, from: self) }
         stage.stepBack()
     }
 

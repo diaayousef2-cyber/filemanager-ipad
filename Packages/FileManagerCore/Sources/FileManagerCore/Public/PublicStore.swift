@@ -81,7 +81,7 @@ public actor PublicStore {
     public nonisolated func fileURL(_ path: String) throws -> URL { try PathPolicy.child(path, of: root) }
     nonisolated func folderURL(_ path: String) throws -> URL { path.isEmpty ? root : try PathPolicy.child(path, of: root) }
     static func checkMutable(_ path: String) throws {
-        try PathPolicy.validate(path)
+        try PathPolicy.existing(path)
         guard !isAnchor(path) else { throw FMError.unsupported("This standard folder stays in place.") }
     }
     public static func join(_ folder: String, _ name: String) -> String { PublicPath.join(folder, name) }

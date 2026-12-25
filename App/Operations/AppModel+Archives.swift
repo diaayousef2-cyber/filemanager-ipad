@@ -9,7 +9,7 @@ extension AppModel {
             notice = "Choose items from a single library to make an archive."; return
         }
         var archive = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if archive.isEmpty { archive = items.count == 1 ? items[0].name : "Archive" }
+        if archive.isEmpty { archive = items.count == 1 ? FileNaming.accepted(items[0].name, otherwise: "Archive") : "Archive" }
         if ExplorerArrangement.pathExtension(archive) != "zip" { archive += ".zip" }
         do { try PathPolicy.filename(archive); try PathPolicy.filename((archive as NSString).deletingPathExtension) }
         catch { notice = FileJob.message(error); return }
@@ -51,7 +51,7 @@ extension AppModel {
     func extract(_ entry: ExplorerEntry, into target: FolderTarget? = nil) {
         guard entry.kind == .archive, !entry.inTrash else { return }
         let stem = (entry.name as NSString).deletingPathExtension
-        let name = stem.isEmpty ? "Archive" : stem, session = privateAlbumSession
+        let name = FileNaming.accepted(stem, otherwise: "Archive"), session = privateAlbumSession
         do { try PathPolicy.filename(name) } catch { notice = FileJob.message(error); return }
         startJob("Extracting “" + entry.name + "”", symbol: "archivebox") { job in
             let ledger = UndoLedger(self, "Extract"), file = try await self.open(entry)

@@ -129,4 +129,48 @@ final class WindowTests: XCTestCase {
         let split = WindowTabs.claimed(tabs, by: w, shown: tabs[0].id, id: \.id, owner: \.window)
         XCTAssertEqual(split.taken, [tabs[1]]); XCTAssertEqual(split.kept, [tabs[0], tabs[2]])
     }
+
+    // MARK: Corners
+
+    func testCornersFollowTheWindowAtOnce() {
+        var places = CornerPlaces()
+        places.fit(width: 1210, top: 32)
+        XCTAssertEqual([places.leading, places.trailing, places.middle], [38, 38, 59])
+        places.measured(leading: 40.2, trailing: 40, middle: 57, width: 1210)
+        XCTAssertEqual([places.leading, places.trailing, places.middle], [40, 40, 57])
+        // Turned with a player open: no bar says anything, and the place is right all the same.
+        places.fit(width: 834, top: 32)
+        let lock = places.centre(leading: false, x: 0, y: 0, width: 834), button = places.centre(leading: true, x: 0, y: 0, width: 834)
+        XCTAssertEqual([button.x, button.y, lock.x, lock.y], [40, 57, 794, 57])
+        // A bar still laid out for the old width says nothing, nor one on its way or for the app switcher.
+        places.measured(leading: 60, trailing: 60, middle: 57, width: 1210)
+        places.measured(leading: 60, trailing: 60, middle: 100, width: 834)
+        XCTAssertEqual([places.leading, places.middle], [40, 57])
+        // Without the clock both move up with everything else; LiveContainer's window need not begin at zero.
+        places.fit(width: 834, top: 0)
+        let moved = places.centre(leading: true, x: 100, y: 50, width: 834)
+        XCTAssertEqual([moved.x, moved.y], [140, 75])
+    }
+    func testCornersStandBesideTheWindowsOwnControls() {
+        var places = CornerPlaces()
+        places.fit(width: 700, top: 10, leading: 72, trailing: 20)
+        XCTAssertEqual([places.leading, places.trailing], [110, 38], "rounded corners are no controls")
+        places.measured(leading: 104, trailing: nil, middle: 37, width: 700)
+        XCTAssertEqual(places.leading, 104)
+        places.fit(width: 1210, top: 32)
+        XCTAssertEqual(places.leading, 32, "the full screen has no controls")
+        places.measured(leading: 38, trailing: 38, middle: 59, width: 1210); XCTAssertEqual(places.leading, 38)
+        // Controls nobody tells of, only a bar: forgotten with that size.
+        places.fit(width: 600, top: 10); places.measured(leading: 120, trailing: nil, middle: 37, width: 600)
+        XCTAssertEqual(places.leading, 120); places.fit(width: 1210, top: 32); XCTAssertEqual(places.leading, 38)
+    }
+    func testBackNeverMovesTheCorners() {
+        var places = CornerPlaces()
+        places.fit(width: 1024, top: 24)
+        places.measured(leading: 38, trailing: 38, middle: 51, width: 1024)
+        places.measured(leading: 90, trailing: 60, middle: 51, width: 1024)
+        XCTAssertEqual([places.leading, places.trailing], [38, 38])
+        let mirrored = places.centre(leading: true, x: 0, y: 0, width: 1024, rightToLeft: true)
+        XCTAssertEqual(mirrored.x, 986)
+    }
 }

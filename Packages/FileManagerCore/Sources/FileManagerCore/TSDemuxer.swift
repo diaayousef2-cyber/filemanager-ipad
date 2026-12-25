@@ -351,7 +351,8 @@ public final class TSSampleSource: MediaSampleSource {
                 }
             }
         }
-        if !sets.sps.isEmpty, !sets.pps.isEmpty, (sets.sps != stream.parameterSets.sps || sets.pps != stream.parameterSets.pps || sets.vps != stream.parameterSets.vps) {
+        // A lost start code can glue a picture to its parameters; the MP4 header holds at most 64 KB of each.
+        if !sets.sps.isEmpty, !sets.pps.isEmpty, (sets.vps + sets.sps + sets.pps).allSatisfy({ $0.count <= 65_535 }), (sets.sps != stream.parameterSets.sps || sets.pps != stream.parameterSets.pps || sets.vps != stream.parameterSets.vps) {
             let entry: Data
             if hevc {
                 guard let parsed = try? HEVCSPS(sets.sps[0]) else { return }

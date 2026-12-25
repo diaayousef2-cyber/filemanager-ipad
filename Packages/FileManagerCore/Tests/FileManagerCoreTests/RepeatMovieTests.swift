@@ -164,6 +164,23 @@ final class RepeatMovieTests: XCTestCase {
         XCTAssertThrowsError(try RepeatMovie.make(Data([0x1A, 0x45, 0xDF, 0xA3, 0x80]), expectedDuration: 1))
     }
 
+    /// Every picture one step earlier than decoded: the first one is shown just before zero.
+    func testAFirstPictureBeforeZeroIsRepeated() throws {
+        var source = try fixture("2s")
+        let video = ["moov", "trak"], delays = try box(video + ["mdia", "minf", "stbl", "ctts"], in: source), edits = try box(video + ["edts", "elst"], in: source)
+        let first = Int64(try field(source, delays.lowerBound + 12))
+        func put(_ value: Int64, _ at: Int) { withUnsafeBytes(of: Int32(value).bigEndian) { source.replaceSubrange(at..<(at + 4), with: $0) } }
+        for run in 0..<Int(try field(source, delays.lowerBound + 4)) {
+            let at = delays.lowerBound + 12 + run * 8
+            put(Int64(try field(source, at)) - first - 1, at)
+        }
+        source[delays.lowerBound] = 1
+        put(0, edits.lowerBound + 12)
+        let movie = try RepeatMovie.build(source, expectedDuration: 2, maximumRepeats: 3, omitAudio: true)
+        XCTAssertEqual(movie.repeats, 3)
+        XCTAssertEqual(movie.duration, 2, accuracy: 0.01)
+    }
+
     func testUnsupportedAndDamagedMoviesFailClosed() throws {
         let original = try fixture("2s")
         XCTAssertThrowsError(try RepeatMovie.build(original, expectedDuration: 1))

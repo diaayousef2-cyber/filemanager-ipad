@@ -37,7 +37,7 @@ public struct ItemAnnotation: Codable, Hashable, Sendable {
                 guard artwork.source.item != nil, artwork.source.path == nil, artwork.source.identity == nil else { throw FMError.invalidData }
             } else {
                 guard artwork.source.item == nil, let path = artwork.source.path else { throw FMError.invalidData }
-                try PathPolicy.validate(path)
+                try PathPolicy.existing(path)
             }
         }
     }

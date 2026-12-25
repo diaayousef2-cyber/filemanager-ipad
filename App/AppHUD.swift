@@ -32,7 +32,7 @@ struct AppHUD: UIViewRepresentable {
 }
 
 /// Just as big as its label. Never key, and too small to have a say in the status bar.
-@MainActor private final class MonitorWindow: UIWindow {
+@MainActor private final class MonitorWindow: PinnedWindow {
     private let monitor = HardwareMonitor()
     private weak var host: UIWindow?
     private var keyboard = CGRect.zero
@@ -72,12 +72,11 @@ struct AppHUD: UIViewRepresentable {
     /// Bottom leading, above the home indicator, and above the keyboard when that would cover it.
     func place(animated: Bool = false) {
         guard let host, host.bounds.width > 0 else { return }
-        let bounds = host.convert(host.bounds, to: nil), insets = host.safeAreaInsets
+        let bounds = CGRect(origin: host.frame.origin, size: host.bounds.size), insets = host.safeAreaInsets
         let x = host.effectiveUserInterfaceLayoutDirection == .rightToLeft ? bounds.maxX - insets.right - 10 - label.width : bounds.minX + insets.left + 10
         var target = CGRect(x: x, y: bounds.maxY - max(6, insets.bottom) - label.height, width: label.width, height: label.height)
         if target.intersects(keyboard) { target.origin.y = max(bounds.minY + insets.top, keyboard.minY - 6 - label.height) }
-        guard frame != target else { return }
-        if animated { Design.Motion.animate(.move) { self.frame = target } } else { frame = target }
+        pin(at: target, animated ? { Design.Motion.animate(.move, $0) } : nil)
     }
     func close() {
         monitor.stop()

@@ -111,7 +111,7 @@ struct StorageSettings: View {
                 let files = try await vault.allFiles()
                 look = try await BackgroundWork.run { try StorageSummary(files.lazy.map { AppModel.entry($0) }) { try Task.checkCancellation() } }
             } else {
-                let files = try await store.allFiles()
+                let files = try await store.allFiles(details: false)
                 look = try await BackgroundWork.run { try StorageSummary(files.lazy.map { AppModel.entry($0) }) { try Task.checkCancellation() } }
             }
             try Task.checkCancellation()

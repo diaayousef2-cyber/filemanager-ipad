@@ -68,7 +68,9 @@ import FileManagerCore
         for entry in model.shield.installableLists where kinds.contains(entry.kind) { controller.add(entry.list) }
     }
     /// Pages work fully only in a window: this one lies behind everything the app shows.
-    static func placeBehind(_ view: WKWebView) {
+    static func placeBehind(_ view: WKWebView, of model: BrowserModel) {
+        // The window of a page of this browser, if one shows.
+        if let own = model.views.values.lazy.compactMap(\.window).first { own.insertSubview(view, at: 0); return }
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         (windows.first(where: \.isKeyWindow) ?? windows.first)?.insertSubview(view, at: 0)
     }
@@ -105,7 +107,7 @@ import FileManagerCore
         view.navigationDelegate = self
         view.isUserInteractionEnabled = false
         view.accessibilityElementsHidden = true
-        Self.placeBehind(view)
+        Self.placeBehind(view, of: model)
     }
 
     private func close() {

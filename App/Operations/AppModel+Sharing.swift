@@ -69,7 +69,6 @@ extension AppModel {
                     urls.append(try self.publicExportURL(item)); continue
                 }
                 // Only the version actually handed to UIKit ever touches disk.
-                try PathPolicy.filename(item.name)
                 let slot = directory.appendingPathComponent(String(index), isDirectory: true)
                 try FileManager.default.createDirectory(at: slot, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
                 created = true
@@ -81,7 +80,7 @@ extension AppModel {
                     if let reader = source.reader { await self.vault.release(reader) }
                     try Task.checkCancellation()
                     guard origin == self.fileInteractionSession, self.exportPresentation == request else { throw CancellationError() }
-                    var target = slot.appendingPathComponent(item.name)
+                    var target = slot.appendingPathComponent(FileNaming.accepted(item.name, otherwise: "Picture"))
                     if let ext = cleaned.fileExtension, ext.lowercased() != target.pathExtension.lowercased() {
                         target = target.deletingPathExtension().appendingPathExtension(ext)
                     }

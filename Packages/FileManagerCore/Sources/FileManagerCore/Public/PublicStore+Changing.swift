@@ -110,10 +110,10 @@ extension PublicStore {
         try await transferPublication(path, to: folder, copy: copy, expectedIdentity: expectedIdentity).path
     }
     public nonisolated func transferPublication(_ path: String, to folder: String, copy: Bool, named desired: String? = nil, expectedIdentity: PublicFileIdentity? = nil) async throws -> PublicPublication {
-        if let desired { guard !copy else { throw FMError.invalidPath }; try PathPolicy.filename(desired) }
+        if let desired { guard !copy else { throw FMError.invalidPath }; try PathPolicy.existing(desired) }
         let target = try folderURL(folder)
         guard Self.isDirectory(target) else { throw FMError.invalidPath }
-        if copy { try PathPolicy.validate(path) } else { try Self.checkMutable(path) }
+        if copy { try PathPolicy.existing(path) } else { try Self.checkMutable(path) }
         let source = try PathPolicy.child(path, of: root)
         guard let initial = PublicFileIdentity.read(source), expectedIdentity == nil || expectedIdentity == initial else { throw FMError.conflict }
         // Compared without case: APFS volumes on iPad are case-insensitive.
@@ -123,7 +123,7 @@ extension PublicStore {
         if !copy {
             let wanted = desired ?? source.lastPathComponent
             if parent == folder, wanted == source.lastPathComponent { return PublicPublication(path: path, identity: initial) }
-            return try await publishWitnessed(source, named: wanted, in: folder, style: .number, expectedSource: initial)
+            return try await publishWitnessed(source, named: FileNaming.accepted(wanted), in: folder, style: .number, expectedSource: initial)
         }
         if Self.isDirectory(source) {
             let results = try await copyArtworkPublications([(path, folder)], expected: [path: initial])
@@ -136,7 +136,7 @@ extension PublicStore {
         try FileManager.default.copyItem(at: source, to: pending)
         guard PublicFileIdentity.read(source) == initial, try FileSystemSupport.Stamp(source) == before else { throw FMError.conflict }
         try Task.checkCancellation()
-        return try await publishWitnessed(pending, named: source.lastPathComponent, in: folder, style: parent == folder ? .copy : .number)
+        return try await publishWitnessed(pending, named: FileNaming.accepted(source.lastPathComponent), in: folder, style: parent == folder ? .copy : .number)
     }
     /// Moves or copies items; items inside another listed folder travel with it.
     @discardableResult
@@ -191,7 +191,12 @@ extension PublicStore {
             container = staging.appendingPathComponent(stem.isEmpty ? "Archive" : stem, isDirectory: true)
             try fm.createDirectory(at: container, withIntermediateDirectories: false)
             // APFS clones these copies, so staging costs no extra space.
-            for source in sources { try Task.checkCancellation(); try fm.copyItem(at: source, to: container.appendingPathComponent(source.lastPathComponent)) }
+            for source in sources {
+                try Task.checkCancellation()
+                // Items found by a search can have one name in different folders.
+                let name = try FileNaming.unique(FileNaming.accepted(source.lastPathComponent), folder: Self.isDirectory(source)) { fm.fileExists(atPath: container.appendingPathComponent($0).path) }
+                try fm.copyItem(at: source, to: container.appendingPathComponent(name))
+            }
         }
         let output = try Self.zip(container, into: staging)
         try Task.checkCancellation()

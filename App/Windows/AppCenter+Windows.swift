@@ -154,7 +154,8 @@ extension AppCenter {
         rememberWindows()
         if presence.left, inactiveSince == nil { background(openWindows.first ?? window) }
     }
-    private func rescue(_ draft: PreviewWorkspace, of entry: ExplorerEntry, from window: AppModel) {
+    /// Keeps text that was typed and not saved as a file beside its original. Nothing happens without such text.
+    func rescue(_ draft: PreviewWorkspace, of entry: ExplorerEntry, from window: AppModel) {
         guard let note = draft.note else { return }
         let session = window.privateAlbumSession, name = "Recovered " + entry.name, privately = entry.vaultID != nil, before = rescues
         // A lock that comes meanwhile waits for it.
@@ -172,7 +173,7 @@ extension AppCenter {
                     catch { try await publicStore.save(Data(note.utf8), named: name, in: "Downloads") }
                 }
                 guard let other = self.window(privately: privately) else { return }
-                other.notice = "The window with “" + entry.name + "” was closed. Your unsaved text was kept beside it as “" + name + "”."
+                other.notice = "“" + entry.name + "” was closed before its text was saved. Your text was kept beside it as “" + name + "”."
                 other.refreshSoon()
             } catch {
                 // Said, and kept where it can still be saved from.

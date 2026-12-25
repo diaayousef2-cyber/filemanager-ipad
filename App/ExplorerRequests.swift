@@ -98,7 +98,7 @@ enum ExplorerPrompt: Identifiable {
         case .rename(let item): return item.name
         case .compress(let items):
             guard items.count == 1, let item = items.first else { return "Archive.zip" }
-            return FileNaming.split(item.name, folder: item.folder).stem + ".zip"
+            return FileNaming.accepted(FileNaming.split(item.name, folder: item.folder).stem, otherwise: "Archive") + ".zip"
         }
     }
 }

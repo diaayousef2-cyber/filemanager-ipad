@@ -135,7 +135,7 @@ extension PublicStore {
         for item in roots {
             let directory = item.destination.isEmpty ? root : try fileURL(item.destination)
             guard Self.isDirectory(directory) else { throw FMError.invalidPath }
-            let name = try FileNaming.unique(item.original.lastPathComponent, folder: item.folder,
+            let name = try FileNaming.unique(FileNaming.accepted(item.original.lastPathComponent), folder: item.folder,
                 style: Self.parent(of: item.path) == item.destination ? .copy : .number) {
                 reserved.contains(Self.fileSystemKey(Self.join(item.destination, $0))) || FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
             }

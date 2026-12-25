@@ -396,7 +396,7 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
         let parents = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0.parentID) })
         func check(_ reference: PlaylistReference) throws {
             if privateMode { guard reference.item != nil, reference.path == nil, reference.identity == nil else { throw FMError.invalidData } }
-            else { guard reference.item == nil, let path = reference.path else { throw FMError.invalidData }; try PathPolicy.validate(path) }
+            else { guard reference.item == nil, let path = reference.path else { throw FMError.invalidData }; try PathPolicy.existing(path) }
         }
         for list in lists {
             let entries = Set(list.entries)
@@ -422,7 +422,7 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
                 guard list.entries.isEmpty, list.shortcutStyles?.isEmpty ?? true else { throw FMError.invalidData }
                 try rules.validate()
                 if let folder = rules.folder {
-                    if privateMode { guard UUID(uuidString: folder) != nil else { throw FMError.invalidData } } else { try PathPolicy.validate(folder) }
+                    if privateMode { guard UUID(uuidString: folder) != nil else { throw FMError.invalidData } } else { try PathPolicy.existing(folder) }
                 }
             }
         }

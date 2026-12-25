@@ -116,7 +116,7 @@ extension VaultStore {
     public func planIntoPublic(_ ids: [UUID], folder: String, copy: Bool, destination: String) async throws -> UUID {
         let s = try current(), inventory = s.inventory
         try migrateAnnotationsIfNeeded(s)
-        if !folder.isEmpty { try PathPolicy.validate(folder) }
+        if !folder.isEmpty { try PathPolicy.existing(folder) }
         var nodes: [CrossingPlan.Node] = []
         func add(_ item: LibraryItem, parent: Int?) throws {
             guard nodes.count < CrossingJournal.maximumNodes else { throw FMError.tooLarge }
@@ -172,11 +172,11 @@ extension VaultStore {
                 nodes.append(CrossingPlan.Node(parent: parent, name: name, folder: true, modified: modified, created: created, source: path, publicIdentity: identity, target: UUID(),
                                                metadataCaptured: metadataIssue == nil, metadataIssue: metadataIssue, sourceAnnotation: annotation))
                 let index = nodes.count - 1
-                for child in try fm.contentsOfDirectory(atPath: url.path).sorted() where !child.hasPrefix(".") && (try? PathPolicy.filename(child)) != nil {
+                for child in try fm.contentsOfDirectory(atPath: url.path).sorted() where !child.hasPrefix(".") && (try? PathPolicy.existing(child)) != nil {
                     let childURL = url.appendingPathComponent(child)
                     guard let found = try? fm.attributesOfItem(atPath: childURL.path), let kind = found[.type] as? FileAttributeType,
                           kind == .typeDirectory || kind == .typeRegular else { continue }
-                    try visit(path + "/" + child, name: child, parent: index, attributes: found)
+                    try visit(path + "/" + child, name: FileNaming.accepted(child), parent: index, attributes: found)
                 }
             } else if type == .typeRegular {
                 let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
@@ -189,8 +189,8 @@ extension VaultStore {
             }
         }
         for path in paths {
-            try PathPolicy.validate(path)
-            try visit(path, name: (path as NSString).lastPathComponent, parent: nil)
+            try PathPolicy.existing(path)
+            try visit(path, name: FileNaming.accepted((path as NSString).lastPathComponent), parent: nil)
         }
         return nodes
     }

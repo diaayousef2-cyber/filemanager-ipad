@@ -59,7 +59,7 @@ struct DownloadSettings: Codable, Equatable, Sendable {
         value.speedLimit = min(1_000_000_000, max(10_000, speedLimit))
         value.schedule = schedule.sanitized
         value.rules = Array(rules.compactMap(\.sanitized).prefix(100))
-        if (try? PathPolicy.validate(publicFolder)) == nil || publicFolder.isEmpty { value.publicFolder = "Downloads" }
+        if (try? PathPolicy.existing(publicFolder)) == nil || publicFolder.isEmpty { value.publicFolder = "Downloads" }
         return value
     }
 

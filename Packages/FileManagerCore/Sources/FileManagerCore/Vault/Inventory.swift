@@ -380,7 +380,7 @@ public final class Inventory {
             ($0.trashed == nil) != ($1.trashed == nil) ? $0.trashed == nil : $0.id.uuidString < $1.id.uuidString
         }
         for var item in order {
-            item.name = safeName(item.name)
+            item.name = FileNaming.accepted(item.name, otherwise: "Recovered Item")
             item.size = min(max(0, item.size), 1 << 40)
             func finite(_ date: Date?) -> Date? { date.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil } }
             item.modified = finite(item.modified) ?? Date(timeIntervalSinceReferenceDate: 0)
@@ -419,16 +419,6 @@ public final class Inventory {
             if name != item.name { items[id]?.name = name }
         }
         return items
-    }
-    /// The nearest name this app accepts.
-    private static func safeName(_ name: String) -> String {
-        if (try? PathPolicy.filename(name)) != nil { return name }
-        var text = String(String.UnicodeScalarView(name.unicodeScalars.map { scalar in
-            scalar.value < 32 || scalar.value == 127 || "/\\:".unicodeScalars.contains(scalar) ? "_" : scalar
-        }))
-        while text.utf8.count > 255 { text.removeLast() }
-        while let last = text.last, last == "." || last == " " { text.removeLast() }
-        return (try? PathPolicy.filename(text)) != nil ? text : "Recovered Item"
     }
 
     // MARK: Consistency (tests)

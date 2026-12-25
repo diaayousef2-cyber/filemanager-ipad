@@ -37,6 +37,7 @@ struct DownloadsView: View {
     @State private var path: [UUID] = []
     @State private var dark = false
     @State private var asked: Confirmation?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let listing = DownloadListing(center.entries, privately: privately, filter: filter, category: category, query: query, sort: sort)
@@ -48,6 +49,7 @@ struct DownloadsView: View {
                 .safeAreaBar(edge: .bottom) { if selecting { selectionBar } }
                 .navigationDestination(for: UUID.self) { id in details(id) }
         }
+        .leavesOnEscape { dismiss() }
         .environment(\.insidePanel, true)
         .presentationBackground { PageBackground() }
         .environment(\.removeDownloads, { ids in askToRemove(ids, careful: !path.isEmpty) })

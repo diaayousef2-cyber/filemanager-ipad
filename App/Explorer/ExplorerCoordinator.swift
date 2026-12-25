@@ -21,6 +21,8 @@ import FileManagerCore
         var arrived = false
     }
     var shown = Shown()
+    /// SwiftUI is handing over a new state: nothing it reads may change meanwhile.
+    var updating = false
     var geometry: ExplorerCollectionState.Geometry?
     weak var container: ExplorerContainer!
     var collectionView: ExplorerUICollectionView!

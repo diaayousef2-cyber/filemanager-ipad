@@ -127,7 +127,7 @@ public struct DownloadRule: Codable, Hashable, Identifiable, Sendable {
         rule.site = host
         var seen = Set<String>()
         rule.extensions = extensions.flatMap { $0.split(whereSeparator: { ", ;.\n".contains($0) }) }.map { $0.lowercased() }.filter { !$0.isEmpty && seen.insert($0).inserted }
-        guard (try? PathPolicy.validate(folder)) != nil, !folder.isEmpty, !rule.site.isEmpty || !rule.extensions.isEmpty else { return nil }
+        guard (try? PathPolicy.existing(folder)) != nil, !folder.isEmpty, !rule.site.isEmpty || !rule.extensions.isEmpty else { return nil }
         return rule
     }
     public func matches(host: String?, name: String) -> Bool {

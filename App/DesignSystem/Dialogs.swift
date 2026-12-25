@@ -12,6 +12,8 @@ struct Confirmation: Identifiable {
     let run: () -> Void
     /// A second answer, when both are sensible: "Keep File".
     var other: (title: String, run: () -> Void)?
+    /// For what must not simply be forgotten.
+    var cancelled: (() -> Void)?
 
     init(_ title: String, message: String? = nil, action: String, destructive: Bool = true, run: @escaping () -> Void) {
         self.title = title; self.message = message; self.action = action; self.destructive = destructive; self.run = run
@@ -24,7 +26,7 @@ extension View {
         alert(Text(item.wrappedValue?.title ?? ""), isPresented: .present(item), presenting: item.wrappedValue) { question in
             Button(question.action, role: question.destructive ? .destructive : nil, action: question.run)
             if let other = question.other { Button(other.title, action: other.run) }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { question.cancelled?() }
         } message: { question in
             if let message = question.message { Text(message) }
         }

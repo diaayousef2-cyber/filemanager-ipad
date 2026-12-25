@@ -10,6 +10,8 @@ struct ParkedDocument {
 
 /// What the two fixed corners do (DesignSystem/Corners.swift): the browser from anywhere, back to Files, and the lock.
 extension AppModel {
+    /// Closes the open panels first, as the corner button does: one with unsaved work asks.
+    func leavePanels(then action: @escaping () -> Void) { corners.panels.leaveAll(then: action) }
     /// The browser, from anywhere in the app. A full-screen film goes on as a floating picture, and an open
     /// document (with its unsaved draft) waits in Files.
     func openBrowser() {
@@ -39,13 +41,15 @@ extension AppModel {
     }
     private func parkDocument() {
         guard let file = opened else { return }
+        // Only one waits: what was typed in the one before it (opened over the browser) becomes a file.
+        if let earlier = parkedDocument { center.rescue(earlier.preview, of: earlier.entry, from: self) }
         parkedDocument = ParkedDocument(entry: file.entry, preview: previewWorkspace, library: inVault)
         closePreview()
     }
     private func returnToDocument() {
-        guard let parked = parkedDocument else { return }
+        guard opened == nil, let parked = parkedDocument else { return }
         parkedDocument = nil
-        guard parked.library == inVault, opened == nil else { return }
+        guard parked.library == inVault else { return }
         let origin = fileInteractionSession
         Task {
             do {

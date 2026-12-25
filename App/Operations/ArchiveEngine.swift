@@ -45,6 +45,8 @@ enum ArchiveEngine {
             let directory = entry.fileType == .directory
             if directory { while path.hasSuffix("/") { path.removeLast() } }
             if path.isEmpty ? directory : isLeftover(path) { return .skip }
+            // Names from other systems get the nearest one allowed here; a path that leads out of the folder is refused.
+            path = path.split(separator: "/", omittingEmptySubsequences: false).map { ["", ".", ".."].contains($0) ? String($0) : FileNaming.accepted(String($0)) }.joined(separator: "/")
             try PathPolicy.validate(path)
             guard members.count < maximumMembers else { throw FMError.tooLarge }
             guard entry.symlinkTarget == nil, entry.hardlinkTarget == nil, directory || entry.fileType == .regular else { skipped.append(path); return .skip }

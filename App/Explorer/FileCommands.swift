@@ -10,10 +10,19 @@ struct FileCommands: Commands {
     var body: some Commands {
         // With several windows iPadOS adds Close Window here, on the keys that close a tab in the browser.
         CommandGroup(replacing: .saveItem) {}
+        // The system's own command there opens the Settings app of the iPad, on the same keys.
+        CommandGroup(replacing: .appSettings) { if let model { SettingsCommand(model: model) } }
         CommandGroup(after: .newItem) { if let model { NewCommands(model: model) } }
         CommandMenu("Items") { if let model { ItemCommands(model: model) } }
         CommandGroup(before: .toolbar) { if let model { ViewCommands(model: model) } }
         CommandMenu("Go") { if let model { GoCommands(model: model) } }
+    }
+}
+
+private struct SettingsCommand: View {
+    let model: AppModel
+    var body: some View {
+        Button("Settings…") { model.leavePanels { model.openSettings() } }.keyboardShortcut(",", modifiers: .command).disabled(model.unlockPrompt || model.opened != nil)
     }
 }
 
@@ -83,10 +92,9 @@ private struct GoCommands: View {
         Button("Forward") { model.goForward() }.keyboardShortcut("]", modifiers: .command).disabled(!model.canGoForward || !explorer)
         Button("Enclosing Folder") { model.up() }.keyboardShortcut(.upArrow, modifiers: .command).disabled(!model.canGoUp)
         Divider()
-        Button(model.rootName) { if explorer { model.show(.files) } else { model.leaveBrowser() } }.keyboardShortcut("1", modifiers: .command)
+        Button(model.rootName) { if explorer { model.show(.files) } else { model.leavePanels { model.leaveBrowser() } } }.keyboardShortcut("1", modifiers: .command)
         Button("Recently Deleted") { model.show(.trash) }.keyboardShortcut("2", modifiers: .command)
-        Button("Browser") { model.openBrowser() }.keyboardShortcut("3", modifiers: .command)
-        Button("Settings") { model.openSettings() }.keyboardShortcut(",", modifiers: .command)
+        Button("Browser") { model.leavePanels { model.openBrowser() } }.keyboardShortcut("3", modifiers: .command)
         // Listed only while there is something to lock: the public area never names a private library.
         if model.inVault || model.unlockPrompt {
             Divider()

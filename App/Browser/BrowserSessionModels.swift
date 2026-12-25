@@ -69,10 +69,10 @@ typealias BrowserFilePart = VaultBrowserPart
 extension VaultBrowserPart {
     var delay: Duration {
         switch self {
-        case .sessions: .seconds(8)
+        case .sessions: .seconds(60)
         case .history: .seconds(90)
         case .library: .seconds(1)
-        case .websiteData: .seconds(20)
+        case .websiteData: .seconds(60)
         }
     }
 }

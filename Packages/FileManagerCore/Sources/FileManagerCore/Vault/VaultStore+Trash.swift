@@ -92,13 +92,23 @@ extension VaultStore {
     /// Removes items and all of their contents, including their encrypted data.
     public func deletePermanently(_ ids: [UUID]) throws {
         let s = try current(), inventory = s.inventory
-        var doomed = Set<UUID>(), order: [UUID] = []
-        for id in topLevel(ids, in: inventory) where inventory[id] != nil {
-            for member in [id] + inventory.descendants(of: id, liveOnly: false) where doomed.insert(member).inserted { order.append(member) }
+        let chosen = Set(ids)
+        var doomed = Set<UUID>(), order: [UUID] = [], staying: [LibraryItem] = []
+        for id in topLevel(ids, in: inventory) where inventory[id] != nil && doomed.insert(id).inserted {
+            order.append(id)
+            var cursor = order.count - 1
+            while cursor < order.count {
+                for child in inventory.childIDs(of: order[cursor]) where !doomed.contains(child) {
+                    // Deleted before its folder was: it has a place of its own in Recently Deleted, and stays there.
+                    if var item = inventory[child], item.trashed != nil, !chosen.contains(child) { item.parent = nil; staying.append(item) }
+                    else { doomed.insert(child); order.append(child) }
+                }
+                cursor += 1
+            }
         }
         guard !order.isEmpty else { return }
         let storages = Set(order.compactMap { inventory[$0] }.filter { !$0.folder }.map(\.storageID))
-        try commit(InventoryChange(removals: order), discarding: storages)
+        try commit(InventoryChange(upserts: staying, removals: order), discarding: storages)
         revokeReaders(storages)
         // The physical deletion succeeded. Metadata is secondary: never
         // undo a committed purge or overwrite an unreadable album snapshot.

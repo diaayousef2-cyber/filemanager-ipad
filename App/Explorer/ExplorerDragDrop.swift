@@ -386,7 +386,7 @@ extension ExplorerCoordinator: UICollectionViewDropDelegate {
                     if let suggested, !suggested.isEmpty, (try? PathPolicy.filename(suggested)) != nil {
                         name = ExplorerArrangement.pathExtension(suggested).isEmpty && !url.pathExtension.isEmpty ? suggested + "." + url.pathExtension : suggested
                     }
-                    if (try? PathPolicy.filename(name)) == nil { name = "Dropped Item" + (url.pathExtension.isEmpty ? "" : "." + url.pathExtension) }
+                    name = FileNaming.accepted(name, otherwise: "Dropped Item" + (url.pathExtension.isEmpty ? "" : "." + url.pathExtension))
                     let staged = folder.appendingPathComponent(name)
                     // The file is already ours to take; only another volume needs a copy.
                     do { do { try FileManager.default.moveItem(at: url, to: staged) } catch { try FileManager.default.copyItem(at: url, to: staged) } }

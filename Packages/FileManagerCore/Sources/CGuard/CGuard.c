@@ -9,14 +9,14 @@
 #include "WindowsHost.h"
 #endif
 
-int fm_safe_path(const uint8_t *p, size_t n) {
+static int fm_path(const uint8_t *p, size_t n, int portable) {
     if (!p || !n || n > 4096 || p[0] == '/' || p[n-1] == '/') return 0;
     size_t start = 0;
     for (size_t i = 0; i <= n; ++i) {
-        if (i < n && (p[i] < 32 || p[i] == 127 || p[i] == '\\' || p[i] == ':')) return 0;
+        if (i < n && (p[i] < 32 || p[i] == 127 || (portable && (p[i] == '\\' || p[i] == ':')))) return 0;
         if (i == n || p[i] == '/') {
             size_t length = i - start;
-            if (!length || length > 255 || p[i-1] == '.' || p[i-1] == ' ' ||
+            if (!length || length > 255 || (portable && (p[i-1] == '.' || p[i-1] == ' ')) ||
                 (length == 1 && p[start] == '.') ||
                 (length == 2 && p[start] == '.' && p[start+1] == '.')) return 0;
             start = i + 1;
@@ -24,6 +24,8 @@ int fm_safe_path(const uint8_t *p, size_t n) {
     }
     return 1;
 }
+int fm_safe_path(const uint8_t *p, size_t n) { return fm_path(p, n, 1); }
+int fm_existing_path(const uint8_t *p, size_t n) { return fm_path(p, n, 0); }
 static uint64_t little(const uint8_t *p, size_t n) {
     uint64_t v = 0;
     for (size_t i=0; i<n; ++i) v |= (uint64_t)p[i] << (i*8);

@@ -2,6 +2,7 @@ import Combine
 import Observation
 import SwiftUI
 import UIKit
+import FileManagerCore
 
 // The two corners the owner reaches for without looking: the browser (in the browser itself, Files) at the
 // window's top left, the lock at its top right while it shows the private library. There is exactly one of
@@ -45,16 +46,12 @@ import UIKit
     /// Screens of the system that fill the window and have their own buttons there.
     private(set) var suspensions: Set<UUID> = []
 
-    /// From the window's edges to the middle of each button.
+    /// From the window's edges to the middle of each button, for the views that make room: `places` a moment later.
     fileprivate(set) var leading: CGFloat = 38
     fileprivate(set) var trailing: CGFloat = 38
     fileprivate(set) var middle: CGFloat = 51
-    @ObservationIgnored fileprivate var measuredMiddle = false
-    /// Where a bar's buttons stand, from the clock's height alone.
-    @ObservationIgnored fileprivate var usualMiddle: CGFloat = 51
-    @ObservationIgnored private var measuredWidth: CGFloat = 0
-    @ObservationIgnored private var settledLeading = false
-    @ObservationIgnored private var settledTrailing = false
+    /// The one place that decides, from the window's own size and safe area.
+    @ObservationIgnored fileprivate var places = CornerPlaces()
 
     static let size = Design.Size.touch
 
@@ -65,26 +62,10 @@ import UIKit
     func room(in frame: CGRect, window: CGSize) -> CornerRoom {
         CornerRoom.of(bar: frame, window: window, leading: place == nil ? nil : leading, trailing: lock ? trailing : nil, middle: middle)
     }
-    /// Takes the place of a bar's own outermost buttons, once the bar has settled across the whole window.
-    /// Something beside the gap (Back, the folder above) can only push it inwards, so for one width of the window the
-    /// outermost place counts: the buttons never move from page to page.
+    /// The place of a bar's own outermost buttons, once the bar has settled across the whole window.
     fileprivate func measured(leading: CGFloat?, trailing: CGFloat?, middle: CGFloat, width: CGFloat) {
-        func half(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
-        if width != measuredWidth { measuredWidth = width; settledLeading = false; settledTrailing = false }
-        // A bar's buttons stand a little under the clock. Anything else is a bar on its way, or one laid out for a picture
-        // of the app switcher.
-        guard abs(middle - usualMiddle) <= 10 else { return }
-        if self.middle != half(middle) { self.middle = half(middle) }
-        measuredMiddle = true
-        // Window controls can push the leading buttons in; anything further is a bar caught in a transition.
-        if let leading, (22...160).contains(leading) {
-            if self.leading != half(leading), !settledLeading || half(leading) < self.leading { self.leading = half(leading) }
-            settledLeading = true
-        }
-        if let trailing, (22...80).contains(trailing) {
-            if self.trailing != half(trailing), !settledTrailing || half(trailing) < self.trailing { self.trailing = half(trailing) }
-            settledTrailing = true
-        }
+        places.measured(leading: leading.map(Double.init), trailing: trailing.map(Double.init), middle: middle, width: width)
+        windows.arrange()
     }
 }
 
@@ -116,6 +97,8 @@ struct CornerRoom: Equatable {
     private weak var model: AppModel?
     private weak var host: UIWindow?
     private var windows: [CornerWindow] = []
+    private var telling = false
+    private var hostWatch: NSKeyValueObservation?
 
     func follow(_ model: AppModel, in host: UIWindow) {
         if self.host !== host {
@@ -123,10 +106,14 @@ struct CornerRoom: Equatable {
             if let returning { NotificationCenter.default.removeObserver(returning) }
             windows.forEach { $0.isHidden = true }
             windows = []
+            // LiveContainer can move the whole window without giving it another size.
+            hostWatch = host.layer.observe(\.position) { [weak self] _, _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated { self?.arrange() }
+            }
             if let scene = host.windowScene {
                 corners.belong(to: scene)
-                // iPadOS moves small windows of its own accord while the app is away: back in place on return, and once more
-                // when everything has its final size.
+                // The size and the clock may have changed while the app was away; once more when everything has settled.
                 returning = NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: scene, queue: .main) { [weak self] _ in
                     Task { @MainActor in
                         self?.arrange()
@@ -175,29 +162,38 @@ struct CornerRoom: Equatable {
         arrange()
     }
 
-    /// Stands the windows at their corners; also after the window changed size.
+    /// Stands the windows at their corners. Called whenever the window's size, place or safe area changes.
     func arrange() {
         guard let host, host.bounds.width > 0 else { return }
         // While the app is not in front, iPadOS lays it out for other sizes and without the clock.
-        let active = host.windowScene?.activationState == .foregroundActive
-        if active || !corners.measuredMiddle {
-            let usual = max(host.safeAreaInsets.top, 0) + 27
-            corners.usualMiddle = usual
-            // The clock's height has changed, or nothing was measured yet.
-            if !corners.measuredMiddle || abs(corners.middle - usual) > 10 { corners.measuredMiddle = false; if corners.middle != usual { corners.middle = usual } }
+        if host.windowScene?.activationState == .foregroundActive || !corners.places.known {
+            let room = host.edgeInsets(for: .safeArea(cornerAdaptation: .horizontal)), leftToRight = host.effectiveUserInterfaceLayoutDirection == .leftToRight
+            corners.places.fit(width: host.bounds.width, top: StatusBarClearance.clock(in: host), leading: leftToRight ? room.left : room.right, trailing: leftToRight ? room.right : room.left)
         }
-        let rightToLeft = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
         for window in windows {
             let leading = window.side == .leading
-            let inset = leading ? corners.leading : corners.trailing
-            let x = leading != rightToLeft ? inset : host.bounds.width - inset
-            window.stand(at: CGPoint(x: host.frame.minX + x, y: host.frame.minY + corners.middle))
+            let centre = corners.places.centre(leading: leading, x: host.frame.minX, y: host.frame.minY, width: host.bounds.width,
+                                               rightToLeft: host.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+            window.stand(at: CGPoint(x: centre.x, y: centre.y))
             window.overrideUserInterfaceStyle = host.overrideUserInterfaceStyle
             window.tintColor = host.tintColor
             let wanted = leading ? corners.place != nil : corners.lock
             // Hidden windows take no touches; the face fades by itself first.
             window.isUserInteractionEnabled = wanted && corners.suspensions.isEmpty && !dragging && corners.standing
             if window.isHidden { window.isHidden = false }
+        }
+        tell()
+    }
+    /// Views learn of a new place after the layout that is under way: nothing they read may change during it.
+    private func tell() {
+        guard !telling, corners.leading != corners.places.leading || corners.trailing != corners.places.trailing || corners.middle != corners.places.middle else { return }
+        telling = true
+        Task { [weak self, weak corners] in
+            self?.telling = false
+            guard let corners else { return }
+            if corners.leading != corners.places.leading { corners.leading = corners.places.leading }
+            if corners.trailing != corners.places.trailing { corners.trailing = corners.places.trailing }
+            if corners.middle != corners.places.middle { corners.middle = corners.places.middle }
         }
     }
 
@@ -211,7 +207,7 @@ struct CornerRoom: Equatable {
 
 /// Just big enough for its button and the glass around it. Never key: the keyboard and focus stay with the app.
 /// Small on purpose: a window as large as the screen would also decide about the status bar.
-@MainActor private final class CornerWindow: UIWindow {
+@MainActor private final class CornerWindow: PinnedWindow {
     let side: HorizontalEdge
     private static let margin: CGFloat = 14
 
@@ -233,10 +229,9 @@ struct CornerRoom: Equatable {
     func stand(at centre: CGPoint) {
         let side = Corners.size + Self.margin * 2
         let frame = CGRect(x: centre.x - side / 2, y: centre.y - side / 2, width: side, height: side)
-        guard self.frame != frame else { return }
         // A small correction glides; a new window size does not.
-        if !isHidden, windowScene?.activationState == .foregroundActive, abs(self.frame.midX - frame.midX) + abs(self.frame.midY - frame.midY) < 40 { Design.Motion.animate(.move) { self.frame = frame } }
-        else { self.frame = frame }
+        let glides = !isHidden && windowScene?.activationState == .foregroundActive && abs(self.frame.midX - frame.midX) + abs(self.frame.midY - frame.midY) < 40
+        pin(at: frame, glides ? { Design.Motion.animate(.move, $0) } : nil)
     }
 }
 
@@ -273,7 +268,6 @@ private struct CornerFace: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .motion(Design.Motion.quick, value: shown)
         .motion(Design.Motion.fade, value: concealed)
-        .onChange(of: [corners.leading, corners.trailing, corners.middle]) { _, _ in corners.windows.arrange() }
         .onChange(of: shown) { _, _ in corners.windows.arrange() }
         .onChange(of: corners.standing) { _, _ in corners.windows.arrange() }
     }
@@ -290,10 +284,19 @@ struct CornerAnchor: UIViewRepresentable {
 
     final class AnchorView: UIView {
         var model: AppModel?
-        override func didMoveToWindow() { super.didMoveToWindow(); follow() }
-        override func layoutSubviews() { super.layoutSubviews(); follow() }
-        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); model?.corners.windows.arrange() }
-        private func follow() { if let window, let model { model.corners.windows.follow(model, in: window) } }
+        /// After the update that brings this view: making windows and telling the views who stands where during it makes SwiftUI
+        /// ask itself for what it is still working out.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            Task { [weak self] in if let self, let window, let model { model.corners.windows.follow(model, in: window) } }
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews(); arrange()
+            // Turning: once more when the system has done all of it.
+            window?.rootViewController?.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in self?.arrange() }
+        }
+        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); arrange() }
+        private func arrange() { model?.corners.windows.arrange() }
     }
 }
 
@@ -362,7 +365,7 @@ private struct BarRoomReader: UIViewRepresentable {
             // While the browser's bars are gone they lie elsewhere, which says nothing about their place.
             guard let window, let corners = Corners.of(window), corners.standing, let room = corners.room(of: self) else { return }
             // A bar at the top of the window begins under the clock, also while its screen still moves into place.
-            let place = convert(bounds, to: window).minY, clock = window.safeAreaInsets.top
+            let place = convert(bounds, to: window).minY, clock = corners.places.top
             let height = max(Design.Size.touch, 2 * (corners.middle - (abs(place - clock) < 60 && room != CornerRoom() ? clock : place)))
             if let last, last == (room, height) { return }
             last = (room, height)

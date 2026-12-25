@@ -95,6 +95,29 @@ import XCTest
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.001, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))); wait(1.5)
         print("TOUR swipe from the edge", app.descendants(matching: .any)["item.Pictures"].firstMatch.exists ? "leaves Settings" : "DOES NOT LEAVE SETTINGS")
     }
+    /// The keys that open and close, and the corner button after turning with a player and with a sheet open.
+    func testKeysAndCorners() {
+        show(); dark()
+        key(",", .command); print("TOUR Settings key", app.navigationBars["Settings"].waitForExistence(timeout: 5) ? "opens the app's Settings" : "DOES NOT OPEN THE APP'S SETTINGS"); shoot("settings key")
+        if app.state != .runningForeground { app.activate(); settle() }
+        key("1", .command)
+        key("k", .command); wait(1); app.typeText("mount"); key(.escape); wait(1)
+        print("TOUR escape in the palette", app.textFields["palette.query"].exists ? "DOES NOT CLOSE IT" : "closes it"); shoot("palette after escape")
+        if app.textFields["palette.query"].exists { leave() }
+        func corner(_ name: String) {
+            wait(1.5)
+            let button = app.buttons["explorer.browser"].firstMatch, frame = button.exists ? button.frame : .zero, screen = app.frame
+            print("TOUR corner", name, "\(frame) in \(screen)", button.exists && frame.midX < 80 && frame.midY < 90 ? "right" : "WRONG"); shoot("corner " + name)
+        }
+        corner("landscape")
+        XCUIDevice.shared.orientation = .portrait; corner("portrait"); XCUIDevice.shared.orientation = .landscapeLeft; corner("landscape again")
+        key("k", .command); XCUIDevice.shared.orientation = .portrait; corner("sheet and keyboard portrait"); XCUIDevice.shared.orientation = .landscapeRight; corner("sheet and keyboard landscape"); key(.escape); key(.escape)
+        open("Films"); find("item.Clip 1.mp4").tap(); wait(2)
+        XCUIDevice.shared.orientation = .portrait; showBars(); corner("player portrait"); XCUIDevice.shared.orientation = .landscapeLeft; showBars(); corner("player landscape")
+        XCUIDevice.shared.press(.home); wait(2); app.activate(); wait(1); showBars(); corner("player after another app")
+        showBars(); tap("player.queue"); wait(1); shoot("up next before escape"); key(.escape); wait(1)
+        print("TOUR escape in Up Next", app.navigationBars["Up Next"].exists ? "DOES NOT CLOSE IT" : "closes it", app.buttons["player.close"].exists ? "" : "AND THE PLAYER IS GONE OR ITS BARS HIDDEN"); shoot("up next after escape")
+    }
     /// Downloads with much and with nothing in them, and the panel that adds some.
     func testDownloads() {
         show(["--look-ui-busy"]); dark()

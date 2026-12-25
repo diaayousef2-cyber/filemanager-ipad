@@ -402,7 +402,8 @@ private struct MP4Source {
             ticks = Int64((rest * scale).rounded()); track.samples[end].duration += ticks - whole
         } else { let end = track.samples.count - 1; track.samples[end].duration += ticks - whole }
         guard track.samples.allSatisfy({ $0.duration > 0 }) else { throw RepeatMovie.invalid() }
-        track.editStart = first
+        // Some files show their first picture a moment before zero: an edit cannot begin there.
+        track.editStart = max(0, first)
         return (track, ticks, lead)
     }
 

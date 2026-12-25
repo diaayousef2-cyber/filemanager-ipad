@@ -34,6 +34,10 @@ extension AppCenter {
         // Closed windows whose jobs still run hold private state too.
         let leaving = windows.filter { decision.windows.contains($0.windowID) || $0.inVault || $0 === asker || $0.openingVaultEpoch == $0.epoch }.filter { $0 !== keeping }
         let workspace = sealableWorkspace(leaving.filter { $0.inVault && !$0.windowClosed })
+        // Text typed in a public file opened from here is not sealed with the library: it is kept beside that file.
+        for window in leaving where window.inVault && !window.windowClosed {
+            for (entry, draft) in window.typedFiles where entry.vaultID == nil { rescue(draft, of: entry, from: window) }
+        }
         activeExplorerDrag = nil; draggedEntries = []
         operations.cancelAll(privateLibrary: true); operations.clear(privateLibrary: true); history.forget(privateLibrary: true)
         recentDestinations.removeAll(where: \.privateLibrary)
@@ -95,7 +99,7 @@ extension AppCenter {
         // While a workspace is being restored its sealed original stays; half of it must not replace it.
         guard !windows.contains(where: \.restoringWorkspace), let first = windows.first(where: { $0 === opener }) ?? windows.first else { return nil }
         var workspace = first.workspace()
-        let drafts = windows.filter { $0 !== first }.compactMap { $0.unsavedText() }
+        let drafts = first.unsavedTexts(besideWorkspace: true) + windows.filter { $0 !== first }.flatMap { $0.unsavedTexts() }
         workspace.drafts = drafts.isEmpty ? nil : drafts
         return try? JSONEncoder().encode(workspace)
     }

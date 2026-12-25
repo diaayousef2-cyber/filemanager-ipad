@@ -172,7 +172,7 @@ extension AppModel {
     /// everything or throws, for a folder that is going to replace another one.
     func importVaultFolder(_ url: URL, parent: UUID?, session token: UUID, strict: Bool = false, depth: Int = 0, created: ((UUID) -> Void)? = nil) async throws -> String {
         guard depth < 256 else { throw FMError.tooLarge }
-        let folder = try await vault.createFolder(name: url.lastPathComponent, parent: parent, uniquing: true, session: token)
+        let folder = try await vault.createFolder(name: FileNaming.accepted(url.lastPathComponent), parent: parent, uniquing: true, session: token)
         created?(folder.id)
         do {
             let children: [(url: URL, folder: Bool)] = try await BackgroundWork.run {
@@ -180,7 +180,6 @@ extension AppModel {
                 return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys)).compactMap { (child: URL) -> (url: URL, folder: Bool)? in
                     if Self.isLeftover(child.lastPathComponent) { return nil }
                     let values = try child.resourceValues(forKeys: keys)
-                    if strict { try PathPolicy.filename(child.lastPathComponent) }
                     guard values.isSymbolicLink != true else {
                         if strict { throw FMError.unsupported("The replacement contains a symbolic link and was not installed.") }
                         return nil

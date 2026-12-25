@@ -18,7 +18,6 @@ extension PublicStore {
         for case let url as URL in walk {
             total += 1
             if total & 255 == 0 { try Task.checkCancellation() }
-            guard total <= 500_000 else { throw FMError.tooLarge }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             if values.isSymbolicLink == true { walk.skipDescendants(); continue }
             if values.isDirectory == true, let artwork = try ItemAttributes.strictAnnotation(at: url.path, kind: .folder)?.folderArtwork {

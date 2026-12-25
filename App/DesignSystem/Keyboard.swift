@@ -43,6 +43,12 @@ extension View {
     func hovers(_ effect: HoverEffect = .highlight, radius: CGFloat = Design.Radius.control) -> some View {
         contentShape(.hoverEffect, .rounded(radius)).hoverEffect(effect)
     }
+    /// Escape leaves a panel. The key press reaches it from a field that is being typed in; the shortcut works when nothing has
+    /// the keyboard.
+    func leavesOnEscape(enabled: Bool = true, _ leave: @escaping () -> Void) -> some View {
+        shortcut("Close", .escape, [], enabled: enabled, action: leave)
+            .onKeyPress(.escape) { guard enabled else { return .ignored }; leave(); return .handled }
+    }
     /// A command for the keyboard with no button on screen.
     func shortcut(_ title: String, _ key: KeyEquivalent, _ modifiers: EventModifiers = .command, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         background {
