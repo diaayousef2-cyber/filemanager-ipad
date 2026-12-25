@@ -5,6 +5,8 @@ import FileManagerCore
 /// Play, pause, and the edits of the picture.
 extension PlaybackController {
     func play(user: Bool = true) {
+        // The system does not always say that an interruption is over (another app's music): the person does.
+        if user, !stopped, transport.suspension.interrupted { MediaSession.shared.playAsked() }
         guard !stopped, !suspended else { return }
         // A scrub whose end never came (its timeline went away under the finger) ends here.
         if scrubbing {

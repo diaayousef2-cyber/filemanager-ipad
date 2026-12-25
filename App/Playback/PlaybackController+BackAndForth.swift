@@ -73,17 +73,26 @@ extension PlaybackController {
             do { made = try await BackwardMaker.make(asset, from: range.lowerBound, to: range.upperBound) } catch { failure = error }
             guard !Task.isCancelled, let self, !self.stopped, self.backward.making?.range == range else { return }
             self.backward.making = nil
-            self.backwardMade(made, failure: failure)
+            self.backwardMade(made, failure: failure, range: range)
         }
         backward.making = (range, work)
     }
 
-    private func backwardMade(_ copy: BackwardCopy?, failure: Error?) {
+    private func backwardMade(_ copy: BackwardCopy?, failure: Error?, range: ClosedRange<Double>) {
         assign(\.backwardCrowded, failure is BackwardMaker.Crowded)
         if let copy {
             backward.copy = copy
             syncLoop()
-        } else if !backwardCrowded, UIApplication.shared.applicationState == .active {
+        } else if backwardCrowded {
+            // The copy of another stretch of this video may be what takes the room. Asked again in a moment.
+            backward.copy = nil
+            backward.making = (range, Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, let self, !self.stopped else { return }
+                self.backward.making = nil
+                self.prepareBackward(for: self.loopApplied)
+            })
+        } else if UIApplication.shared.applicationState == .active {
             // (In the background the encoder is taken away: that says nothing about the video.)
             backward.failures += 1
         }
@@ -124,7 +133,7 @@ extension PlaybackController {
         backward.warning = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.backward.making != nil { self.stopMaking(); self.backward.failures += 1 }
+                if self.backward.making != nil { self.stopMaking(); if !self.backwardCrowded { self.backward.failures += 1 } }
                 // At rest it can be made again later; one that plays goes on.
                 if !self.playing, self.backward.copy != nil { self.forgetBackward(); self.syncLoop() }
             }

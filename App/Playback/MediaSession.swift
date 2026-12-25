@@ -106,6 +106,10 @@ import FileManagerCore
         for player in live { player.interruptionEnded(shouldResume: shouldResume) }
     }
 
+    /// A person starts something: whatever interrupted is over, also when the system never said so.
+    func playAsked() { systemInterruptionEnded(shouldResume: false) }
+    /// The slideshow's music stopped: without a player left, other apps may go on.
+    func musicEnded() { if live.isEmpty, !interrupted { mixingNow = nil; audio(.idle) } }
     private func observeAudio() {
         guard audioObservers.isEmpty else { return }
         let center = NotificationCenter.default
@@ -215,7 +219,6 @@ import FileManagerCore
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: player.file.entry.kind == .audio ? MPNowPlayingInfoMediaType.audio.rawValue : MPNowPlayingInfoMediaType.video.rawValue,
         ]
-        if !reveal { info[MPMediaItemPropertyArtist] = "Private media" }
         if reveal { loadArtwork(for: player) }
         if reveal, let artwork, artwork.id == player.file.entry.id, let art = artwork.art { info[MPMediaItemPropertyArtwork] = art }
         center.nowPlayingInfo = info

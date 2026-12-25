@@ -53,6 +53,18 @@ import FileManagerCore
         return result
     }
 
+    /// The copy of the stretch before must not keep the memory the next one needs.
+    func testACrowdedCopyGivesWayAndIsAskedForAgain() async throws {
+        var held: BackwardRoom.Share? = BackwardRoom.shared.take(BackwardRoom.shared.bytes); XCTAssertNotNil(held)
+        let playback = player(try await movie(frames: 40)); defer { playback.stop() }
+        await playback.start(); playback.play()
+        try await waitUntil("crowded") { playback.backwardCrowded }
+        XCTAssertNil(playback.backward.copy); XCTAssertTrue(playback.playing)
+        held = nil
+        try await waitUntil("made") { playback.backward.copy != nil }
+        XCTAssertFalse(playback.backwardCrowded)
+    }
+
     func testCopyHoldsThePicturesInTheOppositeOrder() async throws {
         let url = try await movie(frames: 40), asset = AVURLAsset(url: url), room = BackwardRoom(bytes: 64 * 1_048_576)
         let length = try await asset.load(.duration).seconds

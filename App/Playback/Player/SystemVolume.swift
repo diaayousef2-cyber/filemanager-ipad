@@ -13,8 +13,13 @@ import AVFoundation
         view.alpha = 0.01; view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
         window.addSubview(view); volumeView = view
     }
-    /// Gives the system volume banner back once no player needs the hidden control.
-    static func uninstall() { volumeView?.removeFromSuperview(); volumeView = nil }
+    /// Gives the system volume banner back once no player needs the hidden control; one in another window keeps it.
+    static func uninstall() {
+        if let other = hosts.allObjects.compactMap(\.window).first { install(in: other); return }
+        volumeView?.removeFromSuperview(); volumeView = nil
+    }
+    /// The full-screen players of all windows.
+    static let hosts = NSHashTable<UIView>.weakObjects()
     private static var slider: UISlider? { volumeView?.subviews.compactMap { $0 as? UISlider }.first }
     static var level: Float { slider?.value ?? AVAudioSession.sharedInstance().outputVolume }
     /// Moves the system volume by `delta` (a fraction of the full range): the arrow keys.
@@ -31,6 +36,7 @@ struct VolumeHost: UIViewRepresentable {
     final class HostView: UIView {
         override func didMoveToWindow() {
             super.didMoveToWindow(); isUserInteractionEnabled = false
+            SystemVolume.hosts.add(self)
             if window == nil { SystemVolume.uninstall() } else { SystemVolume.install(in: window) }
         }
     }

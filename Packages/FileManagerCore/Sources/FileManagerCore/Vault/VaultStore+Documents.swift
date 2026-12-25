@@ -295,6 +295,17 @@ extension VaultStore {
     public func checkedResumeBook(session token: UUID? = nil) throws -> ResumeBook {
         try read(.positions, in: try current(session: token)).map(ResumeBook.decode) ?? ResumeBook()
     }
+    /// The positions to go on with. A book that is damaged for good gives way to a new one: the next save keeps the old
+    /// file aside (`writeMetadata`). Throws while it is only out of reach.
+    public func resumeBookToKeep(session token: UUID? = nil) throws -> ResumeBook {
+        let s = try current(session: token), name = Document.positions.name
+        do { return try checkedResumeBook(session: token) } catch {
+            // The seal is right, what it holds is not.
+            if error is DecodingError || KeyDerivation.isDamage(error) { s.metadataRevisions[name]?.damaged = true }
+            guard s.metadataRevisions[name]?.damaged == true else { throw error }
+            return ResumeBook()
+        }
+    }
     public func saveResumeBook(_ book: ResumeBook) throws { try write(book.encoded(), to: .positions, in: try current()) }
 
     // MARK: Manual folder order

@@ -2,6 +2,10 @@ import Foundation
 import XCTest
 @testable import FileManagerCore
 
+private extension VaultStore {
+    func write(_ data: Data, to name: String) throws { try write(data, to: .positions, in: try current()) }
+}
+
 final class ResumeEncodingTests: XCTestCase {
     static func largeBook() -> ResumeBook {
         // Each path component is shorter than 255 bytes. The fixture tests the
@@ -22,6 +26,54 @@ final class ResumeEncodingTests: XCTestCase {
         XCTAssertEqual(try ResumeBook.decode(oldEncoding), book)
         XCTAssertEqual(try ResumeBook.decode(bytes), book)
         XCTAssertEqual(try book.encoded(), bytes)
+    }
+    /// A damaged list of positions was left where it is and nothing was remembered from then on.
+    func testADamagedBookIsKeptAsideAndPositionsAreSavedAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Playback Positions.json"), kept = folder.appendingPathComponent("Playback Positions.damaged.json")
+        XCTAssertEqual(ResumeBook.open(url), ResumeBook())
+        for damaged in ["{\"points\":{\"a\"", "", "{\"points\":{\"a\":{\"name\":\"\",\"position\":9,\"duration\":5,\"updated\":1}}}"] {
+            try Data(damaged.utf8).write(to: url)
+            XCTAssertEqual(ResumeBook.open(url), ResumeBook())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertEqual(try Data(contentsOf: kept), Data(damaged.utf8))
+        }
+        var book = ResumeBook()
+        XCTAssertTrue(book.record(key: "a", name: "a", position: 100, duration: 900, now: Date(timeIntervalSince1970: 1)))
+        try book.encoded().write(to: url)
+        XCTAssertEqual(ResumeBook.open(url), book)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        // Out of reach is not damaged.
+        XCTAssertNil(ResumeBook.open(folder)); XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+    func testADamagedPrivateBookGivesWayToANewOne() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = VaultStore(root: root.appendingPathComponent("private"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        var book = ResumeBook()
+        XCTAssertTrue(book.record(key: "a", name: "a", position: 100, duration: 900, now: Date(timeIntervalSince1970: 1)))
+        for sealed in [false, true] {
+            try await vault.saveResumeBook(book)
+            let url = vault.root.appendingPathComponent("resume.dat")
+            await vault.lock()
+            if !sealed { try Data([1, 2, 3]).write(to: url) }
+            try await vault.unlock(passcode: "2468")
+            // Sealed right, but nonsense inside.
+            if sealed { try await vault.write(Data("nonsense".utf8), to: "resume.dat"); await vault.lock(); try await vault.unlock(passcode: "2468") }
+            let new = try await vault.resumeBookToKeep()
+            XCTAssertEqual(new, ResumeBook())
+            var next = new
+            XCTAssertTrue(next.record(key: "b", name: "b", position: 200, duration: 900, now: Date(timeIntervalSince1970: 2)))
+            try await vault.saveResumeBook(next)
+            await vault.lock(); try await vault.unlock(passcode: "2468")
+            let stored = try await vault.checkedResumeBook()
+            XCTAssertEqual(stored, next)
+        }
+        let kept = try FileManager.default.contentsOfDirectory(atPath: vault.root.path).filter { $0.hasPrefix("damaged-") }
+        XCTAssertEqual(kept.count, 2)
     }
     func testLongDisplayNameRecoversAndInvalidRelocationCannotPoisonOtherRecords() throws {
         let family = "👩‍👩‍👧‍👦", huge = String(repeating: family, count: 255)

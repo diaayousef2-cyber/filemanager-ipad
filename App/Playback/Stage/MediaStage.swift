@@ -99,6 +99,7 @@ import FileManagerCore
     func open(_ file: OpenFile, queue: [ExplorerEntry] = [], playlist: UUID? = nil, state playbackState: PreviewWorkspace = .fresh, asPicture: Bool = false,
               frame: StageRect? = nil, dock side: StageDockSide? = nil, position: Int? = nil, id: UUID? = nil) -> Bool {
         guard Self.supported(file.entry), let app, id.map({ items[$0] == nil }) ?? true else { revoke(file); return false }
+        if file.entry.kind != .image { MediaSession.shared.playAsked() }
         var frame = frame, following: CGRect?
         if let id, let spread = spreads[id] {
             // Fingers closed again before the file opened: it never shows.
@@ -153,7 +154,11 @@ import FileManagerCore
                 MainActor.assumeIsolated { if let self { self.teardown(item) } else { item.stop() } }
             }
         } else { teardown(item) }
-        if items.isEmpty { stopTicker(); live.shelfOpen = false; revealing = false }
+        if items.isEmpty {
+            stopTicker(); live.shelfOpen = false; revealing = false
+            // What is opened after everything was closed is not what the timer was set for.
+            if away == nil, sleep != nil { setSleep(nil) }
+        }
     }
 
     /// Something plays with sound.

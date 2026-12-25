@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 CORE = ROOT / "Packages/FileManagerCore/Sources/FileManagerCore"
 PASSES = 6
-SOURCES = ["RepeatMovie.swift", "RepeatMovie+Matroska.swift", "RepeatMovie+Remux.swift", "MP4Muxer.swift", "TSDemuxer.swift", "FragmentedMP4.swift", "MediaBytes.swift", "CodecConfig.swift"]
+SOURCES = ["RepeatMovie.swift", "RepeatMovie+Matroska.swift", "RepeatMovie+Remux.swift", "MP4Muxer.swift", "MP4Extras.swift", "Subtitles.swift", "TimeText.swift", "TSDemuxer.swift", "FragmentedMP4.swift", "MediaBytes.swift", "CodecConfig.swift"]
 H264 = "-c:v libx264 -pix_fmt yuv420p -preset veryfast".split()
 
 def lavfi(video, sound=None, tone=44100):

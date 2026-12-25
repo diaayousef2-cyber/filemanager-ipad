@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaPlayer
 import XCTest
 import VLCKit
 import FileManagerCore
@@ -54,6 +55,41 @@ import FileManagerCore
         center.note(movie, position: 115, duration: 1000); center.flush()
         await center.waitForWrites()
         XCTAssertEqual(try ResumeBook.decode(Data(contentsOf: url)).position(for: movie.id), 115)
+    }
+
+    /// Another app's music interrupts, and the system never says that it is over: a tap on Play has to work.
+    func testPlayWorksAfterAnInterruptionWithoutAnEnd() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("movie.mp4")
+        try await WorkspaceDebugFixture.makeVideo(url, frames: 48)
+        var state = PreviewWorkspace(); state.edits.muted = true; state.repeatMode = .one
+        let playback = PlaybackController(file: OpenFile(entry: entry("movie.mp4"), url: url), state: state,
+                                          vault: VaultStore(root: root.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore()))
+        playback.loopsItself = { true }
+        defer { MediaSession.shared.systemInterruptionEnded(shouldResume: false); playback.stop(); try? FileManager.default.removeItem(at: root) }
+        await playback.start()
+        playback.play(); XCTAssertTrue(playback.playing)
+        MediaSession.shared.systemInterruptionBegan(); XCTAssertFalse(playback.playing)
+        playback.play(user: false); XCTAssertFalse(playback.playing, "by itself nothing goes on")
+        playback.play(); XCTAssertTrue(playback.playing)
+    }
+
+    /// The Lock Screen says nothing about a private library.
+    func testPrivateMediaShowsOnlyTheAppsNameOnTheLockScreen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let source = root.appendingPathComponent("Holiday.mp4")
+        try await WorkspaceDebugFixture.makeVideo(source, frames: 48)
+        let item = try await model.vault.importFile(source, name: "Holiday.mp4", parent: nil)
+        defer { model.stage.closeAll(); model.lock(); try? FileManager.default.removeItem(at: root) }
+        model.present(try await model.open(AppModel.entry(item)))
+        let playback = try XCTUnwrap(model.stage.mainItem?.playback)
+        let deadline = Date().addingTimeInterval(15)
+        while playback.duration <= 0 || !playback.playing, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        let shown = try XCTUnwrap(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertEqual(shown[MPMediaItemPropertyTitle] as? String, "File Manager")
+        XCTAssertNil(shown[MPMediaItemPropertyArtist]); XCTAssertNil(shown[MPMediaItemPropertyArtwork])
     }
 
     func testCheckpointedPrivateResumeBookIsNotWrittenAgainAtLock() async throws {

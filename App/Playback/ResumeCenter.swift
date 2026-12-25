@@ -1,9 +1,4 @@
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 import FileManagerCore
 
 /// Where long videos and audio were left, so they start there next time.
@@ -46,7 +41,7 @@ import FileManagerCore
     func openPrivate(vault: VaultStore, session: UUID? = nil) async {
         let generation = UUID(); privateGeneration = generation
         self.vault = vault
-        let book = try? await vault.checkedResumeBook(session: session)
+        let book = try? await vault.resumeBookToKeep(session: session)
         guard privateGeneration == generation else { return }
         privateBook = book; lastPrivateWrite = nil; privateDirty = false; privateChanges.removeAll(); revision += 1
     }
@@ -261,17 +256,7 @@ import FileManagerCore
         if let publicBook { return publicBook }
         var book = ResumeBook()
         if let url = publicURL {
-            do { book = try ResumeBook.decode(BoundedIO.read(url, limit: ResumeBook.maximumEncodedBytes)) }
-            catch {
-                // URLResourceValues can report an unknown file kind for a missing
-                // component, losing ENOENT/ENOTDIR. lstat distinguishes that
-                // provable absence from unreadable existing data, including a link.
-                publicReadFailed = !url.withUnsafeFileSystemRepresentation { path in
-                    guard let path else { return false }
-                    var info = stat()
-                    return lstat(path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
-                }
-            }
+            if let stored = ResumeBook.open(url) { book = stored } else { publicReadFailed = true }
         }
         publicBook = book
         return book

@@ -41,17 +41,14 @@ calm() { # name, longest wait in seconds
   done
   stage "$1: not calm after $2 seconds"
 }
-# A fresh iPad starts every widget of every app at once, about 30 of them: over 5 GB, on a Mac with 7. No picture needs them.
-nowidgets() { # seconds
-  ( end=$((SECONDS + $1)); done=
-    while [ $SECONDS -lt $end ]; do
-      for domain in system "user/$(id -u)" "gui/$(id -u)" user/501; do
-        [ -z "$done" ] || break
-        limit 8 xcrun simctl spawn "$(device)" launchctl disable "$domain/com.apple.chronod"; limit 8 xcrun simctl spawn "$(device)" launchctl bootout "$domain/com.apple.chronod" && { done=$domain; echo "$(date -u '+%H:%M:%S') chronod is off in $domain"; }
-      done
-      pkill -9 -f 'simruntime.*/chronod' && echo "$(date -u '+%H:%M:%S') chronod ended"; pkill -9 -f 'simruntime.*/PlugIns/.*[Ww]idget'
-      sleep 2
-    done ) > build/look/0-boot/widgets.txt 2>&1 & helpers+=($!)
+# A fresh iPad starts every widget of every app at once, about 30 of them: over 5 GB, on a Mac with 7. No picture needs
+# them. Their host is frozen the moment it appears (ended, it would only be started again), and what it had begun is ended.
+nowidgets() {
+  mkdir -p build/look/0-boot
+  nohup bash -c 'end=$((SECONDS + 1500)); while [ $SECONDS -lt $end ]; do
+      for pid in $(pgrep -x chronod); do case "$(ps -o state= -p "$pid")" in T*) ;; *) kill -STOP "$pid" 2>/dev/null || sudo kill -STOP "$pid"; echo "$(date -u +%H:%M:%S) froze chronod $pid";; esac; done
+      pkill -9 -f "simruntime/.*[.]appex/" && echo "$(date -u +%H:%M:%S) ended widgets"
+      sleep 0.5; done' > build/look/0-boot/widgets.txt 2>&1 &
 }
 helpers=(); trap '[ ${#helpers[@]} -eq 0 ] || kill "${helpers[@]}" 2>/dev/null' EXIT
 
@@ -67,11 +64,11 @@ boot)
   # The owner's size; the 13-inch screen has a third more to draw on a Mac without a real graphics card.
   out=build/look/0-boot; mkdir -p $out; exec > >(tee "$out/steps.txt") 2>&1
   sysctl -n hw.memsize hw.ncpu; sudo mdutil -a -i off >/dev/null 2>&1; calm "Mac" 300
-  FM_SIM_SIZE=11-inch bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"; nowidgets 1200
+  FM_SIM_SIZE=11-inch bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"; nowidgets
   limit 120 xcrun simctl boot "$(device)"; limit 600 xcrun simctl bootstatus "$(device)" | tail -2; stage "Started"
   calm "Simulator" 780; ps -Aro %cpu=,rss=,comm= | sed 's|/.*/||' | sort -k2 -rn > "$out/processes.txt"
   limit 100 xcrun simctl io "$(device)" screenshot "$out/empty.png"; stage "Picture of the home screen: $?"
-  app=$(find "$products" -maxdepth 2 -name FileManager.app | head -1)
+  cat "$out/widgets.txt" | tail -20; app=$(find "$products" -maxdepth 2 -name FileManager.app 2>/dev/null | head -1); [ -n "$app" ] || { sort -k2 -rn "$out/processes.txt" | head -20; exit 0; }
   limit 240 xcrun simctl install "$(device)" "$app"; stage "Installed: $?"; calm "Installed" 180; exit 0;;
 look)
   # look <name> <argument ...>: the app alone, from plain to everything, each in its own step: the last one that saved its folder was harmless.

@@ -59,14 +59,15 @@ import FileManagerCore
         XCTAssertTrue(stage.open(opened, queue: entries))
         stage.setSleep(.minutes(15)); XCTAssertTrue(stage.maintenanceClockActive); XCTAssertNotNil(stage.sleepDeadline)
         stage.close(try XCTUnwrap(stage.mainItem).id, gracefully: false)
+        XCTAssertNil(stage.sleep, "closing everything ends the timer"); XCTAssertFalse(stage.maintenanceClockActive)
         stage.fireSleep()
-        XCTAssertNil(stage.sleep); XCTAssertNil(stage.sleepDeadline); XCTAssertFalse(stage.maintenanceClockActive); XCTAssertNil(stage.live.banner)
+        XCTAssertNil(stage.sleep); XCTAssertNil(stage.sleepDeadline); XCTAssertFalse(stage.maintenanceClockActive); XCTAssertNotEqual(stage.live.banner, "Sleep timer ended")
         let reopened = try await model.open(entries[0])
         XCTAssertTrue(stage.open(reopened, queue: entries))
         let playback = try XCTUnwrap(stage.mainItem?.playback)
         try await waitUntil("plays") { playback.playing }
         stage.setSleep(.minutes(15)); stage.fireSleep()
-        XCTAssertFalse(playback.playing); XCTAssertNotNil(stage.live.banner)
+        XCTAssertFalse(playback.playing); XCTAssertEqual(stage.live.banner, "Sleep timer ended")
     }
 
     func testExportAddsAFileAndLeavesTheOriginalAlone() async throws {

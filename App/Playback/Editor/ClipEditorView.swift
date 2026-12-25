@@ -7,6 +7,7 @@ import FileManagerCore
 /// export with the compression you choose.
 struct ClipEditorView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scene
     @StateObject private var project: ClipProject
     @StateObject private var run = ExportRun()
     /// The clips it opens with, in order.
@@ -59,6 +60,7 @@ struct ClipEditorView: View {
         .task { for entry in initial { await project.add(entry) } }
         .onChange(of: project.changes) { _, _ in run.clear() }
         .onChange(of: choice) { _, _ in run.clear() }
+        .onChange(of: scene) { _, now in if now == .background, project.playing { project.toggle() } }
         .onDisappear { project.stop() }
     }
 

@@ -15,7 +15,7 @@ import FileManagerCore
 
     func follow(_ wanted: PlaylistReference, playing: Bool) {
         if reference != wanted {
-            stop()
+            clear()
             guard playing else { return }
             open(wanted)
         }
@@ -57,6 +57,11 @@ import FileManagerCore
     }
 
     func stop() {
+        let played = player != nil
+        clear()
+        if played { MediaSession.shared.musicEnded() }
+    }
+    private func clear() {
         guard reference != nil || player != nil else { return }
         request = nil; reference = nil
         looper?.disableLooping(); looper = nil

@@ -6,6 +6,7 @@ import FileManagerCore
 /// the original. The original is never written to.
 struct EditorView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scene
     let playback: PlaybackController
     let file: OpenFile
     @StateObject private var preview: EditorPreview
@@ -64,6 +65,8 @@ struct EditorView: View {
         .onChange(of: edits) { _, value in preview.update(value); run.clear() }
         .onChange(of: choice) { _, _ in run.clear() }
         .onChange(of: tool) { _, value in preview.cropping = value == .crop; if value == .crop { compare = false } }
+        // A song would sound on with nothing on the Lock Screen to stop it.
+        .onChange(of: scene) { _, now in if now == .background { preview.pause() } }
         .onDisappear {
             preview.stop()
             // The window keeps the look it was given here.

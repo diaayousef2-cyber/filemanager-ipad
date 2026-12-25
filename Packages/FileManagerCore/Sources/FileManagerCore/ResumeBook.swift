@@ -162,6 +162,25 @@ public struct ResumeBook: Codable, Equatable, Sendable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
+    /// The book at `url`, a new one where there is none. One that nothing can read any more is kept beside it (the
+    /// last of them), so that positions are remembered again. Nil while it is there but out of reach: then it must
+    /// not be replaced.
+    public static func open(_ url: URL) -> ResumeBook? {
+        let data: Data
+        do {
+            guard try FileSystemSupport.Stamp.existing(url) != nil else { return ResumeBook() }
+            data = try BoundedIO.read(url, limit: maximumEncodedBytes)
+        } catch FMError.tooLarge { return setAside(url) }
+        // A folder on the way is a file: nothing can be there.
+        catch let error as POSIXError where error.code == .ENOTDIR { return ResumeBook() }
+        catch { return nil }
+        return (try? decode(data)) ?? setAside(url)
+    }
+    private static func setAside(_ url: URL) -> ResumeBook? {
+        let kept = url.deletingPathExtension().appendingPathExtension("damaged." + url.pathExtension)
+        try? FileManager.default.removeItem(at: kept)
+        return (try? FileSystemSupport.move(url, to: kept)) == nil ? nil : ResumeBook()
+    }
     private enum CodingKeys: String, CodingKey { case points, choices }
     private struct PathKey: CodingKey {
         var stringValue: String

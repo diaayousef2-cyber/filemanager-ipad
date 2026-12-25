@@ -51,7 +51,7 @@ extension PlaybackController {
         soundTask?.cancel()
         guard currentItem != nil, !streamed else { return }
         soundTask = Task { [weak self] in
-            for item in [self?.currentItem, self?.pending?.item].compactMap({ $0 }) {
+            for item in [self?.currentItem, self?.pending?.item, self?.nativeStandby?.player.currentItem].compactMap({ $0 }) {
                 guard let self, !Task.isCancelled, !self.stopped else { return }
                 let mix = await self.soundMix(for: item.asset)
                 guard !Task.isCancelled else { return }
