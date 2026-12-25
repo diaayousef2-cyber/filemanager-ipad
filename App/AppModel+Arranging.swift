@@ -53,7 +53,8 @@ extension AppModel {
         return { [weak self] in
             guard let self, session == self.fileInteractionSession else { return }
             if let album {
-                self.changeAlbum(album.id) { $0.entries = album.entries; $0.appearance = album.appearance }
+                // Files that were added since stay.
+                self.changeAlbum(album.id) { $0.entries = AlbumSource.merged($0.entries, album.entries); $0.appearance = album.appearance; $0.nested = album.nested }
                 if origin == self.folderContext { self.sortChanged() }
                 return
             }

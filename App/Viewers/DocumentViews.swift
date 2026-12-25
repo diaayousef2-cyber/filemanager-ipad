@@ -7,6 +7,7 @@ import WebKit
 /// A PDF with the system's text selection, links and search.
 struct PDFReader: View {
     let document: PDFDocument
+    let contents: [PDFChapter]
     /// Counts the requests to search.
     let finding: Int
     @State private var page = 1
@@ -14,7 +15,7 @@ struct PDFReader: View {
         PDFPages(document: document, finding: finding, page: $page)
             .ignoresSafeArea(.container, edges: .horizontal)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if document.pageCount > 1 { PageBar(page: $page, count: document.pageCount) { EmptyView() } }
+                if document.pageCount > 1 { PageBar(page: $page, count: document.pageCount) { PDFContentsButton(contents: contents, page: $page) } }
             }
     }
 }
@@ -83,6 +84,47 @@ struct PageBar<Extra: View>: View {
             TextField("1–\(count)", text: $input).keyboardType(.numberPad)
             Button("Go") { if let chosen { page = chosen } }.disabled(chosen == nil)
             Button("Cancel", role: .cancel) {}
+        }
+    }
+}
+
+/// Opens the document's own table of contents. Not there when it has none.
+struct PDFContentsButton: View {
+    let contents: [PDFChapter]
+    @Binding var page: Int
+    @State private var shown = false
+    var body: some View {
+        if !contents.isEmpty {
+            IconButton("Contents", symbol: "list.bullet.indent") { shown = true }.accessibilityIdentifier("pdf.contents")
+                .popover(isPresented: $shown) { PDFContentsPanel(contents: contents, page: $page, shown: $shown) }
+        }
+    }
+}
+private struct PDFContentsPanel: View {
+    let contents: [PDFChapter]
+    @Binding var page: Int
+    @Binding var shown: Bool
+    var body: some View {
+        // The chapter that is being read.
+        let here = contents.lastIndex { $0.page <= page }
+        PanelSheet("Contents", size: .popover, close: .none) {
+            ScrollViewReader { reader in
+                CardList {
+                    ForEach(contents.indices, id: \.self) { index in
+                        let chapter = contents[index]
+                        Button { page = chapter.page; shown = false } label: {
+                            HStack(spacing: Design.Space.s) {
+                                Text(chapter.title).fontWeight(index == here ? .semibold : .regular).foregroundStyle(index == here ? Design.accent : Color.primary).lineLimit(2)
+                                Spacer(minLength: Design.Space.s)
+                                Text(chapter.page.formatted()).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .padding(.leading, CGFloat(min(chapter.depth, 6)) * Design.Space.l).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).accessibilityAddTraits(index == here ? .isSelected : [])
+                    }
+                }
+                .onAppear { if let here { reader.scrollTo(here, anchor: .center) } }
+            }
         }
     }
 }

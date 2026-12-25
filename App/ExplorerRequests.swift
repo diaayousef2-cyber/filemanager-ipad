@@ -72,7 +72,7 @@ enum ExplorerPrompt: Identifiable {
         case .newFolder: return "Leave the name empty to use “New Folder”."
         case .newText: return "The file opens in the editor right away."
         case .rename(let item): return "Enter a new name for “" + item.name + "”."
-        case .compress(let items): return items.count == 1 ? "Name the zip archive." : "Name the zip archive for " + Format.count(items.count, "item") + "."
+        case .compress(let items): return (items.count == 1 ? "Name the archive." : "Name the archive for " + Format.count(items.count, "item") + ".") + " It is a ZIP file unless the name ends in .tar, .tar.gz or .7z."
         case .folderWithSelection(let items): return Format.count(items.count, "item") + " will move into the new folder."
         }
     }

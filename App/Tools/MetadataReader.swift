@@ -232,10 +232,8 @@ enum MetadataReader {
         do {
             let contents = try await BackgroundWork.run { try ArchiveView.Contents(file) }
             guard let members = contents.members else { return [InfoGroup(title: "Archive", rows: [InfoRow(label: "Contents", value: "Extract to see the contents")])] }
-            return [InfoGroup(title: "Archive", rows: [
-                InfoRow(label: "Contains", value: Format.count(contents.files, "file") + ", " + Format.count(members.count - contents.files, "folder")),
-                InfoRow(label: "Expanded size", value: Format.bytes(contents.bytes))
-            ])]
+            let contains = InfoRow(label: "Contains", value: Format.count(contents.files, "file") + ", " + Format.count(members.count - contents.files, "folder"))
+            return [InfoGroup(title: "Archive", rows: [contains] + (contents.bytes.map { [InfoRow(label: "Expanded size", value: Format.bytes($0))] } ?? []))]
         } catch is CancellationError { throw CancellationError() }
         catch { return [InfoGroup(title: "Archive", rows: [InfoRow(label: "Contents", value: FileJob.message(error))])] }
     }
@@ -251,18 +249,21 @@ enum MetadataReader {
         return (lines, characters)
     }
 
+    static func wordCount(_ text: String) throws -> Int {
+        var words = 0
+        text.enumerateSubstrings(in: text.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, stop in
+            if Task.isCancelled { stop = true } else { words += 1 }
+        }
+        try Task.checkCancellation()
+        return words
+    }
+
     private static func text(_ file: OpenFile) async throws -> [InfoGroup] {
         guard file.entry.size <= 8 * 1_048_576 else { return [] }
         let counts: (lines: Int, words: Int, characters: Int)? = try await BackgroundWork.run {
-            let data = try file.data(limit: 8 * 1_048_576)
-            guard let text = TextDraft.decode(data)?.text else { return nil }
-            var words = 0
-            text.enumerateSubstrings(in: text.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, stop in
-                if Task.isCancelled { stop = true } else { words += 1 }
-            }
-            try Task.checkCancellation()
-            let counts = try textShape(text)
-            return (counts.lines, words, counts.characters)
+            guard let text = TextDraft.decode(try file.data(limit: 8 * 1_048_576))?.text else { return nil }
+            let shape = try textShape(text)
+            return (shape.lines, try wordCount(text), shape.characters)
         }
         guard let counts else { return [] }
         return [InfoGroup(title: "Text", rows: [

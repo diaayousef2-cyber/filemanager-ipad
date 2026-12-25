@@ -6,7 +6,9 @@ import FileManagerCore
 @MainActor @Observable final class TextDraft {
     nonisolated static let limit = 8 * 1_048_576
     let file: OpenFile
-    var text = "" { didSet { if loaded, text != oldValue { keep() } } }
+    var text = "" { didSet { if loaded, text != oldValue { edits += 1; keep() } } }
+    /// Counts the changes, so that nobody has to compare whole texts.
+    private(set) var edits = 0
     private(set) var original = ""
     private(set) var loaded = false
     private(set) var saving = false

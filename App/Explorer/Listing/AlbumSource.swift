@@ -46,7 +46,7 @@ struct AlbumSource: ListingSource {
         guard !model.playlistLoadFailed else { throw FMError.unsupported("The saved albums could not be read. Nothing was overwritten.") }
         let albums = model.playlists, open = album, inside = id
         guard inside == nil || open != nil else { throw FMError.unsupported("This album was removed.") }
-        let nested = albums.filter { $0.parentID == inside }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let nested = FileAlbum.nested(in: inside, of: albums)
         // Originals, chosen item pictures and covers, looked up together.
         var wanted = open.map { $0.smart ? [] : $0.entries } ?? []
         wanted += open?.shortcutStyles?.compactMap { $0.artwork?.source } ?? []
@@ -161,10 +161,12 @@ struct AlbumSource: ListingSource {
     }
     func keep(order: [ExplorerEntry]) {
         guard let album, writable else { return }
-        let next = Self.merged(album.entries, order.compactMap(\.albumRef))
-        model.changeAlbum(album.id) { album in
-            album.entries = next
-            var display = album.display; display.order = .manual; album.appearance = display
+        let next = Self.merged(album.entries, order.compactMap(\.albumRef)), inside = order.compactMap(\.albumID)
+        model.editAlbums { albums in
+            guard let place = albums.firstIndex(where: { $0.id == album.id }) else { return }
+            albums[place].entries = next
+            var display = albums[place].display; display.order = .manual; albums[place].appearance = display
+            FileAlbum.arrange(nested: inside, in: album.id, of: &albums)
         }
     }
     /// `order` for the items that are shown. Missing originals and those in Recently Deleted keep their places.
@@ -196,7 +198,10 @@ struct AlbumSource: ListingSource {
     }
     func remove(_ entries: [ExplorerEntry]) {
         let refs = Set(entries.compactMap(\.albumRef)), albums = entries.compactMap(\.albumID)
-        if let id, !refs.isEmpty { model.removeAlbumItems(refs, from: id); model.selecting = false }
+        if let id, !refs.isEmpty {
+            if writable { model.removeAlbumItems(refs, from: id); model.selecting = false }
+            else { model.showToast("This album fills itself by its rules. Change the rules, or delete the original.", symbol: "sparkles") }
+        }
         if !albums.isEmpty { deleteAlbums(albums) }
     }
     func rename(_ entry: ExplorerEntry) {

@@ -10,8 +10,9 @@ extension AppModel {
         }
         var archive = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if archive.isEmpty { archive = items.count == 1 ? FileNaming.accepted(items[0].name, otherwise: "Archive") : "Archive" }
-        if ExplorerArrangement.pathExtension(archive) != "zip" { archive += ".zip" }
-        do { try PathPolicy.filename(archive); try PathPolicy.filename((archive as NSString).deletingPathExtension) }
+        if ArchiveFormat(name: archive) == nil { archive += ".zip" }
+        let format = ArchiveFormat(name: archive) ?? .zip
+        do { try PathPolicy.filename(archive); try PathPolicy.filename(ArchiveFormat.stem(of: archive)) }
         catch { notice = FileJob.message(error); return }
         let encrypted = first.vaultID != nil, parent = first.parentID, name = archive, session = privateAlbumSession
         startJob("Compressing " + Format.count(items.count, "item"), symbol: "archivebox") { job in
@@ -23,17 +24,17 @@ extension AppModel {
                 let staging = try StagingArea.freshURL()
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
                 defer { try? FileManager.default.removeItem(at: staging) }
-                let stem = (name as NSString).deletingPathExtension
+                let stem = ArchiveFormat.stem(of: name)
                 let container = staging.appendingPathComponent(stem.isEmpty ? "Archive" : stem, isDirectory: true)
                 try FileManager.default.createDirectory(at: container, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
                 try await self.materializeVault(items, into: container, session: session)
-                let zip = try await BackgroundWork.run {
-                    let zip = try PublicStore.zip(container, into: staging)
+                let packed = try await BackgroundWork.run {
+                    let packed = try PublicStore.pack(container, into: staging, as: format)
                     // Room for the archive on its way into the library.
                     try? FileManager.default.removeItem(at: container)
-                    return zip
+                    return packed
                 }
-                let made = try await self.vault.importFile(zip, name: name, parent: parent, session: session)
+                let made = try await self.vault.importFile(packed, name: name, parent: parent, session: session)
                 ledger.add(.vaultAdded([made.id])); self.reveal(made.id.uuidString, of: job)
             } else {
                 let paths = try items.map { entry -> String in
@@ -50,8 +51,7 @@ extension AppModel {
     /// Extracts an archive into a new folder beside it, or into `target`. The folder appears when everything is in it.
     func extract(_ entry: ExplorerEntry, into target: FolderTarget? = nil) {
         guard entry.kind == .archive, !entry.inTrash else { return }
-        let stem = (entry.name as NSString).deletingPathExtension
-        let name = FileNaming.accepted(stem, otherwise: "Archive"), session = privateAlbumSession
+        let name = FileNaming.accepted(ArchiveFormat.stem(of: entry.name), otherwise: "Archive"), session = privateAlbumSession
         do { try PathPolicy.filename(name) } catch { notice = FileJob.message(error); return }
         startJob("Extracting “" + entry.name + "”", symbol: "archivebox") { job in
             let ledger = UndoLedger(self, "Extract"), file = try await self.open(entry)
@@ -65,7 +65,10 @@ extension AppModel {
                 let total = file.entry.isZip ? (try? ArchiveView.Contents(file))?.bytes ?? 0 : 0
                 var source = file.url
                 if source == nil, let reader = file.reader {
-                    let copy = staging.appendingPathComponent("Source." + entry.ext)
+                    // Under its own name: a single packed file is called after its archive.
+                    let place = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
+                    let copy = place.appendingPathComponent(entry.name)
                     try Self.write(reader, to: copy); source = copy
                 }
                 guard let source else { throw FMError.invalidData }

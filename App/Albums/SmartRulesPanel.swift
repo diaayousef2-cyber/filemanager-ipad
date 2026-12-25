@@ -11,6 +11,8 @@ struct SmartRulesPanel: View {
     @State private var rules: SmartRules
     @State private var folderName: String?
     @State private var choosingFolder = false
+    /// A folder was chosen that the rules of a private album cannot name.
+    @State private var wrongFolder = false
     @State private var matches: Int?
     /// The library as the rules see it, read once per panel.
     @State private var library: Library?
@@ -30,14 +32,14 @@ struct SmartRulesPanel: View {
             CardForm {
                 Section { TextField("Album name", text: $name).accessibilityIdentifier("smart.name") } footer: { found }
                 Section("Kinds") { KindChips(kinds: $rules.kinds) }
-                Section("Where") {
+                Section {
                     Button { choosingFolder = true } label: { RowLabel("Folder", symbol: "folder", filled: false, value: rules.folder == nil ? "Whole Library" : folderName ?? "Chosen Folder") }
                     if rules.folder != nil {
                         SettingToggle("Include Subfolders", symbol: "folder.badge.plus", isOn: $rules.includeSubfolders)
                         Button("Whole Library") { rules.folder = nil }
                     }
                     TextField("Name contains", text: $rules.nameContains).autocorrectionDisabled()
-                }
+                } header: { Text("Where") } footer: { if wrongFolder { Text("The Public folder can’t be used here. Choose a folder of the private library.").foregroundStyle(Design.warning) } }
                 Section("Which and How Many") {
                     Picker("Modified", selection: $rules.modifiedWithinDays) {
                         Text("Any time").tag(Int?.none); Text("Last 7 days").tag(Int?.some(7)); Text("Last 30 days").tag(Int?.some(30))
@@ -54,8 +56,8 @@ struct SmartRulesPanel: View {
         .sheet(isPresented: $choosingFolder) {
             DestinationPicker(request: DestinationRequest(items: [], mode: .choose) { target in
                 switch target {
-                case .publicFolder(let path): rules.folder = path.isEmpty ? nil : path
-                case .vaultFolder(let id): rules.folder = id?.uuidString
+                case .publicFolder(let path): wrongFolder = model.inVault; if !wrongFolder { rules.folder = path.isEmpty ? nil : path }
+                case .vaultFolder(let id): wrongFolder = false; rules.folder = id?.uuidString
                 }
             }, model: model)
         }

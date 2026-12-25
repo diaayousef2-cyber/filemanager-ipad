@@ -56,7 +56,13 @@ final class FingerWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
         coordinator?.fingersUp(ended.count)
         if touches.isEmpty { state = .failed; coordinator?.fingersLifted() }
     }
-    override func reset() { super.reset(); touches = []; starts = [] }
+    override func reset() {
+        super.reset()
+        // Fingers iPadOS takes away without a word (a system gesture, another window in front) are up as well: the list would
+        // go on believing that two fingers hold it, and neither bounce, refresh, select nor swipe back.
+        if !touches.isEmpty { coordinator?.fingersUp(touches.count); coordinator?.fingersLifted() }
+        touches = []; starts = []
+    }
 
     /// The first two fingers since they went down: how much farther apart they are, and how far
     /// their midpoint moved.

@@ -73,6 +73,8 @@ import FileManagerCore
     /// Rows of this list are being dragged, and the room made for them (ExplorerCoordinator+Arranging.swift).
     var lifting = false
     var gap: ReorderGap?
+    /// Where the dragged rows stand, worked out once: there can be a hundred thousand, and the finger asks at every movement.
+    var liftedRows: (revision: Int, collapsed: Set<String>, count: Int, section: Int, rows: [Int])?
     /// Dropped into the gap: it stays until the new order arrives.
     var gapSettling = false
     var typed = ""
@@ -209,10 +211,11 @@ import FileManagerCore
         let section = shown.layout == .list ? nil : indexPath(for: entry.id)?.section
         let side = section.map { CGFloat(laidFit(section: $0, width: layoutWidth).side) } ?? CGFloat(style.tileSize)
         let look = TileLook(side: Double(shown.layout == .list ? TileSize.usual : side)), artwork = shown.listing.artwork[entry.id]
+        let share = min(TileMetrics.share(entry, artwork: artwork), section.map(roomForPicture) ?? .infinity)
         style.pictureSide = shown.layout == .list ? 44 : pictureSide(entry, section: section, gallery: style.gallery)
         return ExplorerCellState(entry: entry, style: style, selected: state.selection.contains(entry.id),
                                  highlighted: state.highlighted == entry.id, cut: state.cut.contains(entry.id), artwork: artwork, tint: state.tint,
-                                 targeted: dropSpot == entry.id, refused: refusedSpot == entry.id, lifted: lifting && model.dragging.contains(entry.id), look: look, pictureHeight: shown.layout == .list ? nil : TileMetrics.pictureHeight(side: side, share: TileMetrics.share(entry, artwork: artwork), look: look),
+                                 targeted: dropSpot == entry.id, refused: refusedSpot == entry.id, lifted: lifting && model.dragging.contains(entry.id), look: look, pictureHeight: shown.layout == .list ? nil : TileMetrics.pictureHeight(side: side, share: share, look: look),
                                  columns: shown.layout == .list && columns)
     }
     /// Wide enough for date, size and kind beside the name, at ordinary text sizes.
@@ -283,7 +286,7 @@ extension ExplorerCoordinator: UICollectionViewDataSource {
         let folded = shown.map.sections[index].folded, list = shown.layout == .list, model = model, pin = view.pin
         let title = info.kind.flatMap { model.source.sectionTitle($0) } ?? info.title ?? ""
         view.contentConfiguration = UIHostingConfiguration {
-            ExplorerSectionHeader(title: title, symbol: info.symbol, tint: Design.Topic.calm.color, count: info.count, collapsed: folded, list: list, scale: list ? 1 : Self.headerScale(headerSize), pin: pin, select: {
+            ExplorerSectionHeader(title: title, symbol: info.symbol, tint: Design.Topic.calm.color, count: info.count, collapsed: folded, list: list, scale: list ? 1 : Self.headerScale(headerSize), inset: sideInset(of: index), pin: pin, select: {
                 Design.Motion.run { model.selecting = true }
                 model.select(info.range)
             }) { model.toggleSection(info.id) }

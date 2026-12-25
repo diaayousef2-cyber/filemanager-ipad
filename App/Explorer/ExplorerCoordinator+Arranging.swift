@@ -11,7 +11,7 @@ extension ExplorerCoordinator {
     /// The dragged rows look lifted out wherever they are drawn.
     func lift(_ on: Bool) {
         guard lifting != on else { return }
-        lifting = on
+        lifting = on; liftedRows = nil
         if !on, !gapSettling { setGap(nil) }
         reconfigureVisible()
         guard !on else { return }
@@ -21,11 +21,15 @@ extension ExplorerCoordinator {
 
     /// The room for a drop at `point`, between the rows of the section the dragged ones come from.
     func openGap(at point: CGPoint) {
-        guard let first = model.draggedEntries.first(where: { indexPath(for: $0.id) != nil }), let home = indexPath(for: first.id),
-              shown.map.sections.indices.contains(home.section) else { setGap(nil); return }
-        let lifted = Set(model.draggedEntries.compactMap { indexPath(for: $0.id) }.filter { $0.section == home.section }.map(\.item)).sorted()
-        guard let place = place(at: point, section: home.section) else { return }
-        setGap(ReorderGap(section: home.section, lifted: lifted, count: shown.map.sections[home.section].rows.count, over: place))
+        let dragged = model.draggedEntries
+        if liftedRows.map({ $0.revision == shown.listing.revision && $0.collapsed == shown.collapsed && $0.count == dragged.count }) != true {
+            guard let home = dragged.lazy.compactMap({ self.indexPath(for: $0.id) }).first else { setGap(nil); return }
+            let rows = Set(dragged.compactMap { indexPath(for: $0.id) }.filter { $0.section == home.section }.map(\.item)).sorted()
+            liftedRows = (shown.listing.revision, shown.collapsed, dragged.count, home.section, rows)
+        }
+        guard let lifted = liftedRows, shown.map.sections.indices.contains(lifted.section) else { setGap(nil); return }
+        guard let place = place(at: point, section: lifted.section) else { return }
+        setGap(ReorderGap(section: lifted.section, lifted: lifted.rows, count: shown.map.sections[lifted.section].rows.count, over: place))
     }
     /// The place of the layout under a point: the one it lies in, else the nearest in view.
     private func place(at point: CGPoint, section: Int) -> Int? {

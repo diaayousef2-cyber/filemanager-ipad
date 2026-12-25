@@ -120,13 +120,14 @@ extension ExplorerCoordinator {
         defer { focusTarget = nil }
         return focusTarget.flatMap { shownEntry($0) == nil ? nil : $0 }
     }
-    /// Space previews (folders show Get Info); letters jump to the first matching name; Escape ends selecting.
+    /// Space previews (folders and albums show Get Info); letters jump to the first matching name; Escape ends selecting.
     func handle(_ key: UIKey) -> Bool {
         guard currentRows, key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty else { return false }
         if key.keyCode == .keyboardEscape, model.selecting { Design.Motion.run { model.selecting = false }; return true }
         if key.keyCode == .keyboardSpacebar, let entry = focusedEntry {
             if model.selecting { model.toggleSelection(entry) }
-            else if entry.folder, entry.albumID == nil { model.sheet = .info([entry]) } else { open(entry) }
+            else if let album = entry.albumID { model.albumSheet = .info(album) }
+            else if entry.folder { model.sheet = .info([entry]) } else { open(entry) }
             return true
         }
         let characters = key.charactersIgnoringModifiers

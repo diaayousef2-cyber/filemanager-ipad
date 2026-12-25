@@ -170,6 +170,7 @@ final class AppModel: ObservableObject {
     var dragRefusal: DragRefusal?
     /// The size of the tiles while a slider changes it (`changeSize`).
     var sizing: Double?
+    @ObservationIgnored var sizingContext = ""
     /// Item to scroll to and highlight after "Show in Folder".
     var highlighted: String?
 

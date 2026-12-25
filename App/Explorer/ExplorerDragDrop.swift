@@ -121,7 +121,9 @@ extension AppModel {
                 return
             }
         }
-        let rows = entries.filter { !$0.anchor && !$0.inTrash && ofOpenLibrary($0) }
+        // Standard folders stay where they are, but can be copied and lie in albums.
+        let rows: [ExplorerEntry]
+        if case .album = target { rows = entries.filter { !$0.inTrash && ofOpenLibrary($0) } } else { rows = entries.filter { (!$0.anchor || copy) && !$0.inTrash && ofOpenLibrary($0) } }
         guard !rows.isEmpty else { return }
         switch target {
         case .trash: delete(rows)

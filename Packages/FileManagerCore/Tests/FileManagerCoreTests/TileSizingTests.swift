@@ -158,6 +158,24 @@ final class TileSizingTests: XCTestCase {
             }
         }
     }
+    func testAnEmptySectionOneTileAndVeryNarrowWindows() {
+        for width in [0.0, 20, 40, 90, 160, .nan] {
+            for count in [0, 1, 2, 200_000] {
+                var sizing = sizing(180, width, count)
+                for ratio in [1.0, 0.2, 5, 0.01, 1] {
+                    sizing.follow(ratio: sizing.held(ratio)); sizing.lay()
+                    XCTAssertNil(sizing.next)
+                    XCTAssertGreaterThanOrEqual(sizing.fit.columns, 1); XCTAssertGreaterThanOrEqual(sizing.fit.side, 1)
+                    XCTAssertGreaterThan(sizing.scale, 0); XCTAssertLessThanOrEqual(sizing.scale, 1)
+                    XCTAssertTrue(sizing.reserve.isFinite); XCTAssertGreaterThanOrEqual(sizing.gap, 0)
+                    XCTAssertTrue(TileSize.range.contains(sizing.landing(count: count, base: 180, fit: fit(width, count: count))))
+                }
+            }
+        }
+        let empty = TilePage([])
+        XCTAssertEqual(empty.drawn(70), 70); XCTAssertEqual(empty.laid(70), 70)
+        XCTAssertEqual(TilePage([.init(top: 50, bottom: 50, scale: 0.5)]).laid(80), 80)
+    }
     func testAShortPageStaysAtItsTop() {
         XCTAssertEqual(TilePage.offset(held: 900, point: 100, start: 0, content: 400, height: 834, top: 90, bottom: 20), -90)
         XCTAssertEqual(TilePage.offset(held: 5000, point: 100, start: 0, content: 4000, height: 834, top: 90, bottom: 20), 4000 - 834 + 20)

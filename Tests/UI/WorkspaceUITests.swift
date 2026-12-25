@@ -21,52 +21,60 @@ import XCTest
         return canvas
     }
 
+    // MARK: Albums, which are places of the explorer
+
+    /// Makes an album in the list of all albums and opens it.
+    private func makeAlbum(_ name: String, _ app: XCUIApplication) {
+        let add = app.buttons["explorer.add"]; XCTAssertTrue(add.waitForExistence(timeout: 10)); add.tap()
+        app.buttons["New Album"].firstMatch.tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
+        app.alerts.buttons["Create"].tap()
+        let album = tile(name, app)
+        XCTAssertTrue(album.waitForExistence(timeout: 10)); album.tap()
+        XCTAssertTrue(app.buttons["album.options"].waitForExistence(timeout: 10))
+    }
+
     func testPlayerMenuAddsToPlaylistAndPlaylistPlays() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture", "--album-ui-fixture"]; app.launch()
         _ = pausedPlayer(app)
-        app.buttons["player.more"].tap(); app.buttons["Open Albums…"].tap()
-        let name = "Mixed " + UUID().uuidString.prefix(6)
-        app.buttons["album.new"].tap(); app.buttons["New Album"].tap()
-        let field = app.alerts.textFields["Name"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
-        app.alerts.buttons["Create"].tap()
-        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10))
-        app.navigationBars["Albums"].buttons["Done"].tap()
-        func addPlaying() {
+        func addPlaying(_ choose: () -> Void) {
             app.buttons["player.more"].tap(); app.buttons["Add to Album…"].tap()
-            let target = app.buttons[name].firstMatch; XCTAssertTrue(target.waitForExistence(timeout: 5)); target.tap()
+            choose()
         }
-        addPlaying()
+        let name = "Mixed " + UUID().uuidString.prefix(6)
+        addPlaying {
+            let new = app.buttons["album.destination.new"]; XCTAssertTrue(new.waitForExistence(timeout: 8)); new.tap()
+            let field = app.alerts.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
+            app.alerts.buttons["Create"].tap()
+        }
         app.buttons["player.next"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 2.mp4"].firstMatch.waitForExistence(timeout: 10))
         _ = pausedPlayer(app, clip: "Clip 2.mp4")
-        addPlaying()
+        addPlaying {
+            let target = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 8)); target.tap()
+        }
+        // The film goes on as a floating picture over the albums.
         app.buttons["player.more"].tap(); app.buttons["Open Albums…"].tap()
-        app.staticTexts[name].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 2.mp4"].firstMatch.exists)
+        let album = tile(name, app)
+        XCTAssertTrue(album.waitForExistence(timeout: 10)); album.tap()
+        XCTAssertTrue(tile("Clip 1.mp4", app).waitForExistence(timeout: 10)); XCTAssertTrue(tile("Clip 2.mp4", app).exists)
         attach("Album from the player", app)
-        app.buttons["album.options"].tap()
-        app.buttons["Appearance & Playback"].tap()
-        XCTAssertTrue(app.navigationBars["Album Settings"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.switches["Allow live thumbnails"].exists)
-        app.switches["Allow live thumbnails"].tap()
-        app.buttons["Save"].tap()
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
-        app.buttons["album.options"].tap()
-        let playList = app.buttons["Play Media"]
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: playList)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed); playList.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch.waitForExistence(timeout: 10))
-        if !app.buttons["player.close"].waitForExistence(timeout: 2) { app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch.tap() }
+        app.buttons["album.options"].tap(); app.buttons["Album Settings…"].tap()
+        let live = app.switches.firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 10)); live.tap()
+        app.buttons["Done"].firstMatch.tap()
+        app.buttons["album.options"].tap(); app.buttons["Play"].firstMatch.tap()
+        let canvas = app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        if !app.buttons["player.close"].waitForExistence(timeout: 2) { canvas.tap() }
         app.buttons["player.close"].tap()
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10), "Closing playback returns to the album")
-        XCTAssertTrue(app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch.exists)
-        app.navigationBars[name].buttons["Albums"].tap()
-        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10))
-        app.navigationBars["Albums"].buttons["Done"].tap()
+        XCTAssertTrue(tile("Clip 1.mp4", app).waitForExistence(timeout: 10), "Closing playback returns to the album")
+        // The Albums button leads back to the folder albums were opened from.
+        app.buttons["playlists.open"].tap()
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
     }
 
@@ -77,27 +85,19 @@ import XCTest
         app.buttons["player.close"].tap()
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 10))
         app.buttons["playlists.open"].tap()
-        app.buttons["album.new"].tap(); app.buttons["New Album"].tap()
-        let name = "Folder style " + UUID().uuidString.prefix(5)
-        let field = app.alerts.textFields["Name"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(name)
-        app.alerts.buttons["Create"].tap()
-        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10)); app.staticTexts[name].tap()
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
-        app.buttons["album.add"].tap()
-        XCTAssertTrue(app.buttons["album.files.layout"].waitForExistence(timeout: 10))
-        app.buttons["album.files.layout"].tap(); app.buttons["List"].tap()
-        app.buttons["album.files.layout"].tap(); app.buttons["Grid"].tap()
-        let projects = app.buttons["album.file.Projects"]
-        XCTAssertTrue(projects.waitForExistence(timeout: 10)); projects.tap()
-        let folder = app.buttons["album.file.Workspace fixtures"]
-        XCTAssertTrue(folder.waitForExistence(timeout: 10)); folder.tap()
+        makeAlbum("Folder style " + UUID().uuidString.prefix(5), app)
+        app.buttons["explorer.add"].tap(); app.buttons["Add Files…"].firstMatch.tap()
+        let layout = app.buttons["album.files.layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 10))
+        layout.tap(); app.buttons["List"].firstMatch.tap(); layout.tap(); app.buttons["Icons"].firstMatch.tap()
+        for folder in ["Projects", "Workspace fixtures"] {
+            let button = app.buttons["album.file." + folder]; XCTAssertTrue(button.waitForExistence(timeout: 10)); button.tap()
+        }
         for clip in ["Clip 1.mp4", "Clip 2.mp4", "Clip 3.mp4"] {
             let button = app.buttons["album.file." + clip]; XCTAssertTrue(button.waitForExistence(timeout: 10)); button.tap()
         }
         app.buttons["album.files.confirm"].tap()
-        let first = app.descendants(matching: .any)["playlist.item.Clip 1.mp4"].firstMatch
-        let third = app.descendants(matching: .any)["playlist.item.Clip 3.mp4"].firstMatch
+        let first = tile("Clip 1.mp4", app), middle = tile("Clip 2.mp4", app), third = tile("Clip 3.mp4", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(third.waitForExistence(timeout: 10))
 
         func closePicture(_ clip: String, canvas: XCUIElement) {
@@ -109,42 +109,41 @@ import XCTest
         }
         first.pinch(withScale: 2.1, velocity: 1.8)
         let spread = app.descendants(matching: .any)["picture.canvas.Clip 1.mp4"].firstMatch
-        XCTAssertTrue(spread.waitForExistence(timeout: 12), "Spreading two fingers on an album card opens the same floating stage as a folder")
+        XCTAssertTrue(spread.waitForExistence(timeout: 12), "Spreading two fingers in an album opens the same floating picture as in a folder")
         closePicture("Clip 1.mp4", canvas: spread)
-        let middle = app.descendants(matching: .any)["playlist.item.Clip 2.mp4"].firstMatch
         XCTAssertTrue(middle.waitForExistence(timeout: 5))
-        let scroll = app.scrollViews.containing(.any, identifier: "playlist.item.Clip 2.mp4").firstMatch
         let start = middle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let edge = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.012, dy: 0.5))
+        let edge = app.descendants(matching: .any)["explorer.items"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.012, dy: 0.5))
         start.press(forDuration: 0.8, thenDragTo: edge)
         let dock = app.descendants(matching: .any)["picture.canvas.Clip 2.mp4"].firstMatch
-        XCTAssertTrue(dock.waitForExistence(timeout: 12), "Dropping a held album card at the edge docks it")
+        XCTAssertTrue(dock.waitForExistence(timeout: 12), "Dropping a held file of an album at the edge docks it")
         XCTAssertLessThanOrEqual(dock.frame.minX, mainWindow(app).minX + 3)
         closePicture("Clip 2.mp4", canvas: dock)
-        app.buttons["View Options"].tap(); app.buttons["List"].tap()
-        XCTAssertTrue(third.waitForExistence(timeout: 10))
+        app.buttons["explorer.view"].tap(); app.buttons["List"].firstMatch.tap()
+        // A tap beside the panel closes it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap()
         let listReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.exists && third.exists && third.frame.minY > first.frame.maxY }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [listReady], timeout: 8), .completed, "list layout finished before dragging")
-        XCTAssertFalse(app.descendants(matching: .any)["album.reorder.Clip 3.mp4"].exists)
         third.press(forDuration: 0.8, thenDragTo: first)
         let reordered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in third.exists && first.exists && third.frame.minY < first.frame.minY }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [reordered], timeout: 12), .completed)
         first.press(forDuration: 1.0)
-        app.buttons["Rename"].tap()
-        let rename = app.alerts.textFields["Name"]
+        app.buttons["Rename"].firstMatch.tap()
+        let rename = app.alerts.textFields.firstMatch
         XCTAssertTrue(rename.waitForExistence(timeout: 7))
         rename.tap(); rename.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Clip 1.mp4".count)); rename.typeText("Album title")
         app.alerts.buttons["Save"].tap()
-        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.exists && first.label == "Album title" }, object: nil)
+        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Album title")).firstMatch.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [renamed], timeout: 8), .completed)
-        attach("Album grid list and reordered independent name", app)
-        third.press(forDuration: 1.0); app.buttons["Remove from Album"].tap()
+        attach("Album in the list, arranged by hand, with a name of its own", app)
+        third.press(forDuration: 1.0); app.buttons["Remove from Album"].firstMatch.tap()
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: third)
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
         first.press(forDuration: 1.0)
-        let show = app.buttons["Show in Folder"]; XCTAssertTrue(show.waitForExistence(timeout: 6)); show.tap()
-        XCTAssertTrue(tile("Clip 1.mp4", app).waitForExistence(timeout: 10), "original name remains unchanged")
-        XCTAssertTrue(tile("Clip 3.mp4", app).exists, "removed album item did not delete the original")
+        let original = app.buttons["Original"].firstMatch; XCTAssertTrue(original.waitForExistence(timeout: 6)); original.tap()
+        let show = app.buttons["Show in Folder"].firstMatch; XCTAssertTrue(show.waitForExistence(timeout: 6)); show.tap()
+        XCTAssertTrue(third.waitForExistence(timeout: 10), "removed from the album, the original is still in its folder")
+        XCTAssertTrue(first.exists, "original name remains unchanged")
     }
 
     /// Picture, a second picture from the explorer, docking (the explorer moves aside), the
@@ -291,17 +290,16 @@ import XCTest
             XCTAssertFalse(lock.frame.contains(CGPoint(x: action.frame.midX, y: action.frame.midY)), "The scene lock must not intercept " + id)
             action.tap()
         }
-        tapAction("album.new"); app.buttons["New Album"].tap()
-        let name = "Private " + UUID().uuidString.prefix(6), field = app.alerts.textFields["Name"]
-        field.tap(); field.typeText(name); app.alerts.buttons["Create"].tap()
-        let card = app.staticTexts[name].firstMatch; XCTAssertTrue(card.waitForExistence(timeout: 10)); card.tap()
-        tapAction("album.options"); app.buttons["Appearance & Playback"].tap()
-        XCTAssertTrue(app.navigationBars["Album Settings"].waitForExistence(timeout: 8))
-        app.buttons["Save"].tap()
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8))
+        tapAction("explorer.add"); app.buttons["New Album"].firstMatch.tap()
+        let name = "Private " + UUID().uuidString.prefix(6), field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8)); field.tap(); field.typeText(name); app.alerts.buttons["Create"].tap()
+        let card = tile(name, app); XCTAssertTrue(card.waitForExistence(timeout: 10)); card.tap()
+        tapAction("album.options"); app.buttons["Album Settings…"].tap()
+        let done = app.buttons["Done"].firstMatch; XCTAssertTrue(done.waitForExistence(timeout: 8)); done.tap()
+        XCTAssertTrue(app.buttons["album.options"].waitForExistence(timeout: 8))
         lock.tap()
         XCTAssertTrue(tile("Projects", app).waitForExistence(timeout: 20))
-        XCTAssertFalse(app.navigationBars[name].exists)
+        XCTAssertFalse(tile(name, app).exists); XCTAssertFalse(app.staticTexts[name].exists)
     }
 
     func testConcealedEntryAndUnsavedDraftSurviveBackgroundLock() {

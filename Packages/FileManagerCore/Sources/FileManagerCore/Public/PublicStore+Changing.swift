@@ -187,7 +187,7 @@ extension PublicStore {
         let container: URL
         if sources.count == 1, Self.isDirectory(sources[0]) { container = sources[0] }
         else {
-            let stem = (name as NSString).deletingPathExtension
+            let stem = ArchiveFormat.stem(of: name)
             container = staging.appendingPathComponent(stem.isEmpty ? "Archive" : stem, isDirectory: true)
             try fm.createDirectory(at: container, withIntermediateDirectories: false)
             // APFS clones these copies, so staging costs no extra space.
@@ -198,12 +198,18 @@ extension PublicStore {
                 try fm.copyItem(at: source, to: container.appendingPathComponent(name))
             }
         }
-        let output = try Self.zip(container, into: staging)
+        let output = try Self.pack(container, into: staging, as: ArchiveFormat(name: name) ?? .zip)
         try Task.checkCancellation()
         return try await publishWitnessed(output, named: name, in: folder, style: .number)
     }
-    /// Zips a folder (and its contents) into a new file inside `staging`.
-    public static func zip(_ directory: URL, into staging: URL) throws -> URL {
+    /// Packs a folder (and its contents) into a new file inside `staging`.
+    public static func pack(_ directory: URL, into staging: URL, as format: ArchiveFormat) throws -> URL {
+        guard format == .zip else {
+            guard let system = SystemArchive.shared else { throw FMError.unsupported("This iPadOS can only make ZIP files here. Choose a name that ends in .zip.") }
+            let output = staging.appendingPathComponent(UUID().uuidString)
+            try system.pack(directory, as: format, to: output)
+            return output
+        }
         #if canImport(Darwin)
         let output = staging.appendingPathComponent(UUID().uuidString + ".zip")
         var coordination: NSError?, failure: Error?

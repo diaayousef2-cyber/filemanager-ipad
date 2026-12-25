@@ -162,7 +162,7 @@ extension AppModel {
             let rules = prior.rules == album.rules
             let membership = ordered || (prior.entries.count == album.entries.count && Set(prior.entries) == Set(album.entries))
             let artwork = sameStyles || Set(prior.shortcutStyles?.compactMap { $0.artwork?.source } ?? []) == Set(album.shortcutStyles?.compactMap { $0.artwork?.source } ?? [])
-            let sameRows = ordered && rules && sameStyles && prior.display.order == album.display.order && prior.display.ascending == album.display.ascending
+            let sameRows = ordered && rules && sameStyles && prior.nested == album.nested && prior.display.order == album.display.order && prior.display.ascending == album.display.ascending
             sources[album.id] = membership && rules && artwork ? source : UUID()
             rows[album.id] = sameRows ? row : UUID()
             if !sameRows || prior.mode != album.mode { queueChanges.insert(album.id) }

@@ -322,6 +322,8 @@ struct ExplorerSectionHeader: View {
     let list: Bool
     /// Grows with the tiles under it.
     var scale: CGFloat = 1
+    /// How far in the header itself stands already.
+    var inset: CGFloat = 0
     @ScaledMetric(relativeTo: .headline) private var line: CGFloat = 18
     let pin: PinState
     var select: (() -> Void)? = nil
@@ -329,7 +331,8 @@ struct ExplorerSectionHeader: View {
     var body: some View {
         Button(action: toggle) { label }
             .buttonStyle(.pressCard)
-            .padding(.horizontal, list ? 0 : Design.Space.l - Design.Space.xs)
+            // Its symbol begins at the edge of the tiles, in every section at the same place; the capsule reaches out from there.
+            .padding(.horizontal, list ? 0 : TileMetrics.inset - Design.Space.s - inset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contextMenu {
                 if let select { Button("Select " + title, systemImage: "checkmark.circle", action: select) }

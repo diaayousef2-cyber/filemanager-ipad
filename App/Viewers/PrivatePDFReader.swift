@@ -15,6 +15,7 @@ struct PrivatePDFReader: View {
         PrivatePDFPager(document: document, page: $page, reduceMotion: reduceMotion)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 PageBar(page: $page, count: document.pageCount) {
+                    PDFContentsButton(contents: document.contents, page: $page)
                     IconButton("Read or Search This Page", symbol: "text.magnifyingglass") { reading = true }
                 }
             }

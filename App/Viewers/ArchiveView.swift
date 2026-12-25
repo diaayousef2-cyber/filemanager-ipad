@@ -11,12 +11,14 @@ struct ArchiveView: View {
     struct Contents: Sendable {
         /// Nil: only extracting tells.
         let members: [ArchiveMember]?
-        let files: Int, bytes: Int64
+        let files: Int
+        /// Nil: a packed file whose size only shows when it is unpacked.
+        let bytes: Int64?
         init(_ file: OpenFile) throws {
             members = try ArchiveEngine.contents(file)
             var files = 0, bytes: Int64 = 0
-            for member in members ?? [] where !member.folder { files += 1; bytes = bytes.addingReportingOverflow(max(0, member.size)).partialValue }
-            self.files = files; self.bytes = max(0, bytes)
+            for member in members ?? [] where !member.folder { files += 1; bytes = bytes.addingReportingOverflow(max(0, member.size ?? 0)).partialValue }
+            self.files = files; self.bytes = members?.contains { $0.size == nil } == true ? nil : max(0, bytes)
         }
     }
 }
@@ -64,11 +66,11 @@ private struct ArchiveList: View {
     }
     private var summary: String {
         guard contents.members != nil else { return "What is inside shows after extracting. Archives of this kind have to be read from front to back." }
-        return Format.count(contents.files, "file") + " · " + Format.bytes(contents.bytes) + " when extracted"
+        return Format.count(contents.files, "file") + (contents.bytes.map { " · " + Format.bytes($0) + " when extracted" } ?? "")
     }
     private func row(_ member: ArchiveMember) -> some View {
         let folder = PublicPath.parent(of: member.path), kind = member.folder ? FileKind.folder : FileKind(extension: (member.path as NSString).pathExtension)
-        return RowLabel(member.name, detail: folder.isEmpty ? nil : folder, symbol: kind.symbol, tint: Design.color(kind), filled: false, value: member.folder ? nil : Format.bytes(member.size))
+        return RowLabel(member.name, detail: folder.isEmpty ? nil : folder, symbol: kind.symbol, tint: Design.color(kind), filled: false, value: member.folder ? nil : member.size.map { Format.bytes($0) })
     }
     private func search() async {
         let text = query, members = contents.members ?? []

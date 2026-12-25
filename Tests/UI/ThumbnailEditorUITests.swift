@@ -1,9 +1,9 @@
 import XCTest
 
-/// Actual app entry points: open each kind from the folder, drag *on* the
-/// preview, then pinch it and save/reopen the independent matte selection.
+/// Actual app entry points: open each kind from the folder, move the picture with one finger while the sheet stays,
+/// pinch it, save and open it again, and close it with something unsaved.
 @MainActor final class ThumbnailEditorUITests: XCTestCase {
-    func testNativeScrollingAndTwoFingerFitOnVideoAndPhoto() {
+    func testOneFingerMovesTwoFitAndClosingAsks() {
         continueAfterFailure = false
         let device = XCUIDevice.shared, original = device.orientation
         defer { device.orientation = original }
@@ -20,60 +20,56 @@ import XCTest
             let tile = app.descendants(matching: .any)["item." + folder].firstMatch
             XCTAssertTrue(tile.waitForExistence(timeout: 12)); tile.tap()
         }
+        /// The choices beside the picture scroll by themselves.
+        func reach(_ element: XCUIElement) {
+            for _ in 0..<4 where !element.isHittable { app.buttons["Fill Square"].firstMatch.swipeUp() }
+        }
         for (name, video) in [("Clip 1.mp4", true), ("Photo 1.png", false)] {
             let file = app.descendants(matching: .any)["item." + name].firstMatch
             func open() {
                 XCTAssertTrue(file.waitForExistence(timeout: 10)); file.press(forDuration: 1)
-                let menu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Thumbnail")).firstMatch
+                let menu = app.buttons["Picture"].firstMatch
                 XCTAssertTrue(menu.waitForExistence(timeout: 6)); menu.tap()
+                let choose = app.buttons["Choose Picture…"].firstMatch
+                XCTAssertTrue(choose.waitForExistence(timeout: 6)); choose.tap()
             }
             open()
-            if video { app.buttons["Live"].tap() }
             let preview = app.descendants(matching: .any)["thumbnail.preview"].firstMatch
             XCTAssertTrue(preview.waitForExistence(timeout: 12))
-            let save = app.buttons["Save"].firstMatch
+            let save = app.buttons["thumbnail.save"].firstMatch
             let ready = NSPredicate(format: "enabled == true")
+            if video { app.buttons["Live"].firstMatch.tap() }
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: save)], timeout: 20), .completed)
-            let before = preview.frame.minY
-            let fit = app.buttons["Fit Entire Frame"].firstMatch
-            let bottom = video ? app.steppers.firstMatch : fit
-            let overflow = bottom.exists && (!bottom.isHittable || bottom.frame.maxY > app.scrollViews.firstMatch.frame.maxY + 2)
+            // One finger moves the picture in its window. The sheet and everything in it stay where they are.
+            let before = preview.frame
             let point = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -145)))
-            if overflow {
-                let scrolled = NSPredicate { _, _ in preview.frame.minY < before - 4 }
-                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: scrolled, object: nil)], timeout: 4), .completed,
-                               "The one-finger drag must scroll overflowing content from over the preview")
-            }
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: 145)))
+            XCTAssertEqual(preview.frame.minY, before.minY, accuracy: 1, "the sheet does not follow the finger")
             // A single finger must never zoom. Pinch IN on the actual preview:
             // changing the matte is only enabled once we are below aspect-fill.
             let black = app.buttons["Black Bars"].firstMatch
             XCTAssertFalse(black.isEnabled)
-            if !preview.isHittable { app.scrollViews.firstMatch.swipeDown() }
             preview.pinch(withScale: 0.55, velocity: -2)
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: black)], timeout: 4), .completed)
-            if !black.isHittable { app.scrollViews.firstMatch.swipeUp() }
-            black.tap(); save.tap()
+            reach(black); black.tap(); save.tap()
             open()
             let restored = NSPredicate(format: "exists == true AND selected == true")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: black)], timeout: 15), .completed)
+            let cancel = app.buttons["Cancel"].firstMatch, gone = NSPredicate(format: "exists == false")
             if video {
-                // Dismissing a custom (non-automatic) editor must be a native gesture and
-                // must discard an uncommitted crop/matte rather than silently saving it.
+                // Closing with a change that was not saved asks first, keeps it when told to, and never saves it by itself.
                 let edges = app.buttons["Match Edges"].firstMatch
-                if !edges.isHittable { app.scrollViews.firstMatch.swipeUp() }
-                edges.tap()
-                let cancel = app.buttons["Cancel"].firstMatch
-                let origin = app.coordinate(withNormalizedOffset: .zero)
-                let handle = origin.withOffset(CGVector(dx: (save.frame.midX + cancel.frame.midX) / 2,
-                                                       dy: max(2, cancel.frame.minY - 7)))
-                handle.press(forDuration: 0.12, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 12)))
-                let gone = NSPredicate(format: "exists == false")
-                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: cancel)], timeout: 5), .completed)
+                reach(edges); edges.tap(); cancel.tap()
+                let keep = app.alerts.buttons["Keep Editing"]
+                XCTAssertTrue(keep.waitForExistence(timeout: 5)); keep.tap()
+                XCTAssertTrue(edges.isSelected)
+                cancel.tap(); app.alerts.buttons["Discard Changes"].tap()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: preview)], timeout: 5), .completed)
                 open()
                 XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: black)], timeout: 12), .completed)
             }
-            app.buttons["Cancel"].firstMatch.tap()
+            cancel.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: preview)], timeout: 5), .completed)
         }
     }
 }

@@ -8,6 +8,7 @@ import Foundation
 actor SeekablePrivatePDF {
     struct RenderKey: Hashable { let page: Int; let edge: Int }
     nonisolated let pageCount: Int
+    nonisolated let contents: [PDFChapter]
     nonisolated static let nativePrivateLimit: UInt64 = 24 * 1_048_576
     nonisolated static let cacheLimit = 36 * 1_048_576
     private let status: NativeReadStatus?
@@ -15,7 +16,7 @@ actor SeekablePrivatePDF {
     private var recent: [(key: RenderKey, image: CGImage, cost: Int)] = []
     private(set) var cachedBytes = 0
 
-    private init(_ document: CGPDFDocument, status: NativeReadStatus?) { self.document = document; self.status = status; pageCount = document.numberOfPages }
+    private init(_ document: CGPDFDocument, status: NativeReadStatus?) { self.document = document; self.status = status; pageCount = document.numberOfPages; contents = PDFChapter.all(in: document) }
 
     static func open(_ file: OpenFile) async throws -> SeekablePrivatePDF {
         try await BackgroundWork.run {

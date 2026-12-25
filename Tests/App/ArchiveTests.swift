@@ -30,6 +30,16 @@ final class ArchiveTests: XCTestCase {
         XCTAssertThrowsError(try ArchiveEngine.extract(url: input, destination: root.appendingPathComponent("corrupt")))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("corrupt").path))
     }
+    /// 7z as it is usually packed goes to iPadOS' own library.
+    func testSevenZipOpens() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("a.7z"), output = root.appendingPathComponent("a")
+        try XCTUnwrap(Data(base64Encoded: "N3q8ryccAAMPWLAkjQEAAAAAAAAjAAAAAAAAADI7C6wAAABSUAqE+ZuygCGpadYn4D4GWl8EjVPUBLo5VwUJwVUk3p24cVkxYKGf+W9Jc/LI6oy6GospaSGA/jODZq9GbeyeiYoLg/A8DomOP+1f556Q2Rz/MvSy4DlRstIUFbTFcbrbBuN5mp+7OMGwAKyTC6oGGQMSCBVbm8hI8DIu/i2gh8jwpODSUeuNZ1aSsk2ExfGGMd9qYlvCeS3Z9zxzunR0B9g8qVYiJKFm+FqEXzBn0vZLSS5/IOvb+BAOlHh3xz9r77TNleJv9kRuBs8LghrL23rwV42Y/5DAPubBEkF17gMolusT+6cozK8s1fQJy/dAqYiaR79L//3yHuAAAIEzB64P1TJ35sclR1cF4TPpwuSXBR+zEWcs+0a4eXQFO89wyJu6nfx1N1OEAKWBwmM/tOYtwI/rECbYeGrttsA0SVJ9T6hzqN75Kwv9UqwkuDMGMLF5CgOGUj4Xp4soSqR/eEP4eb5y9QIZJhnWMI3JLfI8bc47CXDACQbSKlWctXs8zJ6B4f/uZyAAFwaA/wEJgI4ABwsBAAEjAwEBBV0AAIAADIDmCgHre2NQAAA=")).write(to: input)
+        try ArchiveEngine.extract(url: input, destination: output)
+        XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("Ordner/Übung.txt")).count, 240)
+    }
     /// Minimal stored ZIP producer, independent of the extraction implementation.
     private func zip(_ entries: [(String, Data)]) -> Data {
         var body = Data(), central = Data()

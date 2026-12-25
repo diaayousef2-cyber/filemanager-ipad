@@ -144,7 +144,7 @@ public enum FileKind: String, CaseIterable, Sendable {
         "cc", "cpp", "hpp", "m", "mm", "cs", "sh", "bash", "zsh", "fish", "ps1", "bat", "sql", "lua", "pl", "r", "dart", "scala", "tex", "bib",
         "gradle", "properties", "gitignore", "dockerfile", "make", "cmake", "env", "diff", "patch"
     ]
-    private static let archives: Set<String> = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lz", "lzma", "cpio", "iso", "xar", "cab", "lha", "lzh", "jar", "apk", "ipa"]
+    private static let archives: Set<String> = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lz", "lzma", "zst", "tzst", "lz4", "cpio", "iso", "xar", "cab", "lha", "lzh", "jar", "apk", "ipa"]
     public init(extension ext: String) {
         let ext = ext.lowercased()
         let media = BrowserMediaKind.from(fileExtension: ext)

@@ -41,6 +41,18 @@ calm() { # name, longest wait in seconds
   done
   stage "$1: not calm after $2 seconds"
 }
+# A fresh iPad starts every widget of every app at once, about 30 of them: over 5 GB, on a Mac with 7. No picture needs them.
+nowidgets() { # seconds
+  ( end=$((SECONDS + $1)); done=
+    while [ $SECONDS -lt $end ]; do
+      for domain in system "user/$(id -u)" "gui/$(id -u)" user/501; do
+        [ -z "$done" ] || break
+        limit 8 xcrun simctl spawn "$(device)" launchctl disable "$domain/com.apple.chronod"; limit 8 xcrun simctl spawn "$(device)" launchctl bootout "$domain/com.apple.chronod" && { done=$domain; echo "$(date -u '+%H:%M:%S') chronod is off in $domain"; }
+      done
+      pkill -9 -f 'simruntime.*/chronod' && echo "$(date -u '+%H:%M:%S') chronod ended"; pkill -9 -f 'simruntime.*/PlugIns/.*[Ww]idget'
+      sleep 2
+    done ) > build/look/0-boot/widgets.txt 2>&1 & helpers+=($!)
+}
 helpers=(); trap '[ ${#helpers[@]} -eq 0 ] || kill "${helpers[@]}" 2>/dev/null' EXIT
 
 case ${1:?part} in
@@ -55,9 +67,9 @@ boot)
   # The owner's size; the 13-inch screen has a third more to draw on a Mac without a real graphics card.
   out=build/look/0-boot; mkdir -p $out; exec > >(tee "$out/steps.txt") 2>&1
   sysctl -n hw.memsize hw.ncpu; sudo mdutil -a -i off >/dev/null 2>&1; calm "Mac" 300
-  FM_SIM_SIZE=11-inch bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"
+  FM_SIM_SIZE=11-inch bash scripts/simulator-device.sh > build/device.txt; stage "Starting the simulator $(device)"; nowidgets 1200
   limit 120 xcrun simctl boot "$(device)"; limit 600 xcrun simctl bootstatus "$(device)" | tail -2; stage "Started"
-  calm "Simulator" 780; ps -Aro %cpu=,rss=,comm= > "$out/processes.txt"
+  calm "Simulator" 780; ps -Aro %cpu=,rss=,comm= | sed 's|/.*/||' | sort -k2 -rn > "$out/processes.txt"
   limit 100 xcrun simctl io "$(device)" screenshot "$out/empty.png"; stage "Picture of the home screen: $?"
   app=$(find "$products" -maxdepth 2 -name FileManager.app | head -1)
   limit 240 xcrun simctl install "$(device)" "$app"; stage "Installed: $?"; calm "Installed" 180; exit 0;;

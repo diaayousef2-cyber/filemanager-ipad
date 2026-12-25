@@ -51,9 +51,8 @@ extension ExplorerCoordinator {
         let rows = shown.map.sections[index].rows, look = TileLook(side: fit.side), side = CGFloat(fit.side)
         let font = names.font(look, traits), text = TileMetrics.textHeight(look: look, style: state.style, traits: traits, lines: 1), more = ceil(font.lineHeight)
         // Beyond this many the names are not measured: each tile has room for two lines.
-        guard rows.count <= 1_500 else {
-            let folders = state.gallery && shown.map.sections[index].info?.kind == .folder
-            return row(columns: fit.columns, width: side, height: TileMetrics.pictureHeight(side: side, share: folders ? TileMetrics.folderShare : 1, look: look) + text + more, gap: gap)
+        guard rows.count <= Self.measured else {
+            return row(columns: fit.columns, width: side, height: TileMetrics.pictureHeight(side: side, share: roomForPicture(in: index), look: look) + text + more, gap: gap)
         }
         let room = side - look.padding * 2 - (look.plain ? 0 : Design.Space.xs * 2) - 1
         var pictures: [Double] = [], texts: [Double] = []
@@ -70,6 +69,12 @@ extension ExplorerCoordinator {
         return .custom(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(max(1, places.height)))) { _ in
             places.tiles.map { NSCollectionLayoutGroupCustomItem(frame: CGRect(x: CGFloat($0.column) * (side + gap), y: $0.top, width: side, height: $0.height)) }
         }
+    }
+    private static let measured = 1_500
+    /// In a long section every tile is equally high: what a picture may take of it, for its width.
+    func roomForPicture(in index: Int) -> CGFloat {
+        guard shown.map.sections.indices.contains(index), shown.map.sections[index].rows.count > Self.measured else { return .infinity }
+        return state.gallery && shown.map.sections[index].info?.kind == .folder ? TileMetrics.folderShare : 1
     }
     /// Photos, GIFs and videos in sections of their own.
     func inGallery(_ kind: FileKind) -> Bool { state.gallery && (kind == .image || kind == .video) }

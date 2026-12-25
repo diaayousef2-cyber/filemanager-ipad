@@ -8,6 +8,7 @@ struct FilePreview: View {
     @State private var draft: TextDraft
     @State private var finding = 0
     @State private var question: Confirmation?
+    @State private var count: String?
     init(file: OpenFile) { self.file = file; _draft = State(initialValue: TextDraft(file)) }
 
     var body: some View {
@@ -27,11 +28,20 @@ struct FilePreview: View {
                                     action: "Save as a Copy", destructive: false) { draft.saveCopy(model) }
         }
         .onDisappear { model.previewDisappeared(file) }
+        .task(id: draft.loaded ? draft.edits : -1) { await countWords() }
+    }
+    /// "120 words, 14 lines", counted when typing pauses.
+    private func countWords() async {
+        guard draft.loaded else { return }
+        do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+        let text = draft.text
+        guard let (words, lines) = try? await BackgroundWork.run({ (try MetadataReader.wordCount(text), try MetadataReader.textShape(text).lines) }), !Task.isCancelled else { return }
+        count = Format.count(words, "word") + ", " + Format.count(lines, "line")
     }
 
     @ViewBuilder private var page: some View {
         switch file.entry.kind {
-        case .text: TextPage(draft: draft)
+        case .text: TextPage(draft: draft, finding: finding)
         case .pdf: PDFPage(file: file, finding: finding)
         case .html: WebPageFile(file: file)
         case .archive: ArchiveView(file: file)
@@ -54,8 +64,11 @@ struct FilePreview: View {
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if file.entry.kind == .pdf { Button("Find", systemImage: "magnifyingglass") { finding += 1 }.keyboardShortcut("f").disabled(large) }
+            if file.entry.kind == .pdf || file.entry.kind == .text {
+                Button("Find", systemImage: "magnifyingglass") { finding += 1 }.keyboardShortcut("f").disabled(file.entry.kind == .pdf ? large : !draft.loaded).accessibilityIdentifier("preview.find")
+            }
             Menu("More", systemImage: "ellipsis") {
+                if let count { Text(count) }
                 ShareOpenedFileButton(entry: file.entry)
                 Button("Get Info", systemImage: "info.circle") { model.sheet = .info([file.entry]) }
             }
@@ -77,12 +90,18 @@ struct FilePreview: View {
 private struct TextPage: View {
     @EnvironmentObject private var model: AppModel
     @Bindable var draft: TextDraft
+    /// Counts the requests to search.
+    let finding: Int
+    @State private var searching = false
     var body: some View {
         if draft.loaded {
             TextEditor(text: $draft.text)
                 .font(.body.monospaced()).scrollContentBackground(.hidden)
                 .contentMargins(.horizontal, Design.Space.m, for: .scrollContent)
                 .disabled(draft.file.entry.inTrash)
+                // The system's own bar, with Replace in its menu.
+                .findNavigator(isPresented: $searching)
+                .onChange(of: finding) { _, _ in searching = true }
                 .accessibilityIdentifier("editor.text")
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if let encoding = draft.encoding, !draft.file.entry.inTrash {
@@ -127,7 +146,7 @@ private struct PDFPage: View {
         FileContents(file: file, read: { try await PDFPresentation.open($0) }) { document in
             switch document {
             case .paged(let document): PrivatePDFReader(document: document)
-            case .native(let opened): PDFReader(document: opened.document, finding: finding)
+            case .native(let opened): PDFReader(document: opened.document, contents: opened.contents, finding: finding)
             }
         }
     }

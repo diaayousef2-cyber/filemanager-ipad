@@ -121,6 +121,37 @@ import FileManagerCore
         XCTAssertEqual(model.visible.map(\.name), ["One"])
     }
 
+    func testNestedAlbumsAreArrangedByHandLikeFolders() async throws {
+        let files = try await save(["x.txt"])
+        model.createAlbum("Outer", parent: nil, adding: files)
+        let outer = try await open("Outer")
+        for name in ["a", "b", "c"] { model.createAlbum(name, parent: outer) }
+        await model.refresh(); try await model.settled()
+        XCTAssertEqual(model.visible.map(\.name), ["a", "b", "c", "x.txt"])
+        let row = { (name: String) in try XCTUnwrap(self.model.visible.first { $0.name == name }).id }
+        model.reorder([try row("c")], before: try row("a")); try await model.settled()
+        XCTAssertEqual(model.visible.map(\.name), ["c", "a", "b", "x.txt"])
+        // It used to spring back as soon as the album was read again.
+        await model.refresh(); try await model.settled()
+        XCTAssertEqual(model.visible.map(\.name), ["c", "a", "b", "x.txt"])
+        model.undo(); await model.refresh(); try await model.settled()
+        XCTAssertEqual(model.visible.map(\.name), ["a", "b", "c", "x.txt"])
+        await model.playlistSave?.value
+    }
+    func testAStandardFolderCanBeCopiedIntoAnAlbumAndAFolder() async throws {
+        let top = try await model.publicStore.list("").map { AppModel.entry($0) }, pictures = try XCTUnwrap(top.first { $0.name == "Pictures" })
+        XCTAssertTrue(pictures.anchor)
+        model.createAlbum("Album", parent: nil); _ = try await open("Album")
+        model.copyToClipboard([pictures], cut: false); model.source.paste(); try await model.settled()
+        XCTAssertEqual(model.playlists.first?.entries.map(\.path), ["Pictures"])
+        model.drop([pictures], on: .folder(.publicFolder("Projects")), copy: true); try await model.settled()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try model.publicStore.fileURL("Projects/Pictures").path))
+        // Moving one is still no way.
+        model.drop([pictures], on: .folder(.publicFolder("Documents")), copy: false); try await model.settled()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try model.publicStore.fileURL("Pictures").path))
+        await model.playlistSave?.value
+    }
+
     func testSmartAlbumsKeepTheOrderOfTheirRules() async throws {
         _ = try await save(["b.txt", "a.txt", "c.txt"])
         var rules = SmartRules(); rules.kinds = ["text"]; rules.sort = .random

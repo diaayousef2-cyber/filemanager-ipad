@@ -175,9 +175,11 @@ extension AppModel {
     }
     /// A slider for the size begins or ends. Meanwhile the list only draws its tiles larger or smaller, and nothing is stored.
     func changeSize(_ began: Bool) {
-        if began { sizing = display.tileSize; return }
+        if began { sizing = display.tileSize; sizingContext = listingContext; return }
         guard let size = sizing else { return }
         sizing = nil
+        // The library locked or another place opened under the finger: it was not asked for there.
+        guard sizingContext == listingContext else { return }
         if display.tileSize != TileSize.settled(size) { display.tileSize = TileSize.settled(size) }
     }
     /// The look of every folder, as one value.

@@ -81,7 +81,7 @@ extension AlbumSource {
             first.append(ItemAction("open", "Open", one.folder ? "folder" : "arrow.up.forward.app") { model.navigate(one) })
             if writable { first.append(ItemAction("rename", "Rename", "pencil") { rename(one) }) }
         }
-        groups.append(ItemActionGroup("open", first + pick("info")))
+        groups.append(ItemActionGroup("open", first + pick("openWindow", "info")))
         groups.append(ItemActionGroup("edit", pick("copy", "cut", "pasteInto", "duplicate")))
         groups.append(ItemActionGroup("place", placing(entries, pick("addToAlbum")) + pick("copyTo", "compress", "extract", "extractTo")))
         if let one, writable, let id, let ref = one.albumRef { groups += looks(one, ref, in: id) }
@@ -96,21 +96,35 @@ extension AlbumSource {
         let model = model
         var groups = actions(on: album, open: false)
         let row = AlbumSource.row(album, in: album.parentID)
-        groups.insert(ItemActionGroup("copy", [ItemAction("copy", "Copy", "doc.on.doc") { model.copyToClipboard([row], cut: false) },
-                                               ItemAction("cut", "Cut", "scissors") { model.copyToClipboard([row], cut: true) }]), at: 1)
-        groups.insert(ItemActionGroup("share", [ItemAction("share", "Share Originals…", "square.and.arrow.up") { model.shareAlbum(id) },
-                                                ItemAction("export", "Export Originals to Files…", "folder.badge.plus") { model.exportAlbum(id) }]), at: groups.count - 1)
+        var copy = [ItemAction("copy", "Copy", "doc.on.doc") { model.copyToClipboard([row], cut: false) },
+                    ItemAction("cut", "Cut", "scissors") { model.copyToClipboard([row], cut: true) }]
+        // Into the album itself, without opening it.
+        if !album.smart, let clipboard = model.clipboard, model.takesClipboard(on: .album(id)), !clipboard.entries.contains(where: { $0.albumID == id }) {
+            copy.append(ItemAction("pasteInto", "Paste into Album", "doc.on.clipboard") {
+                model.drop(clipboard.entries, on: .album(id), copy: clipboard.copy, from: clipboard.vault)
+                if !clipboard.copy { model.clipboard = nil }
+            })
+        }
+        groups.insert(ItemActionGroup("copy", copy), at: 1)
+        groups.insert(ItemActionGroup("share", sharing([row])), at: groups.count - 1)
         return groups
+    }
+    private func sharing(_ rows: [ExplorerEntry]) -> [ItemAction] {
+        let model = model
+        return [ItemAction("share", "Share Originals…", "square.and.arrow.up") { model.withOriginals(of: rows) { $0.share($1) } },
+                ItemAction("export", "Export Originals to Files…", "folder.badge.plus") { model.withOriginals(of: rows) { $0.exportToFiles($1) } }]
     }
     /// Albums, alone or with files among them: only what means the same for both.
     private func mixed(_ entries: [ExplorerEntry], _ albums: [UUID]) -> [ItemActionGroup] {
         let model = model
-        var groups = [ItemActionGroup("edit", [ItemAction("copy", "Copy", "doc.on.doc") { model.copyToClipboard(entries, cut: false) },
+        var groups = [ItemActionGroup("open", [ItemAction("info", "Get Info", "info.circle") { model.withOriginals(of: entries) { $0.sheet = .info($1) } }]),
+                      ItemActionGroup("edit", [ItemAction("copy", "Copy", "doc.on.doc") { model.copyToClipboard(entries, cut: false) },
                                                ItemAction("cut", "Cut", "scissors") { model.copyToClipboard(entries, cut: true) }])]
         if albums.count == entries.count {
             groups.append(ItemActionGroup("place", [ItemAction("duplicate", "Duplicate", "plus.square.on.square") { model.duplicateAlbums(albums, to: id); model.selecting = false },
                                                     ItemAction("moveTo", "Move Albums…", "folder") { model.albumSheet = .moveAlbums(albums) }]))
         }
+        groups.append(ItemActionGroup("share", sharing(entries)))
         return groups + [ItemActionGroup("remove", [ItemAction("remove", albums.count == entries.count ? "Delete Albums" : removal.title, "trash", role: .destructive) { remove(entries) }])]
     }
     private func placing(_ entries: [ExplorerEntry], _ add: [ItemAction]) -> [ItemAction] {

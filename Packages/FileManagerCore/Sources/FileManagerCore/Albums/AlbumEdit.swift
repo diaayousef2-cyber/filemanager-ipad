@@ -56,7 +56,7 @@ public struct AlbumEdit: Equatable, Sendable {
             return true
         }
         return back(\.name) && back(\.parentID) && back(\.appearance) && back(\.entries) && back(\.shortcutStyles) && back(\.cover)
-            && back(\.mode) && back(\.slides) && back(\.rules) && back(\.transition) && back(\.music)
+            && back(\.mode) && back(\.slides) && back(\.rules) && back(\.transition) && back(\.music) && back(\.nested)
     }
     /// Every album lies in one that exists, and none in itself.
     public static func connected(_ albums: [FileAlbum]) -> Bool {
@@ -81,7 +81,7 @@ extension FileAlbum {
         let siblings = Set(albums.filter { $0.parentID == parent }.map { FileNaming.key($0.name) })
         return try originals.map { original in
             var copy = original
-            copy.id = fresh[original.id] ?? UUID()
+            copy.id = fresh[original.id] ?? UUID(); copy.nested = original.nested?.compactMap { fresh[$0] }
             if original.id == id {
                 copy.parentID = parent
                 copy.name = try FileNaming.unique(original.name, folder: true) { siblings.contains(FileNaming.key($0)) }

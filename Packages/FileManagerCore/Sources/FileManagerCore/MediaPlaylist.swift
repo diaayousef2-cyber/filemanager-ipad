@@ -191,6 +191,8 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
     public var rules: SmartRules?
     public var transition: SlideshowTransition?
     public var music: PlaylistReference?
+    /// The albums inside it as they were arranged by hand; nil: by name.
+    public var nested: [UUID]?
     public init(name: String, id: UUID = UUID(), parentID: UUID? = nil, mode: PlaylistMode = .once, slides: Double = 6, entries: [PlaylistReference] = [], rules: SmartRules? = nil) {
         self.id = id; self.name = name; self.parentID = parentID; self.mode = mode; self.slides = slides; self.entries = entries; self.rules = rules
     }
@@ -272,6 +274,20 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
             for i in styles.indices where styles[i].artwork?.source == old { styles[i].artwork?.source = replacement; changed = true }
             if changed { shortcutStyles = styles }
         }
+    }
+    /// The albums directly in `parent`, in the order it was given by hand. Those that came later follow by name.
+    public static func nested(in parent: UUID?, of albums: [Self]) -> [Self] {
+        let places = Dictionary((parent.flatMap { id in albums.first { $0.id == id }?.nested } ?? []).enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return albums.filter { $0.parentID == parent }.sorted { a, b in
+            let left = places[a.id] ?? .max, right = places[b.id] ?? .max
+            return left == right ? a.name.localizedStandardCompare(b.name) == .orderedAscending : left < right
+        }
+    }
+    /// Keeps an order given by hand; one that is by name anyway needs no list.
+    public static func arrange(nested order: [UUID], in parent: UUID, of albums: inout [Self]) {
+        guard let place = albums.firstIndex(where: { $0.id == parent }) else { return }
+        albums[place].nested = nil
+        if nested(in: parent, of: albums).map(\.id) != order { albums[place].nested = order }
     }
     public static func descendants(of root: UUID, in albums: [Self]) -> Set<UUID> {
         let children = Dictionary(grouping: albums, by: \.parentID)
@@ -391,7 +407,7 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
         if let current = music { music = move(current) }
     }
     public static func validate(_ lists: [Self], privateMode: Bool) throws {
-        guard lists.count <= 10_000, Set(lists.map(\.id)).count == lists.count,
+        guard lists.count <= 10_000, lists.allSatisfy({ $0.nested?.count ?? 0 <= 10_000 }), Set(lists.map(\.id)).count == lists.count,
               lists.reduce(0, { $0 + $1.entries.count }) <= 500_000 else { throw FMError.tooLarge }
         let parents = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0.parentID) })
         func check(_ reference: PlaylistReference) throws {

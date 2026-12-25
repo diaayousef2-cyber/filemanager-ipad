@@ -7,7 +7,8 @@ import FileManagerCore
 /// without eagerly copying a large public PDF through a bounded Data buffer.
 final class OpenedPDF: @unchecked Sendable {
     let document: PDFDocument
-    private init(_ document: PDFDocument) { self.document = document }
+    let contents: [PDFChapter]
+    private init(_ document: PDFDocument) { self.document = document; contents = PDFChapter.all(in: document) }
     static func load(_ file: OpenFile) async throws -> OpenedPDF {
         try await BackgroundWork.run {
             try Task.checkCancellation()
@@ -17,6 +18,43 @@ final class OpenedPDF: @unchecked Sendable {
             guard let document else { throw FMError.unsupported("This PDF cannot be opened.") }
             return OpenedPDF(document)
         }
+    }
+}
+
+/// A line of a PDF's own table of contents.
+struct PDFChapter: Sendable, Equatable {
+    let title: String, page: Int, depth: Int
+    static let limit = 3_000
+    static func all(in document: PDFDocument) -> [Self] {
+        var found: [Self] = []
+        func add(_ outline: PDFOutline, _ depth: Int) {
+            guard depth < 16 else { return }
+            for index in 0..<outline.numberOfChildren where found.count < limit {
+                guard let child = outline.child(at: index) else { continue }
+                if let page = child.destination?.page ?? (child.action as? PDFActionGoTo)?.destination.page {
+                    let number = document.index(for: page), title = (child.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if number != NSNotFound, !title.isEmpty { found.append(Self(title: title, page: number + 1, depth: depth)) }
+                }
+                add(child, depth + 1)
+            }
+        }
+        if let root = document.outlineRoot { add(root, 0) }
+        return found
+    }
+    /// The same from Core Graphics, for private files that are read page by page.
+    static func all(in document: CGPDFDocument) -> [Self] {
+        var found: [Self] = []
+        func add(_ entry: [String: Any], _ depth: Int) {
+            for child in entry[kCGPDFOutlineChildren as String] as? [[String: Any]] ?? [] where found.count < limit && depth < 16 {
+                if let page = child[kCGPDFOutlineDestination as String] as? Int, (1...max(1, document.numberOfPages)).contains(page),
+                   let title = (child[kCGPDFOutlineTitle as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                    found.append(Self(title: title, page: page, depth: depth))
+                }
+                add(child, depth + 1)
+            }
+        }
+        if let root = document.outline as? [String: Any] { add(root, 0) }
+        return found
     }
 }
 

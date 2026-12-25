@@ -47,7 +47,7 @@ private struct SelectionActions: View {
                 if model.destination == .trash {
                     IconButton("Restore", symbol: "arrow.uturn.backward") { model.restore(model.selectedEntries) }
                 } else {
-                    IconButton("Share", symbol: "square.and.arrow.up") { model.share(files) }
+                    IconButton("Share", symbol: "square.and.arrow.up") { model.withOriginals(of: model.selectedEntries) { $0.share($1) } }
                     IconButton("Copy", symbol: "doc.on.doc") { model.copyToClipboard(model.selectedEntries, cut: false) }
                     IconButton("Cut", symbol: "scissors") { model.copyToClipboard(model.selectedEntries, cut: true) }.disabled(summary.anchors)
                 }
@@ -63,8 +63,6 @@ private struct SelectionActions: View {
             if let next = try? await BackgroundWork.run({ try SelectionSummary.of(ids, in: listing) }), !Task.isCancelled { summary = next }
         }
     }
-    /// Albums among the rows have nothing of their own to share.
-    private var files: [ExplorerEntry] { model.selectedEntries.filter { $0.albumID == nil } }
 }
 private struct SelectionMenu: View {
     @EnvironmentObject private var model: AppModel

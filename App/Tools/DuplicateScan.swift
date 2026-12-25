@@ -361,8 +361,11 @@ private actor DuplicateVisualMatcher {
     // A row can open while user-metadata inspection is awaiting storage. A live
     // document or player is a keeper even if its own metadata is otherwise plain.
     private func openIDs(_ model: AppModel) -> Set<String> {
-        var ids = Set(model.stage.items.values.map { $0.file.entry.id })
-        if let entry = model.opened?.entry { ids.insert(entry.id) }
+        var ids = Set<String>()
+        for window in model.center.openWindows where window === model || window.inVault == model.inVault {
+            ids.formUnion(window.stage.items.values.map { $0.file.entry.id })
+            if let entry = window.opened?.entry { ids.insert(entry.id) }
+        }
         return ids
     }
     private func check(_ model: AppModel, session: FileInteractionSession, token: UUID) throws {

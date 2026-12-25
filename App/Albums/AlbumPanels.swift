@@ -93,14 +93,15 @@ extension AppModel {
             self.showToast(count == 0 ? "No moved originals were found" : "Found " + Format.count(count, "original") + " again", symbol: "link")
         }
     }
-    func shareAlbum(_ id: UUID) { withOriginals(of: id) { $0.share($1) } }
-    func exportAlbum(_ id: UUID) { withOriginals(of: id) { $0.exportToFiles($1) } }
-    private func withOriginals(of id: UUID, _ action: @escaping @MainActor (AppModel, [ExplorerEntry]) -> Void) {
-        let origin = fileInteractionSession
+    /// Rows as files: albums among them stand for everything in them, each original once.
+    func withOriginals(of rows: [ExplorerEntry], _ action: @escaping @MainActor (AppModel, [ExplorerEntry]) -> Void) {
+        let albums = rows.compactMap(\.albumID), origin = fileInteractionSession
+        guard !albums.isEmpty else { action(self, rows); return }
         attempt {
-            let entries = try await self.albumOriginals(id)
+            var entries = rows.filter { $0.albumID == nil }, seen = Set(entries.map(\.id))
+            for id in albums { entries += try await self.albumOriginals(id).filter { seen.insert($0.id).inserted } }
             guard origin == self.fileInteractionSession else { return }
-            guard !entries.isEmpty else { throw FMError.unsupported("This album holds no files.") }
+            guard !entries.isEmpty else { throw FMError.unsupported(albums.count == 1 ? "This album holds no files." : "These albums hold no files.") }
             action(self, entries)
         }
     }

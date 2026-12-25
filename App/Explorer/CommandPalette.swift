@@ -163,7 +163,7 @@ struct CommandPalette: View {
             Self(id: "refresh", title: "Refresh", symbol: "arrow.clockwise", suggested: false) { Task { await m.refresh() } }
         ]
         if source.abilities.contains(.group) {
-            list.append(Self(id: "group", title: display.grouped ? "Stop Grouping by Kind" : "Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2", suggested: false) { m.display.grouped.toggle() })
+            list.append(Self(id: "grouping", title: display.grouped ? "Stop Grouping by Kind" : "Group by Kind", symbol: "square.grid.3x1.below.line.grid.1x2", suggested: false) { m.display.grouped.toggle() })
         }
         list += source.sortKeys.map { key in Self(id: "sort." + key.rawValue, title: "Sort by " + source.sortTitle(key), symbol: key.symbol, suggested: false) { m.display.sort = key } }
         return list
