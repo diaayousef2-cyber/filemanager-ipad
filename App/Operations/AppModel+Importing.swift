@@ -17,7 +17,12 @@ extension AppModel {
     /// Puts what a job made into an album.
     func arrival(in album: UUID?) -> JobReceiver? {
         guard let album else { return nil }
-        return { [weak self] ids in await self?.joinAlbum(ids, album) ?? [] }
+        // Capture the destination shelf, not whichever library happens to be visible when the copy finishes.
+        let destination = shelf, session = destination.privately ? privateAlbumSession : nil
+        return { [weak self, weak destination] ids, witnesses in
+            guard let self, let destination else { return [] }
+            return await self.joinAlbum(ids, album, witnesses: witnesses, in: destination, session: session)
+        }
     }
 
     /// Imports files and folders, asking once about names already in the folder. `cleanup`

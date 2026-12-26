@@ -13,7 +13,7 @@ extension AppModel {
     func startJob(_ title: String, symbol: String = "gearshape.2", weight: FileJob.Weight = .heavy, onError: (@MainActor (Error) -> Void)? = nil,
                   cleanup: (@MainActor () -> Void)? = nil, _ action: @escaping @MainActor (FileJob) async throws -> Void) -> FileJob {
         let privateMode = inVault, token = epoch
-        let job = FileJob(title: title, symbol: symbol, privateLibrary: privateMode, weight: weight)
+        let job = FileJob(title: title, symbol: symbol, privateLibrary: privateMode, weight: weight, origin: fileInteractionSession)
         operations.start(job, body: { job in
             guard token == self.epoch || !privateMode else { throw CancellationError() }
             try await action(job)

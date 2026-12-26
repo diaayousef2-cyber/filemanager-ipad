@@ -142,19 +142,25 @@ extension AppModel {
         changeAlbum(id, said: "Added " + Format.count(added, "item") + " to “" + album.name + "”") { $0 = filled }
     }
     /// Puts what a job just made into an album, by path or private identifier. Returns the change for the job's Undo.
-    func joinAlbum(_ ids: [String], _ id: UUID) async -> [ReversibleChange] {
-        let origin = fileInteractionSession, store = publicStore, privately = inVault
+    func joinAlbum(_ ids: [String], _ id: UUID, witnesses: [String: PublicFileIdentity],
+                   in shelf: LibraryShelf, session: UUID?) async -> [ReversibleChange] {
+        let privately = shelf.privately
+        func available() -> Bool { !shelf.closed && (!privately || (session != nil && privateAlbumSession == session)) }
+        guard available() else { return [] }
+        // The publication receipt is definitive. A same-name file installed by Files
+        // between publishing and delivery must never become the original of this album row.
         let refs = (try? await BackgroundWork.run {
             ids.compactMap { id -> PlaylistReference? in
                 if privately { return UUID(uuidString: id).map { PlaylistReference(item: $0) } }
-                guard let url = try? store.fileURL(id), let identity = PublicFileIdentity.read(url) else { return nil }
-                return PlaylistReference(path: id, identity: identity)
+                return witnesses[id].map { PlaylistReference(path: id, identity: $0) }
             }
         }) ?? []
-        guard origin == fileInteractionSession, !refs.isEmpty else { return [] }
-        let old = playlists
-        editAlbums(undoable: false) { albums in if let place = albums.firstIndex(where: { $0.id == id }) { albums[place].add(refs) } }
-        return playlists == old ? [] : [.albums(AlbumEdit.between(old, playlists))]
+        guard available(), !refs.isEmpty, let index = shelf.albums.firstIndex(where: { $0.id == id && !$0.smart }) else { return [] }
+        let old = shelf.albums
+        var next = old
+        guard next[index].add(refs) > 0 else { return [] }
+        savePlaylists(next, in: shelf)
+        return shelf.albums == next ? [.albums(AlbumEdit.between(old, next))] : []
     }
     func renameAlbumItem(_ ref: PlaylistReference, in id: UUID, to name: String?) {
         let value = name?.trimmingCharacters(in: .whitespacesAndNewlines)

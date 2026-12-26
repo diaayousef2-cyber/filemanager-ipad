@@ -8,10 +8,10 @@ import FileManagerCore
     private let action: String
     private let origin: FileInteractionSession
     private var changes: [ReversibleChange] = []
-    private var witnesses: [String: PublicFileIdentity] = [:]
+    private(set) var witnesses: [String: PublicFileIdentity] = [:]
     private var step: UUID?
     private var closed = false
-    init(_ model: AppModel, _ action: String) { self.model = model; self.action = action; origin = model.fileInteractionSession }
+    init(_ model: AppModel, _ action: String) { self.model = model; self.action = action; origin = JobContext.job?.origin ?? model.fileInteractionSession }
 
     /// The library the job began in is still the one it belongs to.
     var valid: Bool { !origin.privateMode || model.fileInteractionSession == origin }
@@ -77,7 +77,7 @@ import FileManagerCore
 
 /// Told which items a job made (paths, or private identifiers), also after it stopped halfway. What it changes
 /// itself becomes part of the job's Undo.
-typealias JobReceiver = @MainActor ([String]) async -> [ReversibleChange]
+typealias JobReceiver = @MainActor ([String], [String: PublicFileIdentity]) async -> [ReversibleChange]
 
 extension AppModel {
     /// Hands over what arrived and closes the ledger. `kept` is true when the receiver did something with it.
@@ -85,7 +85,7 @@ extension AppModel {
         var kept = false
         if let arrival, !arrived.isEmpty, ledger.valid {
             // The items are there, whether or not the job was cancelled meanwhile.
-            let changes = await Task { await arrival(arrived) }.value
+            let changes = await Task { await arrival(arrived, ledger.witnesses) }.value
             for change in changes { ledger.add(change); kept = kept || !change.isEmpty }
         }
         return (ledger.record(), kept)

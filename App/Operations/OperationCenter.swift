@@ -21,6 +21,8 @@ enum JobContext {
     let title: String
     let symbol: String
     let privateLibrary: Bool
+    /// The library that accepted this command, before a queued public worker can change windows or realms.
+    let origin: FileInteractionSession?
     let weight: Weight
     let started = Date()
     @Published fileprivate(set) var state = State.waiting
@@ -51,7 +53,8 @@ enum JobContext {
     fileprivate var task: Task<Void, Never>?
     nonisolated let sink: ProgressSink
 
-    init(title: String, symbol: String, privateLibrary: Bool, weight: Weight) {
+    init(title: String, symbol: String, privateLibrary: Bool, weight: Weight, origin: FileInteractionSession? = nil) {
+        self.origin = origin
         self.title = title; self.symbol = symbol; self.privateLibrary = privateLibrary; self.weight = weight
         sink = ProgressSink()
         sink.target = self

@@ -191,7 +191,7 @@ extension AppModel {
     }
     private func replay(_ step: UndoStep, undoing: Bool) {
         if replayAlbums(step, undoing: undoing) { return }
-        let privateMode = step.privateLibrary, session = privateAlbumSession, origin = fileInteractionSession, before = history.replaying
+        let privateMode = step.privateLibrary, session = privateAlbumSession, origin = fileInteractionSession, before = history.replaying, targetShelf = shelf
         history.replaying = startJob((undoing ? "Undo " : "Redo ") + step.action, symbol: undoing ? "arrow.uturn.backward" : "arrow.uturn.forward", weight: .light, onError: { [weak self] error in
             self?.notice = "“" + (undoing ? "Undo " : "Redo ") + step.action + "” could not be completed. " + FileJob.message(error)
                 + (Self.stopsJob(error) ? "" : " Choose it again to leave out what changed since.")
@@ -204,14 +204,14 @@ extension AppModel {
             do {
                 for change in units {
                     try Task.checkCancellation()
-                    do { opposite.append(try await self.reverse(change, job: job, identities: step.publicIDs, session: session, receipts: &receipts)) }
+                    do { opposite.append(try await self.reverse(change, job: job, identities: step.publicIDs, session: session, shelf: targetShelf, receipts: &receipts)) }
                     catch {
                         if !step.refused || Self.stopsJob(error) { throw error }
                         let parts = change.single
                         if parts.count < 2 { job.fail(change.name, error) }
                         // One file of a hundred changed since: the others still go back.
                         for part in parts where parts.count > 1 {
-                            do { opposite.append(try await self.reverse(part, job: job, identities: step.publicIDs, session: session, receipts: &receipts)) }
+                            do { opposite.append(try await self.reverse(part, job: job, identities: step.publicIDs, session: session, shelf: targetShelf, receipts: &receipts)) }
                             catch { if Self.stopsJob(error) { throw error }; job.fail(part.name, error) }
                         }
                     }
@@ -219,7 +219,7 @@ extension AppModel {
                     job.step(nil, done: completed, of: units.count)
                 }
             } catch {
-                if origin == self.fileInteractionSession {
+                if !privateMode || origin == self.fileInteractionSession {
                     self.history.pushOpposite(of: step, undoing: undoing, changes: opposite, publicIDs: receipts)
                     let pending = UndoStep(action: step.action, privateLibrary: privateMode, changes: Array(units[completed...].reversed()), publicIDs: step.publicIDs,
                                            refused: step.refused || !Self.stopsJob(error))
@@ -227,9 +227,10 @@ extension AppModel {
                 }
                 throw error
             }
-            guard origin == self.fileInteractionSession else { return }
+            guard !privateMode || origin == self.fileInteractionSession else { return }
             self.history.pushOpposite(of: step, undoing: undoing, changes: opposite, publicIDs: receipts)
             job.outcome = undoing ? "Undone" : "Done again"
+            guard origin == self.fileInteractionSession, !self.windowClosed else { return }
             guard job.failures.isEmpty else { self.showToast("What changed since was left as it is.", symbol: "exclamationmark.triangle"); return }
             self.showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
         }
@@ -256,7 +257,7 @@ extension AppModel {
         return true
     }
     /// Performs the opposite of `change` and returns the change that reverses that.
-    private func reverse(_ change: ReversibleChange, job: FileJob, identities: [String: PublicFileIdentity], session: UUID?, receipts: inout [String: PublicFileIdentity]) async throws -> ReversibleChange {
+    private func reverse(_ change: ReversibleChange, job: FileJob, identities: [String: PublicFileIdentity], session: UUID?, shelf: LibraryShelf, receipts: inout [String: PublicFileIdentity]) async throws -> ReversibleChange {
         func checked(_ path: String) throws -> PublicFileIdentity {
             guard let id = identities[path], PublicFileIdentity.read(try publicStore.fileURL(path)) == id else { throw FMError.conflict }
             return id
@@ -324,10 +325,11 @@ extension AppModel {
             return .vaultToned(tones.map { .init(id: $0.id, from: $0.to, to: $0.from) })
         case .albums(let edits):
             // Beside files, an album that was changed since must not hold them back.
-            guard let back = AlbumEdit.undoing(edits, in: playlists) else {
+            guard !shelf.closed, let back = AlbumEdit.undoing(edits, in: shelf.albums) else {
                 job.fail("Album", FMError.unsupported("The album was changed again since, so it stays as it is.")); return .albums([])
             }
-            savePlaylists(back)
+            savePlaylists(back, in: shelf)
+            guard shelf.albums == back else { throw FMError.conflict }
             return .albums(edits.map(\.reversed))
         }
     }

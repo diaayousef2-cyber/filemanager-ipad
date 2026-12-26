@@ -83,7 +83,7 @@ extension AppModel {
     /// based on the latest in-memory state, not a stale disk completion. Writes
     /// are serialized; the vault actor also requires the exact open-session token.
     func savePlaylists(_ next: [FileAlbum]) { savePlaylists(next, in: shelf) }
-    private func savePlaylists(_ next: [FileAlbum], in shelf: LibraryShelf) {
+    func savePlaylists(_ next: [FileAlbum], in shelf: LibraryShelf) {
         guard !shelf.loadFailed else { notice = "Saved albums could not be verified; nothing was overwritten."; return }
         guard next != shelf.albums, !shelf.closed else { return }
         // Nothing read yet to add this to: say so rather than dropping it.
