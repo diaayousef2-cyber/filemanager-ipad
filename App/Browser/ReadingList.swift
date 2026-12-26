@@ -13,6 +13,10 @@ import FileManagerCore
     private(set) var ready = false
     /// Why the list could not be opened. It is then left as it is on the disk.
     private(set) var problem: String?
+    /// A failed catalog write or cleanup can be retried without closing the list.
+    private(set) var saveProblem: String?
+    /// A search only needs repeating when membership or searchable content changes, never on progress ticks.
+    private(set) var searchRevision: UInt64 = 0
     /// Just deleted, while Undo still brings it back.
     private(set) var removed: [ReadingShelf.Removed] = []
 
@@ -21,11 +25,17 @@ import FileManagerCore
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var writing: Task<Void, Never>?
     @ObservationIgnored private var dirty = false
+    /// Tombstones in the last *successful* catalog write, not merely the in-memory shelf.
+    @ObservationIgnored private var durableDiscarded: Set<UUID> = []
+    @ObservationIgnored private var cleanup: Task<Void, Never>?
+    @ObservationIgnored private var textCacheGeneration: UInt64 = 0
     @ObservationIgnored private var written: Data?
     @ObservationIgnored private var queue: [Job] = []
     @ObservationIgnored private var runner: Task<Void, Never>?
     /// Publication must finish together with its catalog update. Closing need not wait for a website.
     @ObservationIgnored private var publishing: Task<Void, Error>?
+    @ObservationIgnored private var publishingID: UUID?
+    @ObservationIgnored private var editions: [UUID: UInt64] = [:]
     @ObservationIgnored private var undoTimer: Task<Void, Never>?
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var closed = false
@@ -69,9 +79,9 @@ import FileManagerCore
                 catch is DecodingError { try await store.setListAside(); changed = true }
             }
             let pages = try await store.pages()
-            // Undo is over for what was deleted the last time.
+            // Undo from a previous process is over. Defer physical cleanup until the catalog opens:
+            // a disk error removing one old packet must not hide the remaining reading list.
             let gone = next.discarded
-            if !gone.isEmpty { try await store.remove(gone); next.forget(gone); changed = true }
             // Pages the list does not know, or does not know to be saved: it was damaged, or a page was saved and the list was not.
             let strangers = pages.subtracting(next.entries.filter(\.saved).map(\.id)).subtracting(gone)
             if !strangers.isEmpty { next.adopt(try await store.entries(of: strangers)); changed = true }
@@ -83,8 +93,10 @@ import FileManagerCore
                 }
             }
             guard !closing, !closed else { return }
-            shelf = next; ready = true; written = data
+            shelf = next; ready = true; written = data; durableDiscarded = gone
+            searchRevision &+= 1
             if changed { write() }
+            startCleanup()
         } catch {
             guard !closed, !Task.isCancelled else { return }
             problem = "It is left as it is. " + error.localizedDescription
@@ -107,9 +119,14 @@ import FileManagerCore
                         return try encoder.encode(now)
                     }
                     if data != written { try await store.saveList(data); written = data }
+                    guard !closed else { break }
+                    durableDiscarded = now.discarded
+                    saveProblem = nil
+                    startCleanup()
                 } catch {
-                    // Kept in memory; the next change tries again.
-                    if !closed { model?.told.error = "The reading list could not be saved: " + error.localizedDescription }
+                    // Keep both the previous on-disk catalog and every packet it still references.
+                    // An explicit retry (or the next change) tries again; do not spin on a full disk.
+                    if !closed { dirty = true; saveProblem = "The reading list could not be saved. " + error.localizedDescription }
                     break
                 }
             }
@@ -118,17 +135,25 @@ import FileManagerCore
         }
     }
 
+    func retryPendingSave() {
+        guard ready, !closing, !closed else { return }
+        if dirty { write() } else { startCleanup() }
+    }
+
     // MARK: Adding
 
     /// `tab`: where the page is open. It is then taken from there, with the sign-in it has, and not loaded again.
-    func add(_ url: URL, title: String, tab: UUID? = nil, session: UUID) {
+    func add(_ url: URL, title: String, tab: UUID? = nil, session: UUID, accepted: @escaping @MainActor () -> Void = {}) {
         guard let model, model.browsingAvailable, BrowserModel.allowed(url), !closing, !closed else { return }
         Task {
             await prepare()
             guard ready, !closing, !closed else { if let problem { model.told.error = "The reading list could not be opened. " + problem }; return }
+            guard model.browsingAvailable, model.profile(session) != nil else { return }
             do {
                 let entry = try shelf.add(address: url.absoluteString, title: title)
+                searchRevision &+= 1
                 write()
+                accepted()
                 if !entry.saved && progress[entry.id] == nil { start(Job(id: entry.id, url: url, session: session, tab: tab)) }
             } catch { model.told.error = error.localizedDescription }
         }
@@ -203,8 +228,11 @@ import FileManagerCore
     /// A synchronous teardown can clear all volatile state; an empty shelf then is NOT a deletion.
     func publish(_ packet: ReadingPacket) async throws {
         let id = packet.entry.id
+        while let pending = publishing { _ = try? await pending.value }
         guard !closing, !closed, shelf[id] != nil else { return }
+        editions[id, default: 0] &+= 1
         let task = Task {
+            defer { publishing = nil; publishingID = nil }
             try await store.publish(packet)
             guard !closed else { return }
             thumbnails.removeObject(forKey: id as NSUUID); forgetText(id)
@@ -212,14 +240,14 @@ import FileManagerCore
                 if !shelf.discarded.contains(id) { try await store.remove([id]) }
                 return
             }
+            searchRevision &+= 1
             if shelf.update(id, { now in
                 var new = packet.entry
                 new.added = now.added; new.read = now.read; new.position = now.position
                 now = new
             }) { write() }
         }
-        publishing = task
-        defer { publishing = nil }
+        publishing = task; publishingID = id
         try await task.value
     }
 
@@ -232,12 +260,14 @@ import FileManagerCore
     }
 
     func delete(_ ids: Set<UUID>) {
+        guard !closing, !closed, shelf.entries.contains(where: { ids.contains($0.id) }) else { return }
         finishDeleting()
         let gone = shelf.remove(ids)
         guard !gone.isEmpty else { return }
         for job in queue where ids.contains(job.id) { progress[job.id] = nil }
         queue.removeAll { ids.contains($0.id) }
         removed = gone
+        searchRevision &+= 1
         write()
         undoTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
@@ -245,26 +275,65 @@ import FileManagerCore
         }
     }
     func undoDelete() {
+        guard !removed.isEmpty, !closing, !closed else { return }
+        searchRevision &+= 1
         undoTimer?.cancel(); undoTimer = nil
         shelf.restore(removed); removed = []
         for entry in shelf.entries where !entry.saved && entry.failure == nil && progress[entry.id] == nil { shelf.update(entry.id) { $0.failure = "Saving was interrupted." } }
         write()
     }
-    /// The files of deleted pages go once nobody can want them back.
+    /// Expire the UI offer now. Physical removal waits for proof on disk that the page was deleted.
     func finishDeleting() {
         undoTimer?.cancel(); undoTimer = nil; removed = []
-        let gone = shelf.discarded
-        guard !gone.isEmpty, !closed else { return }
-        Task {
-            do { try await store.remove(gone) } catch { return } // They are tried again when the list opens the next time.
-            guard !closed else { return }
-            shelf.forget(gone); write()
+        startCleanup()
+    }
+    private var toClean: Set<UUID> {
+        durableDiscarded.intersection(shelf.discarded).subtracting(removed.map(\.entry.id))
+    }
+    private func startCleanup() {
+        guard !closing, !closed, cleanup == nil, !toClean.isEmpty else { return }
+        cleanup = Task {
+            defer { cleanup = nil }
+            while !closed, !closing {
+                let gone = toClean
+                guard !gone.isEmpty else { return }
+                do {
+                    try await store.remove(gone)
+                } catch {
+                    if !closed { saveProblem = "Some deleted pages could not be removed from storage. " + error.localizedDescription }
+                    return
+                }
+                guard !closed else { return }
+                shelf.forget(gone)
+                for id in gone { thumbnails.removeObject(forKey: id as NSUUID); forgetText(id); editions[id] = nil }
+                write()
+            }
         }
     }
 
     // MARK: Reading
 
     func file(_ id: UUID, _ name: String) async throws -> Data { try await store.file(id, name) }
+
+    /// Read one published edition, not an old body with a replacement's searchable text.
+    /// Unrelated catalog edits do not invalidate this read. At most one retry, never a polling loop.
+    func document(_ id: UUID, stillWanted: () -> Bool) async throws -> (ReadingEntry, Data, String) {
+        for _ in 0..<2 {
+            if publishingID == id { _ = try? await publishing?.value }
+            try Task.checkCancellation()
+            guard !closing, !closed, stillWanted(), let entry = shelf[id], entry.saved else { throw CancellationError() }
+            let edition = editions[id]
+            let body = try await file(id, ReadingPacket.bodyFile)
+            try Task.checkCancellation()
+            guard !closing, !closed, stillWanted(), shelf[id]?.saved == true else { throw CancellationError() }
+            guard editions[id] == edition, publishingID != id else { continue }
+            let data = try await file(id, ReadingPacket.textFile)
+            try Task.checkCancellation()
+            guard !closing, !closed, stillWanted(), shelf[id]?.saved == true else { throw CancellationError() }
+            if editions[id] == edition, publishingID != id { return (entry, body, String(decoding: data, as: UTF8.self)) }
+        }
+        throw FMError.unsupported("This saved page is being updated. Try opening it again.")
+    }
 
     func opened(_ entry: UUID, in reader: UUID, position: @escaping () -> Double?) { readers[reader] = (entry, position) }
     /// The place is read at once, for the page is going; the list changes a moment later, for SwiftUI may be taking the page
@@ -308,13 +377,17 @@ import FileManagerCore
     }
     private func text(of id: UUID) async -> String? {
         if let known = texts[id] { return known }
-        guard let data = try? await store.file(id, ReadingPacket.textFile), !closed else { return nil }
+        let generation = textCacheGeneration, revision = searchRevision
+        guard let data = try? await store.file(id, ReadingPacket.textFile), !closed, !Task.isCancelled,
+              textCacheGeneration == generation, searchRevision == revision else { return nil }
+        if let known = texts[id] { return known }
         let text = String(decoding: data, as: UTF8.self)
-        if textBytes + data.count <= Self.textBudget { texts[id] = text; textBytes += data.count }
+        let cost = text.utf8.count
+        if cost <= Self.textBudget - textBytes { texts[id] = text; textBytes += cost }
         return text
     }
     private func forgetText(_ id: UUID) { if let text = texts.removeValue(forKey: id) { textBytes -= text.utf8.count } }
-    func forgetTexts() { texts = [:]; textBytes = 0 }
+    func forgetTexts() { textCacheGeneration &+= 1; texts = [:]; textBytes = 0 }
 
     // MARK: Closing
 
@@ -328,6 +401,7 @@ import FileManagerCore
     func finishClosing() async {
         beginClosing()
         _ = try? await publishing?.value
+        await cleanup?.value
         await writing?.value
         close()
     }
@@ -336,6 +410,6 @@ import FileManagerCore
         loading?.cancel(); runner?.cancel(); undoTimer?.cancel()
         queue = []; readers = [:]; places = [:]; progress = [:]; removed = []
         thumbnails.removeAllObjects(); forgetTexts()
-        shelf = ReadingShelf(); ready = false; written = nil
+        shelf = ReadingShelf(); ready = false; written = nil; durableDiscarded = []; editions = [:]; saveProblem = nil
     }
 }

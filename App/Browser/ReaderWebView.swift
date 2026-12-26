@@ -33,10 +33,18 @@ struct ReaderWebView: UIViewRepresentable {
             webView.callAsyncJavaScript("scrollTo(0, part * Math.max(0, document.documentElement.scrollHeight - innerHeight));", arguments: ["part": part], in: nil, in: .defaultClient) { [weak self] _ in self?.ready = true }
         }
 
+        /// Offline HTML is loaded with a nil base URL. Only its local document may navigate on its own;
+        /// saved pictures go through WKURLSchemeHandler, never through an outbound navigation.
+        static func allowsPresentation(at url: URL?, kind: WKNavigationType, saved: Bool) -> Bool {
+            guard let url else { return false }
+            if saved { return url.absoluteString == "about:blank" || url.absoluteString.hasPrefix("about:blank#") }
+            return url.absoluteString == "about:blank" || kind == .other
+        }
+
         /// Links leave Reader and open in the tab (with ⌘ or a middle click, in a new tab).
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
             guard action.navigationType == .linkActivated, let url = action.request.url else {
-                return (action.request.url?.absoluteString == "about:blank" || action.navigationType == .other ? .allow : .cancel, preferences)
+                return (Self.allowsPresentation(at: action.request.url, kind: action.navigationType, saved: saved) ? .allow : .cancel, preferences)
             }
             if BrowserModel.allowed(url), let model {
                 if action.modifierFlags.contains(.command) { model.openInNewTab(url, background: true) }

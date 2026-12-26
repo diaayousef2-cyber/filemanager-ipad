@@ -128,6 +128,8 @@ import FileManagerCore
     var globallyMuted = false
     /// Made when it is first asked for (use `reading`).
     var readingList: ReadingList?
+    /// The last explicit open of an offline page in this window owns the eventual result.
+    var savedOpening: (request: UUID, task: Task<Void, Never>)?
     /// What was typed and chosen from the suggestions, until the page chosen has its visit.
     var pendingChoice: (typed: String, address: String, session: UUID)?
     // Lazily created, ephemeral transport shared only within this browser. Cookie

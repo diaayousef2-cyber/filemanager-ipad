@@ -25,6 +25,7 @@ struct ReadingListPanel: View {
     var body: some View {
         PanelSheet("Reading List", size: .large, onClose: close) {
             content
+                .safeAreaInset(edge: .top, spacing: 0) { saveNotice }
                 .searchable(text: $query, prompt: "Search titles and texts").searchBeforeDone()
                 .toolbar { ToolbarItem(placement: .topBarTrailing) { menu } }
         }
@@ -32,11 +33,11 @@ struct ReadingListPanel: View {
         .sheet(isPresented: $choosing) { ReadingTabChooser(model: model) { choosing = false } }
         .confirmation($asked)
         .task { await reading.prepare() }
-        .task(id: SearchKey(text: query, count: reading.shelf.entries.count)) { await search() }
-        .onDisappear { reading.forgetTexts(); reading.finishDeleting() }
+        .task(id: SearchKey(text: query, revision: reading.searchRevision)) { await search() }
+        .onDisappear { reading.forgetTexts() }
     }
 
-    private struct SearchKey: Hashable { let text: String, count: Int }
+    private struct SearchKey: Hashable { let text: String, revision: UInt64 }
     private func search() async {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { found = nil; return }
         do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
@@ -52,6 +53,17 @@ struct ReadingListPanel: View {
         else { list }
     }
 
+    @ViewBuilder private var saveNotice: some View {
+        if let issue = reading.saveProblem {
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.m) {
+                Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                Text(issue).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                Button("Retry", action: reading.retryPendingSave).rowAction().accessibilityIdentifier("reading.retryCatalog")
+            }
+            .foregroundStyle(.primary).padding(Design.Space.m).background(.regularMaterial)
+        }
+    }
+
     private var list: some View {
         let shown = entries
         return CardList(tint: Self.tint) {
@@ -65,7 +77,7 @@ struct ReadingListPanel: View {
             } footer: { if !shown.isEmpty, found == nil { footer } }
         }
         .listStyle(.insetGrouped)
-        .motion(value: shown.map(\.id))
+        .motion(value: reading.searchRevision)
         .motion(value: filter)
         .overlay { if shown.isEmpty { nothing } }
     }
@@ -87,14 +99,20 @@ struct ReadingListPanel: View {
     }
 
     private func row(_ entry: ReadingEntry) -> some View {
-        Button { open(entry) } label: { ReadingRow(reading: reading, icons: model.icons, entry: entry, progress: reading.progress[entry.id]) { reading.save(entry.id, session: model.selectedSession) } }
-            .buttonStyle(.pressCard)
+        HStack(spacing: Design.Space.s) {
+            Button { open(entry) } label: { ReadingRow(reading: reading, icons: model.icons, entry: entry) }
+                .buttonStyle(.pressCard).accessibilityIdentifier("reading.entry")
+            // A failed replacement can still be opened. Retry is a sibling action, not a button inside that button.
+            if entry.failure != nil {
+                Button("Try Again") { reading.save(entry.id, session: model.selectedSession) }
+                    .rowAction().accessibilityLabel("Try saving " + entry.title + " again").accessibilityIdentifier("reading.retry")
+            }
+        }
             .swipeActions(edge: .leading) {
                 Button(entry.read ? "Unread" : "Read", systemImage: entry.read ? "circle" : "checkmark.circle") { mark(entry) }.tint(Self.tint)
             }
             .swipeActions { SwipeRemove("Delete") { delete([entry.id]) } }
             .contextMenu { actions(entry) }
-            .accessibilityIdentifier("reading.entry")
     }
 
     @ViewBuilder private func actions(_ entry: ReadingEntry) -> some View {
@@ -160,8 +178,7 @@ private struct ReadingRow: View {
     let reading: ReadingList
     let icons: SiteIconCache
     let entry: ReadingEntry
-    let progress: Double?
-    let retry: () -> Void
+    private var progress: Double? { reading.progress[entry.id] }
     @State private var picture: UIImage?
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 64
 
@@ -175,7 +192,6 @@ private struct ReadingRow: View {
                     Text("Saving…").font(.caption).foregroundStyle(.secondary)
                 } else if let failure = entry.failure {
                     Text(entry.saved ? "Not saved again: " + failure : failure).font(.caption).foregroundStyle(Design.danger).lineLimit(3)
-                    Button("Try Again", action: retry).rowAction().accessibilityIdentifier("reading.retry")
                 } else {
                     Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -226,7 +242,7 @@ struct ReadingTabChooser: View {
     var body: some View {
         let tabs = model.tabs.filter { model.pageURL($0.id) != nil }
         PanelSheet("Add to Reading List", size: .standard, close: .cancel, confirm: PanelAction("Add", enabled: !chosen.isEmpty, id: "reading.addTabs") {
-            model.addToReadingList(tabs: tabs.map(\.id).filter(chosen.contains)); Haptics.success(); close()
+            model.addToReadingList(tabs: tabs.map(\.id).filter(chosen.contains)); close()
         }, onClose: close) {
             CardList(tint: Design.Topic.text.color) {
                 Section {

@@ -102,15 +102,21 @@ extension BrowserModel {
 
     func addToReadingList(tab id: UUID) {
         guard let url = pageURL(id), let (session, index) = tabLocation(id) else { return }
-        reading.add(url, title: sessions[session].tabs[index].title, tab: id, session: sessions[session].id)
-        showBanner(selectedTab, BrowserBanner(title: "Added to Reading List", symbol: "eyeglasses"))
+        let source = documentStamp(for: selectedTab)
+        reading.add(url, title: sessions[session].tabs[index].title, tab: id, session: sessions[session].id) { [weak self] in
+            guard let self, let source, self.holds(source, selected: true) else { return }
+            self.showBanner(source.tab, BrowserBanner(title: "Added to Reading List", symbol: "eyeglasses"))
+        }
     }
     /// A link, a bookmark or a visited page: opened out of sight, unless a tab has it open.
     func addToReadingList(_ url: URL, title: String?) {
         guard Self.allowed(url) else { return }
-        reading.add(url, title: title ?? "", tab: tabs.first { views[$0.id]?.url == url }?.id, session: selectedSession)
-        Haptics.success()
-        if !showsStartPage(selectedTab) { showBanner(selectedTab, BrowserBanner(title: "Added to Reading List", symbol: "eyeglasses")) }
+        let source = documentStamp(for: selectedTab)
+        reading.add(url, title: title ?? "", tab: tabs.first { views[$0.id]?.url == url }?.id, session: selectedSession) { [weak self] in
+            guard let self, let source, self.holds(source, selected: true) else { return }
+            Haptics.success()
+            if !self.showsStartPage(source.tab) { self.showBanner(source.tab, BrowserBanner(title: "Added to Reading List", symbol: "eyeglasses")) }
+        }
     }
     /// The first added stands first in the list.
     func addToReadingList(tabs ids: [UUID]) { for id in ids.reversed() { addToReadingList(tab: id) } }
@@ -119,24 +125,33 @@ extension BrowserModel {
 
     /// Opens a saved page in a tab of its own, or in the new tab that is open. Nothing is loaded.
     func readSaved(_ id: UUID) {
-        guard browsingAvailable, let entry = reading.shelf[id], entry.saved, let url = URL(string: entry.address) else { return }
-        // Two tabs with one page would disagree about where reading stopped.
+        guard let source = documentStamp(for: selectedTab), let entry = reading.shelf[id], entry.saved else { return }
+        savedOpening?.task.cancel(); savedOpening = nil
         if let open = tabs.first(where: { readerArticles[$0.id]?.saved == id }) { selectTab(open.id); return }
-        Task {
+        let request = UUID(), previous = pages[source.tab]?.article?.id, list = reading
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.savedOpening?.request == request { self.savedOpening = nil } }
+            func wanted() -> Bool {
+                self.savedOpening?.request == request && self.holds(source, selected: true) && self.pages[source.tab]?.article?.id == previous
+            }
             do {
-                let body = try await reading.file(id, ReadingPacket.bodyFile), text = String(decoding: try await reading.file(id, ReadingPacket.textFile), as: UTF8.self)
-                guard browsingAvailable else { return }
-                var tab = selectedTab
-                if !showsStartPage(tab) || readerArticles[tab] != nil {
-                    guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
-                    let new = BrowserTab(title: entry.title, group: activeTab.group, opener: tab)
-                    insertTab(new, after: tab); tab = new.id
-                }
-                readerArticles[tab] = ReaderArticle(entry, url: url, body: body, text: text)
-                nameSavedTab(tab, entry.title)
-                resetBars()
-            } catch { if browsingAvailable { self.error = "“\(entry.title)” could not be opened. Save it again to repair it. " + error.localizedDescription } }
+                let (current, body, text) = try await list.document(id, stillWanted: wanted)
+                guard wanted(), let url = URL(string: current.address) else { return }
+                var tab = source.tab
+                // Recheck after the two awaits: another window may have consumed the last tab slot.
+                if !self.showsStartPage(tab) || self.readerArticles[tab] != nil {
+                    guard self.hasRoom else { self.error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
+                    let new = BrowserTab(title: current.title, group: self.activeTab.group, opener: tab)
+                    self.insertTab(new, after: tab); tab = new.id
+                } else if !self.admitPage(in: tab) { return }
+                self.readerArticles[tab] = ReaderArticle(current, url: url, body: body, text: text)
+                self.nameSavedTab(tab, current.title)
+                self.resetBars()
+            } catch is CancellationError { return }
+            catch { if wanted() { self.error = "“\(entry.title)” could not be opened. " + error.localizedDescription } }
         }
+        savedOpening = (request, task)
     }
     func nameSavedTab(_ tab: UUID, _ title: String) {
         guard let (session, index) = tabLocation(tab), sessions[session].tabs[index].address == "about:blank", sessions[session].tabs[index].title != title else { return }
@@ -144,7 +159,7 @@ extension BrowserModel {
     }
 
     /// The website itself, in the tab of the saved copy.
-    func openOriginal(_ article: ReaderArticle, tab: UUID) { closeReader(tab); loadPage(article.url, in: tab) }
+    func openOriginal(_ article: ReaderArticle, tab: UUID) { loadPage(article.url, in: tab) }
 
     /// A saved page as a file in Downloads (in the private library when this is its browser).
     func exportSaved(_ article: ReaderArticle, format: WebpageFormat, view: WKWebView?) {
