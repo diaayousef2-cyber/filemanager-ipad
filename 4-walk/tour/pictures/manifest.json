@@ -1,0 +1,50 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C67CC44F-5C4E-47B7-97A3-CA915AED6B63.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Element hidden_0_2DEB7607-7DF8-491F-AB6A-B9439A9545D0.png",
+        "timestamp" : 1798264124.059
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "DE2F10B5-196B-4442-B184-418B253B1E0A.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Shield panel_0_4B17AA58-42D1-4698-B023-16481CCE7ED1.png",
+        "timestamp" : 1798264061.768
+      }
+    ],
+    "testIdentifier" : "ShieldUITests/testLinkPopupOpensAndElementPickerHides()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ShieldUITests/testLinkPopupOpensAndElementPickerHides"
+  },
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "F24EEC0A-B3F9-4E33-AE29-DE5DA6794027.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Pop-up flood stopped_0_A7B6D8A9-0632-4384-9298-8FDA9F23D2D6.png",
+        "timestamp" : 1798264263.552
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "B247C8F3-C320-4CC5-8D6B-BADEEE02C3AB.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Pop-under blocked_0_64EC5479-035E-4DDE-BE63-EC43D33D3633.png",
+        "timestamp" : 1798264184.335
+      }
+    ],
+    "testIdentifier" : "ShieldUITests/testPopunderOverlayAndFloodGuards()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ShieldUITests/testPopunderOverlayAndFloodGuards"
+  }
+]

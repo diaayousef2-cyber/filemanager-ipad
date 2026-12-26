@@ -1,0 +1,143 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/CornerPlacementUITests"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 06:16:55.236 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:17:03.762133+0000 FileManagerUITests-Runner[22778:2318031] [Default] Running tests...
+2026-12-26 06:17:04.065493+0000 FileManagerUITests-Runner[22778:2318031] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 06:17:13.691.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 06:17:13.698.
+Test Suite 'CornerPlacementUITests' started at 2026-12-26 06:17:13.698.
+Test Case '-[FileManagerUITests.CornerPlacementUITests testBrowserCornerKeepsTheFilesHitPointAcrossFoldersAlbumsAndSettings]' started.
+    t =     0.05s Start Test at 2026-12-26 06:17:13.744
+    t =     0.13s Set Up
+    t =     0.13s Getting device orientation
+    t =     0.13s Setting device orientation to Landscape Left
+    t =     0.21s     Wait for com.apple.springboard to idle
+    t =     0.25s Open local.personal.filemanager
+    t =     0.25s     Launch local.personal.filemanager
+2026-12-26 06:17:15.192 xcodebuild[21677:2315531] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 06:17:15.199 xcodebuild[21677:2315531] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[22778]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x1026e4398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x106298310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 06:17:15.348 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    10.58s         Setting up automation session
+    t =    19.55s         Wait for local.personal.filemanager to idle
+    t =    27.22s Setting device orientation to Landscape Left
+    t =    27.31s     Wait for local.personal.filemanager to idle
+    t =    27.33s     Wait for com.apple.springboard to idle
+    t =    27.42s Waiting 45.0s for "item.Films" Any to exist
+    t =    28.51s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Films" Any`
+    t =    28.51s         Checking existence of `"item.Films" Any`
+    t =    33.86s Waiting 12.0s for "explorer.browser" Button to exist
+    t =    34.89s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.browser" Button`
+    t =    34.92s         Checking existence of `"explorer.browser" Button`
+    t =    36.87s Find the "explorer.browser" Button
+    t =    38.07s Find the "explorer.browser" Button
+    t =    39.18s Find the "explorer.browser" Button
+    t =    40.57s Waiting 12.0s for "item.Films" Any to exist
+    t =    41.63s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Films" Any`
+    t =    41.63s         Checking existence of `"item.Films" Any`
+    t =    43.10s Find the "item.Films" Any
+    t =    44.28s Tap "item.Films" Cell
+    t =    44.28s     Wait for local.personal.filemanager to idle
+    t =    44.29s     Find the "item.Films" Cell
+    t =    45.06s     Check for interrupting elements affecting "item.Films" Cell
+    t =    45.67s         Wait for com.apple.springboard to idle
+    t =    45.99s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    46.01s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    46.25s     Synthesize event
+    t =    46.79s     Wait for local.personal.filemanager to idle
+    t =    47.08s Waiting 12.0s for "item.Clip 1.mp4" Any to exist
+    t =    48.12s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Clip 1.mp4" Any`
+    t =    48.12s         Checking existence of `"item.Clip 1.mp4" Any`
+    t =    49.22s Waiting 12.0s for "explorer.browser" Button to exist
+    t =    50.28s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.browser" Button`
+    t =    50.29s         Checking existence of `"explorer.browser" Button`
+    t =    50.67s Find the "explorer.browser" Button
+    t =    51.16s Find the "explorer.browser" Button
+    t =    51.54s Find the "explorer.browser" Button
+    t =    52.01s Type '1' key with modifiers '⌘' (0x10)
+    t =    52.01s     Wait for local.personal.filemanager to idle
+    t =    52.05s     Find the Target Application 'local.personal.filemanager'
+    t =    52.42s     Check for interrupting elements affecting "File Manager" Application
+    t =    52.91s         Wait for com.apple.springboard to idle
+    t =    52.95s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    52.96s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    52.96s     Synthesize event
+    t =    53.45s     Wait for local.personal.filemanager to idle
+    t =    53.98s Waiting 12.0s for "playlists.open" Any to exist
+    t =    55.05s     Checking `Expect predicate `existsNoRetry == 1` for object "playlists.open" Any`
+    t =    55.05s         Checking existence of `"playlists.open" Any`
+    t =    56.68s Find the "playlists.open" Any
+    t =    59.28s Tap "playlists.open" Button
+    t =    59.28s     Wait for local.personal.filemanager to idle
+    t =    59.30s     Find the "playlists.open" Button
+    t =    64.02s     Check for interrupting elements affecting "playlists.open" Button
+    t =    64.48s         Wait for com.apple.springboard to idle
+    t =    64.53s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    64.54s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    64.69s     Synthesize event
+    t =    65.15s     Wait for local.personal.filemanager to idle
+    t =    66.11s Waiting 12.0s for "item.Best of summer" Any to exist
+    t =    67.14s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Best of summer" Any`
+    t =    67.14s         Checking existence of `"item.Best of summer" Any`
+    t =    69.66s Find the "item.Best of summer" Any
+    t =    71.16s Tap "item.Best of summer" Cell
+    t =    71.16s     Wait for local.personal.filemanager to idle
+    t =    71.16s     Find the "item.Best of summer" Cell
+    t =    72.85s     Check for interrupting elements affecting "item.Best of summer" Cell
+    t =    73.20s         Wait for com.apple.springboard to idle
+    t =    73.25s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    73.26s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    73.46s     Synthesize event
+    t =    73.84s     Wait for local.personal.filemanager to idle
+    t =    74.38s Waiting 10.0s for "album.options" Any to exist
+    t =    75.42s     Checking `Expect predicate `existsNoRetry == 1` for object "album.options" Any`
+    t =    75.42s         Checking existence of `"album.options" Any`
+    t =    77.33s         Capturing element debug description
+    t =    77.44s     Checking `Expect predicate `existsNoRetry == 1` for object "album.options" Any`
+    t =    77.44s         Checking existence of `"album.options" Any`
+    t =    79.06s         Capturing element debug description
+    t =    79.47s     Checking `Expect predicate `existsNoRetry == 1` for object "album.options" Any`
+    t =    79.47s         Checking existence of `"album.options" Any`
+    t =    81.03s         Capturing element debug description
+    t =    81.42s     Checking `Expect predicate `existsNoRetry == 1` for object "album.options" Any`
+    t =    81.42s         Checking existence of `"album.options" Any`
+    t =    83.84s         Capturing element debug description
+    t =    84.38s     Checking `Expect predicate `existsNoRetry == 1` for object "album.options" Any`
+    t =    84.38s         Checking existence of `"album.options" Any`
+    t =    84.68s         Capturing element debug description
+    t =    84.68s     Checking existence of `"album.options" Any`
+    t =    88.19s Collecting debug information to assist test failure triage
+    t =    88.19s     Requesting snapshot of accessibility hierarchy for app with pid 23951
+/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/UI/CornerPlacementUITests.swift:42: error: -[FileManagerUITests.CornerPlacementUITests testBrowserCornerKeepsTheFilesHitPointAcrossFoldersAlbumsAndSettings] : XCTAssertTrue failed
+    t =    88.76s Tear Down
+Test Case '-[FileManagerUITests.CornerPlacementUITests testBrowserCornerKeepsTheFilesHitPointAcrossFoldersAlbumsAndSettings]' failed (89.333 seconds).
+Test Suite 'CornerPlacementUITests' failed at 2026-12-26 06:18:43.077.
+	 Executed 1 test, with 1 failure (0 unexpected) in 89.333 (89.379) seconds
+Test Suite 'FileManagerUITests.xctest' failed at 2026-12-26 06:18:43.082.
+	 Executed 1 test, with 1 failure (0 unexpected) in 89.333 (89.384) seconds
+Test Suite 'Selected tests' failed at 2026-12-26 06:18:43.083.
+	 Executed 1 test, with 1 failure (0 unexpected) in 89.333 (89.391) seconds
+2026-12-26 06:18:43.419 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:18:43.419 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:18:43.470 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:18:43.709 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:18:43.710 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:18:44.632 xcodebuild[21677:2315531] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:18:45.661 xcodebuild[21677:2315531] [MT] IDETestOperationsObserverDebug: 110.907 elapsed -- Testing started completed.
+2026-12-26 06:18:45.661 xcodebuild[21677:2315531] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 06:18:45.661 xcodebuild[21677:2315531] [MT] IDETestOperationsObserverDebug: 110.907 sec, +110.907 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+Failing tests:
+	CornerPlacementUITests.testBrowserCornerKeepsTheFilesHitPointAcrossFoldersAlbumsAndSettings()
+
+** TEST EXECUTE FAILED **
+
+Testing started

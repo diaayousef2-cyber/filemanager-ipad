@@ -1,0 +1,5 @@
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  ↪︎Find: Descendants matching type Button
+    ↪︎Find: Elements matching predicate 'identifier == "browser.media.download" AND label BEGINSWITH "Choose quality and download"'
+      ↪︎Find: First Match

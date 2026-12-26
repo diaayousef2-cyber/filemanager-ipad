@@ -1,0 +1,13 @@
+walk FileManagerUITests/WorkspaceUITests: 65, 1194 s
+walk FileManagerUITests/ViewerActionsUITests: 65, 590 s
+walk FileManagerUITests/ShellUITests: 65, 141 s
+walk FileManagerUITests/ShieldUITests: 0, 349 s
+walk FileManagerUITests/BrowserDownloadUITests: 65, 388 s
+walk FileManagerUITests/ThumbnailEditorUITests: 65, 435 s
+walk FileManagerUITests/BrowserControlUITests: 65, 169 s
+walk FileManagerUITests/CornerPlacementUITests: 65, 129 s
+walk FileManagerUITests/ExplorerSearchUITests: 0, 95 s
+walk FileManagerUITests/ThumbnailFramePlaybackUITests: 0, 390 s
+walk FileManagerUITests/LookTour/testFilePanels: 0, 492 s
+walk FileManagerUITests/LookTour/testPhotoPanels: 0, 530 s
+walk FileManagerUITests/LookTour/testDownloads: 0, 294 s

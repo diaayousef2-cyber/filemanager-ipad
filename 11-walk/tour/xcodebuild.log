@@ -1,0 +1,172 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/LookTour/testFilePanels"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 06:39:27.446 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:39:33.541416+0000 FileManagerUITests-Runner[23495:2523264] [Default] Running tests...
+2026-12-26 06:39:33.717242+0000 FileManagerUITests-Runner[23495:2523264] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 06:39:44.988.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 06:39:44.991.
+Test Suite 'LookTour' started at 2026-12-26 06:39:44.991.
+Test Case '-[FileManagerUITests.LookTour testFilePanels]' started.
+    t =     0.04s Start Test at 2026-12-26 06:39:45.029
+    t =     0.11s Set Up
+    t =     0.12s Setting appearance mode to Light
+    t =     0.15s     Wait for com.apple.springboard to idle
+    t =     0.20s Setting device orientation to Landscape Left
+    t =     0.22s     Wait for com.apple.springboard to idle
+    t =     0.24s Open local.personal.filemanager
+    t =     0.24s     Launch local.personal.filemanager
+2026-12-26 06:39:47.304 xcodebuild[22220:2520476] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 06:39:47.304 xcodebuild[22220:2520476] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[23495]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x1093bc398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x1098cc310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 06:39:47.485 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    10.12s         Setting up automation session
+    t =    19.40s         Wait for local.personal.filemanager to idle
+    t =    27.06s Waiting 6.0s for "item.Pictures" Any to exist
+    t =    28.11s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Any`
+    t =    28.12s         Checking existence of `"item.Pictures" Any`
+    t =    29.77s Find the "item.Pictures" Any
+    t =    36.01s Setting appearance mode to Dark
+    t =    36.61s     Wait for local.personal.filemanager to idle
+    t =    37.13s     Wait for com.apple.springboard to idle
+    t =    38.73s Waiting 6.0s for "item.Pictures" Any to exist
+    t =    39.76s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Any`
+    t =    39.76s         Checking existence of `"item.Pictures" Any`
+    t =    40.74s Find the "item.Pictures" Any
+    t =    41.88s Tap "item.Pictures" Cell
+    t =    41.88s     Wait for local.personal.filemanager to idle
+    t =    41.89s     Find the "item.Pictures" Cell
+    t =    43.31s     Check for interrupting elements affecting "item.Pictures" Cell
+    t =    43.86s         Wait for com.apple.springboard to idle
+    t =    44.13s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    44.13s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    44.28s     Synthesize event
+    t =    44.66s     Wait for local.personal.filemanager to idle
+    t =    45.71s Waiting 6.0s for "item.Landscape 1.jpg" Any to exist
+    t =    46.76s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Landscape 1.jpg" Any`
+    t =    46.76s         Checking existence of `"item.Landscape 1.jpg" Any`
+    t =    48.04s Find the "item.Landscape 1.jpg" Any
+    t =    48.99s Press "item.Landscape 1.jpg" Cell for 1.1 seconds
+    t =    48.99s     Wait for local.personal.filemanager to idle
+    t =    49.00s     Find the "item.Landscape 1.jpg" Cell
+    t =    49.96s     Check for interrupting elements affecting "item.Landscape 1.jpg" Cell
+    t =    50.42s         Wait for com.apple.springboard to idle
+    t =    50.48s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    50.48s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    50.59s     Synthesize event
+    t =    51.98s     Wait for local.personal.filemanager to idle
+    t =   112.02s App animations complete notification not received, will attempt to continue.
+    t =   112.92s Waiting 4.0s for "Copy & Move" Button to exist
+    t =   113.98s     Checking `Expect predicate `existsNoRetry == 1` for object "Copy & Move" Button`
+    t =   113.98s         Checking existence of `"Copy & Move" Button`
+    t =   116.86s Find the "Copy & Move" Button
+    t =   119.04s Tap "Copy & Move" Button
+    t =   119.04s     Wait for local.personal.filemanager to idle
+    t =   179.09s App animations complete notification not received, will attempt to continue.
+    t =   179.09s     Find the "Copy & Move" Button
+    t =   179.76s     Check for interrupting elements affecting "Copy & Move" Button
+    t =   180.19s         Wait for com.apple.springboard to idle
+    t =   180.26s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   180.26s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   180.28s     Synthesize event
+    t =   180.64s     Wait for local.personal.filemanager to idle
+    t =   240.68s App animations complete notification not received, will attempt to continue.
+    t =   241.59s Waiting 4.0s for "Move To…" Button to exist
+    t =   242.64s     Checking `Expect predicate `existsNoRetry == 1` for object "Move To…" Button`
+    t =   242.65s         Checking existence of `"Move To…" Button`
+    t =   243.19s Find the "Move To…" Button
+    t =   243.79s Tap "Move To…" Button
+    t =   243.80s     Wait for local.personal.filemanager to idle
+    t =   303.83s App animations complete notification not received, will attempt to continue.
+    t =   303.83s     Find the "Move To…" Button
+    t =   304.20s     Check for interrupting elements affecting "Move To…" Button
+    t =   304.44s         Wait for com.apple.springboard to idle
+    t =   304.53s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   304.54s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   304.56s     Synthesize event
+    t =   304.90s     Wait for local.personal.filemanager to idle
+TOUR picture move to
+    t =   310.51s Added attachment named 'FilePanels 01 move to'
+    t =   310.51s Checking existence of `"panel.close" Button`
+    t =   311.66s Checking existence of `"panel.done" Button`
+    t =   313.54s Checking existence of `"panel.cancel" Button`
+    t =   314.19s Find the "panel.cancel" Button
+    t =   314.81s Tap "panel.cancel" Button
+    t =   314.81s     Wait for local.personal.filemanager to idle
+    t =   314.83s     Find the "panel.cancel" Button
+    t =   315.60s     Check for interrupting elements affecting "panel.cancel" Button
+    t =   315.95s         Wait for com.apple.springboard to idle
+    t =   315.99s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   316.00s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   316.01s     Synthesize event
+    t =   316.39s     Wait for local.personal.filemanager to idle
+    t =   318.12s Waiting 6.0s for "item.Landscape 1.jpg" Any to exist
+    t =   319.16s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Landscape 1.jpg" Any`
+    t =   319.16s         Checking existence of `"item.Landscape 1.jpg" Any`
+    t =   320.61s Find the "item.Landscape 1.jpg" Any
+    t =   321.71s Press "item.Landscape 1.jpg" Cell for 1.1 seconds
+    t =   321.71s     Wait for local.personal.filemanager to idle
+    t =   321.72s     Find the "item.Landscape 1.jpg" Cell
+    t =   322.47s     Check for interrupting elements affecting "item.Landscape 1.jpg" Cell
+    t =   322.75s         Wait for com.apple.springboard to idle
+    t =   322.79s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   322.79s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   322.88s     Synthesize event
+    t =   324.25s     Wait for local.personal.filemanager to idle
+    t =   384.30s App animations complete notification not received, will attempt to continue.
+    t =   385.22s Waiting 4.0s for "Get Info" Button to exist
+    t =   386.26s     Checking `Expect predicate `existsNoRetry == 1` for object "Get Info" Button`
+    t =   386.26s         Checking existence of `"Get Info" Button`
+    t =   386.68s Find the "Get Info" Button
+    t =   387.20s Tap "Get Info" Button
+    t =   387.20s     Wait for local.personal.filemanager to idle
+    t =   447.23s App animations complete notification not received, will attempt to continue.
+    t =   447.24s     Find the "Get Info" Button
+    t =   447.72s     Check for interrupting elements affecting "Get Info" Button
+    t =   448.03s         Wait for com.apple.springboard to idle
+    t =   448.09s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   448.10s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   448.11s     Synthesize event
+    t =   448.44s     Wait for local.personal.filemanager to idle
+TOUR picture get info
+    t =   453.15s Added attachment named 'FilePanels 02 get info'
+    t =   453.16s Checking existence of `"panel.close" Button`
+    t =   454.12s Checking existence of `"panel.done" Button`
+    t =   454.65s Find the "panel.done" Button
+    t =   455.12s Tap "panel.done" Button
+    t =   455.12s     Wait for local.personal.filemanager to idle
+    t =   455.14s     Find the "panel.done" Button
+    t =   455.62s     Check for interrupting elements affecting "panel.done" Button
+    t =   455.90s         Wait for com.apple.springboard to idle
+    t =   455.95s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   455.95s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   455.96s     Synthesize event
+    t =   456.29s     Wait for local.personal.filemanager to idle
+    t =   457.96s Tear Down
+Test Case '-[FileManagerUITests.LookTour testFilePanels]' passed (458.748 seconds).
+Test Suite 'LookTour' passed at 2026-12-26 06:47:23.778.
+	 Executed 1 test, with 0 failures (0 unexpected) in 458.748 (458.787) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-26 06:47:23.780.
+	 Executed 1 test, with 0 failures (0 unexpected) in 458.748 (458.789) seconds
+Test Suite 'Selected tests' passed at 2026-12-26 06:47:23.782.
+	 Executed 1 test, with 0 failures (0 unexpected) in 458.748 (458.793) seconds
+2026-12-26 06:47:24.051 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:47:24.062 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:47:24.089 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:47:24.365 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:47:24.366 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:47:24.371 xcodebuild[22220:2520476] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:47:24.821 xcodebuild[22220:2520476] [MT] IDETestOperationsObserverDebug: 477.616 elapsed -- Testing started completed.
+2026-12-26 06:47:24.823 xcodebuild[22220:2520476] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 06:47:24.823 xcodebuild[22220:2520476] [MT] IDETestOperationsObserverDebug: 477.616 sec, +477.616 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

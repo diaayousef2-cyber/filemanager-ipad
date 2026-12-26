@@ -1,0 +1,4 @@
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  ↪︎Find: Descendants matching type Button
+    ↪︎Find: Elements matching predicate '"passcode.key.2" IN identifiers'

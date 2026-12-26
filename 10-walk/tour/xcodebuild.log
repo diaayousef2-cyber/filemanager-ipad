@@ -1,0 +1,209 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ThumbnailFramePlaybackUITests"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 06:28:37.137 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:28:44.174413+0000 FileManagerUITests-Runner[71498:2418691] [Default] Running tests...
+2026-12-26 06:28:45.089635+0000 FileManagerUITests-Runner[71498:2418691] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 06:28:54.212.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 06:28:54.213.
+Test Suite 'ThumbnailFramePlaybackUITests' started at 2026-12-26 06:28:54.213.
+Test Case '-[FileManagerUITests.ThumbnailFramePlaybackUITests testFramesTransportAdvancesThenPausesWithoutLeavingFramesMode]' started.
+    t =     0.02s Start Test at 2026-12-26 06:28:54.237
+    t =     0.09s Set Up
+    t =     0.09s Getting device orientation
+    t =     0.09s Setting device orientation to Landscape Left
+    t =     0.12s     Wait for com.apple.springboard to idle
+    t =     0.18s Open local.personal.filemanager
+    t =     0.18s     Launch local.personal.filemanager
+2026-12-26 06:28:55.739 xcodebuild[71035:2417641] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 06:28:55.739 xcodebuild[71035:2417641] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[71498]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x108040398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x108134310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 06:28:55.979 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =     9.69s         Setting up automation session
+    t =    19.59s         Wait for local.personal.filemanager to idle
+    t =    28.20s Waiting 45.0s for "item.Films" Any to exist
+    t =    29.26s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Films" Any`
+    t =    29.26s         Checking existence of `"item.Films" Any`
+    t =    35.31s Waiting 15.0s for "item.Films" Any to exist
+    t =    36.38s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Films" Any`
+    t =    36.39s         Checking existence of `"item.Films" Any`
+    t =    39.25s Find the "item.Films" Any
+    t =    41.01s Tap "item.Films" Cell
+    t =    41.01s     Wait for local.personal.filemanager to idle
+    t =    41.02s     Find the "item.Films" Cell
+    t =    41.75s     Check for interrupting elements affecting "item.Films" Cell
+    t =    42.42s         Wait for com.apple.springboard to idle
+    t =    42.76s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    42.77s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    42.93s     Synthesize event
+    t =    43.31s     Wait for local.personal.filemanager to idle
+    t =    43.51s Waiting 10.0s for "item.Clip 1.mp4" Any to exist
+    t =    44.57s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Clip 1.mp4" Any`
+    t =    44.57s         Checking existence of `"item.Clip 1.mp4" Any`
+    t =    45.26s Press "item.Clip 1.mp4" Any for 1.0 seconds
+    t =    45.27s     Wait for local.personal.filemanager to idle
+    t =    45.27s     Find the "item.Clip 1.mp4" Any
+    t =    46.13s     Check for interrupting elements affecting "item.Clip 1.mp4" Cell
+    t =    46.45s         Wait for com.apple.springboard to idle
+    t =    46.50s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    46.51s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    46.66s     Synthesize event
+    t =    47.98s     Wait for local.personal.filemanager to idle
+    t =   108.02s App animations complete notification not received, will attempt to continue.
+    t =   108.03s Waiting 15.0s for "Picture" Button to exist
+    t =   109.07s     Checking `Expect predicate `existsNoRetry == 1` for object "Picture" Button`
+    t =   109.07s         Checking existence of `"Picture" Button`
+    t =   110.15s Find the "Picture" Button
+    t =   110.81s Tap "Picture" Button
+    t =   110.81s     Wait for local.personal.filemanager to idle
+    t =   170.86s App animations complete notification not received, will attempt to continue.
+    t =   170.87s     Find the "Picture" Button
+    t =   171.85s     Check for interrupting elements affecting "Picture" Button
+    t =   172.79s         Wait for com.apple.springboard to idle
+    t =   172.87s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   172.87s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   172.88s     Synthesize event
+    t =   173.32s     Wait for local.personal.filemanager to idle
+    t =   233.36s App animations complete notification not received, will attempt to continue.
+    t =   233.37s Waiting 15.0s for "Choose Picture…" Button to exist
+    t =   234.40s     Checking `Expect predicate `existsNoRetry == 1` for object "Choose Picture…" Button`
+    t =   234.40s         Checking existence of `"Choose Picture…" Button`
+    t =   234.96s Find the "Choose Picture…" Button
+    t =   235.37s Tap "Choose Picture…" Button
+    t =   235.37s     Wait for local.personal.filemanager to idle
+    t =   295.40s App animations complete notification not received, will attempt to continue.
+    t =   295.41s     Find the "Choose Picture…" Button
+    t =   295.63s     Check for interrupting elements affecting "Choose Picture…" Button
+    t =   295.81s         Wait for com.apple.springboard to idle
+    t =   295.88s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   295.88s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   295.89s     Synthesize event
+    t =   296.23s     Wait for local.personal.filemanager to idle
+    t =   298.87s Waiting 15.0s for "thumbnail.frames" Button to exist
+    t =   299.93s     Checking `Expect predicate `existsNoRetry == 1` for object "thumbnail.frames" Button`
+    t =   299.94s         Checking existence of `"thumbnail.frames" Button`
+    t =   301.66s         Capturing element debug description
+    t =   301.87s     Checking `Expect predicate `existsNoRetry == 1` for object "thumbnail.frames" Button`
+    t =   301.88s         Checking existence of `"thumbnail.frames" Button`
+    t =   303.42s Find the "thumbnail.frames" Button
+    t =   304.54s Tap "thumbnail.frames" Button
+    t =   304.54s     Wait for local.personal.filemanager to idle
+    t =   304.55s     Find the "thumbnail.frames" Button
+    t =   305.25s     Check for interrupting elements affecting "thumbnail.frames" Button
+    t =   305.69s         Wait for com.apple.springboard to idle
+    t =   305.79s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   305.79s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   305.82s     Synthesize event
+    t =   306.19s     Wait for local.personal.filemanager to idle
+    t =   307.06s Checking existence of `"thumbnail.play" Button`
+    t =   307.70s Find the "thumbnail.play" Button
+    t =   308.12s Waiting 15.0s for "Live" Button to exist
+    t =   309.16s     Checking `Expect predicate `existsNoRetry == 1` for object "Live" Button`
+    t =   309.16s         Checking existence of `"Live" Button`
+    t =   309.76s Find the "Live" Button
+    t =   310.52s Tap "Live" Button
+    t =   310.52s     Wait for local.personal.filemanager to idle
+    t =   310.53s     Find the "Live" Button
+    t =   311.26s     Check for interrupting elements affecting "Live" Button
+    t =   311.61s         Wait for com.apple.springboard to idle
+    t =   311.65s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   311.65s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   311.66s     Synthesize event
+    t =   311.98s     Wait for local.personal.filemanager to idle
+    t =   313.41s Checking `Expect predicate `enabled == 1 AND label == "Play"` for object "thumbnail.play" Button`
+    t =   313.42s     Find the "thumbnail.play" Button
+    t =   314.20s     Find the "thumbnail.play" Button
+    t =   315.87s Waiting 15.0s for "thumbnail.frame.0" Button to exist
+    t =   316.91s     Checking `Expect predicate `existsNoRetry == 1` for object "thumbnail.frame.0" Button`
+    t =   316.91s         Checking existence of `"thumbnail.frame.0" Button`
+    t =   318.08s Find the "thumbnail.frame.0" Button
+    t =   319.11s Tap "thumbnail.frame.0" Button
+    t =   319.11s     Wait for local.personal.filemanager to idle
+    t =   319.12s     Find the "thumbnail.frame.0" Button
+    t =   320.75s     Check for interrupting elements affecting "thumbnail.frame.0" Button
+    t =   321.32s         Wait for com.apple.springboard to idle
+    t =   321.38s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   321.38s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   321.39s     Synthesize event
+    t =   321.74s     Wait for local.personal.filemanager to idle
+    t =   322.82s Checking `Expect predicate `selected == 1` for object "thumbnail.frame.0" Button`
+    t =   322.82s     Find the "thumbnail.frame.0" Button
+    t =   324.47s Waiting 15.0s for "thumbnail.play" Button to exist
+    t =   325.53s     Checking `Expect predicate `existsNoRetry == 1` for object "thumbnail.play" Button`
+    t =   325.53s         Checking existence of `"thumbnail.play" Button`
+    t =   326.72s Find the "thumbnail.play" Button
+    t =   327.91s Tap "thumbnail.play" Button
+    t =   327.91s     Wait for local.personal.filemanager to idle
+    t =   327.94s     Find the "thumbnail.play" Button
+    t =   329.67s     Check for interrupting elements affecting "thumbnail.play" Button
+    t =   330.20s         Wait for com.apple.springboard to idle
+    t =   330.25s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   330.26s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   330.27s     Synthesize event
+    t =   330.70s     Wait for local.personal.filemanager to idle
+    t =   331.75s Checking `Expect predicate `label == "Pause"` for object "thumbnail.play" Button`
+    t =   331.75s     Find the "thumbnail.play" Button
+    t =   334.57s Checking `Expect predicate `selected == 0` for object "thumbnail.frame.0" Button`
+    t =   334.57s     Find the "thumbnail.frame.0" Button
+    t =   337.32s Waiting 15.0s for "thumbnail.play" Button to exist
+    t =   338.36s     Checking `Expect predicate `existsNoRetry == 1` for object "thumbnail.play" Button`
+    t =   338.37s         Checking existence of `"thumbnail.play" Button`
+    t =   339.47s Find the "thumbnail.play" Button
+    t =   340.70s Tap "thumbnail.play" Button
+    t =   340.70s     Wait for local.personal.filemanager to idle
+    t =   340.70s     Find the "thumbnail.play" Button
+    t =   341.16s     Check for interrupting elements affecting "thumbnail.play" Button
+    t =   341.46s         Wait for com.apple.springboard to idle
+    t =   341.52s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   341.53s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   341.55s     Synthesize event
+    t =   341.91s     Wait for local.personal.filemanager to idle
+    t =   343.04s Checking `Expect predicate `label == "Play"` for object "thumbnail.play" Button`
+    t =   343.04s     Find the "thumbnail.play" Button
+    t =   343.72s Checking existence of `"thumbnail.frame.0" Button`
+    t =   345.51s Find the "thumbnail.frame.0" Button
+    t =   346.64s Checking existence of `"thumbnail.frame.1" Button`
+    t =   347.73s Find the "thumbnail.frame.1" Button
+    t =   348.80s Checking existence of `"thumbnail.frame.2" Button`
+    t =   349.86s Find the "thumbnail.frame.2" Button
+    t =   351.03s Checking existence of `"thumbnail.frame.3" Button`
+    t =   351.86s Find the "thumbnail.frame.3" Button
+    t =   352.66s Checking existence of `"thumbnail.frame.4" Button`
+    t =   353.68s Find the "thumbnail.frame.4" Button
+    t =   355.75s Checking `Expect predicate `selected == 0` for object "thumbnail.frame.1" Button`
+    t =   355.76s     Find the "thumbnail.frame.1" Button
+    t =   356.49s Checking existence of `"thumbnail.frames" Button`
+    t =   357.02s Checking existence of `"thumbnail.frameRow" Any`
+    t =   358.43s Find the Target Application 'local.personal.filemanager'
+    t =   359.46s Added attachment named 'Paused discrete thumbnail frame and matching tile'
+    t =   359.47s Setting device orientation to Landscape Left
+    t =   359.53s     Wait for local.personal.filemanager to idle
+    t =   359.59s     Wait for com.apple.springboard to idle
+    t =   359.60s Tear Down
+Test Case '-[FileManagerUITests.ThumbnailFramePlaybackUITests testFramesTransportAdvancesThenPausesWithoutLeavingFramesMode]' passed (360.705 seconds).
+Test Suite 'ThumbnailFramePlaybackUITests' passed at 2026-12-26 06:34:54.943.
+	 Executed 1 test, with 0 failures (0 unexpected) in 360.705 (360.729) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-26 06:34:54.948.
+	 Executed 1 test, with 0 failures (0 unexpected) in 360.705 (360.735) seconds
+Test Suite 'Selected tests' passed at 2026-12-26 06:34:54.949.
+	 Executed 1 test, with 0 failures (0 unexpected) in 360.705 (360.736) seconds
+2026-12-26 06:34:55.847 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:34:55.852 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:34:55.859 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:34:56.836 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:34:56.837 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:34:56.839 xcodebuild[71035:2417641] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:34:57.335 xcodebuild[71035:2417641] [MT] IDETestOperationsObserverDebug: 380.413 elapsed -- Testing started completed.
+2026-12-26 06:34:57.335 xcodebuild[71035:2417641] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 06:34:57.335 xcodebuild[71035:2417641] [MT] IDETestOperationsObserverDebug: 380.413 sec, +380.413 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

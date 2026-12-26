@@ -1,0 +1,4 @@
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  ↪︎Find: Descendants matching type Keyboard
+    ↪︎Find: First Match

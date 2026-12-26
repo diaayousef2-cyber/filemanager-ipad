@@ -1,0 +1,62 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "2F764F05-2A1D-45BB-BF96-F1BD62562E7F",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 06.14.06 AM",
+        "timestamp" : 1798265646.768
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "543141C2-2128-419A-9B7E-E6B4DA9184BE.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"shield.toggle\" Switch`_0_8EC400A0-FFE2-4E0E-9F53-1F2BEBEECE0C.txt",
+        "timestamp" : 1798265630.54
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "5FB18C3C-A732-49C8-A1AB-0CD099AD47A1",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 06.13.34 AM",
+        "timestamp" : 1798265614.511
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "948CC13F-7B6A-4E81-ABCB-83A01C0F0921.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"Play\" Button`_0_BCC86BF0-3743-4D77-B075-305F19A9A973.txt",
+        "timestamp" : 1798265599.008
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C8DE103D-69E6-4855-BBEF-9266144BEDA8.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"Play\" Button`_0_294F8DA2-1FE7-4B1C-A26B-ADB952657779.txt",
+        "timestamp" : 1798265584.079
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "E814DB0A-5E4B-4E41-8096-A77DE5F6CCA4.mp4",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Screen Recording 2026-12-26 at 06.12.09 AM.mp4",
+        "timestamp" : 1798265529.032
+      }
+    ],
+    "testIdentifier" : "BrowserControlUITests/testDisableShieldForThisWebsiteInTwoTaps()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/BrowserControlUITests/testDisableShieldForThisWebsiteInTwoTaps"
+  }
+]

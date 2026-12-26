@@ -1,0 +1,26 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "E1F560CC-0E00-41C2-B367-45B91F5A76DB.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "FilePanels 02 get info_0_3129D9A8-1396-45EB-BCB3-59FA1D95BF92.png",
+        "timestamp" : 1798267638.147
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C9D35EA5-1E4C-4F01-9BAE-9E74AA4D3897.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "FilePanels 01 move to_0_83CD3E7A-521D-4188-A777-8F45DB26F99A.png",
+        "timestamp" : 1798267495.503
+      }
+    ],
+    "testIdentifier" : "LookTour/testFilePanels()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/LookTour/testFilePanels"
+  }
+]

@@ -1,0 +1,5 @@
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  ↪︎Find: Descendants matching type Any
+    ↪︎Find: Elements matching predicate '"album.options" IN identifiers'
+      ↪︎Find: First Match

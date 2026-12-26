@@ -1,0 +1,53 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "BC4D3760-43F4-4F60-B37D-B51DEEDB91AD.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Downloads 05 add downloads from the browser_0_E0B23F3F-8990-41D6-B099-64FE767B5117.png",
+        "timestamp" : 1798268951.745
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "AC798CC4-917E-4C76-ABCC-C8487BCC158F.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Downloads 04 downloads empty_0_90158574-1070-4990-9093-0B841742A987.png",
+        "timestamp" : 1798268923.678
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "D795B084-9AE9-46B0-BF05-41385F2EE99B.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Downloads 03 downloads light_0_4A36D551-6DC3-4A15-A951-D4F02ACEC960.png",
+        "timestamp" : 1798268871.965
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "7FF47E9A-B51E-41C1-A035-055E7235F03A.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Downloads 02 add downloads_0_7FC37DF1-26BD-401E-A0FB-F58A11C05532.png",
+        "timestamp" : 1798268798.906
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "32AFE2D9-E66B-4E8D-9D5C-2E48423E0C68.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Downloads 01 downloads_0_E00F3534-1E9F-44E7-976C-BD83DC445C9C.png",
+        "timestamp" : 1798268778.655
+      }
+    ],
+    "testIdentifier" : "LookTour/testDownloads()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/LookTour/testDownloads"
+  }
+]

@@ -1,0 +1,94 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/BrowserControlUITests"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 06:11:49.079 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:11:56.221888+0000 FileManagerUITests-Runner[3885:2278941] [Default] Running tests...
+2026-12-26 06:11:56.916044+0000 FileManagerUITests-Runner[3885:2278941] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 06:12:08.866.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 06:12:08.869.
+Test Suite 'BrowserControlUITests' started at 2026-12-26 06:12:08.869.
+Test Case '-[FileManagerUITests.BrowserControlUITests testDisableShieldForThisWebsiteInTwoTaps]' started.
+    t =     0.03s Start Test at 2026-12-26 06:12:08.903
+    t =     0.17s Set Up
+    t =     0.17s Open local.personal.filemanager
+    t =     0.17s     Launch local.personal.filemanager
+2026-12-26 06:12:11.029 xcodebuild[3450:2277914] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 06:12:11.029 xcodebuild[3450:2277914] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[3885]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x1077a8398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x107ccc310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 06:12:11.262 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =     9.93s         Setting up automation session
+    t =    18.47s         Wait for local.personal.filemanager to idle
+    t =    29.83s Waiting 40.0s for "Play" Button to exist
+    t =    30.86s     Checking `Expect predicate `existsNoRetry == 1` for object "Play" Button`
+    t =    30.86s         Checking existence of `"Play" Button`
+    t =    55.21s         Capturing element debug description
+    t =    55.84s     Checking `Expect predicate `existsNoRetry == 1` for object "Play" Button`
+    t =    55.84s         Checking existence of `"Play" Button`
+    t =    70.14s         Capturing element debug description
+    t =    70.14s     Checking existence of `"Play" Button`
+    t =    77.55s Find the "browser.siteControls" Button
+    t =    80.84s Tap "browser.siteControls" Button
+    t =    80.85s     Wait for local.personal.filemanager to idle
+    t =    80.86s     Find the "browser.siteControls" Button
+    t =    82.30s     Check for interrupting elements affecting "browser.siteControls" Button
+    t =    84.69s         Wait for com.apple.springboard to idle
+    t =    85.06s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    85.06s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    85.10s     Synthesize event
+    t =    85.64s     Wait for local.personal.filemanager to idle
+    t =    91.35s Waiting 10.0s for "shield.toggle" Switch to exist
+    t =    92.42s     Checking `Expect predicate `existsNoRetry == 1` for object "shield.toggle" Switch`
+    t =    92.42s         Checking existence of `"shield.toggle" Switch`
+    t =   101.67s         Capturing element debug description
+    t =   101.67s     Checking existence of `"shield.toggle" Switch`
+    t =   107.97s Find the "shield.toggle" Switch
+    t =   111.09s Find the "shield.toggle" Switch
+    t =   113.70s Tap "shield.toggle" Switch
+    t =   113.70s     Wait for local.personal.filemanager to idle
+    t =   113.72s     Find the "shield.toggle" Switch
+    t =   116.42s     Check for interrupting elements affecting "shield.toggle" Switch
+    t =   117.28s         Wait for com.apple.springboard to idle
+    t =   117.39s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   117.40s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   117.42s     Synthesize event
+    t =   117.90s     Wait for local.personal.filemanager to idle
+    t =   117.91s Checking existence of `"shield.toggle" Switch`
+    t =   120.72s Find the "shield.toggle" Switch
+    t =   122.36s Checking existence of `"browser.siteControls" Button`
+    t =   123.29s Find the "browser.siteControls" Button
+    t =   124.00s Checking existence of `"shield.toggle" Switch`
+    t =   127.21s Find the "shield.toggle" Switch
+    t =   128.72s Checking existence of `"browser.siteControls" Button`
+    t =   128.96s Find the "browser.siteControls" Button
+/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/UI/BrowserControlUITests.swift:28: error: -[FileManagerUITests.BrowserControlUITests testDisableShieldForThisWebsiteInTwoTaps] : failed - Two taps did not disable shields for this site
+    t =   129.65s Tear Down
+Test Case '-[FileManagerUITests.BrowserControlUITests testDisableShieldForThisWebsiteInTwoTaps]' failed (130.526 seconds).
+Test Suite 'BrowserControlUITests' failed at 2026-12-26 06:14:19.429.
+	 Executed 1 test, with 1 failure (0 unexpected) in 130.526 (130.560) seconds
+Test Suite 'FileManagerUITests.xctest' failed at 2026-12-26 06:14:19.432.
+	 Executed 1 test, with 1 failure (0 unexpected) in 130.526 (130.563) seconds
+Test Suite 'Selected tests' failed at 2026-12-26 06:14:19.432.
+	 Executed 1 test, with 1 failure (0 unexpected) in 130.526 (130.566) seconds
+2026-12-26 06:14:21.087 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:14:21.094 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:14:21.117 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:14:22.345 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:14:22.345 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:14:22.351 xcodebuild[3450:2277914] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:14:22.924 xcodebuild[3450:2277914] [MT] IDETestOperationsObserverDebug: 154.181 elapsed -- Testing started completed.
+2026-12-26 06:14:22.924 xcodebuild[3450:2277914] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 06:14:22.924 xcodebuild[3450:2277914] [MT] IDETestOperationsObserverDebug: 154.181 sec, +154.181 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+Failing tests:
+	BrowserControlUITests.testDisableShieldForThisWebsiteInTwoTaps()
+
+** TEST EXECUTE FAILED **
+
+Testing started

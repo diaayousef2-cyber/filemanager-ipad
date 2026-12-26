@@ -1,0 +1,28 @@
+Failed to no matches found for Elements matching predicate '"picture.close.Clip 1.mp4" IN identifiers' from input {(
+    Button, identifier: 'explorer.browser', label: 'Browser',
+    Button, identifier: 'Parent folder', label: 'Parent Folder',
+    Button, identifier: 'explorer.add', label: 'Add',
+    Button, identifier: 'album.options', label: 'Options for Folder style A3337',
+    Button, identifier: 'explorer.view', label: 'View options',
+    Button, identifier: 'explorer.select', label: 'Select',
+    Button, identifier: 'playlists.open', label: 'Close albums',
+    Button, identifier: 'pictureGroups.open', label: 'Picture groups',
+    Button, label: 'Folder style A3337', Disabled,
+    Button, Disabled,
+    Button, label: 'Find',
+    Button, label: 'Videos, 3 items', value: Unfolded,
+    Button, label: 'Clip 1.mp4', value: Video, 48 kB, in P...,
+    Button, label: 'Clip 2.mp4', value: Video, 46 kB, in P...,
+    Button, label: 'Clip 3.mp4', value: Video, 46 kB, in P...,
+    Button, label: 'My Files',
+    Button, label: 'Albums',
+    Button, label: 'Folder style A3337', Selected, Disabled
+)}
+Possibly caused by runtime issues:
+Automation type mismatch: computed Button from legacy attributes vs PopUpButton from modern attribute. Input attributes and values: {
+    "XC_kAXXCAttributeAutomationType" = 14;
+    "XC_kAXXCAttributeElementBaseType" = NSObject;
+    "XC_kAXXCAttributeElementType" = "SwiftUI.AccessibilityNode";
+    "XC_kAXXCAttributeTraits" = 1108101628161;
+}
+See test report attachments for more detail.

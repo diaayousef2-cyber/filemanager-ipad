@@ -1,0 +1,130 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ExplorerSearchUITests"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 06:22:35.983 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:22:43.521200+0000 FileManagerUITests-Runner[45814:2365857] [Default] Running tests...
+2026-12-26 06:22:43.782821+0000 FileManagerUITests-Runner[45814:2365857] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 06:22:53.744.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 06:22:53.746.
+Test Suite 'ExplorerSearchUITests' started at 2026-12-26 06:22:53.746.
+Test Case '-[FileManagerUITests.ExplorerSearchUITests testEmptySearchSelectionAboveKeyboardCanExpandAndClear]' started.
+    t =     0.02s Start Test at 2026-12-26 06:22:53.767
+    t =     0.13s Set Up
+    t =     0.14s Open local.personal.filemanager
+    t =     0.14s     Launch local.personal.filemanager
+2026-12-26 06:22:55.231 xcodebuild[44753:2363519] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 06:22:55.231 xcodebuild[44753:2363519] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[45814]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x1066e4398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x109740310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 06:22:55.499 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    10.76s         Setting up automation session
+    t =    18.58s         Wait for local.personal.filemanager to idle
+    t =    26.35s Waiting 25.0s for "explorer.select" Button to exist
+    t =    27.36s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.select" Button`
+    t =    27.36s         Checking existence of `"explorer.select" Button`
+    t =    30.82s Tap "explorer.select" Button
+    t =    30.82s     Wait for local.personal.filemanager to idle
+    t =    30.83s     Find the "explorer.select" Button
+    t =    31.21s     Check for interrupting elements affecting "explorer.select" Button
+    t =    31.55s         Wait for com.apple.springboard to idle
+    t =    31.75s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    31.76s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    31.78s     Synthesize event
+    t =    32.27s     Wait for local.personal.filemanager to idle
+    t =    33.25s Waiting 5.0s for "explorer.done" Button to exist
+    t =    34.30s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.done" Button`
+    t =    34.30s         Checking existence of `"explorer.done" Button`
+    t =    35.09s Checking existence of `SearchField (First Match)`
+    t =    35.63s Find the SearchField (First Match)
+    t =    36.24s Waiting 5.0s for "Search this folder" SearchField to exist
+    t =    37.29s     Checking `Expect predicate `existsNoRetry == 1` for object "Search this folder" SearchField`
+    t =    37.29s         Checking existence of `"Search this folder" SearchField`
+    t =    37.91s Tap "Search this folder" SearchField
+    t =    37.91s     Wait for local.personal.filemanager to idle
+    t =    37.92s     Find the "Search this folder" SearchField
+    t =    38.37s     Check for interrupting elements affecting "Search this folder" SearchField
+    t =    38.73s         Wait for com.apple.springboard to idle
+    t =    38.78s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    38.79s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    38.80s     Synthesize event
+    t =    39.28s     Wait for local.personal.filemanager to idle
+    t =    41.44s Type 'zxq91346nomatching...' into "Search this folder" SearchField
+    t =    41.44s     Wait for local.personal.filemanager to idle
+    t =    41.88s     Find the "Search this folder" SearchField
+    t =    43.14s     Check for interrupting elements affecting "Search this folder" SearchField
+    t =    43.66s         Wait for com.apple.springboard to idle
+    t =    43.76s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    43.77s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    43.79s     Synthesize event
+    t =    44.62s     Wait for local.personal.filemanager to idle
+    t =    45.09s Waiting 10.0s for "explorer.searchEverywhere" Button to exist
+    t =    46.16s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.searchEverywhere" Button`
+    t =    46.17s         Checking existence of `"explorer.searchEverywhere" Button`
+    t =    46.71s Waiting 5.0s for Keyboard (First Match) to exist
+    t =    47.77s     Checking `Expect predicate `existsNoRetry == 1` for object Keyboard (First Match)`
+    t =    47.77s         Checking existence of `Keyboard (First Match)`
+    t =    48.62s Find the Keyboard (First Match)
+    t =    48.95s Find the "explorer.searchEverywhere" Button
+    t =    49.24s Find the Keyboard at {{0.0, 461.0}, {1210.0, 370.0}}
+    t =    49.58s Find the Target Application 'local.personal.filemanager'
+    t =    50.64s Added attachment named 'Local Search Everywhere above open keyboard'
+    t =    50.71s Find the "explorer.searchEverywhere" Button
+    t =    51.18s Tap "explorer.searchEverywhere" Button
+    t =    51.18s     Wait for local.personal.filemanager to idle
+    t =    51.19s     Find the "explorer.searchEverywhere" Button
+    t =    51.40s     Check for interrupting elements affecting "explorer.searchEverywhere" Button
+    t =    51.59s         Wait for com.apple.springboard to idle
+    t =    51.70s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    51.72s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    51.74s     Synthesize event
+    t =    52.11s     Wait for local.personal.filemanager to idle
+    t =    52.15s Waiting 10.0s for "explorer.clearSearch" Button to exist
+    t =    53.20s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.clearSearch" Button`
+    t =    53.21s         Checking existence of `"explorer.clearSearch" Button`
+    t =    53.52s Checking existence of `Keyboard at {{0.0, 461.0}, {1210.0, 370.0}}`
+    t =    53.60s Waiting 5.0s for Keyboard at {{0.0, 461.0}, {1210.0, 370.0}} to exist
+    t =    54.64s     Checking `Expect predicate `existsNoRetry == 1` for object Keyboard at {{0.0, 461.0}, {1210.0, 370.0}}`
+    t =    54.64s         Checking existence of `Keyboard at {{0.0, 461.0}, {1210.0, 370.0}}`
+    t =    54.82s Find the Keyboard at {{0.0, 461.0}, {1210.0, 370.0}}
+    t =    54.92s Find the "explorer.clearSearch" Button
+    t =    55.21s Find the Keyboard at {{0.0, 461.0}, {1210.0, 370.0}}
+    t =    55.32s Find the "explorer.clearSearch" Button
+    t =    55.55s Tap "explorer.clearSearch" Button
+    t =    55.55s     Wait for local.personal.filemanager to idle
+    t =    55.56s     Find the "explorer.clearSearch" Button
+    t =    55.80s     Check for interrupting elements affecting "explorer.clearSearch" Button
+    t =    55.96s         Wait for com.apple.springboard to idle
+    t =    56.00s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    56.02s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    56.03s     Synthesize event
+    t =    56.40s     Wait for local.personal.filemanager to idle
+    t =    57.07s Waiting 10.0s for "item.Projects" Any to exist
+    t =    58.12s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    58.12s         Checking existence of `"item.Projects" Any`
+    t =    61.42s Tear Down
+Test Case '-[FileManagerUITests.ExplorerSearchUITests testEmptySearchSelectionAboveKeyboardCanExpandAndClear]' passed (62.087 seconds).
+Test Suite 'ExplorerSearchUITests' passed at 2026-12-26 06:23:55.856.
+	 Executed 1 test, with 0 failures (0 unexpected) in 62.087 (62.110) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-26 06:23:55.860.
+	 Executed 1 test, with 0 failures (0 unexpected) in 62.087 (62.114) seconds
+Test Suite 'Selected tests' passed at 2026-12-26 06:23:55.861.
+	 Executed 1 test, with 0 failures (0 unexpected) in 62.087 (62.117) seconds
+2026-12-26 06:23:56.709 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:23:56.716 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:23:57.394 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:23:57.668 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:23:57.668 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:23:57.673 xcodebuild[44753:2363519] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 06:23:58.153 xcodebuild[44753:2363519] [MT] IDETestOperationsObserverDebug: 82.424 elapsed -- Testing started completed.
+2026-12-26 06:23:58.153 xcodebuild[44753:2363519] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 06:23:58.153 xcodebuild[44753:2363519] [MT] IDETestOperationsObserverDebug: 82.424 sec, +82.424 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

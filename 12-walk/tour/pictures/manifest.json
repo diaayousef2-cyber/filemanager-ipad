@@ -1,0 +1,44 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "140D9864-5AA7-4ECD-82AF-E9C45C18BB20.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "PhotoPanels 04 view options_0_0EBF99E2-C5E3-4141-9A7C-93AD985FB15D.png",
+        "timestamp" : 1798268386.359
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "9D0DBD7F-5D37-430E-90D2-C5F514050AB5.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "PhotoPanels 03 picture groups_0_FAE6185F-F80D-45BF-A9A6-EFDFA372FB27.png",
+        "timestamp" : 1798268370.764
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "AF58E5DF-2A78-4C9B-8446-EB97DB5CD6F4.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "PhotoPanels 02 thumbnail editor_0_EA1A028C-87B2-4733-9B5C-BE8186360AFC.png",
+        "timestamp" : 1798268352.084
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "B3669B40-D42C-4C4D-AD8B-73B79B5D39B6.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "PhotoPanels 01 add to album_0_E014E37B-03BE-40A9-9D3C-BCB348C3C2F4.png",
+        "timestamp" : 1798268081.244
+      }
+    ],
+    "testIdentifier" : "LookTour/testPhotoPanels()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/LookTour/testPhotoPanels"
+  }
+]

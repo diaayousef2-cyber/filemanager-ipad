@@ -1,0 +1,17 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "AF614C6C-FB33-4C82-8352-B2D1BF73A3DF.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Local Search Everywhere above open keyboard_0_19CF9B9A-1A54-4733-832C-CE974F347542.png",
+        "timestamp" : 1798266224.381
+      }
+    ],
+    "testIdentifier" : "ExplorerSearchUITests/testEmptySearchSelectionAboveKeyboardCanExpandAndClear()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ExplorerSearchUITests/testEmptySearchSelectionAboveKeyboardCanExpandAndClear"
+  }
+]

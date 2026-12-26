@@ -1,0 +1,199 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ShellUITests"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 05:42:03.627 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:42:09.566177+0000 FileManagerUITests-Runner[5983:2071927] [Default] Running tests...
+2026-12-26 05:42:09.733080+0000 FileManagerUITests-Runner[5983:2071927] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 05:42:18.643.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 05:42:18.644.
+Test Suite 'ShellUITests' started at 2026-12-26 05:42:18.645.
+Test Case '-[FileManagerUITests.ShellUITests testHardwareMonitorRemainsVisibleWhenSwitchingScreens]' started.
+    t =     0.03s Start Test at 2026-12-26 05:42:18.670
+    t =     0.08s Set Up
+    t =     0.21s Open local.personal.filemanager
+    t =     0.21s     Launch local.personal.filemanager
+2026-12-26 05:42:20.458 xcodebuild[5327:2070424] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 05:42:20.458 xcodebuild[5327:2070424] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[5983]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x108124398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x108218310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 05:42:20.813 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    10.35s         Setting up automation session
+    t =    18.49s         Wait for local.personal.filemanager to idle
+    t =    24.82s Waiting 15.0s for "place.settings" Any to exist
+    t =    25.85s     Checking `Expect predicate `existsNoRetry == 1` for object "place.settings" Any`
+    t =    25.86s         Checking existence of `"place.settings" Any`
+    t =    26.89s Tap "place.settings" Any
+    t =    26.89s     Wait for local.personal.filemanager to idle
+    t =    26.94s     Find the "place.settings" Any
+    t =    27.68s     Check for interrupting elements affecting "place.settings" Button
+    t =    27.88s         Wait for com.apple.springboard to idle
+    t =    27.97s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    27.98s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    28.10s     Synthesize event
+    t =    28.43s     Wait for local.personal.filemanager to idle
+    t =    29.29s Waiting 5.0s for "Settings" NavigationBar to exist
+    t =    30.34s     Checking `Expect predicate `existsNoRetry == 1` for object "Settings" NavigationBar`
+    t =    30.34s         Checking existence of `"Settings" NavigationBar`
+    t =    30.55s Find the "settings.monitor" Switch
+    t =    30.67s Find the "settings.monitor" Switch
+    t =    30.80s Find the "settings.monitor" Switch
+    t =    30.96s Find the "settings.monitor" Switch
+    t =    31.11s Find the "settings.monitor" Switch
+    t =    31.25s Find the "settings.monitor" Switch
+    t =    31.36s Checking existence of `"settings.monitor" Switch`
+    t =    31.44s Find the "settings.monitor" Switch
+    t =    31.56s Find the "settings.monitor" Switch
+    t =    31.63s Tap "settings.monitor" Switch
+    t =    31.63s     Wait for local.personal.filemanager to idle
+    t =    31.64s     Find the "settings.monitor" Switch
+    t =    31.73s     Check for interrupting elements affecting "settings.monitor" Switch
+    t =    31.81s         Wait for com.apple.springboard to idle
+    t =    31.85s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    31.85s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    31.86s     Synthesize event
+    t =    32.17s     Wait for local.personal.filemanager to idle
+    t =    33.48s Waiting 8.0s for "app.hardwareMonitor" Any to exist
+    t =    34.49s     Checking `Expect predicate `existsNoRetry == 1` for object "app.hardwareMonitor" Any`
+    t =    34.49s         Checking existence of `"app.hardwareMonitor" Any`
+    t =    34.65s Find the "app.hardwareMonitor" Any
+    t =    34.79s Tap "page.back" Button
+    t =    34.79s     Wait for local.personal.filemanager to idle
+    t =    34.79s     Find the "page.back" Button
+    t =    34.93s     Check for interrupting elements affecting "page.back" Button
+    t =    35.06s         Wait for com.apple.springboard to idle
+    t =    35.11s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    35.11s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    35.12s     Synthesize event
+    t =    35.47s     Wait for local.personal.filemanager to idle
+    t =    36.04s Waiting 5.0s for "app.hardwareMonitor" Other to exist
+    t =    37.04s     Checking `Expect predicate `existsNoRetry == 1` for object "app.hardwareMonitor" Other`
+    t =    37.04s         Checking existence of `"app.hardwareMonitor" Other`
+    t =    37.21s Tap "explorer.browser" Button
+    t =    37.21s     Wait for local.personal.filemanager to idle
+    t =    37.21s     Find the "explorer.browser" Button
+    t =    37.47s     Check for interrupting elements affecting "explorer.browser" Button
+    t =    37.63s         Wait for com.apple.springboard to idle
+    t =    37.67s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    37.67s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    37.68s     Synthesize event
+    t =    38.00s     Wait for local.personal.filemanager to idle
+    t =    40.22s Waiting 10.0s for "browser.addressLabel" Any to exist
+    t =    41.27s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.addressLabel" Any`
+    t =    41.27s         Checking existence of `"browser.addressLabel" Any`
+    t =    42.50s Tap "browser.addressLabel" Any
+    t =    42.50s     Wait for local.personal.filemanager to idle
+    t =    42.53s     Find the "browser.addressLabel" Any
+    t =    43.46s     Check for interrupting elements affecting "browser.addressLabel" Button
+    t =    44.30s         Wait for com.apple.springboard to idle
+    t =    44.36s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    44.36s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    44.67s     Synthesize event
+    t =    45.15s     Wait for local.personal.filemanager to idle
+    t =    47.04s Waiting 10.0s for "browser.address" TextView to exist
+    t =    48.10s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.address" TextView`
+    t =    48.11s         Checking existence of `"browser.address" TextView`
+    t =    51.24s Checking existence of `"app.hardwareMonitor" Other`
+    t =    52.38s Waiting 2.0s for Keyboard (First Match) to exist
+    t =    53.44s     Checking `Expect predicate `existsNoRetry == 1` for object Keyboard (First Match)`
+    t =    53.44s         Checking existence of `Keyboard (First Match)`
+    t =    55.39s Checking existence of `"app.hardwareMonitor" Other`
+    t =    56.63s Find the "app.hardwareMonitor" Other
+    t =    58.31s Find the Keyboard (First Match)
+    t =    58.61s     Find the Keyboard (First Match) (retry 1)
+    t =    58.61s     Find the Keyboard (First Match) (retry 2)
+    t =    58.62s     Collecting debug information to assist test failure triage
+    t =    58.62s         Requesting snapshot of accessibility hierarchy for app with pid 7181
+    t =    58.62s     Requesting snapshot of accessibility hierarchy for app with pid 7181
+/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/UI/ShellUITests.swift:32: error: -[FileManagerUITests.ShellUITests testHardwareMonitorRemainsVisibleWhenSwitchingScreens] : XCTAssertEqual failed: ("XCTWaiterResult(rawValue: 2)") is not equal to ("XCTWaiterResult(rawValue: 1)")
+    t =    58.89s Tear Down
+Test Case '-[FileManagerUITests.ShellUITests testHardwareMonitorRemainsVisibleWhenSwitchingScreens]' failed (62.205 seconds).
+Test Case '-[FileManagerUITests.ShellUITests testPlacesAndBrowserButtonReplaceTheSidebar]' started.
+    t =     0.00s Start Test at 2026-12-26 05:43:20.877
+    t =     0.06s Set Up
+    t =     0.07s Open local.personal.filemanager
+    t =     0.07s     Launch local.personal.filemanager
+    t =     0.07s         Terminate local.personal.filemanager:7181
+2026-12-26 05:43:23.267 xcodebuild[5327:2070424] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 05:43:23.267 xcodebuild[5327:2070424] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-26 05:43:23.375 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:43:23.378 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:43:23.460 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:43:23.678 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =     3.52s         Setting up automation session
+    t =    10.96s         Wait for local.personal.filemanager to idle
+    t =    15.00s Waiting 15.0s for "item.Projects" Any to exist
+    t =    16.06s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    16.06s         Checking existence of `"item.Projects" Any`
+    t =    18.72s Tap "explorer.view" Button
+    t =    18.72s     Wait for local.personal.filemanager to idle
+    t =    18.73s     Find the "explorer.view" Button
+    t =    19.51s     Check for interrupting elements affecting "explorer.view" Button
+    t =    20.17s         Wait for com.apple.springboard to idle
+    t =    20.22s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    20.22s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    20.24s     Synthesize event
+    t =    20.79s     Wait for local.personal.filemanager to idle
+    t =    23.33s Waiting 5.0s for Button (First Match) to exist
+    t =    24.37s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =    24.37s         Checking existence of `Button (First Match)`
+    t =    28.60s         Capturing element debug description
+    t =    28.60s     Checking existence of `Button (First Match)`
+    t =    30.95s Tap Button (First Match)
+    t =    30.95s     Wait for local.personal.filemanager to idle
+    t =    30.97s     Find the Button (First Match)
+    t =    32.57s     Check for interrupting elements affecting "Icons" Button
+    t =    32.85s         Wait for com.apple.springboard to idle
+    t =    32.91s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    32.92s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    32.93s     Synthesize event
+    t =    33.36s     Wait for local.personal.filemanager to idle
+    t =    34.06s Tap Target Application 'local.personal.filemanager'[0.50, 0.95]
+    t =    34.06s     Wait for local.personal.filemanager to idle
+    t =    34.07s     Find the Target Application 'local.personal.filemanager'
+    t =    34.30s     Check for interrupting elements affecting "File Manager" Application
+    t =    34.50s         Wait for com.apple.springboard to idle
+    t =    34.55s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    34.55s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    34.56s     Synthesize event
+    t =    34.58s         Find the Target Application 'local.personal.filemanager'
+    t =    34.78s         Find the Target Application 'local.personal.filemanager'
+    t =    35.02s         Find the Target Application 'local.personal.filemanager'
+    t =    35.58s     Wait for local.personal.filemanager to idle
+    t =    37.00s Waiting 5.0s for "place.trash" Any to exist
+    t =    38.04s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Any`
+    t =    38.04s         Checking existence of `"place.trash" Any`
+    t =    38.56s Checking existence of `"place.settings" Any`
+    t =    39.26s Find the "place.trash" Any
+    t =    40.06s Find the "item.Projects" Any
+/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/UI/ShellUITests.swift:57: error: -[FileManagerUITests.ShellUITests testPlacesAndBrowserButtonReplaceTheSidebar] : XCTAssertGreaterThan failed: ("94.0") is not greater than ("400.5")
+    t =    40.71s Tear Down
+Test Case '-[FileManagerUITests.ShellUITests testPlacesAndBrowserButtonReplaceTheSidebar]' failed (41.032 seconds).
+Test Suite 'ShellUITests' failed at 2026-12-26 05:44:01.909.
+	 Executed 2 tests, with 2 failures (0 unexpected) in 103.237 (103.264) seconds
+Test Suite 'FileManagerUITests.xctest' failed at 2026-12-26 05:44:01.912.
+	 Executed 2 tests, with 2 failures (0 unexpected) in 103.237 (103.267) seconds
+Test Suite 'Selected tests' failed at 2026-12-26 05:44:01.913.
+	 Executed 2 tests, with 2 failures (0 unexpected) in 103.237 (103.271) seconds
+2026-12-26 05:44:02.026 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:44:02.028 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:44:02.294 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:44:02.554 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:44:02.554 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:44:02.585 xcodebuild[5327:2070424] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:44:03.136 xcodebuild[5327:2070424] [MT] IDETestOperationsObserverDebug: 119.844 elapsed -- Testing started completed.
+2026-12-26 05:44:03.137 xcodebuild[5327:2070424] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 05:44:03.137 xcodebuild[5327:2070424] [MT] IDETestOperationsObserverDebug: 119.844 sec, +119.844 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+Failing tests:
+	ShellUITests.testHardwareMonitorRemainsVisibleWhenSwitchingScreens()
+	ShellUITests.testPlacesAndBrowserButtonReplaceTheSidebar()
+
+** TEST EXECUTE FAILED **
+
+Testing started

@@ -1,0 +1,75 @@
+{
+  "devicesAndConfigurations" : [
+    {
+      "device" : {
+        "architecture" : "arm64",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "modelName" : "iPad Pro 11-inch (M5)",
+        "osBuildNumber" : "24A434",
+        "osVersion" : "27.0",
+        "platform" : "iOS Simulator"
+      },
+      "expectedFailures" : 0,
+      "failedTests" : 3,
+      "passedTests" : 1,
+      "skippedTests" : 0,
+      "testPlanConfiguration" : {
+        "configurationId" : "1",
+        "configurationName" : "Test Scheme Action"
+      }
+    }
+  ],
+  "environmentDescription" : "FileManager · Built with macOS 27.0.1",
+  "expectedFailures" : 0,
+  "failedTests" : 3,
+  "finishTime" : 1798263650.399,
+  "passedTests" : 1,
+  "result" : "Failed",
+  "runtimeWarnings" : [
+    {
+      "issueType" : "Runtime Warning",
+      "message" : "[Internal] Thread running at User-interactive quality-of-service class waiting on a lower QoS thread running at Utility quality-of-service class. Investigate ways to avoid priority inversions"
+    },
+    {
+      "issueType" : "Runtime Warning",
+      "message" : "[Internal] Thread running at User-interactive quality-of-service class waiting on a lower QoS thread running at Utility quality-of-service class. Investigate ways to avoid priority inversions"
+    }
+  ],
+  "skippedTests" : 0,
+  "startTime" : 1798263081.189,
+  "statistics" : [
+
+  ],
+  "testFailures" : [
+    {
+      "failureText" : "XCTAssertEqual failed: (\"XCTWaiterResult(rawValue: 2)\") is not equal to (\"XCTWaiterResult(rawValue: 1)\")",
+      "targetName" : "FileManagerUITests",
+      "testIdentifier" : 1,
+      "testIdentifierString" : "ViewerActionsUITests/testDocumentShareAndDescription()",
+      "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ViewerActionsUITests/testDocumentShareAndDescription",
+      "testName" : "testDocumentShareAndDescription()"
+    },
+    {
+      "failureText" : "XCTAssertTrue failed",
+      "targetName" : "FileManagerUITests",
+      "testIdentifier" : 2,
+      "testIdentifierString" : "ViewerActionsUITests/testFloatingPictureSharesWithoutExpanding()",
+      "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ViewerActionsUITests/testFloatingPictureSharesWithoutExpanding",
+      "testName" : "testFloatingPictureSharesWithoutExpanding()"
+    },
+    {
+      "failureText" : "XCTAssertTrue failed",
+      "targetName" : "FileManagerUITests",
+      "testIdentifier" : 3,
+      "testIdentifierString" : "ViewerActionsUITests/testFullscreenShareAndDescription()",
+      "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ViewerActionsUITests/testFullscreenShareAndDescription",
+      "testName" : "testFullscreenShareAndDescription()"
+    }
+  ],
+  "title" : "Test - FileManager",
+  "topInsights" : [
+
+  ],
+  "totalTestCount" : 4
+}

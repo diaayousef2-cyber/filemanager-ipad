@@ -1,0 +1,131 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "8D260F5E-7B79-4B25-B477-B4759499259D.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Element Debug Description_0_A55BFA15-7E43-481D-918B-5F9E495F67FB.txt",
+        "timestamp" : 1798263797.273
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "EBB4A431-B735-4185-AB86-F06DE7387DC2",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.43.03 AM",
+        "timestamp" : 1798263783.789
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "67A0CFBE-07E6-4A59-AA8B-BBAB6A0C31FC",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.42.56 AM",
+        "timestamp" : 1798263776.646
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "9BD996F5-5957-4C7F-B721-926471F7D135",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.42.54 AM",
+        "timestamp" : 1798263774.116
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "4BA202D9-32D3-458C-88AB-1EAA8773E2A0",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.42.50 AM",
+        "timestamp" : 1798263770.819
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "983087E0-5720-49B9-A6EE-4E8D8D5A4AF3",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.42.47 AM",
+        "timestamp" : 1798263767.077
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "1ED550AD-2486-40F2-A836-1F03706A2141.mp4",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Screen Recording 2026-12-26 at 05.42.18 AM.mp4",
+        "timestamp" : 1798263738.718
+      }
+    ],
+    "testIdentifier" : "ShellUITests/testHardwareMonitorRemainsVisibleWhenSwitchingScreens()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ShellUITests/testHardwareMonitorRemainsVisibleWhenSwitchingScreens"
+  },
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "2C2C68A1-C5C4-42FB-9CB2-96D2598FCE1F",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "UI Snapshot 2026-12-26 at 05.43.55 AM",
+        "timestamp" : 1798263835.457
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "D7614563-C436-47F8-9CB6-16B3AB912F66",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.43.56 AM",
+        "timestamp" : 1798263836.453
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "7B343BCF-1D6C-42CA-8B6A-997B083F6919",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.43.54 AM",
+        "timestamp" : 1798263834.236
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "3057B7B8-070C-4667-A8DB-823CD900B555.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `Button (First Match)`_0_D9D26A8B-7792-45BD-BD75-70FC5DD677B5.txt",
+        "timestamp" : 1798263829.475
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "1A8493AE-09E7-4591-ADAA-F8B36C373309",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-26 at 05.43.41 AM",
+        "timestamp" : 1798263821.66
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "947571E4-C911-4470-AB52-C3FB9FFF5807.mp4",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Screen Recording 2026-12-26 at 05.43.20 AM.mp4",
+        "timestamp" : 1798263800.933
+      }
+    ],
+    "testIdentifier" : "ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar"
+  }
+]

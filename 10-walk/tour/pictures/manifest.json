@@ -1,0 +1,17 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "AB3FCE4C-0054-41B2-9FD2-F280021A3ED0.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Paused discrete thumbnail frame and matching tile_0_1ED7E76A-B8FD-4819-AA24-7573AD0E2DEA.png",
+        "timestamp" : 1798266893.674
+      }
+    ],
+    "testIdentifier" : "ThumbnailFramePlaybackUITests/testFramesTransportAdvancesThenPausesWithoutLeavingFramesMode()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ThumbnailFramePlaybackUITests/testFramesTransportAdvancesThenPausesWithoutLeavingFramesMode"
+  }
+]

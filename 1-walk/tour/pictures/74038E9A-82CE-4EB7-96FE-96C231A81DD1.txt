@@ -1,0 +1,169 @@
+Application, 0x112de2940, pid: 27833, label: 'File Manager' <App element pid: 27833>
+  Window, 0x112de2bc0, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 5812624384.394>
+    Other, 0x112de2d00, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 5582053376.395>
+      Other, 0x112de2e40, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 4639557504.396>
+        Other, 0x112de30c0, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 4555511488.397>
+  Window, 0x112de2f80, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 5584748544.6>
+    Other, 0x112da3e80, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 5565376000.11>
+      Other, 0x112da6580, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 4629268352.16>
+        Other, 0x112dc8a00, {{0.0, 0.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 4555595200.21>
+  Window, 0x112dc8b40, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4398515200.7>
+    Other, 0x112dc8c80, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4556088832.12>
+      Other, 0x112dc8dc0, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4556023808.17>
+        Other, 0x112dc8f00, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4398514176.22>
+          Other, 0x112dc9040, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 5780482528.25>
+            Other, 0x112dc9180, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4556117696.28>
+            Other, 0x112dc92c0, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4399416640.29>
+            Other, 0x112dc88c0, {{0.0, 0.0}, {484.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4555910080.496>
+            Other, 0x112dc8000, {{0.0, 0.0}, {484.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4630447616.30>
+              Other, 0x112dc8140, {{0.0, 0.0}, {484.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4555592512.93>
+            Other, 0x112dc8280, {{0.0, 0.0}, {484.0, 834.0}}, identifier: 'picture.Clip 1.mp4' <AX element pid: 27833, elementOrHash.elementID: 5781073792.199>
+              Other, 0x112dc83c0, {{0.0, 0.0}, {484.0, 834.0}}, identifier: 'picture.canvas.Clip 1.mp4', label: 'Clip 1.mp4, picture' <AX element pid: 27833, elementOrHash.elementID: 4555570496.200>
+              Other, 0x112dc8500, {{0.0, 831.0}, {484.0, 3.0}} <AX element pid: 27833, elementOrHash.elementID: 5606942560.502>
+            Other, 0x112dc8640, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 5780482048.34>
+            Other, 0x112dc8780, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 5780482208.35>
+            Other, 0x112dca940, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 5780482368.36>
+            Other, 0x112dc9400, {{0.0, 0.0}, {1210.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5780471808.37>
+            Other, 0x112dc9540, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5780471968.38>
+            Other, 0x112dca300, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4628659200.39>
+              NavigationBar, 0x112dca440, {{484.0, 32.0}, {726.0, 54.0}}, identifier: 'Workspace fixtures' <AX element pid: 27833, elementOrHash.elementID: 4626746368.94>
+                Other, 0x112dca580, {{494.0, 32.0}, {44.0, 44.0}} <AX element pid: 27833, elementOrHash.elementID: 5564274944.214>
+                  Other, 0x112dca6c0, {{494.0, 32.0}, {44.0, 44.0}} <AX element pid: 27833, elementOrHash.elementID: 5780479648.223>
+                    Other, 0x112dca800, {{494.0, 32.0}, {44.0, 44.0}} <AX element pid: 27833, elementOrHash.elementID: 4555455360.227>
+                Button, 0x112de8000, {{554.0, 36.0}, {36.0, 36.0}}, identifier: 'Parent folder', label: 'Parent Folder' <AX element pid: 27833, elementOrHash.elementID: 4629276672.233>
+                Other, 0x112de8140, {{606.0, 36.0}, {246.0, 36.0}} <AX element pid: 27833, elementOrHash.elementID: 5564269824.215>
+                  Other, 0x112de8280, {{606.0, 36.0}, {246.0, 36.0}} <AX element pid: 27833, elementOrHash.elementID: 5780479968.224>
+                    Button, 0x112de83c0, {{606.0, 42.0}, {194.5, 36.0}}, label: 'Workspace fixtures', Disabled <AX element pid: 27833, elementOrHash.elementID: 5575589504.234>
+                      Button, 0x112de8500, {{606.0, 42.0}, {194.5, 36.0}}, Disabled <AX element pid: 27833, elementOrHash.elementID: 5582817024.235>
+                        StaticText, 0x112de8640, {{616.0, 49.8}, {154.0, 20.5}}, label: 'Workspace fixtures', Disabled <AX element pid: 27833, elementOrHash.elementID: 5781077792.236>
+                        Image, 0x112de8780, {{776.0, 56.5}, {12.5, 7.5}}, identifier: 'chevron.down', label: 'Go Down', Disabled <AX element pid: 27833, elementOrHash.elementID: 4558598496.237>
+                Button, 0x112de88c0, {{873.5, 36.0}, {36.0, 36.0}}, label: 'Search' <AX element pid: 27833, elementOrHash.elementID: 5564147072.499>
+                Button, 0x112de8a00, {{929.5, 36.0}, {37.0, 36.0}}, identifier: 'explorer.add', label: 'Add' <AX element pid: 27833, elementOrHash.elementID: 5564148352.218>
+                Button, 0x112de8b40, {{982.5, 36.0}, {41.0, 36.0}}, identifier: 'explorer.view', label: 'View options' <AX element pid: 27833, elementOrHash.elementID: 5564149632.219>
+                Button, 0x112de8c80, {{1039.5, 36.0}, {40.0, 36.0}}, identifier: 'explorer.select', label: 'Select' <AX element pid: 27833, elementOrHash.elementID: 5564150912.220>
+                Button, 0x112de8dc0, {{1099.5, 36.0}, {42.5, 36.0}}, identifier: 'playlists.open', label: 'Albums' <AX element pid: 27833, elementOrHash.elementID: 5564152192.221>
+                Button, 0x112de8f00, {{1158.0, 36.0}, {38.0, 36.0}}, identifier: 'OverflowBarButtonItem', label: 'More' <AX element pid: 27833, elementOrHash.elementID: 4629417088.500>
+              Other, 0x112de9040, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4399043840.95>
+                Other, 0x112de9180, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4399737344.103>
+                  Other, 0x112de92c0, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4399776640.117>
+                    Other, 0x112de9400, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5780483328.125>
+                      Other, 0x112de9540, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5780486688.127>
+                      Other, 0x112de9680, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5780487168.128>
+                      Other, 0x112de97c0, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4556123520.129>
+                        CollectionView, 0x112de9900, {{484.0, 0.0}, {726.0, 866.0}}, identifier: 'explorer.items' <AX element pid: 27833, elementOrHash.elementID: 4555014144.133>
+                          Other, 0x112de9a40, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4398402560.134>
+                            Other, 0x112de9b80, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5566062560.146>
+                              Other, 0x112de9cc0, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5566062080.160>
+                          Other, 0x112de9e00, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4556124864.135>
+                            Other, 0x112de9f40, {{484.0, 0.0}, {726.0, 126.0}} <AX element pid: 27833, elementOrHash.elementID: 4399734656.147>
+                          Other, 0x112dea080, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4556124416.136>
+                          Cell, 0x112dea1c0, {{484.0, 86.0}, {726.0, 103.0}} <AX element pid: 27833, elementOrHash.elementID: 5563690240.138>
+                            Other, 0x112dea300, {{484.0, 86.0}, {726.0, 103.0}} <AX element pid: 27833, elementOrHash.elementID: 4398407168.150>
+                              Other, 0x112dea440, {{484.0, 86.0}, {726.0, 103.0}} <AX element pid: 27833, elementOrHash.elementID: 5578133728.272>
+                                StaticText, 0x112dea580, {{500.0, 94.0}, {306.0, 41.0}}, label: 'Workspace fixtures' <AX element pid: 27833, elementOrHash.elementID: 5566058080.280>
+                                Other, 0x112dea6c0, {{492.0, 137.0}, {346.5, 44.0}}, label: 'Folder path' <AX element pid: 27833, elementOrHash.elementID: 5578142048.281>
+                                  Button, 0x112dea800, {{492.0, 137.0}, {95.0, 44.0}}, label: 'My Files' <AX element pid: 27833, elementOrHash.elementID: 5566054560.290>
+                                    Image, 0x112dea940, {{501.5, 152.0}, {15.5, 14.0}}, identifier: 'house', label: 'Home' <AX element pid: 27833, elementOrHash.elementID: 5566057920.318>
+                                    StaticText, 0x112deaa80, {{522.5, 150.0}, {56.5, 18.0}}, label: 'My Files' <AX element pid: 27833, elementOrHash.elementID: 5566058240.319>
+                                  Button, 0x112deabc0, {{599.5, 137.0}, {72.0, 44.0}}, label: 'Projects' <AX element pid: 27833, elementOrHash.elementID: 5566068800.291>
+                                  Button, 0x112dead00, {{684.0, 137.0}, {154.5, 44.0}}, label: 'Workspace fixtures', Selected, Disabled <AX element pid: 27833, elementOrHash.elementID: 5578143008.292>
+                                  Image, 0x112deae40, {{591.0, 154.0}, {6.0, 10.0}}, identifier: 'chevron.forward', label: 'Forward' <AX element pid: 27833, elementOrHash.elementID: 5566064320.293>
+                                  Image, 0x112deaf80, {{675.5, 154.0}, {6.0, 10.0}}, identifier: 'chevron.forward', label: 'Forward' <AX element pid: 27833, elementOrHash.elementID: 5578144608.294>
+                                StaticText, 0x112deb0c0, {{846.5, 146.0}, {84.5, 26.0}}, label: '5 items' <AX element pid: 27833, elementOrHash.elementID: 5578138208.282>
+                                  Image, 0x112deb200, {{858.0, 154.5}, {9.5, 9.5}}, identifier: 'square.grid.2x2.fill', label: 'Grid 2x2' <AX element pid: 27833, elementOrHash.elementID: 5578139008.295>
+                                  StaticText, 0x112deb340, {{874.0, 151.0}, {47.0, 16.0}}, label: '5 items' <AX element pid: 27833, elementOrHash.elementID: 5578142528.296>
+                          Cell, 0x112deb480, {{488.0, 189.0}, {718.0, 48.5}} <AX element pid: 27833, elementOrHash.elementID: 4626757120.139>
+                            Other, 0x112deb5c0, {{488.0, 189.0}, {718.0, 48.5}} <AX element pid: 27833, elementOrHash.elementID: 4398759936.151>
+                              Other, 0x112deb700, {{488.0, 189.0}, {718.0, 48.5}} <AX element pid: 27833, elementOrHash.elementID: 5578136768.273>
+                                Button, 0x112deb840, {{492.0, 189.0}, {173.5, 48.5}}, label: 'Videos, 3 items', value: Unfolded <AX element pid: 27833, elementOrHash.elementID: 5578136608.283>
+                                  Image, 0x112deb980, {{500.0, 199.5}, {27.5, 27.5}}, identifier: 'play.rectangle.fill', label: 'Slideshow' <AX element pid: 27833, elementOrHash.elementID: 5578137728.297>
+                                  StaticText, 0x112debac0, {{535.6, 202.1}, {59.5, 22.0}}, label: 'Videos' <AX element pid: 27833, elementOrHash.elementID: 5578137888.298>
+                                  StaticText, 0x112debc00, {{603.0, 200.0}, {28.5, 26.0}}, label: '3' <AX element pid: 27833, elementOrHash.elementID: 5578136288.299>
+                                  Image, 0x112debd40, {{641.0, 210.0}, {11.0, 6.5}}, identifier: 'chevron.down', label: 'Go Down' <AX element pid: 27833, elementOrHash.elementID: 5578136448.300>
+                          Cell, 0x112debe80, {{488.0, 239.5}, {178.0, 178.0}}, identifier: 'item.Clip 1.mp4' <AX element pid: 27833, elementOrHash.elementID: 5569463808.143>
+                            Other, 0x112df4000, {{488.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 4630450176.158>
+                            Other, 0x112df4140, {{488.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5569478656.159>
+                              Other, 0x112df4280, {{488.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5781071392.274>
+                                Button, 0x112df43c0, {{488.0, 239.5}, {178.0, 178.0}}, label: 'Clip 1.mp4', value: Video, 48 kB <AX element pid: 27833, elementOrHash.elementID: 5781064512.284>
+                                  Image, 0x112df4500, {{488.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5578134048.301>
+                                  Image, 0x112df4640, {{500.5, 248.5}, {9.0, 10.0}}, identifier: 'play.fill', label: 'Play' <AX element pid: 27833, elementOrHash.elementID: 5781064352.302>
+                                  StaticText, 0x112df4780, {{494.0, 400.0}, {58.0, 13.5}}, label: 'Clip 1.mp4' <AX element pid: 27833, elementOrHash.elementID: 5781065792.303>
+                          Cell, 0x112df48c0, {{668.0, 239.5}, {178.0, 178.0}}, identifier: 'item.Clip 2.mp4' <AX element pid: 27833, elementOrHash.elementID: 5569462272.142>
+                            Other, 0x112df4a00, {{668.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 4630457344.156>
+                            Other, 0x112df4b40, {{668.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5562298368.157>
+                              Other, 0x112df4c80, {{668.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5781065632.275>
+                                Button, 0x112df4dc0, {{668.0, 239.5}, {178.0, 178.0}}, label: 'Clip 2.mp4', value: Video, 46 kB <AX element pid: 27833, elementOrHash.elementID: 5781065472.285>
+                                  Image, 0x112df4f00, {{668.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5578135168.304>
+                                  Image, 0x112df5040, {{680.5, 248.5}, {9.0, 10.0}}, identifier: 'play.fill', label: 'Play' <AX element pid: 27833, elementOrHash.elementID: 5781061632.305>
+                                  StaticText, 0x112df5180, {{674.0, 400.0}, {59.5, 13.5}}, label: 'Clip 2.mp4' <AX element pid: 27833, elementOrHash.elementID: 5781062272.306>
+                          Cell, 0x112df52c0, {{848.0, 239.5}, {178.0, 178.0}}, identifier: 'item.Clip 3.mp4' <AX element pid: 27833, elementOrHash.elementID: 4398413312.141>
+                            Other, 0x112df5400, {{848.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 4630454272.154>
+                            Other, 0x112df5540, {{848.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5562295296.155>
+                              Other, 0x112df5680, {{848.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5578138048.276>
+                                Button, 0x112df57c0, {{848.0, 239.5}, {178.0, 178.0}}, label: 'Clip 3.mp4', value: Video, 46 kB <AX element pid: 27833, elementOrHash.elementID: 5578140128.286>
+                                  Image, 0x112df5900, {{848.0, 239.5}, {178.0, 178.0}} <AX element pid: 27833, elementOrHash.elementID: 5578139968.307>
+                                  Image, 0x112df5a40, {{860.5, 248.5}, {9.0, 10.0}}, identifier: 'play.fill', label: 'Play' <AX element pid: 27833, elementOrHash.elementID: 5578138528.308>
+                                  StaticText, 0x112df5b80, {{854.0, 400.0}, {59.5, 13.5}}, label: 'Clip 3.mp4' <AX element pid: 27833, elementOrHash.elementID: 5578141408.309>
+                          Cell, 0x112df5cc0, {{488.0, 433.5}, {718.0, 48.5}} <AX element pid: 27833, elementOrHash.elementID: 5569263104.267>
+                            Other, 0x112df5e00, {{488.0, 433.5}, {718.0, 48.5}} <AX element pid: 27833, elementOrHash.elementID: 4398768896.269>
+                              Other, 0x112df5f40, {{488.0, 433.5}, {718.0, 48.5}} <AX element pid: 27833, elementOrHash.elementID: 5578134688.277>
+                                Button, 0x112df6080, {{492.0, 433.5}, {175.0, 48.5}}, label: 'Photos, 2 items', value: Unfolded <AX element pid: 27833, elementOrHash.elementID: 5578135328.287>
+                                  Image, 0x112df61c0, {{500.0, 444.0}, {27.5, 27.5}}, identifier: 'photo', label: 'Photo' <AX element pid: 27833, elementOrHash.elementID: 5578134368.310>
+                                  StaticText, 0x112df6300, {{535.6, 446.6}, {61.0, 22.0}}, label: 'Photos' <AX element pid: 27833, elementOrHash.elementID: 5578135008.311>
+                                  StaticText, 0x112df6440, {{604.5, 444.5}, {28.5, 26.0}}, label: '2' <AX element pid: 27833, elementOrHash.elementID: 5578134848.312>
+                                  Image, 0x112df6580, {{642.5, 454.5}, {11.0, 6.5}}, identifier: 'chevron.down', label: 'Go Down' <AX element pid: 27833, elementOrHash.elementID: 5578138368.313>
+                          Cell, 0x112df66c0, {{488.0, 484.0}, {118.0, 118.0}}, identifier: 'item.Photo 1.png' <AX element pid: 27833, elementOrHash.elementID: 4398411776.140>
+                            Other, 0x112df6800, {{488.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 4630451712.152>
+                            Other, 0x112df6940, {{488.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 5562292224.153>
+                              Other, 0x112df6a80, {{488.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 5578140928.278>
+                                Button, 0x112df6bc0, {{488.0, 484.0}, {118.0, 118.0}}, label: 'Photo 1.png', value: Image, 7 kB <AX element pid: 27833, elementOrHash.elementID: 5578143648.288>
+                                  Image, 0x112df6d00, {{488.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 5578137088.314>
+                                  StaticText, 0x112df6e40, {{494.0, 584.5}, {65.0, 13.5}}, label: 'Photo 1.png' <AX element pid: 27833, elementOrHash.elementID: 5578140768.315>
+                          Cell, 0x112df6f80, {{608.0, 484.0}, {118.0, 118.0}}, identifier: 'item.Photo 2.png' <AX element pid: 27833, elementOrHash.elementID: 5569469952.268>
+                            Other, 0x112df70c0, {{608.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 5581304320.270>
+                            Other, 0x112df7200, {{608.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 5569490944.271>
+                              Other, 0x112df7340, {{608.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 5578134528.279>
+                                Button, 0x112df7480, {{608.0, 484.0}, {118.0, 118.0}}, label: 'Photo 2.png', value: Image, 7 kB <AX element pid: 27833, elementOrHash.elementID: 5578133888.289>
+                                  Image, 0x112df75c0, {{608.0, 484.0}, {118.0, 118.0}} <AX element pid: 27833, elementOrHash.elementID: 5578139808.316>
+                                  StaticText, 0x112df7700, {{614.0, 584.5}, {66.5, 13.5}}, label: 'Photo 2.png' <AX element pid: 27833, elementOrHash.elementID: 5578134208.317>
+                          Other, 0x112df7840, {{1177.0, 86.0}, {30.0, 722.5}}, label: 'Vertical scroll bar, 1 page', value: 0% <AX element pid: 27833, elementOrHash.elementID: 4630453248.144>
+                            Other, 0x112df7980, {{1204.0, 317.0}, {3.0, 488.5}} <AX element pid: 27833, elementOrHash.elementID: 4555397248.231>
+                          Other, 0x112df7ac0, {{484.0, 801.0}, {696.0, 30.0}}, label: 'Horizontal scroll bar, 1 page', value: 0% <AX element pid: 27833, elementOrHash.elementID: 4630454784.145>
+                            Other, 0x112df7c00, {{517.0, 828.0}, {1144.0, 3.0}} <AX element pid: 27833, elementOrHash.elementID: 4555396800.232>
+                          Other, 0x112df7d40, {{1177.0, 86.0}, {30.0, 722.5}}, label: 'Vertical scroll bar, 1 page', value: 0% <AX element pid: 27833, elementOrHash.elementID: 4630453248.144>
+                            Other, 0x112df7e80, {{1204.0, 317.0}, {3.0, 488.5}} <AX element pid: 27833, elementOrHash.elementID: 4555397248.231>
+                          Other, 0x112e00000, {{484.0, 801.0}, {696.0, 30.0}}, label: 'Horizontal scroll bar, 1 page', value: 0% <AX element pid: 27833, elementOrHash.elementID: 4630454784.145>
+                            Other, 0x112e00140, {{517.0, 828.0}, {1144.0, 3.0}} <AX element pid: 27833, elementOrHash.elementID: 4555396800.232>
+                      Other, 0x112e00280, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 5780487488.130>
+                      Other, 0x112e003c0, {{484.0, 86.0}, {726.0, 760.0}} <AX element pid: 27833, elementOrHash.elementID: 4399421120.131>
+                      Button, 0x112e00500, {{847.0, 466.0}, {0.0, 0.0}}, label: 'Find' <AX element pid: 27833, elementOrHash.elementID: 5781076032.230>
+                        StaticText, 0x112e00640, {{0.0, 0.0}, {0.0, 0.0}}, label: 'Find' <AX element pid: 27833, elementOrHash.elementID: 5780486848.132>
+              Toolbar, 0x112e00780, {{484.0, 0.0}, {726.0, 866.0}}, identifier: 'Toolbar', label: 'Toolbar' <AX element pid: 27833, elementOrHash.elementID: 4628659712.96>
+                Other, 0x112e008c0, {{484.0, 0.0}, {726.0, 866.0}} <AX element pid: 27833, elementOrHash.elementID: 4630446080.105>
+            Other, 0x112e00a00, {{0.0, 32.0}, {1210.0, 782.0}} <AX element pid: 27833, elementOrHash.elementID: 4556115008.41>
+            Other, 0x112e00b40, {{0.0, 32.0}, {1210.0, 782.0}} <AX element pid: 27833, elementOrHash.elementID: 4556115456.42>
+            Other, 0x112e00c80, {{0.0, 32.0}, {1210.0, 782.0}} <AX element pid: 27833, elementOrHash.elementID: 4556115904.43>
+            Other, 0x112e00dc0, {{0.0, 32.0}, {1210.0, 782.0}} <AX element pid: 27833, elementOrHash.elementID: 4556116800.44>
+            Other, 0x112e00f00, {{0.0, 32.0}, {1210.0, 782.0}} <AX element pid: 27833, elementOrHash.elementID: 4556117248.45>
+            Other, 0x112e01040, {{0.0, 32.0}, {1210.0, 782.0}} <AX element pid: 27833, elementOrHash.elementID: 4556118592.46>
+            Other, 0x112e01180, {{462.0, 317.0}, {44.0, 200.0}}, identifier: 'dock.divider.leading', label: 'Dock size', value: 40% <AX element pid: 27833, elementOrHash.elementID: 5606794464.497>
+              Other, 0x112e012c0, {{462.0, 317.0}, {44.0, 200.0}} <AX element pid: 27833, elementOrHash.elementID: 4555910528.498>
+            Button, 0x112e01400, {{1148.0, 397.0}, {52.0, 52.0}}, identifier: 'shelf', label: '1 minimized' <AX element pid: 27833, elementOrHash.elementID: 5606944160.529>
+              Image, 0x112e01540, {{1148.0, 397.0}, {52.0, 52.0}} <AX element pid: 27833, elementOrHash.elementID: 5606944640.531>
+              Other, 0x112e01680, {{1148.0, 397.0}, {52.0, 52.0}} <AX element pid: 27833, elementOrHash.elementID: 4555555264.532>
+            Other, 0x112e017c0, {{605.0, 423.0}, {0.0, 0.0}} <AX element pid: 27833, elementOrHash.elementID: 4556118144.51>
+            Image, 0x112e01900, {{1170.0, 419.0}, {8.0, 8.0}} <AX element pid: 27833, elementOrHash.elementID: 5606943840.530>
+  Window, 0x112e01a40, {{1136.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5561882624.8>
+    Other, 0x112e01b80, {{1136.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5565379584.13>
+      Other, 0x112e01cc0, {{1136.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5564799872.18>
+        Other, 0x112e01e00, {{1136.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5561883648.23>
+          Other, 0x112e01f40, {{1136.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5780482688.26>
+  Window (Main), 0x112e02080, {{-4.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5561880576.9>
+    Other, 0x112e021c0, {{-4.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5565376512.14>
+      Other, 0x112e02300, {{-4.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5564799232.19>
+        Other, 0x112e02440, {{-4.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5561881600.24>
+          Other, 0x112e02580, {{-4.0, 18.0}, {72.0, 72.0}} <AX element pid: 27833, elementOrHash.elementID: 5780483008.27>
+            Button, 0x112e026c0, {{10.0, 32.0}, {44.0, 44.0}}, identifier: 'explorer.browser', label: 'Browser' <AX element pid: 27833, elementOrHash.elementID: 5780482848.92>
+  Window, 0x112e02800, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4398597376.10>
+    Other, 0x112e02940, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4628643840.15>
+      Other, 0x112e02a80, {{0.0, 0.0}, {1210.0, 834.0}} <AX element pid: 27833, elementOrHash.elementID: 4556125760.20>

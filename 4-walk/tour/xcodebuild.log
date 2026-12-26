@@ -1,0 +1,384 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ShieldUITests"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 05:45:25.911 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:45:31.504082+0000 FileManagerUITests-Runner[19109:2099592] [Default] Running tests...
+2026-12-26 05:45:31.614893+0000 FileManagerUITests-Runner[19109:2099592] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 05:45:41.296.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 05:45:41.297.
+Test Suite 'ShieldUITests' started at 2026-12-26 05:45:41.297.
+Test Case '-[FileManagerUITests.ShieldUITests testLinkPopupOpensAndElementPickerHides]' started.
+    t =     0.03s Start Test at 2026-12-26 05:45:41.329
+    t =     0.13s Set Up
+    t =     0.14s Open local.personal.filemanager
+    t =     0.14s     Launch local.personal.filemanager
+2026-12-26 05:45:42.622 xcodebuild[18863:2098952] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 05:45:42.623 xcodebuild[18863:2098952] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[19109]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x1063c4398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x106b78310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 05:45:42.792 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =     9.31s         Setting up automation session
+    t =    14.87s         Wait for local.personal.filemanager to idle
+    t =    23.08s Waiting 40.0s for "Open child" Link to exist
+    t =    24.12s     Checking `Expect predicate `existsNoRetry == 1` for object "Open child" Link`
+    t =    24.16s         Checking existence of `"Open child" Link`
+    t =    46.93s         Capturing element debug description
+    t =    47.12s     Checking `Expect predicate `existsNoRetry == 1` for object "Open child" Link`
+    t =    47.13s         Checking existence of `"Open child" Link`
+    t =    63.38s         Capturing element debug description
+    t =    63.38s     Checking existence of `"Open child" Link`
+    t =    72.97s Tap "Open child" Link[0.50, 0.50]
+    t =    72.97s     Wait for local.personal.filemanager to idle
+    t =    72.99s     Find the "Open child" Link
+    t =    77.30s     Check for interrupting elements affecting "Open child" Link
+    t =    82.54s         Wait for com.apple.springboard to idle
+    t =    82.74s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    82.74s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    82.76s     Synthesize event
+    t =    82.77s         Find the "Open child" Link
+    t =    86.21s         Find the "Open child" Link
+    t =    87.69s         Find the "Open child" Link
+    t =    89.57s     Wait for local.personal.filemanager to idle
+    t =    89.91s Waiting 10.0s for Button (First Match) to exist
+    t =    90.92s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =    90.93s         Checking existence of `Button (First Match)`
+    t =    98.19s         Capturing element debug description
+    t =    98.92s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =    98.92s         Checking existence of `Button (First Match)`
+    t =   100.20s         Capturing element debug description
+    t =   100.20s     Checking existence of `Button (First Match)`
+    t =   104.38s Get number of matches for: Elements matching predicate '"browser.tab" IN identifiers'
+    t =   104.82s Tap Button (First Match)
+    t =   104.82s     Wait for local.personal.filemanager to idle
+    t =   104.86s     Find the Button (First Match)
+    t =   108.31s     Check for interrupting elements affecting "browser.tab" Button
+    t =   108.77s         Wait for com.apple.springboard to idle
+    t =   108.95s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   108.96s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   108.98s     Synthesize event
+    t =   109.61s     Wait for local.personal.filemanager to idle
+    t =   109.99s Tap "browser.siteControls" Button
+    t =   109.99s     Wait for local.personal.filemanager to idle
+    t =   110.11s     Find the "browser.siteControls" Button
+    t =   110.83s     Check for interrupting elements affecting "browser.siteControls" Button
+    t =   111.13s         Wait for com.apple.springboard to idle
+    t =   111.20s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   111.20s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   111.22s     Synthesize event
+    t =   111.68s     Wait for local.personal.filemanager to idle
+    t =   113.38s Waiting 8.0s for "shield.stats" Any to exist
+    t =   114.44s     Checking `Expect predicate `existsNoRetry == 1` for object "shield.stats" Any`
+    t =   114.44s         Checking existence of `"shield.stats" Any`
+    t =   118.09s Find the Target Application 'local.personal.filemanager'
+    t =   120.47s Added attachment named 'Shield panel'
+    t =   120.47s Find the "shield.stats" Any
+    t =   123.54s Find the "shield.stats" Other
+    t =   128.91s Checking existence of `"shield.hideElements" Button`
+    t =   130.20s Press Target Application 'local.personal.filemanager'[0.00, 0.00] -> (230.0, 691.0) for 0.1 seconds, then drag to Target Application 'local.personal.filemanager'[0.00, 0.00] -> (230.0, 691.0) -> (0.0, -320.0) with velocity of 500.00 pixels per second, and then hold for 0.0 seconds 
+    t =   130.20s     Wait for local.personal.filemanager to idle
+    t =   130.21s     Find the Target Application 'local.personal.filemanager'
+    t =   130.54s     Check for interrupting elements affecting "File Manager" Application
+    t =   130.93s         Wait for com.apple.springboard to idle
+    t =   131.02s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   131.02s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   131.03s     Synthesize event
+    t =   131.06s         Find the Target Application 'local.personal.filemanager'
+    t =   131.53s         Find the Target Application 'local.personal.filemanager'
+    t =   131.78s         Find the Target Application 'local.personal.filemanager'
+    t =   132.04s         Find the Target Application 'local.personal.filemanager'
+    t =   132.33s         Find the Target Application 'local.personal.filemanager'
+    t =   133.58s     Wait for local.personal.filemanager to idle
+    t =   135.16s Checking existence of `"shield.hideElements" Button`
+    t =   136.01s Press Target Application 'local.personal.filemanager'[0.00, 0.00] -> (230.0, 691.0) for 0.1 seconds, then drag to Target Application 'local.personal.filemanager'[0.00, 0.00] -> (230.0, 691.0) -> (0.0, -320.0) with velocity of 500.00 pixels per second, and then hold for 0.0 seconds 
+    t =   136.01s     Wait for local.personal.filemanager to idle
+    t =   136.03s     Find the Target Application 'local.personal.filemanager'
+    t =   136.41s     Check for interrupting elements affecting "File Manager" Application
+    t =   136.81s         Wait for com.apple.springboard to idle
+    t =   136.87s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   136.87s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   136.88s     Synthesize event
+    t =   136.88s         Find the Target Application 'local.personal.filemanager'
+    t =   137.32s         Find the Target Application 'local.personal.filemanager'
+    t =   137.76s         Find the Target Application 'local.personal.filemanager'
+    t =   138.15s         Find the Target Application 'local.personal.filemanager'
+    t =   138.58s         Find the Target Application 'local.personal.filemanager'
+    t =   140.08s     Wait for local.personal.filemanager to idle
+    t =   141.63s Checking existence of `"shield.hideElements" Button`
+    t =   142.49s Press Target Application 'local.personal.filemanager'[0.00, 0.00] -> (230.0, 691.0) for 0.1 seconds, then drag to Target Application 'local.personal.filemanager'[0.00, 0.00] -> (230.0, 691.0) -> (0.0, -320.0) with velocity of 500.00 pixels per second, and then hold for 0.0 seconds 
+    t =   142.49s     Wait for local.personal.filemanager to idle
+    t =   142.50s     Find the Target Application 'local.personal.filemanager'
+    t =   143.00s     Check for interrupting elements affecting "File Manager" Application
+    t =   146.26s         Wait for com.apple.springboard to idle
+    t =   146.35s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   146.36s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   146.36s     Synthesize event
+    t =   146.38s         Find the Target Application 'local.personal.filemanager'
+    t =   147.37s         Find the Target Application 'local.personal.filemanager'
+    t =   148.28s         Find the Target Application 'local.personal.filemanager'
+    t =   149.22s         Find the Target Application 'local.personal.filemanager'
+    t =   150.28s         Find the Target Application 'local.personal.filemanager'
+    t =   152.30s     Wait for local.personal.filemanager to idle
+    t =   153.82s Checking existence of `"shield.hideElements" Button`
+    t =   154.29s Find the "shield.hideElements" Button
+    t =   155.87s Checking existence of `"shield.hideElements" Button`
+    t =   156.16s Find the "shield.hideElements" Button
+    t =   156.52s Checking existence of `"shield.hideElements" Button`
+    t =   156.97s Find the "shield.hideElements" Button
+    t =   157.55s Checking existence of `"shield.hideElements" Button`
+    t =   157.94s Find the "shield.hideElements" Button
+    t =   158.72s Checking existence of `"shield.hideElements" Button`
+    t =   159.25s Find the "shield.hideElements" Button
+    t =   159.92s Waiting 5.0s for "shield.hideElements" Button to exist
+    t =   160.95s     Checking `Expect predicate `existsNoRetry == 1` for object "shield.hideElements" Button`
+    t =   160.96s         Checking existence of `"shield.hideElements" Button`
+    t =   161.32s Tap "shield.hideElements" Button
+    t =   161.32s     Wait for local.personal.filemanager to idle
+    t =   161.32s     Find the "shield.hideElements" Button
+    t =   161.73s     Check for interrupting elements affecting "shield.hideElements" Button
+    t =   162.24s         Wait for com.apple.springboard to idle
+    t =   162.30s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   162.31s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   162.32s     Synthesize event
+    t =   162.75s     Wait for local.personal.filemanager to idle
+    t =   162.99s Waiting 8.0s for "shield.zapper" Any to exist
+    t =   164.03s     Checking `Expect predicate `existsNoRetry == 1` for object "shield.zapper" Any`
+    t =   164.04s         Checking existence of `"shield.zapper" Any`
+    t =   166.32s Waiting 5.0s for "Zap target" StaticText to exist
+    t =   167.36s     Checking `Expect predicate `existsNoRetry == 1` for object "Zap target" StaticText`
+    t =   167.36s         Checking existence of `"Zap target" StaticText`
+    t =   168.01s Tap "Zap target" StaticText[0.50, 0.50]
+    t =   168.01s     Wait for local.personal.filemanager to idle
+    t =   168.17s     Find the "Zap target" StaticText
+    t =   168.76s     Check for interrupting elements affecting "Zap target" StaticText
+    t =   169.38s         Wait for com.apple.springboard to idle
+    t =   169.46s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   169.46s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   169.47s     Synthesize event
+    t =   169.48s         Find the "Zap target" StaticText
+    t =   170.17s         Find the "Zap target" StaticText
+    t =   170.80s         Find the "Zap target" StaticText
+    t =   172.51s     Wait for local.personal.filemanager to idle
+    t =   173.67s Waiting 5.0s for "shield.zapper.hide" Button to exist
+    t =   174.72s     Checking `Expect predicate `existsNoRetry == 1` for object "shield.zapper.hide" Button`
+    t =   174.72s         Checking existence of `"shield.zapper.hide" Button`
+    t =   177.37s Checking `Expect predicate `isEnabled == 1` for object "shield.zapper.hide" Button`
+    t =   177.37s     Find the "shield.zapper.hide" Button
+    t =   177.90s Tap "shield.zapper.hide" Button
+    t =   177.90s     Wait for local.personal.filemanager to idle
+    t =   178.07s     Find the "shield.zapper.hide" Button
+    t =   178.80s     Check for interrupting elements affecting "shield.zapper.hide" Button
+    t =   179.52s         Wait for com.apple.springboard to idle
+    t =   179.58s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   179.58s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   179.60s     Synthesize event
+    t =   180.08s     Wait for local.personal.filemanager to idle
+    t =   181.12s Checking `Expect predicate `exists == 0` for object "Zap target" StaticText`
+    t =   181.12s     Checking existence of `"Zap target" StaticText`
+    t =   181.55s Find the Target Application 'local.personal.filemanager'
+    t =   182.76s Added attachment named 'Element hidden'
+    t =   182.77s Tap "shield.zapper.done" Button
+    t =   182.77s     Wait for local.personal.filemanager to idle
+    t =   182.78s     Find the "shield.zapper.done" Button
+    t =   183.83s     Check for interrupting elements affecting "shield.zapper.done" Button
+    t =   184.20s         Wait for com.apple.springboard to idle
+    t =   184.30s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   184.30s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   184.31s     Synthesize event
+    t =   184.77s     Wait for local.personal.filemanager to idle
+    t =   184.79s Waiting 2.0s for "shield.zapper" Any to exist
+    t =   185.84s     Checking `Expect predicate `existsNoRetry == 1` for object "shield.zapper" Any`
+    t =   185.84s         Checking existence of `"shield.zapper" Any`
+    t =   186.92s         Capturing element debug description
+    t =   186.93s     Checking existence of `"shield.zapper" Any`
+    t =   187.66s Collecting debug information to assist test failure triage
+    t =   187.66s     Requesting snapshot of accessibility hierarchy for app with pid 20592
+    t =   188.09s Tear Down
+Test Case '-[FileManagerUITests.ShieldUITests testLinkPopupOpensAndElementPickerHides]' passed (188.777 seconds).
+Test Case '-[FileManagerUITests.ShieldUITests testPopunderOverlayAndFloodGuards]' started.
+    t =     0.00s Start Test at 2026-12-26 05:48:50.109
+    t =     0.21s Set Up
+    t =     0.21s Open local.personal.filemanager
+    t =     0.21s     Launch local.personal.filemanager
+    t =     0.21s         Terminate local.personal.filemanager:20592
+2026-12-26 05:48:51.241 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:48:51.307 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:48:52.673 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:48:52.783 xcodebuild[18863:2098952] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 05:48:52.783 xcodebuild[18863:2098952] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-26 05:48:52.993 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =     4.11s         Setting up automation session
+    t =    12.62s         Wait for local.personal.filemanager to idle
+    t =    16.63s Waiting 40.0s for "Play" Button to exist
+    t =    17.64s     Checking `Expect predicate `existsNoRetry == 1` for object "Play" Button`
+    t =    17.64s         Checking existence of `"Play" Button`
+    t =    30.75s         Capturing element debug description
+    t =    31.71s     Checking `Expect predicate `existsNoRetry == 1` for object "Play" Button`
+    t =    31.71s         Checking existence of `"Play" Button`
+    t =    32.42s Checking existence of `"Loads: 1" StaticText`
+    t =    32.91s Tap "Play" Button[0.50, 0.50]
+    t =    32.91s     Wait for local.personal.filemanager to idle
+    t =    33.20s     Find the "Play" Button
+    t =    33.80s     Check for interrupting elements affecting "Play" Button
+    t =    35.33s         Wait for com.apple.springboard to idle
+    t =    35.43s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    35.44s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    35.47s     Synthesize event
+    t =    35.47s         Find the "Play" Button
+    t =    36.75s         Find the "Play" Button
+    t =    37.83s         Find the "Play" Button
+    t =    39.20s     Wait for local.personal.filemanager to idle
+    t =    39.37s Waiting 8.0s for "shield.banner" Any to exist
+    t =    40.43s     Checking `Expect predicate `existsNoRetry == 1` for object "shield.banner" Any`
+    t =    40.43s         Checking existence of `"shield.banner" Any`
+    t =    44.47s Waiting 5.0s for "Clicked" Button to exist
+    t =    45.51s     Checking `Expect predicate `existsNoRetry == 1` for object "Clicked" Button`
+    t =    45.51s         Checking existence of `"Clicked" Button`
+    t =    47.73s Get number of matches for: Elements matching predicate '"browser.tab" IN identifiers'
+    t =    50.98s Checking existence of `"Loads: 1" StaticText`
+    t =    52.53s Find the Target Application 'local.personal.filemanager'
+    t =    54.23s Added attachment named 'Pop-under blocked'
+    t =    54.23s Waiting 8.0s for "browser.addressLabel" Any to exist
+    t =    55.27s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.addressLabel" Any`
+    t =    55.27s         Checking existence of `"browser.addressLabel" Any`
+    t =    62.58s         Capturing element debug description
+    t =    62.58s     Checking existence of `"browser.addressLabel" Any`
+    t =    78.08s Tap "browser.addressLabel" Any
+    t =    78.08s     Wait for local.personal.filemanager to idle
+    t =    78.32s     Find the "browser.addressLabel" Any
+    t =    82.66s     Check for interrupting elements affecting "browser.addressLabel" Button
+    t =    83.61s         Wait for com.apple.springboard to idle
+    t =    83.68s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    83.69s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    85.34s     Synthesize event
+    t =    86.41s     Wait for local.personal.filemanager to idle
+    t =    89.90s Waiting 8.0s for "browser.address" TextView to exist
+    t =    90.98s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.address" TextView`
+    t =    90.98s         Checking existence of `"browser.address" TextView`
+    t =    93.79s Waiting 3.0s for "Clear Address" Button to exist
+    t =    94.84s     Checking `Expect predicate `existsNoRetry == 1` for object "Clear Address" Button`
+    t =    94.84s         Checking existence of `"Clear Address" Button`
+    t =    95.46s Tap "Clear Address" Button
+    t =    95.46s     Wait for local.personal.filemanager to idle
+    t =    95.50s     Find the "Clear Address" Button
+    t =    96.13s     Check for interrupting elements affecting "xmark.circle.fill" Button
+    t =    96.83s         Wait for com.apple.springboard to idle
+    t =    96.90s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    96.91s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    96.93s     Synthesize event
+    t =    97.44s     Wait for local.personal.filemanager to idle
+    t =    97.50s Type 'http://127.0.0.1:8...' into "browser.address" TextView
+    t =    97.50s     Wait for local.personal.filemanager to idle
+    t =    97.61s     Find the "browser.address" TextView
+    t =    99.01s     Check for interrupting elements affecting "browser.address" TextView
+    t =    99.54s         Wait for com.apple.springboard to idle
+    t =    99.64s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    99.64s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =    99.66s     Synthesize event
+    t =   100.97s     Wait for local.personal.filemanager to idle
+    t =   101.18s Waiting 20.0s for "Play" Button to exist
+    t =   102.26s     Checking `Expect predicate `existsNoRetry == 1` for object "Play" Button`
+    t =   102.26s         Checking existence of `"Play" Button`
+    t =   103.08s         Capturing element debug description
+    t =   103.20s     Checking `Expect predicate `existsNoRetry == 1` for object "Play" Button`
+    t =   103.20s         Checking existence of `"Play" Button`
+    t =   104.60s Tap "Play" Button[0.50, 0.50]
+    t =   104.60s     Wait for local.personal.filemanager to idle
+    t =   104.72s     Find the "Play" Button
+    t =   105.11s     Check for interrupting elements affecting "Play" Button
+    t =   105.55s         Wait for com.apple.springboard to idle
+    t =   105.65s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   105.66s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   105.68s     Synthesize event
+    t =   105.69s         Find the "Play" Button
+    t =   106.38s         Find the "Play" Button
+    t =   106.85s         Find the "Play" Button
+    t =   107.62s     Wait for local.personal.filemanager to idle
+    t =   107.77s Waiting 6.0s for "Clicked" Button to exist
+    t =   108.81s     Checking `Expect predicate `existsNoRetry == 1` for object "Clicked" Button`
+    t =   108.81s         Checking existence of `"Clicked" Button`
+    t =   109.69s Get number of matches for: Elements matching predicate '"browser.tab" IN identifiers'
+    t =   110.26s Waiting 8.0s for "browser.addressLabel" Any to exist
+    t =   111.30s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.addressLabel" Any`
+    t =   111.30s         Checking existence of `"browser.addressLabel" Any`
+    t =   114.57s Tap "browser.addressLabel" Any
+    t =   114.57s     Wait for local.personal.filemanager to idle
+    t =   114.58s     Find the "browser.addressLabel" Any
+    t =   115.40s     Check for interrupting elements affecting "browser.addressLabel" Button
+    t =   116.05s         Wait for com.apple.springboard to idle
+    t =   116.12s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   116.13s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   116.38s     Synthesize event
+    t =   117.00s     Wait for local.personal.filemanager to idle
+    t =   117.53s Waiting 8.0s for "browser.address" TextView to exist
+    t =   118.59s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.address" TextView`
+    t =   118.60s         Checking existence of `"browser.address" TextView`
+    t =   118.90s Waiting 3.0s for "Clear Address" Button to exist
+    t =   119.97s     Checking `Expect predicate `existsNoRetry == 1` for object "Clear Address" Button`
+    t =   119.97s         Checking existence of `"Clear Address" Button`
+    t =   120.23s Tap "Clear Address" Button
+    t =   120.23s     Wait for local.personal.filemanager to idle
+    t =   120.26s     Find the "Clear Address" Button
+    t =   120.68s     Check for interrupting elements affecting "xmark.circle.fill" Button
+    t =   121.09s         Wait for com.apple.springboard to idle
+    t =   121.17s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   121.17s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   121.18s     Synthesize event
+    t =   121.60s     Wait for local.personal.filemanager to idle
+    t =   121.60s Type 'http://127.0.0.1:8...' into "browser.address" TextView
+    t =   121.60s     Wait for local.personal.filemanager to idle
+    t =   121.62s     Find the "browser.address" TextView
+    t =   122.23s     Check for interrupting elements affecting "browser.address" TextView
+    t =   122.54s         Wait for com.apple.springboard to idle
+    t =   122.63s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   122.63s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   122.65s     Synthesize event
+    t =   123.89s     Wait for local.personal.filemanager to idle
+    t =   124.61s Waiting 20.0s for "Open offers" Button to exist
+    t =   125.69s     Checking `Expect predicate `existsNoRetry == 1` for object "Open offers" Button`
+    t =   125.69s         Checking existence of `"Open offers" Button`
+    t =   126.21s Tap "Open offers" Button[0.50, 0.50]
+    t =   126.21s     Wait for local.personal.filemanager to idle
+    t =   126.32s     Find the "Open offers" Button
+    t =   126.82s     Check for interrupting elements affecting "Open offers" Button
+    t =   127.30s         Wait for com.apple.springboard to idle
+    t =   127.39s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   127.43s Ignoring failure to get hierarchy for remote element in process 47798 (Error getting main window kAXErrorServerNotFound)
+    t =   127.44s     Synthesize event
+    t =   127.47s         Find the "Open offers" Button
+    t =   128.11s         Find the "Open offers" Button
+    t =   128.64s         Find the "Open offers" Button
+    t =   129.42s     Wait for local.personal.filemanager to idle
+    t =   129.89s Waiting 8.0s for "Blocked 7 pop-ups from 127.0.0.1" StaticText to exist
+    t =   130.91s     Checking `Expect predicate `existsNoRetry == 1` for object "Blocked 7 pop-ups from 127.0.0.1" StaticText`
+    t =   130.91s         Checking existence of `"Blocked 7 pop-ups from 127.0.0.1" StaticText`
+    t =   131.56s Get number of matches for: Elements matching predicate '"browser.tab" IN identifiers'
+    t =   132.32s Checking existence of `"Open offers" Button`
+    t =   132.72s Find the Target Application 'local.personal.filemanager'
+    t =   133.45s Added attachment named 'Pop-up flood stopped'
+    t =   133.45s Tear Down
+Test Case '-[FileManagerUITests.ShieldUITests testPopunderOverlayAndFloodGuards]' passed (134.171 seconds).
+Test Suite 'ShieldUITests' passed at 2026-12-26 05:51:04.280.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 322.948 (322.982) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-26 05:51:04.290.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 322.948 (322.993) seconds
+Test Suite 'Selected tests' passed at 2026-12-26 05:51:04.290.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 322.948 (322.994) seconds
+2026-12-26 05:51:05.275 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:51:05.277 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:51:05.279 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:51:05.898 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:51:05.898 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:51:05.902 xcodebuild[18863:2098952] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 05:51:06.442 xcodebuild[18863:2098952] [MT] IDETestOperationsObserverDebug: 340.732 elapsed -- Testing started completed.
+2026-12-26 05:51:06.442 xcodebuild[18863:2098952] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 05:51:06.442 xcodebuild[18863:2098952] [MT] IDETestOperationsObserverDebug: 340.732 sec, +340.732 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started
