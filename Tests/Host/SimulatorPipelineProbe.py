@@ -37,7 +37,10 @@ else:
     r=run('test-apple.sh',args,FM_PREBUILT_TESTS='1');assert r.returncode==0,(r.stdout,r.stderr)
     a=json.loads(capture.read_text());assert 'test-without-building' in a and '-xctestrun' in a and '-project' not in a and cases[0] in a and cases[1] not in a
     r=run('test-apple.sh',args);assert r.returncode==0,(r.stdout,r.stderr)
-    a=json.loads(capture.read_text());assert '-project' in a and a[-1]=='test' and cases[0] in a and cases[1] not in a
+    a=json.loads(capture.read_text())
+    # The build action is followed by the diagnostic options; don't require it to be the final argument.
+    assert '-project' in a and a.count('test') == 1 and 'test-without-building' not in a
+    assert a[-3:]==['test','-collect-test-diagnostics','never'] and cases[0] in a and cases[1] not in a
     meta=p/'filemanager-test-build.json';m=json.loads(meta.read_text());m['commit']='wrong-head';meta.write_text(json.dumps(m));capture.unlink()
     r=run('test-apple.sh',args,FM_PREBUILT_TESTS='1');assert r.returncode!=0 and 'different commit' in r.stderr and not capture.exists()
     print('Pipeline fixture: exact commit binding, one archive + preserved executables/symlink, prebuilt test filtering, default build filtering, stale artifact refusal PASS')
