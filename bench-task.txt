@@ -1,0 +1,2 @@
+trial-26-052138
+walk FileManagerUITests/LookTour/testEarly

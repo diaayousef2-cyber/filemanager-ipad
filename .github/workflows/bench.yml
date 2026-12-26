@@ -1,0 +1,42 @@
+name: Test bench
+# One Mac for a whole round of work: it keeps the started simulator and what was built, takes the next version from the
+# branch bench/next, tests it and puts the results on bench/results (scripts/bench.sh, sent with scripts/bench-send.sh).
+on:
+  push:
+    branches: ['bench/start', 'bench/slot2/start', 'bench/slot3/start', 'bench/slot4/start']
+permissions:
+  contents: write
+concurrency:
+  group: ${{ github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  bench:
+    runs-on: xcode-27
+    timeout-minutes: 355
+    steps:
+      # Work sent from now on is for this Mac; it can arrive while the simulator starts.
+      - run: echo "BENCH_SINCE=$(($(date +%s) - 600))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+        with:
+          test-only: 'true'
+      # On the small Mac runners, boot the simulator before any dependency or app build.
+      - name: Boot simulator first
+        # Places 1 and 2 are the Mac for tests that need no simulator.
+        if: contains(github.ref_name, 'slot3') || contains(github.ref_name, 'slot4')
+        continue-on-error: true
+        run: bash scripts/tour.sh boot
+      - uses: ./.github/actions/prepare
+        if: contains(github.ref_name, 'slot3') || contains(github.ref_name, 'slot4')
+      - name: Work
+        env:
+          BENCH_TOKEN: ${{ github.token }}
+          FM_BENCH_PREBOOTED: '1'
+        run: export BENCH_PREFIX="${GITHUB_REF_NAME%/start}" && cp scripts/bench.sh "$RUNNER_TEMP/bench.sh" && bash "$RUNNER_TEMP/bench.sh"
+      - name: Preserve simulator boot evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-boot-evidence
+          path: build/look/0-boot
+          if-no-files-found: ignore
