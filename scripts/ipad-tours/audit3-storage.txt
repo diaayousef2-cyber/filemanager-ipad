@@ -1,0 +1,8 @@
+# With owner permission only; same documented synthetic landscape baseline as audit3-corners.
+# All taps only navigate. Do not empty Recently Deleted or clear previews. Existing fixture only.
+tap:1167,94 wait:0.6 shot                 # 1 Settings
+tap:605,279 wait:0.8 shot                 # 2 Storage initial
+wait:2 shot                               # 3 settled capacity / file sizes (or honest retry state)
+drag:600,685,600,270 wait:0.6 shot        # 4 lower page, trash and cache
+tap:88,32 wait:0.6 shot                   # 5 back
+tap:88,32 wait:0.6 shot                   # 6 root

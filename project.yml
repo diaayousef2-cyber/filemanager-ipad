@@ -1,0 +1,149 @@
+name: FileManager
+options:
+  bundleIdPrefix: local.personal
+  deploymentTarget:
+    iOS: '27.0'
+  xcodeVersion: '27.0'
+packages:
+  FileManagerCore:
+    path: Packages/FileManagerCore
+  VLCKit:
+    url: https://github.com/videolan/vlckit.git
+    revision: b6c74182c7b73b497b0072ac6730a290508881ec
+  LibArchive:
+    path: build/Dependencies/libarchive-swift
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: '27.0'
+    TARGETED_DEVICE_FAMILY: '2'
+    SUPPORTS_MACCATALYST: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  FileManager:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Info.plist, FileManager.entitlements]
+      - path: Extractor/App
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: File Manager
+        CFBundleName: File Manager
+        CFBundleShortVersionString: '3.0.0'
+        CFBundleVersion: '11'
+        UILaunchScreen: {}
+        # Public audio and Picture in Picture keep playing in the background (A07).
+        # Transfers go on after the app is left: the system's continued-processing task first, silent sound
+        # second (App/Support/BackgroundKeeper.swift). LiveContainer passes on identifiers listed here.
+        UIBackgroundModes: [audio, processing]
+        BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).work"]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportsDocumentBrowser: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Files
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.item, public.data, public.content]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # Under LiveContainer the host's Info.plist decides; these keep a native build complete.
+        NSFaceIDUsageDescription: File Manager uses Face ID to confirm it is you.
+        NSCameraUsageDescription: File Manager uses the camera to scan documents and to let websites you allow use it.
+        NSMicrophoneUsageDescription: File Manager uses the microphone only for websites you allow and recordings you start.
+        NSPhotoLibraryAddUsageDescription: File Manager saves images and videos to Photos when you ask it to.
+        NSLocalNetworkUsageDescription: File Manager connects to devices on your network only when you transfer files.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: local.personal.filemanager.item
+            UTTypeDescription: File Manager item
+            UTTypeConformsTo: [public.data]
+          - UTTypeIdentifier: local.personal.filemanager.album-item
+            UTTypeDescription: File Manager album item
+            UTTypeConformsTo: [public.data]
+          - UTTypeIdentifier: local.personal.filemanager.browser-tab
+            UTTypeDescription: File Manager tab order
+            UTTypeConformsTo: [public.data]
+          - UTTypeIdentifier: local.personal.filemanager.bookmark
+            UTTypeDescription: File Manager bookmark
+            UTTypeConformsTo: [public.data]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: local.personal.filemanager.backup
+            UTTypeDescription: File Manager backup data
+            UTTypeConformsTo: [public.data]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.filemanager
+        TARGETED_DEVICE_FAMILY: '2'
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        SWIFT_OBJC_BRIDGING_HEADER: Extractor/App/Bridging.h
+        # For a signed build from Xcode. The unsigned IPA gets the same file from scripts/build-ipa.sh.
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": App/FileManager.entitlements
+        # The Python build phase writes into the app bundle.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Install simulator workspace fixtures
+        script: |
+          if [[ "$CONFIGURATION" == Debug && "$PLATFORM_NAME" == iphonesimulator ]]; then
+            dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/WorkspaceMedia"
+            mkdir -p "$dest"
+            cp "$PROJECT_DIR"/Tests/Fixtures/WorkspaceMedia/clip-*.mp4 "$dest/"
+          fi
+        basedOnDependencyAnalysis: false
+      - name: Install Python
+        script: python3 "$PROJECT_DIR/Extractor/scripts/install-python.py"
+        basedOnDependencyAnalysis: false
+    dependencies:
+      # Advanced Detection (yt-dlp, gallery-dl). Weak: the app opens without it.
+      - framework: build/Dependencies/python/Python.xcframework
+        embed: true
+        weak: true
+      - package: FileManagerCore
+      - package: VLCKit
+      - package: LibArchive
+  FileManagerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/App, Extractor/Tests/DetectionTests.swift]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.filemanager.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/FileManager.app/FileManager
+        BUNDLE_LOADER: $(TEST_HOST)
+    dependencies:
+      - target: FileManager
+      - package: FileManagerCore
+      - package: VLCKit
+      - package: LibArchive
+  FileManagerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/UI]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.filemanager.uitests
+        TEST_TARGET_NAME: FileManager
+    dependencies:
+      - target: FileManager
+schemes:
+  FileManager:
+    build:
+      targets:
+        FileManager: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+    test:
+      targets: [FileManagerTests, FileManagerUITests]

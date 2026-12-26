@@ -1,0 +1,4 @@
+# Same known synthetic My Files / empty folder / empty search, staged BEFORE launch with owner's permission.
+# Captures appearance only; screenshots alone cannot establish CPU/GPU or counts of display ticks.
+# Record idle energy separately in the same bare scene with no HUD or live media.
+shot wait:1 shot wait:9 shot wait:20 shot

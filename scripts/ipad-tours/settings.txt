@@ -1,0 +1,10 @@
+# From My Files.
+tap:1167,94 wait:0.5 shot
+tap:258,137 wait:0.5 shot tap:88,32
+tap:605,137 wait:0.5 shot tap:88,32
+tap:952,137 wait:0.5 shot tap:88,32
+tap:258,279 wait:0.5 shot tap:88,32
+tap:605,279 wait:0.8 shot tap:88,32
+tap:952,279 wait:0.5 shot tap:88,32
+tap:605,456 wait:0.8 shot tap:88,32
+tap:88,32 wait:0.5 shot

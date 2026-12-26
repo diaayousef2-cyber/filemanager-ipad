@@ -1,0 +1,4 @@
+# Universal safe recording of ONE explicitly staged test state from audit/third-design.md. Accepts any text size,
+# appearance or window; no coordinates. Owner opens the page/presentation first. Does not open Settings, choose
+# a file/site, grant a permission, edit/delete data, drive another app, or change system settings.
+shot
