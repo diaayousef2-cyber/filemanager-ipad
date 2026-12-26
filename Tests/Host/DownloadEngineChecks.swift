@@ -1,7 +1,7 @@
 import Foundation
 
-/// Runs one file download into memory.
-func fetchFile(_ url: URL, connections: Int = 8, checkpoint: FileCheckpoint? = nil, store: MemoryStore = MemoryStore(), limiters: [RateLimiter] = [], login: DownloadLogin? = nil,
+/// Runs a file download against the supplied block store, or an in-memory store by default.
+func fetchFile(_ url: URL, connections: Int = 8, checkpoint: FileCheckpoint? = nil, store: any BlockStore = MemoryStore(), limiters: [RateLimiter] = [], login: DownloadLogin? = nil,
                media: Bool = false, read: Box<Int64> = Box(0), saved: Box<FileCheckpoint?> = Box(nil), reports: Box<[TransferReport]> = Box([])) async throws -> (FileOutcome, FileTransfer) {
     let http = Server.http(connections, limiters: limiters, login: login)
     defer { http.close() }
