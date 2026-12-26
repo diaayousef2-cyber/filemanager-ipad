@@ -1,0 +1,2 @@
+# App unit tests only: the owner runs the UI tests by hand.
+FileManagerTests

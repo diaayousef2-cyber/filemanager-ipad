@@ -1,0 +1,20 @@
+// Passkey sign-in off (App/Browser/PasskeyGuard.swift): pages see no passkeys; passwords still pass.
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+const require = createRequire(new URL('../../.tools/node-shield/package.json', import.meta.url));
+const { JSDOM } = require('jsdom');
+const swift = readFileSync(new URL('../../App/Browser/PasskeyGuard.swift', import.meta.url), 'utf8');
+const source = swift.split('static let source = #"""')[1].split('"""#')[0];
+const dom = new JSDOM('', { runScripts: 'outside-only' });
+const w = dom.window;
+w.PublicKeyCredential = function () {};
+let passed = 0;
+Object.defineProperty(w.navigator, 'credentials', { value: { get: async o => { passed++; return 'pw'; }, create: async () => 'made' }, configurable: true });
+w.eval(source);
+assert.equal(w.PublicKeyCredential, undefined);
+await assert.rejects(w.navigator.credentials.get({ publicKey: {} }), e => e.name === 'NotAllowedError');
+await assert.rejects(w.navigator.credentials.create({ publicKey: {} }), e => e.name === 'NotAllowedError');
+assert.equal(await w.navigator.credentials.get({ password: true }), 'pw');
+assert.equal(passed, 1);
+console.log('passkey guard ok');
