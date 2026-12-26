@@ -1,0 +1,1 @@
+walk FileManagerUITests/LookTour/testTabs: 0, 212 s

@@ -1,0 +1,20 @@
+getpwuid_r did not find a match for uid 501
+Timestamp               Ty Process[PID:TID]
+2026-12-26 11:05:33.766 E  FileManager[32658:2666bc] [com.apple.attributegraph:error] Cycle detected through attribute: 99080
+2026-12-26 11:05:35.756 E  FileManager[32658:2666bc] [com.apple.coreanimation:API] cannot add handler to 0 from 0 - dropping
+2026-12-26 11:05:35.779 E  FileManager[32658:2666bc] [com.apple.BoardServices:XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+2026-12-26 11:05:36.035 E  FileManager[32658:2666bc] [com.apple.coreanimation:API] cannot add handler to 0 from 0 - dropping
+2026-12-26 11:05:38.290 E  FileManager[32658:26681a] [com.apple.corevideo:] CVPixelBufferCreate returned err -6680. width 450, height 600, pixel format RGBA, options [ExtendedPixelsRight = 0, ExtendedPixelsBottom = 0, BytesPerRowAlignment = 64]
+2026-12-26 11:05:38.633 E  FileManager[32658:266a61] [com.apple.coremedia:] (Fig) signalled err=-12900 at <>:1250
+2026-12-26 11:05:38.633 E  FileManager[32658:266a61] [com.apple.coremedia:] (Fig) signalled err=-12900 at <>:1250
+2026-12-26 11:05:38.633 E  FileManager[32658:266a62] [com.apple.coremedia:] (Fig) signalled err=-12900 at <>:1250
+2026-12-26 11:05:38.634 E  FileManager[32658:266a62] [com.apple.coremedia:] (Fig) signalled err=-12900 at <>:1250
+2026-12-26 11:05:38.686 E  FileManager[32658:266a27] [com.apple.corevideo:] CVPixelBufferCreate returned err -6680. width 600, height 450, pixel format RGBA, options [ExtendedPixelsRight = 0, ExtendedPixelsBottom = 0, BytesPerRowAlignment = 64]
+2026-12-26 11:05:38.696 E  FileManager[32658:266a82] [com.apple.coremedia:] (Fig) signalled err=-12900 at <>:1250
+2026-12-26 11:05:38.696 E  FileManager[32658:266a82] [com.apple.coremedia:] (Fig) signalled err=-12900 at <>:1250
+2026-12-26 11:05:38.702 E  FileManager[32658:266818] [com.apple.corevideo:] CVPixelBufferCreate returned err -6680. width 600, height 450, pixel format RGBA, options [ExtendedPixelsRight = 0, ExtendedPixelsBottom = 0, BytesPerRowAlignment = 64]
+2026-12-26 11:05:38.710 E  FileManager[32658:266a7f] [com.apple.corevideo:] CVPixelBufferCreate returned err -6680. width 450, height 600, pixel format RGBA, options [ExtendedPixelsRight = 0, ExtendedPixelsBottom = 0, BytesPerRowAlignment = 64]
+2026-12-26 11:05:38.715 E  FileManager[32658:266817] [com.apple.corevideo:] CVPixelBufferCreate returned err -6680. width 600, height 450, pixel format RGBA, options [ExtendedPixelsRight = 0, ExtendedPixelsBottom = 0, BytesPerRowAlignment = 64]
+2026-12-26 11:05:38.722 E  FileManager[32658:266a7f] [com.apple.corevideo:] CVPixelBufferCreate returned err -6680. width 600, height 450, pixel format RGBA, options [ExtendedPixelsRight = 0, ExtendedPixelsBottom = 0, BytesPerRowAlignment = 64]
+2026-12-26 11:05:43.998 E  FileManager[32658:2666bc] [com.apple.coreanimation:API] cannot add handler to 0 from 0 - dropping
+2026-12-26 11:05:50.479 E  FileManager[32658:2666bc] [com.apple.coreanimation:API] cannot add handler to 0 from 0 - dropping

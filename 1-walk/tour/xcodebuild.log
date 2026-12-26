@@ -1,0 +1,461 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/LookTour/testTabs"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-26 11:06:05.236 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 11:06:10.206305+0000 FileManagerUITests-Runner[35738:2523486] [Default] Running tests...
+2026-12-26 11:06:10.314545+0000 FileManagerUITests-Runner[35738:2523486] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-26 11:06:19.756.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-26 11:06:19.761.
+Test Suite 'LookTour' started at 2026-12-26 11:06:19.761.
+Test Case '-[FileManagerUITests.LookTour testTabs]' started.
+    t =     0.03s Start Test at 2026-12-26 11:06:19.791
+    t =     0.13s Set Up
+    t =     0.25s Setting appearance mode to Light
+    t =     0.42s     Wait for com.apple.springboard to idle
+    t =     0.47s Setting device orientation to Landscape Left
+    t =     0.50s     Wait for com.apple.springboard to idle
+    t =     0.51s Open local.personal.filemanager
+    t =     0.51s     Launch local.personal.filemanager
+2026-12-26 11:06:22.914 xcodebuild[34691:2521230] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-26 11:06:22.914 xcodebuild[34691:2521230] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[35738]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x104494398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x1050fc310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-26 11:06:23.762 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    12.19s         Setting up automation session
+    t =    19.37s         Wait for local.personal.filemanager to idle
+    t =    37.17s Waiting 6.0s for "item.Pictures" Any to exist
+    t =    38.25s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Any`
+    t =    38.25s         Checking existence of `"item.Pictures" Any`
+    t =    41.29s Find the "item.Pictures" Any
+    t =    47.74s Setting appearance mode to Dark
+    t =    47.99s     Wait for local.personal.filemanager to idle
+    t =    48.37s     Wait for com.apple.springboard to idle
+    t =    49.93s Waiting 6.0s for "explorer.browser" Any to exist
+    t =    50.96s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.browser" Any`
+    t =    50.96s         Checking existence of `"explorer.browser" Any`
+    t =    51.12s Find the "explorer.browser" Any
+    t =    51.29s Tap "explorer.browser" Button
+    t =    51.29s     Wait for local.personal.filemanager to idle
+    t =    51.29s     Find the "explorer.browser" Button
+    t =    51.45s     Check for interrupting elements affecting "explorer.browser" Button
+    t =    51.82s         Wait for com.apple.springboard to idle
+    t =    51.96s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    51.97s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    52.01s     Synthesize event
+    t =    52.37s     Wait for local.personal.filemanager to idle
+    t =    57.60s Tap "browser.newTab" Button
+    t =    57.60s     Wait for local.personal.filemanager to idle
+    t =    57.61s     Find the "browser.newTab" Button
+    t =    58.39s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    58.52s         Wait for com.apple.springboard to idle
+    t =    58.55s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    58.55s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    58.56s     Synthesize event
+    t =    58.67s         Scroll element to visible
+    t =    58.68s         Find the "browser.newTab" Button
+    t =    59.01s         Computed hit point {-1, -1} after scrolling to visible
+    t =    59.32s     Wait for local.personal.filemanager to idle
+    t =    60.24s Tap "browser.newTab" Button
+    t =    60.24s     Wait for local.personal.filemanager to idle
+    t =    60.25s     Find the "browser.newTab" Button
+    t =    61.30s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    61.49s         Wait for com.apple.springboard to idle
+    t =    61.56s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    61.57s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    61.58s     Synthesize event
+    t =    61.74s         Scroll element to visible
+    t =    61.77s         Find the "browser.newTab" Button
+    t =    62.17s         Computed hit point {-1, -1} after scrolling to visible
+    t =    62.47s     Wait for local.personal.filemanager to idle
+    t =    63.36s Tap "browser.newTab" Button
+    t =    63.36s     Wait for local.personal.filemanager to idle
+    t =    63.37s     Find the "browser.newTab" Button
+    t =    64.37s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    64.60s         Wait for com.apple.springboard to idle
+    t =    64.67s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    64.68s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    64.70s     Synthesize event
+    t =    64.85s         Scroll element to visible
+    t =    64.86s         Find the "browser.newTab" Button
+    t =    65.56s         Computed hit point {-1, -1} after scrolling to visible
+    t =    65.88s     Wait for local.personal.filemanager to idle
+    t =    66.77s Tap "browser.newTab" Button
+    t =    66.77s     Wait for local.personal.filemanager to idle
+    t =    66.78s     Find the "browser.newTab" Button
+    t =    68.13s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    68.24s         Wait for com.apple.springboard to idle
+    t =    68.27s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    68.28s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    68.29s     Synthesize event
+    t =    68.39s         Scroll element to visible
+    t =    68.39s         Find the "browser.newTab" Button
+    t =    68.74s         Computed hit point {-1, -1} after scrolling to visible
+    t =    69.05s     Wait for local.personal.filemanager to idle
+    t =    70.91s Press "browser.tab" Button[0.50, 0.50] for 0.8 seconds, then drag to Target Application 'local.personal.filemanager'[0.75, 0.07] with velocity of 260.00 pixels per second, and then hold for 2.5 seconds 
+    t =    70.91s     Wait for local.personal.filemanager to idle
+    t =    70.92s     Find the "browser.tab" Button
+    t =    71.14s     Check for interrupting elements affecting "browser.tab" Button
+    t =    71.29s         Wait for com.apple.springboard to idle
+    t =    71.35s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    71.36s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    71.37s     Synthesize event
+    t =    71.37s         Find the "browser.tab" Button
+    t =    71.56s         Find the "browser.tab" Button
+    t =    71.73s         Find the Target Application 'local.personal.filemanager'
+    t =    71.86s         Find the Target Application 'local.personal.filemanager'
+    t =    72.00s         Find the "browser.tab" Button
+    t =    77.72s     Wait for local.personal.filemanager to idle
+TOUR picture carried along the row
+    t =    80.16s Added attachment named 'Tabs 01 carried along the row'
+    t =    80.16s Press "browser.tab" Button[0.50, 0.50] for 0.8 seconds, then drag to Target Application 'local.personal.filemanager'[0.50, 0.24] with velocity of 260.00 pixels per second, and then hold for 2.5 seconds 
+    t =    80.16s     Wait for local.personal.filemanager to idle
+    t =    80.17s     Find the "browser.tab" Button
+    t =    80.26s     Check for interrupting elements affecting "browser.tab" Button
+    t =    80.33s         Wait for com.apple.springboard to idle
+    t =    80.37s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    80.38s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    80.38s     Synthesize event
+    t =    80.39s         Find the "browser.tab" Button
+    t =    80.48s         Find the "browser.tab" Button
+    t =    80.57s         Find the Target Application 'local.personal.filemanager'
+    t =    80.64s         Find the Target Application 'local.personal.filemanager'
+    t =    80.71s         Find the "browser.tab" Button
+    t =    85.43s     Wait for local.personal.filemanager to idle
+TOUR picture carried out and let go
+    t =    87.91s Added attachment named 'Tabs 02 carried out and let go'
+    t =    87.91s Tap "browser.newTab" Button
+    t =    87.91s     Wait for local.personal.filemanager to idle
+    t =    87.92s     Find the "browser.newTab" Button
+    t =    88.38s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    88.50s         Wait for com.apple.springboard to idle
+    t =    88.55s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    88.55s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    88.56s     Synthesize event
+    t =    88.66s         Scroll element to visible
+    t =    88.67s         Find the "browser.newTab" Button
+    t =    89.33s         Computed hit point {-1, -1} after scrolling to visible
+    t =    89.64s     Wait for local.personal.filemanager to idle
+    t =    90.54s Tap "browser.newTab" Button
+    t =    90.54s     Wait for local.personal.filemanager to idle
+    t =    90.55s     Find the "browser.newTab" Button
+    t =    91.36s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    91.52s         Wait for com.apple.springboard to idle
+    t =    91.58s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    91.58s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    91.59s     Synthesize event
+    t =    91.77s         Scroll element to visible
+    t =    91.79s         Find the "browser.newTab" Button
+    t =    92.52s         Computed hit point {-1, -1} after scrolling to visible
+    t =    92.83s     Wait for local.personal.filemanager to idle
+    t =    93.78s Tap "browser.newTab" Button
+    t =    93.78s     Wait for local.personal.filemanager to idle
+    t =    93.79s     Find the "browser.newTab" Button
+    t =    94.31s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    94.53s         Wait for com.apple.springboard to idle
+    t =    94.61s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    94.62s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    94.63s     Synthesize event
+    t =    94.77s         Scroll element to visible
+    t =    94.78s         Find the "browser.newTab" Button
+    t =    95.52s         Computed hit point {-1, -1} after scrolling to visible
+    t =    95.83s     Wait for local.personal.filemanager to idle
+    t =    96.74s Tap "browser.newTab" Button
+    t =    96.74s     Wait for local.personal.filemanager to idle
+    t =    96.75s     Find the "browser.newTab" Button
+    t =    97.22s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    97.40s         Wait for com.apple.springboard to idle
+    t =    97.46s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    97.46s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =    97.47s     Synthesize event
+    t =    97.61s         Scroll element to visible
+    t =    97.63s         Find the "browser.newTab" Button
+    t =    98.74s         Computed hit point {-1, -1} after scrolling to visible
+    t =    99.06s     Wait for local.personal.filemanager to idle
+    t =   100.01s Tap "browser.newTab" Button
+    t =   100.01s     Wait for local.personal.filemanager to idle
+    t =   100.02s     Find the "browser.newTab" Button
+    t =   101.17s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   101.45s         Wait for com.apple.springboard to idle
+    t =   101.51s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   101.51s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   101.52s     Synthesize event
+    t =   101.70s         Scroll element to visible
+    t =   101.72s         Find the "browser.newTab" Button
+    t =   102.10s         Computed hit point {-1, -1} after scrolling to visible
+    t =   102.40s     Wait for local.personal.filemanager to idle
+    t =   103.29s Tap "browser.newTab" Button
+    t =   103.29s     Wait for local.personal.filemanager to idle
+    t =   103.30s     Find the "browser.newTab" Button
+    t =   104.48s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   104.71s         Wait for com.apple.springboard to idle
+    t =   104.78s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   104.79s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   104.80s     Synthesize event
+    t =   104.98s         Scroll element to visible
+    t =   104.99s         Find the "browser.newTab" Button
+    t =   105.45s         Computed hit point {-1, -1} after scrolling to visible
+    t =   105.76s     Wait for local.personal.filemanager to idle
+    t =   106.64s Tap "browser.newTab" Button
+    t =   106.64s     Wait for local.personal.filemanager to idle
+    t =   106.65s     Find the "browser.newTab" Button
+    t =   108.27s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   108.51s         Wait for com.apple.springboard to idle
+    t =   108.54s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   108.55s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   108.55s     Synthesize event
+    t =   108.67s         Scroll element to visible
+    t =   108.68s         Find the "browser.newTab" Button
+    t =   109.87s         Computed hit point {-1, -1} after scrolling to visible
+    t =   110.18s     Wait for local.personal.filemanager to idle
+    t =   111.09s Tap "browser.newTab" Button
+    t =   111.09s     Wait for local.personal.filemanager to idle
+    t =   111.10s     Find the "browser.newTab" Button
+    t =   112.84s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   112.92s         Wait for com.apple.springboard to idle
+    t =   112.95s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   112.95s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   112.96s     Synthesize event
+    t =   113.03s         Scroll element to visible
+    t =   113.05s         Find the "browser.newTab" Button
+    t =   113.56s         Computed hit point {-1, -1} after scrolling to visible
+    t =   113.89s     Wait for local.personal.filemanager to idle
+    t =   114.79s Tap "browser.newTab" Button
+    t =   114.79s     Wait for local.personal.filemanager to idle
+    t =   114.80s     Find the "browser.newTab" Button
+    t =   115.47s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   115.66s         Wait for com.apple.springboard to idle
+    t =   115.74s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   115.74s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   115.76s     Synthesize event
+    t =   115.94s         Scroll element to visible
+    t =   115.95s         Find the "browser.newTab" Button
+    t =   116.92s         Computed hit point {-1, -1} after scrolling to visible
+    t =   117.24s     Wait for local.personal.filemanager to idle
+    t =   118.16s Tap "browser.newTab" Button
+    t =   118.16s     Wait for local.personal.filemanager to idle
+    t =   118.17s     Find the "browser.newTab" Button
+    t =   118.88s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   119.09s         Wait for com.apple.springboard to idle
+    t =   119.16s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   119.17s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   119.19s     Synthesize event
+    t =   119.45s         Scroll element to visible
+    t =   119.54s         Find the "browser.newTab" Button
+    t =   120.60s         Computed hit point {-1, -1} after scrolling to visible
+    t =   120.90s     Wait for local.personal.filemanager to idle
+    t =   121.84s Tap "browser.newTab" Button
+    t =   121.84s     Wait for local.personal.filemanager to idle
+    t =   121.85s     Find the "browser.newTab" Button
+    t =   122.40s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   122.64s         Wait for com.apple.springboard to idle
+    t =   122.71s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   122.72s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   122.73s     Synthesize event
+    t =   122.88s         Scroll element to visible
+    t =   122.89s         Find the "browser.newTab" Button
+    t =   123.72s         Computed hit point {-1, -1} after scrolling to visible
+    t =   124.04s     Wait for local.personal.filemanager to idle
+    t =   125.96s Press "browser.tabStrip" ScrollView[0.20, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.70, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   125.96s     Wait for local.personal.filemanager to idle
+    t =   125.97s     Find the "browser.tabStrip" ScrollView
+    t =   126.28s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   126.51s         Wait for com.apple.springboard to idle
+    t =   126.58s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   126.59s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   126.60s     Synthesize event
+    t =   126.61s         Find the "browser.tabStrip" ScrollView
+    t =   126.89s         Find the "browser.tabStrip" ScrollView
+    t =   127.05s         Find the "browser.tabStrip" ScrollView
+    t =   127.19s         Find the "browser.tabStrip" ScrollView
+    t =   127.33s         Find the "browser.tabStrip" ScrollView
+    t =   129.70s     Wait for local.personal.filemanager to idle
+    t =   130.71s Tap "browser.tabStrip" ScrollView[0.45, 0.50]
+    t =   130.71s     Wait for local.personal.filemanager to idle
+    t =   130.72s     Find the "browser.tabStrip" ScrollView
+    t =   131.49s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   131.71s         Wait for com.apple.springboard to idle
+    t =   131.77s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   131.77s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   131.78s     Synthesize event
+    t =   131.79s         Find the "browser.tabStrip" ScrollView
+    t =   131.96s         Find the "browser.tabStrip" ScrollView
+    t =   132.22s         Find the "browser.tabStrip" ScrollView
+    t =   132.83s     Wait for local.personal.filemanager to idle
+TOUR picture open tab in the middle
+    t =   135.64s Added attachment named 'Tabs 03 open tab in the middle'
+    t =   135.65s Press "browser.tabStrip" ScrollView[0.20, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.55, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   135.65s     Wait for local.personal.filemanager to idle
+    t =   135.65s     Find the "browser.tabStrip" ScrollView
+    t =   135.82s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   135.92s         Wait for com.apple.springboard to idle
+    t =   135.96s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   135.97s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   135.97s     Synthesize event
+    t =   135.98s         Find the "browser.tabStrip" ScrollView
+    t =   136.09s         Find the "browser.tabStrip" ScrollView
+    t =   136.16s         Find the "browser.tabStrip" ScrollView
+    t =   136.24s         Find the "browser.tabStrip" ScrollView
+    t =   136.34s         Find the "browser.tabStrip" ScrollView
+    t =   138.24s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the right 1
+    t =   140.42s Added attachment named 'Tabs 04 open tab to the right 1'
+    t =   140.42s Press "browser.tabStrip" ScrollView[0.20, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.55, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   140.42s     Wait for local.personal.filemanager to idle
+    t =   140.42s     Find the "browser.tabStrip" ScrollView
+    t =   140.60s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   140.80s         Wait for com.apple.springboard to idle
+    t =   140.84s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   140.84s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   140.85s     Synthesize event
+    t =   140.85s         Find the "browser.tabStrip" ScrollView
+    t =   140.93s         Find the "browser.tabStrip" ScrollView
+    t =   141.00s         Find the "browser.tabStrip" ScrollView
+    t =   141.05s         Find the "browser.tabStrip" ScrollView
+    t =   141.12s         Find the "browser.tabStrip" ScrollView
+    t =   142.98s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the right 2
+    t =   145.58s Added attachment named 'Tabs 05 open tab to the right 2'
+    t =   145.58s Press "browser.tabStrip" ScrollView[0.20, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.55, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   145.58s     Wait for local.personal.filemanager to idle
+    t =   145.58s     Find the "browser.tabStrip" ScrollView
+    t =   145.64s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   145.73s         Wait for com.apple.springboard to idle
+    t =   145.77s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   145.77s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   145.78s     Synthesize event
+    t =   145.78s         Find the "browser.tabStrip" ScrollView
+    t =   145.85s         Find the "browser.tabStrip" ScrollView
+    t =   145.92s         Find the "browser.tabStrip" ScrollView
+    t =   146.00s         Find the "browser.tabStrip" ScrollView
+    t =   146.07s         Find the "browser.tabStrip" ScrollView
+    t =   147.95s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the right 3
+    t =   150.62s Added attachment named 'Tabs 06 open tab to the right 3'
+    t =   150.62s Press "browser.tabStrip" ScrollView[0.70, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.35, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   150.62s     Wait for local.personal.filemanager to idle
+    t =   150.63s     Find the "browser.tabStrip" ScrollView
+    t =   150.69s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   150.78s         Wait for com.apple.springboard to idle
+    t =   150.81s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   150.81s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   150.82s     Synthesize event
+    t =   150.82s         Find the "browser.tabStrip" ScrollView
+    t =   150.92s         Find the "browser.tabStrip" ScrollView
+    t =   151.25s         Find the "browser.tabStrip" ScrollView
+    t =   151.33s         Find the "browser.tabStrip" ScrollView
+    t =   151.42s         Find the "browser.tabStrip" ScrollView
+    t =   153.31s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the left 1
+    t =   155.56s Added attachment named 'Tabs 07 open tab to the left 1'
+    t =   155.56s Press "browser.tabStrip" ScrollView[0.70, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.35, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   155.56s     Wait for local.personal.filemanager to idle
+    t =   155.57s     Find the "browser.tabStrip" ScrollView
+    t =   155.66s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   155.79s         Wait for com.apple.springboard to idle
+    t =   155.83s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   155.84s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   155.85s     Synthesize event
+    t =   155.85s         Find the "browser.tabStrip" ScrollView
+    t =   155.97s         Find the "browser.tabStrip" ScrollView
+    t =   156.06s         Find the "browser.tabStrip" ScrollView
+    t =   156.14s         Find the "browser.tabStrip" ScrollView
+    t =   156.21s         Find the "browser.tabStrip" ScrollView
+    t =   158.11s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the left 2
+    t =   160.35s Added attachment named 'Tabs 08 open tab to the left 2'
+    t =   160.35s Press "browser.tabStrip" ScrollView[0.70, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.35, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   160.35s     Wait for local.personal.filemanager to idle
+    t =   160.36s     Find the "browser.tabStrip" ScrollView
+    t =   160.46s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   160.54s         Wait for com.apple.springboard to idle
+    t =   160.57s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   160.57s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   160.58s     Synthesize event
+    t =   160.59s         Find the "browser.tabStrip" ScrollView
+    t =   160.69s         Find the "browser.tabStrip" ScrollView
+    t =   160.76s         Find the "browser.tabStrip" ScrollView
+    t =   160.84s         Find the "browser.tabStrip" ScrollView
+    t =   160.91s         Find the "browser.tabStrip" ScrollView
+    t =   162.79s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the left 3
+    t =   165.43s Added attachment named 'Tabs 09 open tab to the left 3'
+    t =   165.43s Press "browser.tabStrip" ScrollView[0.70, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.35, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   165.43s     Wait for local.personal.filemanager to idle
+    t =   165.44s     Find the "browser.tabStrip" ScrollView
+    t =   165.55s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   165.67s         Wait for com.apple.springboard to idle
+    t =   165.72s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   165.72s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   165.73s     Synthesize event
+    t =   165.73s         Find the "browser.tabStrip" ScrollView
+    t =   165.88s         Find the "browser.tabStrip" ScrollView
+    t =   166.01s         Find the "browser.tabStrip" ScrollView
+    t =   166.15s         Find the "browser.tabStrip" ScrollView
+    t =   166.29s         Find the "browser.tabStrip" ScrollView
+    t =   168.21s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the left 4
+    t =   170.90s Added attachment named 'Tabs 10 open tab to the left 4'
+    t =   170.90s Press "browser.tabStrip" ScrollView[0.70, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.35, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   170.90s     Wait for local.personal.filemanager to idle
+    t =   170.91s     Find the "browser.tabStrip" ScrollView
+    t =   170.99s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   171.09s         Wait for com.apple.springboard to idle
+    t =   171.13s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   171.13s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   171.14s     Synthesize event
+    t =   171.14s         Find the "browser.tabStrip" ScrollView
+    t =   171.28s         Find the "browser.tabStrip" ScrollView
+    t =   171.38s         Find the "browser.tabStrip" ScrollView
+    t =   171.46s         Find the "browser.tabStrip" ScrollView
+    t =   171.58s         Find the "browser.tabStrip" ScrollView
+    t =   173.48s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the left 5
+    t =   176.08s Added attachment named 'Tabs 11 open tab to the left 5'
+    t =   176.08s Press "browser.tabStrip" ScrollView[0.70, 0.50] for 0.0 seconds, then drag to "browser.tabStrip" ScrollView[0.35, 0.50] with velocity of 400.00 pixels per second, and then hold for 0.6 seconds 
+    t =   176.08s     Wait for local.personal.filemanager to idle
+    t =   176.08s     Find the "browser.tabStrip" ScrollView
+    t =   176.16s     Check for interrupting elements affecting "browser.tabStrip" ScrollView
+    t =   176.24s         Wait for com.apple.springboard to idle
+    t =   176.27s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   176.27s Ignoring failure to get hierarchy for remote element in process 42221 (Error getting main window kAXErrorServerNotFound)
+    t =   176.28s     Synthesize event
+    t =   176.28s         Find the "browser.tabStrip" ScrollView
+    t =   176.36s         Find the "browser.tabStrip" ScrollView
+    t =   176.42s         Find the "browser.tabStrip" ScrollView
+    t =   176.49s         Find the "browser.tabStrip" ScrollView
+    t =   176.55s         Find the "browser.tabStrip" ScrollView
+    t =   178.43s     Wait for local.personal.filemanager to idle
+TOUR picture open tab to the left 6
+    t =   181.11s Added attachment named 'Tabs 12 open tab to the left 6'
+    t =   181.12s Setting appearance mode to Light
+    t =   181.29s     Wait for local.personal.filemanager to idle
+    t =   181.72s     Wait for com.apple.springboard to idle
+TOUR picture tabs light
+    t =   183.86s Added attachment named 'Tabs 13 tabs light'
+    t =   183.86s Tear Down
+Test Case '-[FileManagerUITests.LookTour testTabs]' passed (184.221 seconds).
+Test Suite 'LookTour' passed at 2026-12-26 11:09:24.012.
+	 Executed 1 test, with 0 failures (0 unexpected) in 184.221 (184.251) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-26 11:09:24.013.
+	 Executed 1 test, with 0 failures (0 unexpected) in 184.221 (184.252) seconds
+Test Suite 'Selected tests' passed at 2026-12-26 11:09:24.013.
+	 Executed 1 test, with 0 failures (0 unexpected) in 184.221 (184.256) seconds
+2026-12-26 11:09:24.727 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 11:09:24.728 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 11:09:24.734 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 11:09:25.034 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 11:09:25.034 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 11:09:25.035 xcodebuild[34691:2521230] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-26 11:09:26.217 xcodebuild[34691:2521230] [MT] IDETestOperationsObserverDebug: 201.355 elapsed -- Testing started completed.
+2026-12-26 11:09:26.217 xcodebuild[34691:2521230] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-26 11:09:26.217 xcodebuild[34691:2521230] [MT] IDETestOperationsObserverDebug: 201.355 sec, +201.355 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started
