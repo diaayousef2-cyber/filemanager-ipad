@@ -9,10 +9,21 @@ import XCTest
     func testSavedAlbumThumbnailReopensWithoutChangingOriginal() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--workspace-ui-fixture", "--album-ui-fixture"]; app.launch()
+        // This verifies saved settings, not animation cadence. Let XCTest's idle gate
+        // settle while keeping the real editor, media fixture, and save workflow.
+        app.launchArguments = ["--workspace-ui-fixture", "--album-ui-fixture", "--still-ui"]; app.launch()
         let name = "Picture " + UUID().uuidString.prefix(6)
         let canvas = app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 90))
+        let play = app.buttons["player.play"].firstMatch
+        let paused = NSPredicate(format: "exists == true AND label == %@", "Play")
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
+            if !play.exists || !play.isHittable { canvas.tap(); continue }
+            if play.label == "Pause" { play.tap() }
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: paused, object: play)], timeout: 2) == .completed { break }
+        }
+        XCTAssertTrue(play.exists && play.label == "Play", "Pause the real fixture before editing the album picture")
         let more = app.buttons["player.more"]
         if !more.waitForExistence(timeout: 3) || !more.isHittable { canvas.tap() }
         more.tap(); app.buttons["Add to Album…"].tap()

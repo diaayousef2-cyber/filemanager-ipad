@@ -38,7 +38,7 @@ extension PlaybackController {
         if player.minimalTimePeriod != 100_000 { player.minimalTimePeriod = 100_000 }
     }
 
-    nonisolated static func buildRepeatMovie(_ source: OpenFile, asset: AVURLAsset?, length: Double, silent: Bool) async -> RepeatMovie? {
+    nonisolated private static func buildRepeatMovie(_ source: OpenFile, asset: AVURLAsset?, length: Double, silent: Bool) async -> RepeatMovie? {
         guard !Task.isCancelled, let raw = try? source.data(limit: RepeatMovie.byteLimit), !Task.isCancelled else { return nil }
         // A transport stream or a fragmented file is put into a plain MP4 first, in memory.
         let plain = RepeatMovie.plainMovie(raw), bytes = plain?.data ?? raw, length = plain?.duration ?? length
@@ -47,15 +47,6 @@ extension PlaybackController {
         let asset = asset ?? copy?.asset
         // No sound, uncompressed or exactly fitting sound, or WebM/MKV.
         if let exact = try? RepeatMovie.make(bytes, expectedDuration: length) { return exact }
-        guard !Task.isCancelled else { return nil }
-        // On the owner's muted short clips, an incompatible audio track
-        // need not be decoded or retain an audio-only tail. Keep the exact
-        // multi-track path above; this fast path is deliberately limited to
-        // a single known audio track. Unmuting reopens the original through
-        // leaveRepeat, including its sound and full duration.
-        if silent, let asset, let tracks = try? await asset.loadTracks(withMediaType: .audio),
-           tracks.count == 1, !Task.isCancelled,
-           let movie = try? RepeatMovie.make(bytes, expectedDuration: length, omitAudio: true) { return movie }
         guard !Task.isCancelled else { return nil }
         // Encoder priming/padding must not replay at every turn. Decode just
         // this one short audio pass; VLC still decodes the original video and

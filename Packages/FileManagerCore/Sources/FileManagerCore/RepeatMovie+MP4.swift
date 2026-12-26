@@ -8,12 +8,7 @@ extension RepeatMovie {
         guard data.startIndex == 0, data.count <= byteLimit, expectedDuration.isFinite, expectedDuration > 0, expectedDuration <= longest + slack,
               maximumRepeats >= 2, !(omitAudio && pcm != nil) else { throw invalid() }
         let source = try MP4Source(data)
-        // A muted clip with omitted sound should repeat on its actual video
-        // clock. Extending a picture to an audio-only tail visibly freezes it
-        // at every cut, even without a seek. An authored hold is already in
-        // the video samples, so it is not removed.
-        let picture = try source.picture(expectedDuration: expectedDuration, held: omitAudio || pcm != nil,
-                                         endsWithPicture: omitAudio && !source.sound.isEmpty)
+        let picture = try source.picture(expectedDuration: expectedDuration, held: omitAudio || pcm != nil)
         let period = Double(picture.ticks) / Double(picture.track.scale)
         var kept = [picture.track], sound = pcm
         var omitted = false
@@ -280,7 +275,7 @@ private struct MP4Source {
     /// The picture as one pass: its samples shown from time zero, `ticks` long. `lead` is where in
     /// the file's own time a pass begins. With `held`, sound that goes on after the picture keeps
     /// the last picture up until it ends.
-    func picture(expectedDuration: Double, held: Bool, endsWithPicture: Bool) throws -> (track: ClipTrack, ticks: Int64, lead: Double) {
+    func picture(expectedDuration: Double, held: Bool) throws -> (track: ClipTrack, ticks: Int64, lead: Double) {
         var track = video
         let scale = Double(track.scale)
         // Shown order; two pictures for the same moment are not a clip to repeat.
@@ -307,11 +302,10 @@ private struct MP4Source {
         var ticks = last - first + tail
         let period = Double(ticks) / scale, rest = expectedDuration - lead
         guard period <= rest + RepeatMovie.slack, period <= RepeatMovie.longest else { throw RepeatMovie.invalid() }
-        if rest > period + RepeatMovie.slack, !endsWithPicture {
-            guard held else { throw RepeatMovie.invalid() }
-            ticks = Int64((rest * scale).rounded())
-        }
-        track.samples[track.samples.count - 1].duration += ticks - whole
+        if rest > period + RepeatMovie.slack {
+            guard held, let end = track.samples.indices.last else { throw RepeatMovie.invalid() }
+            ticks = Int64((rest * scale).rounded()); track.samples[end].duration += ticks - whole
+        } else { let end = track.samples.count - 1; track.samples[end].duration += ticks - whole }
         guard track.samples.allSatisfy({ $0.duration > 0 }) else { throw RepeatMovie.invalid() }
         // Some files show their first picture a moment before zero: an edit cannot begin there.
         track.editStart = max(0, first)
