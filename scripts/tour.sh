@@ -46,7 +46,24 @@ tests() { # result bundle, seconds for a test, seconds in all, filters
     -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES \
     -default-test-execution-time-allowance "$each" -maximum-test-execution-time-allowance "$each" "$@"
 }
-fixture() { python3 Tests/Fixtures/server.py --port 8765 --bind 127.0.0.1 --directory Tests/Fixtures >/dev/null 2>&1 & helpers+=($!); }
+fixture() {
+  # Start a fresh loopback fixture and make readiness explicit. A request timing
+  # out before a listening test server exists proves nothing about the app.
+  local out=$1 pid attempt
+  python3 Tests/Fixtures/server.py --port 8765 --bind 127.0.0.1 --directory Tests/Fixtures > "$out/fixture.log" 2>&1 &
+  pid=$!; helpers+=("$pid")
+  for attempt in $(seq 1 15); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      stage "Fixture process exited before readiness"; tail -20 "$out/fixture.log"; return 1
+    fi
+    if curl --noproxy '*' --silent --fail --head --max-time 2 http://127.0.0.1:8765/browser-controls/first >/dev/null &&
+       kill -0 "$pid" 2>/dev/null; then
+      stage "Loopback fixture ready"; return 0
+    fi
+    sleep 1
+  done
+  stage "Loopback fixture was not ready"; tail -20 "$out/fixture.log"; return 1
+}
 # An app that takes all the memory takes the Mac and every log with it: it is written down and ended before that.
 crashes() { # folder: the system's reports of every crash of the app in the last hour
   sleep 5; mkdir -p "$1/crashes"
@@ -180,7 +197,7 @@ look)
   # look <name> <argument ...>: the app alone, from plain to everything, each in its own step: the last one that saved its folder was harmless.
   out=build/look/$2; mkdir -p "$out"; exec > >(tee "$out/steps.txt") 2>&1; shift 2
   app=$(find "$products" -maxdepth 2 -name FileManager.app | head -1); bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
-  fixture; guard "$out"
+  fixture "$out" || exit 1; guard "$out"
   limit 40 xcrun simctl launch --terminate-running-process "$(device)" "$bundle" "$@"; stage "Launched ($*): $?"
   for n in 1 2 3 4 5; do
     sleep 4; pid=$(pgrep -f 'FileManager.app/FileManager' | head -1)
@@ -197,14 +214,14 @@ look)
 units)
   filters=(); while read -r item; do filters+=("$item"); done < <(scope FileManagerTests)
   [ ${#filters[@]} -gt 0 ] || { echo "No unit tests asked for."; exit 0; }
-  mkdir -p build/units; fixture; expected=$(expected_count FileManagerTests) || exit 2
+  mkdir -p build/units; fixture build/units || exit 1; expected=$(expected_count FileManagerTests) || exit 2
   tests build/Units.xcresult 120 2000 "${filters[@]}" -skip-testing:FileManagerTests/DetectionTests/testChallengeScriptsRunInWebKit 2>&1 | tee build/units/xcodebuild.log | grep -E "Test (Case|Suite).*(passed|failed)|error:|\*\* "
   status=${PIPESTATUS[0]}; again units "$status" build/units/xcodebuild.log; [ "$status" = 0 ] || crashes build/units; record_summary build/Units.xcresult build/units "$expected" || { [ "$status" != 0 ] || status=1; }
   exit "$status";;
 walk)
   filters=(); while read -r item; do filters+=("$item"); done < <(scope FileManagerUITests)
   [ ${#filters[@]} -gt 0 ] || { echo "No tours asked for."; exit 0; }
-  mkdir -p build/tour; fixture; guard build/tour; expected=$(expected_count FileManagerUITests) || exit 2
+  mkdir -p build/tour; fixture build/tour || exit 1; guard build/tour; expected=$(expected_count FileManagerUITests) || exit 2
   # bash lets background commands ignore the interrupt that ends a recording: waiting for it never ended.
   perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' xcrun simctl io "$(device)" recordVideo --codec h264 --force build/tour/tour.mp4 >/dev/null 2>&1 & recorder=$!
   ( n=0; while sleep 40; do pid=$(pgrep -f 'FileManager.app/FileManager' | head -1); [ -n "$pid" ] || continue; n=$((n + 1)); limit 25 sample "$pid" 1 -file "build/tour/busy-$n.txt"; done ) >/dev/null 2>&1 & helpers+=($!)
