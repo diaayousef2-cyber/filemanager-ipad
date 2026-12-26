@@ -71,6 +71,15 @@ final class IncrementalBackupCustodyTests: XCTestCase {
         let backup = try await vault.backup(into: drive), index = backup.folder.appendingPathComponent("Index")
         let oldBlob = VaultStore.blob(old.storageID, in: index).standardizedFileURL.path
         let snapshot = index.appendingPathComponent(VaultLedger.snapshotName).standardizedFileURL.path
+        let master = try XCTUnwrap(VaultCatalog.read(index).open("2468"))
+        let raw = try CryptoReader(url: URL(fileURLWithPath: snapshot), master: master, domain: VaultLedger.domain)
+        let rawItems = try InventoryCodec.decodeSnapshot(raw.all())
+        raw.revoke()
+        XCTAssertFalse(rawItems.contains { $0.storageID == old.storageID },
+                       "This fixture must exercise an old file recorded in the journal, not the raw snapshot")
+        let oldInventory = try VaultLedger.load(from: index, master: master)
+        XCTAssertEqual(oldInventory.items[old.id]?.storageID, old.storageID)
+        XCTAssertTrue(fm.fileExists(atPath: oldBlob))
         try await vault.deletePermanently([old.id])
         let new = try await vault.createText(name: "New.txt", text: "new", parent: nil)
         for attempt in 0..<2 {
@@ -85,9 +94,23 @@ final class IncrementalBackupCustodyTests: XCTestCase {
                 default: break
                 }
             }
-            do { _ = try await vault.updateBackup(XCTUnwrap(proposal)); XCTFail("Expected interrupted update") }
-            catch { XCTAssertTrue(FileSystemSupport.outOfSpace(error)) }
+            do { _ = try await vault.updateBackup(XCTUnwrap(proposal)); XCTFail("Attempt \(attempt + 1) did not reach the interruption") }
+            catch {
+                XCTAssertTrue(FileSystemSupport.outOfSpace(error),
+                              "Attempt \(attempt + 1) failed before its deliberate interruption: \(error)")
+                if !FileSystemSupport.outOfSpace(error) { throw error }
+            }
             StorageFaults.hook = nil
+            if attempt == 0 { XCTAssertTrue(fm.fileExists(atPath: oldBlob), "The first interruption must leave the old payload") }
+            XCTAssertTrue(fm.fileExists(atPath: VaultStore.blob(new.storageID, in: index).path),
+                          "Attempt \(attempt + 1) lost the committed payload")
+            let checkpoint = VaultStore(root: scratch.appendingPathComponent("Checkpoint-\(attempt)"), keys: MemoryDeviceKeyStore())
+            let interim = try await checkpoint.restoreCopy(from: backup.folder, passcode: "2468", strict: true) { _, _ in }
+            XCTAssertFalse(interim.incomplete, "Attempt \(attempt + 1) must leave a complete backup")
+            let checkpointReader = try await checkpoint.reader(for: new.id)
+            XCTAssertEqual(try checkpointReader.read(offset: 0, count: 3), Data("new".utf8))
+            await checkpoint.release(checkpointReader)
+            await checkpoint.lock()
         }
         let proposal = try await vault.backupToUpdate(in: drive)
         let latest = try await vault.updateBackup(XCTUnwrap(proposal))

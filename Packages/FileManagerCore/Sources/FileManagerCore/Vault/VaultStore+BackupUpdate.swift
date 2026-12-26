@@ -34,6 +34,12 @@ extension VaultStore {
     static func updateIntent(in workspace: URL, vault: UUID) -> URL {
         workspace.appendingPathComponent("intent-" + vault.uuidString.lowercased() + ".dat")
     }
+    private static func retirementIntent(in workspace: URL, vault: UUID) -> URL {
+        workspace.appendingPathComponent("retire-" + vault.uuidString.lowercased() + ".dat")
+    }
+    static func updateProofs(in workspace: URL, vault: UUID) -> [URL] {
+        [retirementIntent(in: workspace, vault: vault), updateIntent(in: workspace, vault: vault)]
+    }
     /// Stream an authenticated snapshot only when actual unlisted payloads need proof.
     static func proveUpdatePayloads(_ urls: [URL], master: SymmetricKey, remaining: inout Set<UUID>) throws {
         for url in urls where !remaining.isEmpty {
@@ -150,10 +156,10 @@ extension VaultStore {
             // Keep authenticated intent snapshots while resetting scratch: they prove the custody
             // of published payloads from a previous interruption, even when the source changed since.
             let ids = [s.catalog.vaultID] + (s.spare.map { [$0.vault] } ?? [])
-            let plans = Set(ids.map { Self.updateIntent(in: stage, vault: $0).lastPathComponent })
+            let plans = Set(ids.flatMap { Self.updateProofs(in: stage, vault: $0) }.map(\.lastPathComponent))
             try FileSystemSupport.forEachChild(in: stage) { url in
                 if plans.contains(url.lastPathComponent) { return }
-                if url.lastPathComponent.hasPrefix("intent-") {
+                if url.lastPathComponent.hasPrefix("intent-") || url.lastPathComponent.hasPrefix("retire-") {
                     throw FMError.unsupported("This backup contains an unrecognized update plan. Nothing in that plan was removed. Choose a different folder for a new backup.")
                 }
                 try FileSystemSupport.remove(url)
@@ -195,7 +201,8 @@ extension VaultStore {
                     try Self.pruneBlobs(in: library.place, allowed: removals[i].retired)
                 }
             }
-            for (source, place) in prepared.libraries {
+            for (i, library) in prepared.libraries.enumerated() {
+                let (source, place) = library
                 if try !Self.exists(place) {
                     try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)
                     try FileSystemSupport.synchronizeDirectory(place.deletingLastPathComponent())
@@ -204,6 +211,7 @@ extension VaultStore {
                 // The same snapshot inode later becomes the committed inventory; no duplicate
                 // snapshot data is written or retained on a completed update.
                 try Self.prepareUpdateInventory(source, workspace: stage)
+                try Self.prepareRetirementProof(source, workspace: stage, records: removals[i].claims)
                 try Self.addMissing(from: source, to: place, done: &done, total: total, written: &written, progress: progress)
             }
             // The second library first: the main one's catalog names it.
@@ -290,6 +298,22 @@ extension VaultStore {
         for name in [VaultLedger.snapshotName, VaultLedger.journalName] { try syncBackupFile(stage.appendingPathComponent(name)) }
         try FileSystemSupport.replace(updateIntent(in: workspace, vault: library.vault), with: stage.appendingPathComponent(VaultLedger.snapshotName))
         try FileSystemSupport.synchronizeDirectory(workspace)
+    }
+    /// The old backup might be an uncompacted snapshot plus journal. Its raw snapshot alone cannot
+    /// prove the identity of a just-imported or edited file after its old journal has been replaced.
+    /// Retain only the actual proposed retirements from the replayed authenticated inventory.
+    private static func prepareRetirementProof(_ library: Source, workspace: URL, records: [LibraryItem]) throws {
+        let proof = retirementIntent(in: workspace, vault: library.vault)
+        if records.isEmpty {
+            if try FileSystemSupport.Stamp.existing(proof) != nil {
+                try FileSystemSupport.unlinkFile(proof)
+                try FileSystemSupport.synchronizeDirectory(workspace)
+            }
+        } else {
+            try InventoryCodec.writeSnapshot(records, count: records.count, maximum: VaultLedger.maximumSnapshot,
+                                             to: proof, master: library.lease.master(), id: UUID(), replacing: true)
+            try FileSystemSupport.synchronizeDirectory(workspace)
+        }
     }
     private static func switchOver(_ library: Source, place: URL, workspace: URL, issues: [BackupListReview.Entry]) throws {
         let stage = library.target, fm = FileManager.default, master = try library.lease.master()
@@ -445,8 +469,8 @@ extension VaultStore {
     /// Filename shape alone cannot distinguish an abandoned payload from one the backup
     /// really owned. Record only actual removal candidates, not a second copy of the full inventory.
     private typealias BlobProof = [UUID: FileSystemSupport.Stamp]
-    private static func removals(from library: Source, in place: URL, workspace: URL, resumed: Bool) throws -> (current: BlobProof, retired: BlobProof) {
-        guard try exists(place) else { return ([:], [:]) }
+    private static func removals(from library: Source, in place: URL, workspace: URL, resumed: Bool) throws -> (current: BlobProof, retired: BlobProof, claims: [LibraryItem]) {
+        guard try exists(place) else { return ([:], [:], []) }
         let kept = Set(library.records.values.lazy.filter { !$0.folder }.map(\.storageID))
         var candidates: [UUID: FileSystemSupport.Stamp] = [:]
         try FileSystemSupport.forEachChild(in: place) { file in
@@ -457,26 +481,29 @@ extension VaultStore {
             guard !kept.contains(id) else { return }
             candidates[id] = try FileSystemSupport.Stamp(file)
         }
-        guard !candidates.isEmpty else { return ([:], [:]) }
+        guard !candidates.isEmpty else { return ([:], [:], []) }
         var unknown = Set(candidates.keys)
+        var claims: [LibraryItem] = []
         let master = try library.lease.master()
         do {
             let old = try VaultLedger.load(from: place, master: master)
             guard !old.damaged, !old.rebuilt else {
                 throw FMError.unsupported("This backup needs recovery before removing any old files. Choose a different folder for a new backup.")
             }
-            for item in old.items.values where !item.folder { unknown.remove(item.storageID) }
+            for item in old.items.values where !item.folder {
+                if unknown.remove(item.storageID) != nil { claims.append(item) }
+            }
         }
         let retired = unknown
         if resumed, !unknown.isEmpty {
             // Either the previous committed generation or a durable unpublished intent must claim them.
-            try proveUpdatePayloads([place.appendingPathComponent(VaultLedger.previousName), updateIntent(in: workspace, vault: library.vault)],
+            try proveUpdatePayloads(updateProofs(in: workspace, vault: library.vault) + [place.appendingPathComponent(VaultLedger.previousName)],
                                     master: master, remaining: &unknown)
         }
         guard unknown.isEmpty else {
             throw FMError.unsupported("This backup contains unlisted files. They were kept. Recover them first, or choose a different folder for a new backup.")
         }
-        return (candidates.filter { !retired.contains($0.key) }, candidates.filter { retired.contains($0.key) })
+        return (candidates.filter { !retired.contains($0.key) }, candidates.filter { retired.contains($0.key) }, claims)
     }
     private static func pruneBlobs(in place: URL, allowed: BlobProof) throws {
         for (id, expected) in allowed {

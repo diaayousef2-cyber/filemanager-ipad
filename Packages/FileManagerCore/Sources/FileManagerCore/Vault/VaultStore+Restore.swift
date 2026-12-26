@@ -172,9 +172,9 @@ extension VaultStore {
     /// spends hours copying. Authentication remains in the single streaming copy.
     /// During a stopped update, only payloads claimed by an authenticated intended or previous inventory
     /// may be ignored. A working directory name alone is not a reason to ignore an unlisted member.
-    private static func preflight(_ directory: URL, _ key: SymmetricKey, intent: URL?) throws -> VaultLedger.Loaded {
+    private static func preflight(_ directory: URL, _ key: SymmetricKey, intents: [URL]) throws -> VaultLedger.Loaded {
         let loaded = try VaultLedger.load(from: directory, master: key)
-        if intent != nil, loaded.ledger.pending == .emptyJournal, !loaded.damaged { loaded.ledger.pending = nil }
+        if !intents.isEmpty, loaded.ledger.pending == .emptyJournal, !loaded.damaged { loaded.ledger.pending = nil }
         guard loaded.ledger.pending == nil,
               try FileSystemSupport.Stamp.existing(directory.appendingPathComponent(VaultLedger.repairMarker)) == nil else {
             throw FMError.unsupported("The backup needs recovery. Your current library was kept.")
@@ -193,14 +193,14 @@ extension VaultStore {
                 throw FMError.unsupported("The backup contains unlisted files. Recover them before replacing the library.")
             }
             if name.hasSuffix(".dat"), let id = UUID(uuidString: String(name.dropLast(4))) {
-                guard name == blob(id, in: directory).lastPathComponent, referenced.contains(id) || intent != nil else {
+                guard name == blob(id, in: directory).lastPathComponent, referenced.contains(id) || !intents.isEmpty else {
                     throw FMError.unsupported("The backup contains unlisted files. Recover them before replacing the library.")
                 }
                 if !referenced.contains(id) { extra.insert(id) }
             }
         }
-        if let intent, !extra.isEmpty {
-            try proveUpdatePayloads([directory.appendingPathComponent(VaultLedger.previousName), intent], master: key, remaining: &extra)
+        if !extra.isEmpty {
+            try proveUpdatePayloads(intents + [directory.appendingPathComponent(VaultLedger.previousName)], master: key, remaining: &extra)
             guard extra.isEmpty else {
                 throw FMError.unsupported("This backup contains files not named by the update. Recover them before replacing the library.")
             }
@@ -223,14 +223,14 @@ extension VaultStore {
         if strict {
             let updating = try Self.isBeingUpdated(source, vault: catalog.vaultID, master: master)
             let workspace = Self.updateWorkspace(in: source, vault: catalog.vaultID, master: master)
-            let intent = updating ? Self.updateIntent(in: workspace, vault: catalog.vaultID) : nil
-            checkedMain = try Self.preflight(source, master, intent: intent)
+            let intents = updating ? Self.updateProofs(in: workspace, vault: catalog.vaultID) : []
+            checkedMain = try Self.preflight(source, master, intents: intents)
             if hasSpare {
                 guard let reference, let spareCatalog = try? VaultCatalog.read(reference.directory(in: source)), spareCatalog.vaultID == reference.vault else {
                     throw FMError.unsupported("The second library is missing or damaged. Your current library was kept.")
                 }
                 checkedSpare = try Self.preflight(reference.directory(in: source), reference.master,
-                                                  intent: updating ? Self.updateIntent(in: workspace, vault: reference.vault) : nil)
+                                                  intents: updating ? Self.updateProofs(in: workspace, vault: reference.vault) : [])
             }
             var required: UInt64 = 16 * 1_048_576
             for loaded in [checkedMain, checkedSpare].compactMap({ $0 }) {
