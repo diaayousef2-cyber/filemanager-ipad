@@ -209,7 +209,7 @@ struct DownloadMenu: View {
         if !item.state.active { Button("Start Now", systemImage: "bolt") { center.startNow(item.id) } }
         if item.live, item.state.active { Button("Stop and Save Recording", systemImage: "stop.circle") { center.stopRecording(item.id) } }
         if item.missingParts { Button("Save Without the Missing Part", systemImage: "scissors") { center.skipMissingParts(item.id) } }
-        if item.stream, !item.live, item.received > 0 { Button("Save What Has Arrived", systemImage: "film.stack") { center.saveWhatArrived(item.id) } }
+        if item.stream, item.received > 0, !item.live || !item.state.active { Button("Save What Has Arrived", systemImage: "film.stack") { center.saveWhatArrived(item.id) } }
         Section {
             Picker(selection: Binding(get: { item.priority }, set: { center.setPriority($0, for: [item.id]) })) {
                 ForEach(DownloadPriority.allCases.reversed()) { Text($0.title).tag($0) }

@@ -10,6 +10,8 @@ struct AddDownloadsView: View {
     /// Runs something once this sheet is gone (the quality picker opens over the same screen).
     let afterwards: (@escaping () -> Void) -> Void
     @State private var model: AddDownloadsModel
+    @State private var originalProfile: UUID
+    @State private var originalVault: UUID?
     @State private var choosing = false
     @State private var importing = false
     @State private var advanced = false
@@ -20,8 +22,13 @@ struct AddDownloadsView: View {
     init(center: DownloadCenter, browser: BrowserModel, afterwards: @escaping (@escaping () -> Void) -> Void) {
         self.center = center; self.browser = browser; self.afterwards = afterwards
         _model = State(initialValue: AddDownloadsModel(center: center))
+        _originalProfile = State(initialValue: browser.selectedSession)
+        _originalVault = State(initialValue: center.activeVaultSession)
     }
-    private var session: UUID { browser.selectedSession }
+    private var session: UUID { originalProfile }
+    private var originalContextOpen: Bool {
+        browser.browsingAvailable && browser.selectedSession == session && (!browser.privateLibrary || (center.vaultOpen && originalVault != nil && center.activeVaultSession == originalVault))
+    }
     private var userAgent: String? { browser.userAgents[browser.selectedTab] }
 
     var body: some View {
@@ -43,7 +50,7 @@ struct AddDownloadsView: View {
         .onAppear {
             if let pasted = browser.stage.downloadLinkDraft { browser.stage.downloadLinkDraft = nil; model.text = pasted } else { typing = true }
         }
-        .task(id: model.previewRevision) { await model.look(session: session, userAgent: userAgent) }
+        .task(id: model.previewRevision) { if originalContextOpen { await model.look(session: session, userAgent: userAgent) } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .html, .commaSeparatedText, .data]) { result in load(result) }
         .sheet(isPresented: $choosing) {
             DestinationPicker(request: DestinationRequest(items: [], mode: .choose) { target in
@@ -69,9 +76,16 @@ struct AddDownloadsView: View {
     }
 
     private func start() {
+        guard originalContextOpen else { browser.error = "The original library or browser session is no longer open."; dismiss(); return }
         let others = model.start(privately: browser.privateLibrary, session: session, userAgent: userAgent, page: browser.currentPageURL)
-        if let first = others.first { let browser = browser; afterwards { browser.downloadLink(first.absoluteString) } }
-        Haptics.success()
+        if let first = others.first {
+            let choice = StreamChoiceRequest(url: first.url, page: first.page, title: first.title, session: first.session,
+                                             userAgent: first.userAgent, record: first.record, prepared: first, vaultSession: originalVault)
+            let browser = browser
+            afterwards { if browser.canUseStreamChoice(choice) { browser.streamRequest = choice } }
+        } else if let notice = center.notice(privately: browser.privateLibrary) {
+            browser.error = notice
+        } else { Haptics.success() }
         dismiss()
     }
 

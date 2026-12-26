@@ -29,6 +29,8 @@ enum DownloadPhase: Int, CaseIterable, Sendable {
     /// Bytes a second, one value for each second (the last three minutes).
     private(set) var graph: [Double] = []
     private(set) var peak = 0.0
+    /// Expends one admission in response to Start Now; never changes persisted priority.
+    @ObservationIgnored var nextAdmission = false
     @ObservationIgnored private var meter = SpeedMeter()
 
     init(_ item: DownloadItem) {
@@ -49,6 +51,7 @@ enum DownloadPhase: Int, CaseIterable, Sendable {
     func update(_ change: (inout DownloadItem) -> Void) -> Bool {
         var next = item
         change(&next)
+        if !next.state.active || next.state == .finishing { next.checking = nil }
         guard next != item else { return false }
         let recategorize = name != next.name || item.stream != next.stream
         let moved = item.page != next.page || item.source != next.source
@@ -97,19 +100,21 @@ struct DownloadSummary: Equatable, Sendable {
     /// Fold directly from the active/attention rows, without copying a whole completed history.
     struct Accumulator {
         private var count = 0, running = 0, problems = 0
-        private var received: Int64 = 0
+        private var received: Int64 = 0, totalBytes: Int64 = 0
+        private var validating = false
         private var speed = 0.0, weight = 0.0, done = 0.0, left = 0.0, plain = 0.0, known = true, live = false
         mutating func add(_ item: DownloadItem) {
             if item.state.needsAttention { problems += 1 }
             guard item.state.active || item.state == .queued else { return }
             count += 1
-            if item.state.active { running += 1 }
+            if item.state.active { running += 1; validating = validating || item.checking != nil }
             if item.speed.isFinite { speed += max(0, item.speed) }
-            received += max(0, item.received)
+            received = DownloadStatistics.addCount(received, item.received)
             guard !item.live else { live = true; return }
             plain += min(1, max(0, item.progress ?? 0))
             if let total = item.total, total > 0 {
                 let received = min(total, max(0, item.received))
+                totalBytes = DownloadStatistics.addCount(totalBytes, total)
                 weight += Double(total); done += Double(received); left += Double(total - received)
             } else { known = false }
         }
@@ -117,10 +122,10 @@ struct DownloadSummary: Equatable, Sendable {
             var out = DownloadSummary(blank: true)
             out.count = count; out.running = running; out.problems = problems; out.speed = speed
             out.received = received
-            if known, !live, weight > 0 { out.total = Int64(weight) }
+            if known, !live, weight > 0 { out.total = totalBytes }
             if running > 0 {
                 if known, weight > 0 { out.fraction = min(1, done / weight) } else if plain > 0 { out.fraction = plain / Double(count) }
-                if known, weight > 0, speed > 1 { let seconds = left / speed; out.remaining = seconds < 30 * 86_400 ? seconds : nil }
+                if !validating, known, weight > 0, speed > 1 { let seconds = left / speed; out.remaining = seconds < 30 * 86_400 ? seconds : nil }
             }
             return out
         }

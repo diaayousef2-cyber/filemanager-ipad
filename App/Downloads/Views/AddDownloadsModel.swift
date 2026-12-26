@@ -45,6 +45,8 @@ import FileManagerCore
     @ObservationIgnored private let center: DownloadCenter
     @ObservationIgnored private var embedded: [URL: DownloadLogin] = [:]
     private(set) var previewRevision = UUID()
+    @ObservationIgnored private var suggestedName: String?
+    @ObservationIgnored private var pageLookup: UUID?
     private static let looking = 40
 
     init(center: DownloadCenter) { self.center = center }
@@ -54,7 +56,7 @@ import FileManagerCore
     /// Preview only the known files (normally at most 40), not every chosen link in a large batch.
     var size: Int64 {
         looks.reduce(into: Int64(0)) { sum, pair in
-            if chosen.contains(pair.key), case .file(let file) = pair.value { sum += file.size ?? 0 }
+            if chosen.contains(pair.key), case .file(let file) = pair.value { sum = DownloadStatistics.addCount(sum, file.size ?? 0) }
         }
     }
     func secrets(for url: URL) -> DownloadSecrets? {
@@ -77,6 +79,7 @@ import FileManagerCore
     // MARK: Finding links
 
     private func read() {
+        pageLookup = nil; loading = false; problem = nil
         var found = LinkBatch.links(in: text)
         if found.links.isEmpty, !text.contains(where: \.isNewline), let one = LinkBatch.url(text) { found.links = [one] }
         // Strip URL credentials before deduplicating; save each site's login separately.
@@ -97,25 +100,31 @@ import FileManagerCore
         }
         let allowed = Set(next), fresh = allowed.subtracting(links)
         chosen = chosen.intersection(allowed).union(fresh)
-        if links != next { previewRevision = UUID() }
+        if links != next {
+            previewRevision = UUID()
+            if let suggestedName, name == suggestedName { name = "" }
+            suggestedName = nil
+            titles = titles.filter { allowed.contains($0.key) }
+        }
         links = next; self.truncated = truncated
         looks = looks.filter { allowed.contains($0.key) }
         embedded = embedded.filter { allowed.contains($0.key) }
     }
     /// Links of a page, instead of the page itself.
     func grab(_ page: URL, session: UUID?, userAgent: String?) {
-        loading = true; problem = nil
+        let job = UUID(); pageLookup = job; loading = true; problem = nil
         Task {
-            defer { loading = false }
+            defer { if pageLookup == job { loading = false; pageLookup = nil } }
             do {
                 let found = try await center.links(on: page, session: session, userAgent: userAgent)
+                guard pageLookup == job else { return }
                 let files = found.filter(\.isFile)
                 guard !files.isEmpty else { problem = "No files are linked on this page."; return }
                 titles = Dictionary(files.map { ($0.url, $0.title) }, uniquingKeysWith: { first, _ in first })
                 referrer = referrer.isEmpty ? page.absoluteString : referrer
                 show(files.prefix(LinkBatch.limit).map(\.url), truncated: files.count > LinkBatch.limit)
                 chosen = Set(links)
-            } catch { problem = FileJob.message(error) }
+            } catch { if pageLookup == job { problem = FileJob.message(error) } }
         }
     }
 
@@ -146,7 +155,7 @@ import FileManagerCore
     private func seen(_ url: URL, _ look: Look, revision: UUID) {
         guard !Task.isCancelled, previewRevision == revision, links.contains(url) else { return }
         looks[url] = look
-        if links.count == 1, case .file(let file) = look, name.isEmpty { name = file.name }
+        if links.count == 1, case .file(let file) = look, name.isEmpty { name = file.name; suggestedName = file.name }
     }
     private static func ask(_ url: URL, center: DownloadCenter, page: URL?, session: UUID?, userAgent: String?, secrets: DownloadSecrets?) async -> Look {
         if BrowserMediaKind.from(url: url).isManifest { return .stream }
@@ -162,13 +171,12 @@ import FileManagerCore
     // MARK: Starting
 
     /// Adds what is chosen. A single stream whose quality is asked for is left to the picker; returned.
-    func start(privately: Bool, session: UUID?, userAgent: String?, page current: URL?) -> [URL] {
-        var others: [URL] = [], requests: [DownloadRequest] = []
+    func start(privately: Bool, session: UUID?, userAgent: String?, page current: URL?) -> [DownloadRequest] {
+        var others: [DownloadRequest] = [], requests: [DownloadRequest] = []
         let typed = LinkBatch.url(referrer), only = selected.count == 1
         for url in selected {
             var look = looks[url]
             if look == nil, BrowserMediaKind.from(url: url).isManifest { look = .stream }
-            if look == .stream, only, center.settings.askQuality { others.append(url); continue }
             // The page in front is where a link comes from only when it lies on the same site.
             let page = typed ?? current.flatMap { $0.host == url.host ? $0 : nil }
             var request = DownloadRequest(url: url, page: page, session: session, userAgent: agent.isEmpty ? userAgent : agent, destination: destination, privately: privately)
@@ -180,7 +188,7 @@ import FileManagerCore
             request.speedLimit = speedLimit == 0 ? nil : speedLimit; request.connections = connections; request.afterwards = only ? afterwards : .nothing
             request.secrets = secrets(for: url)
             if only { request.checksum = ChecksumClaim(checksum); request.mirrors = LinkBatch.links(in: mirrors).links.filter { $0 != url } }
-            requests.append(request)
+            if look == .stream, only, center.settings.askQuality { others.append(request) } else { requests.append(request) }
         }
         if !requests.isEmpty { center.enqueue(requests) }
         return others

@@ -8,10 +8,14 @@ extension StreamTransfer {
     /// piece and a 128 KiB read window; never append, truncate or checkpoint during the check.
     func matchesSaved(legacyTracksOnly: Bool = false) async throws -> Bool {
         try validateInput()
-        for (index, state) in progress.tracks.enumerated() where state.appended > 0 || (state.wholePrefix ?? 0) > 0 {
-            let track = plan.tracks[index]
-            if legacyTracksOnly, !track.pieces.contains(where: Self.isLegacySlice) { continue }
-            guard try await matchesTrack(index, state) else { return false }
+        let indexes = progress.tracks.indices.filter { index in
+            let state = progress.tracks[index]
+            return (state.appended > 0 || (state.wholePrefix ?? 0) > 0) && (!legacyTracksOnly || plan.tracks[index].pieces.contains(where: Self.isLegacySlice))
+        }
+        let amount = indexes.reduce(Int64(0)) { $0 + (progress.tracks[$1].retained ?? 0) }
+        lock.withLock { checkedSaved = 0; toCheck = amount }
+        for index in indexes {
+            guard try await matchesTrack(index, progress.tracks[index]) else { return false }
         }
         return true
     }
@@ -25,6 +29,7 @@ extension StreamTransfer {
     private func matchesTrack(_ index: Int, _ state: StreamProgress.Track) async throws -> Bool {
         let track = plan.tracks[index], reader = Owned(try spools[index].reader())
         var consumed: Int64 = 0, number = 0
+        let counted: @Sendable (Int) -> Void = { [self] n in lock.withLock { checkedSaved += Int64(n) } }
         // Stop the HTTP read exactly after a retained unfinished prefix. The ordinary resume
         // path compares that prefix again against the response that actually appends its suffix.
         func whole(_ piece: StreamPlanPiece, prefix: Int64? = nil) async throws -> Int64 {
@@ -33,7 +38,7 @@ extension StreamTransfer {
             do {
                 return try await readWhole(piece, track: index) { bytes in
                     let size = prefix.map { Int(min(Int64(bytes.count), $0 - count.n)) } ?? bytes.count
-                    guard try Self.matches(size == bytes.count ? bytes : Data(bytes.prefix(size)), in: reader.value) else { throw FileChanged(relinked: true) }
+                    guard try Self.matches(size == bytes.count ? bytes : Data(bytes.prefix(size)), in: reader.value, didRead: counted) else { throw FileChanged(relinked: true) }
                     count.n += Int64(size)
                     if count.n == prefix { throw PrefixMatched() }
                 }
@@ -66,10 +71,10 @@ extension StreamTransfer {
                         var count = Int64(data.count)
                         if track.role == .subtitle {
                             let frame = Self.subtitleFrame(bytes: data.count, region: source.region)
-                            guard try Self.matches(frame, in: reader.value) else { throw FileChanged(relinked: true) }
+                            guard try Self.matches(frame, in: reader.value, didRead: counted) else { throw FileChanged(relinked: true) }
                             count += Int64(frame.count)
                         }
-                        guard try Self.matches(data, in: reader.value) else { throw FileChanged(relinked: true) }
+                        guard try Self.matches(data, in: reader.value, didRead: counted) else { throw FileChanged(relinked: true) }
                         return count
                     }
                     consumed += amount; number += 1
@@ -85,13 +90,13 @@ extension StreamTransfer {
         return true
     }
 
-    static func matches(_ bytes: Data, in reader: MediaByteSource) throws -> Bool {
+    static func matches(_ bytes: Data, in reader: MediaByteSource, didRead: (Int) -> Void = { _ in }) throws -> Bool {
         var at = bytes.startIndex
         while at < bytes.endIndex {
             try Task.checkCancellation()
             let count = min(128 * 1024, bytes.endIndex - at), part = try reader.read(count)
             guard !part.isEmpty, part.count <= count, part.elementsEqual(bytes[at..<(at + part.count)]) else { return false }
-            at += part.count
+            at += part.count; didRead(part.count)
         }
         return true
     }

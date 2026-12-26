@@ -146,7 +146,7 @@ struct DownloadSettingsView: View {
             }
             SettingToggle("Title and Picture in the File", symbol: "photo.badge.checkmark", isOn: binding(\.artwork))
         } header: { Text("Videos and Streams") } footer: {
-            Text("Streams become one MP4 file that plays and seeks anywhere. Without asking, one tap saves the quality chosen here.")
+            Text("Compatible tracks save as one MP4. If they can’t be joined, their original files are kept. Turn off Ask About Quality to use your chosen quality.")
         }
     }
 

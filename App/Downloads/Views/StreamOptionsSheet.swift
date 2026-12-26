@@ -44,6 +44,13 @@ struct StreamOptionsSheet: View {
 
     private func load() async {
         if name.isEmpty { name = DownloadCenter.streamName(request.title ?? request.url.deletingPathExtension().lastPathComponent) }
+        if destination == nil, let original = request.prepared?.destination {
+            destination = original
+            switch original {
+            case .publicFolder(let path): destinationName = path.isEmpty ? "My Files" : (path as NSString).lastPathComponent
+            case .vaultFolder(let id): destinationName = await center.vaultFolderName(id)
+            }
+        }
         do {
             let found = try await browser.inspectStream(request)
             let preferred = found.extracted?.defaultSelection(maximumHeight: center.settings.quality.height)
@@ -138,18 +145,20 @@ struct StreamOptionsSheet: View {
 
     private func start() {
         guard let stream else { return }
+        var request = request
+        if request.prepared == nil { request.url = stream.source }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { request.title = trimmed }
+        let ordered = stream.options.subtitles.map(\.id).filter(subtitles.contains)
+        guard browser.startStream(request, selection: StreamSelection(video: video, audio: audio, subtitles: ordered), destination: destination) else {
+            failure = browser.error ?? "This download could not be added."; self.stream = nil; return
+        }
         let choice = stream.options.video.first { $0.id == video }
         if let choice, !choice.audioOnly, !stream.options.isLive {
             // The next video starts with what was chosen here.
             let best = stream.options.video.first { !$0.audioOnly }?.id == choice.id
             center.change { $0.quality = best ? .best : .nearest(choice.height); if remember { $0.askQuality = false } }
         }
-        var request = request
-        request.url = stream.source
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { request.title = trimmed }
-        let ordered = stream.options.subtitles.map(\.id).filter(subtitles.contains)
-        browser.startStream(request, selection: StreamSelection(video: video, audio: audio, subtitles: ordered), destination: destination)
         Haptics.success()
         dismiss()
         showDownloads()

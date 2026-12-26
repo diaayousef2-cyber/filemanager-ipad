@@ -27,7 +27,7 @@ extension DownloadCenter {
                     spools = opened
                     let probe = StreamTransfer(plan: plan, progress: progress, http: http, spools: opened, connections: 1, recording: nil,
                                                refresh: { _, _ in nil }, persist: { _, _ in }, report: { _ in })
-                    guard try await probe.matchesSaved() else { throw FileChanged(relinked: true) }
+                    guard try await verifySaved(probe, id: id, token: token) else { throw FileChanged(relinked: true) }
                 }
             } else {
                 record.stream = StreamProgress(tracks: plan.tracks.count)
@@ -104,11 +104,29 @@ extension DownloadCenter {
             update(id) { $0.detail = "Checking saved video parts…" }
             let check = StreamTransfer(plan: completedPlan, progress: savedProgress, http: http, spools: spools, connections: 1, recording: nil,
                                        refresh: { _, _ in nil }, persist: { _, _ in }, report: { _ in })
-            guard try await check.matchesSaved(legacyTracksOnly: true) else { throw FileChanged(relinked: true) }
+            guard try await verifySaved(check, id: id, token: token, legacyOnly: true) else { throw FileChanged(relinked: true) }
         }
         record = Self.merge(record, into: records[id])
         update(id) { $0.state = .finishing; $0.speed = 0; $0.connections = 0; $0.fraction = nil; $0.detail = "Saving as one video…" }
         return try await finishStream(&record, spools: spools, id: id, http: http, privately: privately)
+    }
+
+    /// Sampling the counter here avoids a MainActor hop per spool read and any progress writes.
+    private func verifySaved(_ transfer: StreamTransfer, id: UUID, token: UUID, legacyOnly: Bool = false) async throws -> Bool {
+        update(id) { $0.state = .preparing; $0.speed = 0 }
+        let meter = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, self.running[id]?.token == token else { return }
+                let check = transfer.validationStatus
+                if check.span > 0 { self.update(id) { $0.checking = .init(offset: check.offset, span: check.span) } }
+            }
+        }
+        defer {
+            meter.cancel()
+            if running[id]?.token == token { update(id) { $0.checking = nil } }
+        }
+        return try await transfer.matchesSaved(legacyTracksOnly: legacyOnly)
     }
 
     /// The pieces of an HLS or DASH address, and the choice they were made for.

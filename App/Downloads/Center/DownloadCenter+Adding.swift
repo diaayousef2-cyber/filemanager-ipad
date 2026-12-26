@@ -130,7 +130,7 @@ extension DownloadCenter {
         record.destination = request.destination ?? record.destination
         record.checksum = request.checksum ?? record.checksum
         if request.speedLimit != nil { record.speedLimit = request.speedLimit }
-        if request.connections != nil { record.connections = request.connections }
+        if let connections = request.connections { record.connections = connections; update(id) { $0.connectionChoice = connections } }
         if let secrets = request.secrets?.supplied(at: request.url), !secrets.isEmpty {
             record.secrets = secrets
             if index[id]?.item.isPrivate != true { self.secrets.save(secrets, for: id) }

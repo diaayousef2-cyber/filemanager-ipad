@@ -31,6 +31,7 @@ extension StreamTransfer {
                 throw StreamExpired()
             }
             try lock.withLock {
+                guard result.pieces.count <= DownloadPlanJournal.maxPieces, result.keys.count <= DownloadPlanJournal.maxPieces else { throw FMError.tooLarge }
                 guard result.keys.count >= plan.keys.count else { throw FMError.invalidData }
                 let known = plan.tracks[track].pieces
                 var newer: [StreamPlanPiece], gap = false
@@ -43,8 +44,8 @@ extension StreamTransfer {
                 }
                 // Segments that left the live window before they were seen: a gap in the recording.
                 let prior = plan.tracks[track].regionShift ?? 0
-                guard prior >= 0, !gap || prior < Int.max, known.count <= 1_000_000,
-                      newer.count <= 1_000_000 - known.count else { throw FMError.tooLarge }
+                guard prior >= 0, !gap || prior < Int.max else { throw FMError.invalidData }
+                try Self.checkLiveCapacity(existing: plan.tracks.reduce(0) { $0 + $1.pieces.count }, adding: newer.count)
                 let shift = gap ? prior + 1 : prior
                 guard newer.allSatisfy({ (0...(Int.max - shift)).contains($0.region) }) else { throw FMError.invalidData }
                 try Self.validate(pieces: newer, role: plan.tracks[track].role, keys: result.keys)
@@ -63,6 +64,14 @@ extension StreamTransfer {
         lock.withLock { if plan.live != live { plan.live = live; plan.journalRevision = UUID(); dirty = true } }
         if !live { return added }
         return true
+    }
+
+    /// The journal can restore this many pieces across *all* tracks, not per track.
+    static func checkLiveCapacity(existing: Int, adding: Int) throws {
+        let limit = DownloadPlanJournal.maxPieces
+        guard (0...limit).contains(existing), (0...(limit - existing)).contains(adding) else {
+            throw FMError.unsupported("This recording has reached its saved-part limit. Use Save What Has Arrived to keep it, then begin a new recording.")
+        }
     }
 
     /// The pieces of a DASH window after those known already. Its pieces have no numbers that last (they count from

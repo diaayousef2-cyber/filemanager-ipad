@@ -182,6 +182,9 @@ struct DownloadItem: Identifiable, Equatable, Sendable {
         var needsAttention: Bool { isFailure || self == .expired }
     }
     struct Pieces: Equatable, Sendable { var done: Int, total: Int }
+    struct Validation: Equatable, Sendable { var offset: Int64; var span: Int64 }
+    /// Transient; never included in receipts or job checkpoints.
+    var checking: Validation?
     var id: UUID
     var name: String
     var state: State
@@ -194,6 +197,9 @@ struct DownloadItem: Identifiable, Equatable, Sendable {
     var fraction: Double?
     var speed: Double = 0
     var connections = 0
+    /// Person's choices are distinct from how many lanes are currently busy.
+    var connectionChoice: Int?
+    var afterwards = DownloadAfterwards.nothing
     var pieces: Pieces?
     var detail: String?
     var created = Date()
@@ -240,7 +246,7 @@ struct DownloadItem: Identifiable, Equatable, Sendable {
         return nil
     }
     var remaining: TimeInterval? {
-        guard let total, total > received, speed > 1, state == .downloading else { return nil }
+        guard checking == nil, let total, total > received, speed > 1, state == .downloading else { return nil }
         let seconds = (Double(total) - Double(max(0, received))) / speed
         return seconds.isFinite && seconds < 30 * 86_400 ? seconds : nil
     }

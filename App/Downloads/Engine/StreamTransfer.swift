@@ -85,6 +85,9 @@ final class StreamTransfer: @unchecked Sendable {
     var lastCheckpoint = ContinuousClock.now
     /// Bytes of pieces that are on their way, and everything read in this run.
     var arriving: Int64 = 0, transferred: Int64 = 0
+    // In RAM only, polled by the visible UI at most twice/second.
+    var checkedSaved: Int64 = 0, toCheck: Int64 = 0
+    var validationStatus: (offset: Int64, span: Int64) { lock.withLock { (checkedSaved, toCheck) } }
     /// When a piece last arrived whole: the link and the host still work.
     var lastSuccess: ContinuousClock.Instant?
     var lastSlowdown: ContinuousClock.Instant?

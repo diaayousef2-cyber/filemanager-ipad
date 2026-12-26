@@ -107,7 +107,6 @@ struct DownloadDetailsView: View {
     }
 
     @ViewBuilder private func settings(_ item: DownloadItem) -> some View {
-        let record = center.records[item.id]
         Section {
             Picker("Priority", selection: Binding(get: { item.priority }, set: { center.setPriority($0, for: [item.id]) })) {
                 ForEach(DownloadPriority.allCases.reversed()) { Text($0.title).tag($0) }
@@ -117,8 +116,8 @@ struct DownloadDetailsView: View {
                 ForEach(DownloadSettings.limits, id: \.self) { Text(Format.rate(Double($0))).tag($0) }
             }
             if !item.live {
-                ConnectionsStepper(value: record?.connections ?? center.settings.connections) { center.setConnections($0, for: item.id) }
-                AfterwardsPicker(value: record?.afterwards ?? .nothing) { center.setAfterwards($0, for: item.id) }
+                ConnectionsStepper(value: item.connectionChoice ?? center.settings.connections) { center.setConnections($0, for: item.id) }
+                AfterwardsPicker(value: item.afterwards) { center.setAfterwards($0, for: item.id) }
             }
             Button { present(.startAt([item.id])) } label: { LabeledContent("Start") { Text(startText(item)).foregroundStyle(.secondary) } }.foregroundStyle(.primary)
         } header: { Text("This Download") } footer: { Text("Changes work at once; what is downloaded stays.") }

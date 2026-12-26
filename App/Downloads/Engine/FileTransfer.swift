@@ -31,6 +31,8 @@ struct TransferReport: Sendable {
     /// The name the server gave, and whether a stop costs nothing.
     var name: String?
     var resumable: Bool?
+    /// Span of the source replay (not newly saved bytes); absent outside identity validation.
+    var checking: (offset: Int64, span: Int64)?
 }
 
 /// A direct transfer can be driven by the real URLSession or a deterministic
@@ -259,8 +261,10 @@ final class FileTransfer: @unchecked Sendable {
             if !lane.racing, verifiedThrough == 0 { received += Int64(lane.buffer.count) }
         }
         pace = max(pace * 0.99, best)
+        let offset: Int64 = verifiedThrough > 0 ? min(verifiedThrough, Int64(lanes.first?.cursor ?? 0) * BlockMap.size) : 0
         return TransferReport(received: min(received, state.total ?? .max), total: state.total, connections: max(1, working), transferred: transferred,
-                              name: state.name, resumable: state.total == nil && state.rangesRefused != true && !wholeOnly ? nil : state.ranges && state.rangesRefused != true)
+                              name: state.name, resumable: state.total == nil && state.rangesRefused != true && !wholeOnly ? nil : state.ranges && state.rangesRefused != true,
+                              checking: verifiedThrough > 0 ? (offset, verifiedThrough) : nil)
     }
 
     /// Connections to make anew, and more of them once the server may have changed its mind. (Lock held.)

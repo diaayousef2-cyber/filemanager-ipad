@@ -6,6 +6,7 @@ extension DownloadCenter {
     static func item(for record: DownloadRecord, privately: Bool) -> DownloadItem {
         var item = DownloadItem(id: record.id, name: record.name, state: .paused, stream: record.kind == .stream, live: record.record, created: record.created,
                                 isPrivate: privately, source: record.extraction ?? record.lookup ?? record.source, page: record.page)
+        item.connectionChoice = record.connections; item.afterwards = record.afterwards ?? .nothing
         item.extracted = record.extraction != nil
         item.priority = record.priority ?? .normal; item.order = record.place; item.speedLimit = record.speedLimit
         if record.expired { item.state = .expired; item.wantsLogin = record.wantsLogin == true }

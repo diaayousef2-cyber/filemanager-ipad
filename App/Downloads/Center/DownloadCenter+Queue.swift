@@ -15,9 +15,13 @@ extension DownloadCenter {
             if let wait { next = min(next ?? wait.date, wait.date) } else { ready.append(entry) }
         }
         if !admissionsSuspended, running.count < settings.activeDownloads {
+            // An explicit Start Now owns the slot released for it, regardless of saved priority.
+            for entry in ready where entry.nextAdmission && running.count < settings.activeDownloads {
+                launch(entry.id, privately: entry.item.isPrivate)
+            }
             // The list is in queue order already, and sorting by priority keeps it among equals.
             for priority in DownloadPriority.allCases.reversed() {
-                for entry in ready where entry.item.priority == priority {
+                for entry in ready where entry.item.priority == priority && running[entry.id] == nil {
                     guard running.count < settings.activeDownloads else { break }
                     launch(entry.id, privately: entry.item.isPrivate)
                 }
@@ -60,6 +64,7 @@ extension DownloadCenter {
     }
 
     private func launch(_ id: UUID, privately: Bool) {
+        index[id]?.nextAdmission = false
         renewedFiles.remove(id)
         records[id]?.retryAt = nil
         update(id) { $0.state = .preparing; $0.speed = 0; $0.wait = nil }
@@ -108,7 +113,7 @@ extension DownloadCenter {
         drain()
     }
     /// Puts downloads in front of `target` (or at the end), as one block in their present order.
-    func move(_ ids: [UUID], before target: UUID?) {
+    func move(_ ids: [UUID], before target: UUID?, draining: Bool = true) {
         let moving = Set(ids)
         let queue = entries.filter { $0.phase != .finished }
         let block = queue.filter { moving.contains($0.id) }, rest = queue.filter { !moving.contains($0.id) }
@@ -134,11 +139,11 @@ extension DownloadCenter {
             for (index, entry) in block.enumerated() { place(entry.id, at: from + Double(index) * step) }
         }
         arrange()
-        drain()
+        if draining { drain() }
     }
-    func moveToTop(_ ids: [UUID]) {
+    func moveToTop(_ ids: [UUID], draining: Bool = true) {
         let moving = Set(ids)
-        move(ids, before: entries.first { $0.phase != .finished && !moving.contains($0.id) }?.id)
+        move(ids, before: entries.first { $0.phase != .finished && !moving.contains($0.id) }?.id, draining: draining)
     }
     private func place(_ id: UUID, at order: Double) {
         guard records[id] != nil else { index[id]?.update { $0.order = order }; return }
@@ -151,15 +156,19 @@ extension DownloadCenter {
     /// Begins now: outside the scheduled hours, before the others, and in place of the least urgent one when
     /// there is no room.
     func startNow(_ id: UUID) {
-        guard var record = records[id], running[id] == nil else { return }
-        record.startAt = nil; record.retryAt = nil; record.ignoresSchedule = true; record.paused = false; record.failure = nil
-        records[id] = record
-        moveToTop([id])
-        update(id) { $0.state = .queued; $0.wait = nil }
-        save(id)
-        if running.count >= settings.activeDownloads {
-            let victim = entries.filter { running[$0.id] != nil && !$0.item.live && !requeue.contains($0.id) }
-                .min { ($0.item.priority.rawValue, -$0.order) < ($1.item.priority.rawValue, -$1.order) }
+        guard let entry = index[id], records[id] != nil, running[id] == nil, !entry.isPrivate || vaultOpen else { return }
+        // Ordering used to call drain here, launch this job, reset it to queued, then cancel it
+        // as its own victim. Make all changes in one MainActor turn before admitting any work.
+        records[id]?.startAt = nil; records[id]?.ignoresSchedule = true
+        makeReady(id)
+        entry.nextAdmission = true
+        moveToTop([id], draining: false)
+        let releasing = running.keys.count(where: requeue.contains)
+        if !admissionsSuspended, running.count >= settings.activeDownloads,
+           releasing < entries.count(where: { $0.nextAdmission && $0.phase == .queued }) {
+            let victim = entries.lazy.filter {
+                self.running[$0.id] != nil && !$0.item.live && self.records[$0.id]?.record != true && $0.item.state != .finishing && !self.requeue.contains($0.id)
+            }.min { ($0.item.priority.rawValue, -$0.order) < ($1.item.priority.rawValue, -$1.order) }
             if let victim, let task = running[victim.id]?.task { requeue.insert(victim.id); task.cancel() }
         }
         drain()
@@ -167,6 +176,7 @@ extension DownloadCenter {
     /// Waits for a time (nil: goes by the queue again).
     func schedule(_ id: UUID, at date: Date?) {
         guard records[id] != nil else { return }
+        index[id]?.nextAdmission = false
         records[id]?.startAt = date; records[id]?.ignoresSchedule = nil; records[id]?.paused = false; records[id]?.failure = nil; records[id]?.retryAt = nil
         if let task = running[id]?.task { requeue.insert(id); task.cancel() } else { update(id) { $0.state = .queued } }
         save(id)
@@ -181,6 +191,7 @@ extension DownloadCenter {
         let name = records[id]?.fixedName == true ? nil : report.name
         let speed = entry.measure(report.transferred)
         update(id) { item in
+            item.checking = item.state == .finishing ? nil : report.checking.map { .init(offset: $0.offset, span: $0.span) }
             item.received = report.received
             if let total = report.total { item.total = total }
             item.fraction = report.fraction

@@ -235,6 +235,40 @@ import FileManagerCore
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Public/Downloads").path).sorted(), ["opaque-dash (64p).mp4", "opaque-hls (1).mp4", "opaque-hls.mp4"])
     }
 
+    func testPreparedStreamKeepsOptionsOriginAndProfileAcrossQualityPicker() async throws {
+        let (browser, center, root) = try makeBrowser()
+        defer { try? FileManager.default.removeItem(at: root) }
+        center.change { $0.askQuality = true }
+        center.admissionsSuspended = true
+        let model = AddDownloadsModel(center: center), original = URL(string: fixture + "worker-stream")!
+        model.text = original.absoluteString; model.name = "First name"; model.destination = .publicFolder("My folder")
+        model.begin = .held; model.priority = .high; model.connections = 3; model.speedLimit = 150000
+        model.agent = "FixtureBrowser/1"; model.afterwards = .open; model.headers = "X-Fixture-Tag: owner"
+        await model.look(session: browser.selectedSession, userAgent: nil)
+        XCTAssertEqual(model.looks[original], .stream)
+        let deferred = model.start(privately: false, session: browser.selectedSession, userAgent: nil, page: nil)
+        let prepared = try XCTUnwrap(deferred.first)
+        XCTAssertTrue(center.records.isEmpty)
+        let selected = StreamSelection(video: "fixture", audio: ["audio"])
+        // A redirected option is not the source URL to which the person's headers were given.
+        var picker = StreamChoiceRequest(url: URL(string: "https://cdn.example.invalid/final.m3u8")!, page: nil, title: "Second name",
+                                         session: browser.selectedSession, userAgent: prepared.userAgent, prepared: prepared)
+        XCTAssertTrue(browser.startStream(picker, selection: selected, destination: nil))
+        let row = try XCTUnwrap(center.records.values.first)
+        XCTAssertEqual(row.source, original); XCTAssertEqual(row.destination, .publicFolder("My folder"))
+        XCTAssertEqual(row.session, browser.selectedSession); XCTAssertEqual(row.userAgent, "FixtureBrowser/1")
+        XCTAssertEqual(row.title, "Second name"); XCTAssertEqual(row.name, "Second name"); XCTAssertTrue(row.paused)
+        XCTAssertEqual(row.priority, .high); XCTAssertEqual(row.speedLimit, 150000); XCTAssertEqual(row.connections, 3)
+        XCTAssertEqual(row.afterwards, .open); XCTAssertEqual(row.selection, selected); XCTAssertEqual(row.secrets?.headersOrigin, original)
+        picker.session = UUID()
+        XCTAssertFalse(browser.startStream(picker, selection: selected, destination: nil))
+        XCTAssertEqual(center.records.count, 1)
+        XCTAssertEqual(center.item(row.id)?.connectionChoice, 3)
+        center.setConnections(7, for: row.id); center.setAfterwards(.nothing, for: row.id)
+        XCTAssertEqual(center.item(row.id)?.connectionChoice, 7); XCTAssertEqual(center.item(row.id)?.afterwards, DownloadAfterwards.nothing)
+        center.remove(row.id)
+    }
+
     private func makeBrowser() throws -> (BrowserModel, DownloadCenter, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Public/Downloads"), withIntermediateDirectories: true)

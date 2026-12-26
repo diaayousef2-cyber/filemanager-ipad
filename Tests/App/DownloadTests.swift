@@ -76,6 +76,54 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
 @MainActor final class DownloadTests: XCTestCase {
     private let server = "http://127.0.0.1:8765"
 
+    func testStartNowOwnsOneAdmissionWithoutCancellingItselfOrChangingPriority() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let center = DownloadCenter.testing(root)
+        center.admissionsSuspended = true; center.change { $0.activeDownloads = 1 }
+        var other = DownloadRequest(url: URL(string: "http://127.0.0.1:8765/dl/other")!)
+        other.priority = .high
+        var chosen = DownloadRequest(url: URL(string: "http://127.0.0.1:8765/dl/chosen")!)
+        chosen.priority = .low; chosen.startAt = .distantFuture
+        let high = try XCTUnwrap(center.enqueue(other)), low = try XCTUnwrap(center.enqueue(chosen))
+        center.admissionsSuspended = false
+        center.startNow(low)
+        XCTAssertEqual(Set(center.running.keys), Set([low])); XCTAssertFalse(center.requeue.contains(low))
+        XCTAssertEqual(center.item(low)?.state, .preparing); XCTAssertEqual(center.records[low]?.priority, .low)
+        XCTAssertEqual(center.item(high)?.state, .queued); XCTAssertNil(center.records[low]?.startAt)
+        let task = center.running[low]?.task
+        center.admissionsSuspended = true; center.remove([high, low])
+        await task?.value
+        await center.writer.flush()
+    }
+
+    func testSummarySaturatesByteCountsAndKeepsExactRepresentableTotals() {
+        var one = DownloadItem(id: UUID(), name: "A", state: .downloading)
+        one.received = Int64.max; one.total = Int64.max
+        var two = DownloadItem(id: UUID(), name: "B", state: .queued)
+        two.received = 1; two.total = 2
+        let large = DownloadSummary([one, two])
+        XCTAssertEqual(large.received, .max); XCTAssertEqual(large.total, Int64.max)
+        one.received = 3; one.total = 9_007_199_254_740_993
+        let precise = DownloadSummary([one, two])
+        XCTAssertEqual(precise.total, 9_007_199_254_740_995); XCTAssertEqual(precise.received, 4)
+    }
+
+    func testLiveGrowthUsesRestorableLimitAcrossTracksAndValidationIsTransient() throws {
+        let max = DownloadPlanJournal.maxPieces
+        try StreamTransfer.checkLiveCapacity(existing: max - 2, adding: 2)
+        XCTAssertThrowsError(try StreamTransfer.checkLiveCapacity(existing: max - 2, adding: 3))
+        XCTAssertThrowsError(try StreamTransfer.checkLiveCapacity(existing: Int.max, adding: 1))
+        var item = DownloadItem(id: UUID(), name: "Clip", state: .downloading)
+        item.received = 4; item.total = 100; item.speed = 50
+        item.checking = .init(offset: 2, span: 10)
+        let row = DownloadEntry(item)
+        XCTAssertTrue(row.item.status.contains("Rechecking")); XCTAssertEqual(row.item.received, 4)
+        XCTAssertNil(row.item.remaining); XCTAssertNil(DownloadSummary([item]).remaining)
+        row.update { $0.state = .paused }
+        XCTAssertNil(row.item.checking); XCTAssertFalse(row.item.status.contains("Rechecking"))
+    }
+
     func testIgnoredRangeDiscardsPrefixAndRequiresExactPartialResponses() throws {
         let url = URL(string: "https://example.test/plain-segment")!
         func response(_ code: Int, _ headers: [String: String]) -> HTTPURLResponse {

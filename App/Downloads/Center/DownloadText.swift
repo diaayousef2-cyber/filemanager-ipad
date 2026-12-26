@@ -11,6 +11,9 @@ extension DownloadItem {
 
     /// The line under the name.
     var status: String {
+        if let checking, state == .preparing || state == .downloading {
+            return "Rechecking source · " + Format.bytes(checking.offset) + " of " + Format.bytes(checking.span)
+        }
         switch state {
         case .queued:
             switch wait {

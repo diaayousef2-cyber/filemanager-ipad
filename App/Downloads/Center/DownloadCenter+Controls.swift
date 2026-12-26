@@ -5,6 +5,7 @@ import FileManagerCore
 extension DownloadCenter {
     func pause(_ id: UUID) {
         guard var record = records[id] else { return }
+        index[id]?.nextAdmission = false
         record.paused = true; record.retryAt = nil
         suspended.remove(id)
         records[id] = record
@@ -18,6 +19,7 @@ extension DownloadCenter {
         drain()
     }
     func makeReady(_ id: UUID) {
+        index[id]?.nextAdmission = false
         guard var record = records[id] else { return }
         if running[id] != nil {
             // Paused a moment ago and still stopping: it goes on as soon as it has.
@@ -131,14 +133,16 @@ extension DownloadCenter {
     }
     /// Takes effect at once: the download is stopped and goes on where it was.
     func setConnections(_ count: Int?, for id: UUID) {
-        guard records[id] != nil else { return }
+        guard let record = records[id], record.connections != count else { return }
         records[id]?.connections = count
+        update(id) { $0.connectionChoice = count }
         save(id)
         if let task = running[id]?.task { requeue.insert(id); task.cancel() }
     }
     func setAfterwards(_ action: DownloadAfterwards, for id: UUID) {
-        guard records[id] != nil else { return }
+        guard let record = records[id], (record.afterwards ?? .nothing) != action else { return }
         records[id]?.afterwards = action == .nothing ? nil : action
+        update(id) { $0.afterwards = action }
         save(id)
     }
     /// Renames an unfinished download; the server's own name no longer replaces it.
@@ -200,7 +204,7 @@ extension DownloadCenter {
         relink(id, to: url)
         return id
     }
-    /// Continues with another address of the same file. The bytes stay: a few of them are compared with the new
+    /// Continues with another address of the same file. The bytes stay: their strong identity or every retained byte is checked against the new
     /// place first, and a different file is refused.
     func relink(_ id: UUID, to url: URL) {
         guard var record = records[id], HTTPPolicy.allowed(url) else { notice = "Enter a valid HTTP or HTTPS address."; return }

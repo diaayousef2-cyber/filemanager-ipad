@@ -34,6 +34,9 @@ struct StreamChoiceRequest: Identifiable {
     var record = false
     /// Found by Advanced Detection (the choices are known; `url` is the page).
     var extracted: ExtractedVideo?
+    /// Add Downloads may already have a folder, schedule, credentials and per-job choices.
+    var prepared: DownloadRequest?
+    var vaultSession: UUID?
 }
 
 /// A page download WebKit started, saved through the download center.
@@ -327,22 +330,46 @@ extension BrowserModel {
         else { startDownload(url, page: page, tab: tab, title: title, kind: .stream, mediaIntent: true, record: record, userAgent: request.userAgent, ask: true) }
     }
 
-    /// Starts a stream with the choices from the quality picker.
-    func startStream(_ request: StreamChoiceRequest, selection: StreamSelection, destination: DownloadDestination?) {
-        guard let downloads else { return }
-        if let video = request.extracted { downloadFound(request.url, title: request.title ?? video.title, video: video, selection: selection, destination: destination, session: request.session, userAgent: request.userAgent); return }
-        let download = DownloadRequest(url: request.url, page: request.page, session: request.session, userAgent: request.userAgent, title: request.title,
-                                       kind: .stream, mediaIntent: true, destination: destination, selection: selection, record: request.record, privately: privateLibrary)
-        if downloads.enqueue(download) == nil, let notice = downloads.notice { error = notice }
+    func canUseStreamChoice(_ request: StreamChoiceRequest) -> Bool {
+        guard browsingAvailable, let downloads, request.session.map({ profile($0) != nil }) ?? true else { return false }
+        guard let prepared = request.prepared else { return true }
+        guard prepared.privately == privateLibrary, let session = request.session, session == selectedSession, prepared.session == session else { return false }
+        return !prepared.privately || (downloads.vaultOpen && request.vaultSession != nil && request.vaultSession == downloads.activeVaultSession)
     }
 
-    /// Fetches a stream's choices for the picker with this browser's cookies.
+    @discardableResult
+    func startStream(_ request: StreamChoiceRequest, selection: StreamSelection, destination: DownloadDestination?) -> Bool {
+        guard canUseStreamChoice(request), let downloads else { error = "The original library or browser session is no longer open."; return false }
+        if let video = request.extracted { return downloadFound(request.url, title: request.title ?? video.title, video: video, selection: selection, destination: destination, session: request.session, userAgent: request.userAgent) }
+        // Keep original address even if inspection followed a redirect. Typed credentials belong
+        // to that original origin, not to the resolved CDN or another signed address.
+        var download = request.prepared ?? DownloadRequest(url: request.url, page: request.page, session: request.session, userAgent: request.userAgent,
+                                                           kind: .stream, mediaIntent: true, record: request.record, privately: privateLibrary)
+        download.selection = selection; download.destination = destination ?? download.destination
+        download.title = request.title
+        if download.fixedName, let title = request.title { download.nameHint = title }
+        if downloads.enqueue(download) == nil { error = downloads.notice(privately: privateLibrary) ?? "This download could not be added."; return false }
+        return true
+    }
+
+    /// Inspect using the same source-bound headers, login and original profile as the queued job.
     func inspectStream(_ request: StreamChoiceRequest) async throws -> InspectedStream {
+        guard canUseStreamChoice(request), let downloads else { throw FMError.unsupported("The original library or browser session is no longer open.") }
         if let video = request.extracted { return InspectedStream(options: video.options(source: request.url), source: request.url, extracted: video) }
         let cookies = await cookies(for: request.session)
-        let http = TransferHTTP(identity: .init(cookies: cookies, context: DownloadContext(page: request.page, userAgent: request.userAgent), player: true))
+        try Task.checkCancellation()
+        guard canUseStreamChoice(request) else { throw FMError.unsupported("The original library or browser session is no longer open.") }
+        let prepared = request.prepared, origin = prepared?.url ?? request.url
+        let context = DownloadCenter.context(page: request.page, userAgent: request.userAgent, secrets: prepared?.secrets,
+                                             origin: origin, headers: prepared?.headers ?? [:], original: origin)
+        let http = TransferHTTP(identity: .init(cookies: cookies, context: context, player: true,
+                                                login: prepared?.secrets?.login, loginOrigin: prepared?.secrets?.loginOrigin ?? origin),
+                                connections: prepared?.connections ?? downloads.settings.connections, cellular: downloads.settings.cellular)
         defer { http.close() }
-        return try await StreamInspector.inspect(request.url, http: http)
+        let stream = try await StreamInspector.inspect(request.url, http: http)
+        try Task.checkCancellation()
+        guard canUseStreamChoice(request) else { throw FMError.unsupported("The original library or browser session is no longer open.") }
+        return stream
     }
 
     func downloadBlob(_ link: MediaLink) {
