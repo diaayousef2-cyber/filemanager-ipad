@@ -1,0 +1,14 @@
+# With owner permission only. Start at synthetic My Files on the documented 1210 x 834 landscape fixture,
+# normal text size, the public library, no keyboard/panel/player. Do not use these point coordinates in Split View
+# or on an owner library with a different layout. No edits/deletes. One picture per destination, in capture order.
+shot                                      # 1 root
+tap:1167,94 wait:0.7 shot                 # 2 Settings root
+tap:258,137 wait:0.7 shot                 # 3 Appearance; the browser control must stay aligned with 1
+tap:88,32 wait:0.7 shot                   # 4 Settings return
+tap:88,32 wait:0.7 shot                   # 5 My Files return
+tap:455,360 wait:0.7 shot                 # 6 Downloads folder
+tap:88,32 wait:0.7 shot                   # 7 My Files after folder pop
+tap:1111,32 wait:0.8 shot                 # 8 albums
+tap:1111,32 wait:0.8 shot                 # 9 My Files after albums
+tap:32,32 wait:0.8 shot                   # 10 browser
+tap:32,32 wait:0.8 shot                   # 11 My Files after browser

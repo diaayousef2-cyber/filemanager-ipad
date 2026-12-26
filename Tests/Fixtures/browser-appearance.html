@@ -1,0 +1,14 @@
+<!doctype html><html><head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  // What a site's very first inline script actually sees, before its own theme or body exists.
+  window.firstTheme = matchMedia('(prefers-color-scheme: dark)').matches;
+  window.firstCanvas = getComputedStyle(document.documentElement).backgroundColor;
+</script>
+<meta name="color-scheme" content="light dark">
+<style>html {color-scheme:light dark} body {min-height:200vh;background:white}
+@media(prefers-color-scheme:dark){body {background:rgb(12,18,26);color:white}}</style>
+<title>Appearance probe</title></head>
+<body><label>Draft <input id="draft" aria-label="Draft"></label>
+<button onclick="document.activeElement.blur()">Finish editing</button>
+<button style="position:fixed;bottom:6px;left:15px;padding:16px" onclick="this.textContent='Reached bottom'">Bottom action</button></body></html>
