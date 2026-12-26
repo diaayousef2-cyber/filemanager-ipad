@@ -177,7 +177,9 @@ private struct JobRow: View {
     @ViewBuilder private var buttons: some View {
         if job.state == .paused {
             Button("Resume", systemImage: "play.fill") { job.resumeAction?() }.rowAction(prominent: true).accessibilityIdentifier("job.resume")
+                .disabled(job.discardingCrossing)
             Button("Cancel", role: .destructive, action: job.cancel).rowAction().accessibilityIdentifier("job.discard")
+                .disabled(job.discardingCrossing)
         } else if job.active {
             if job.crossingID != nil, job.state == .running {
                 Button("Pause", systemImage: "pause.fill", action: job.pause).rowAction().accessibilityIdentifier("job.pause")
@@ -222,7 +224,7 @@ private struct JobRow: View {
     private var status: String {
         switch job.state {
         case .waiting: return "Waiting for another operation in this library"
-        case .paused: return job.total > 0 ? "\(job.completed) of \(job.total) files" : "Paused"
+        case .paused: return job.discardingCrossing ? "Cancelling…" : job.total > 0 ? "\(job.completed) of \(job.total) files" : "Paused"
         case .running:
             var parts: [String] = []
             if job.crossingID != nil { parts.append("\(job.completed) of \(job.total) files") }

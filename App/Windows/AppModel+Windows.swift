@@ -132,7 +132,9 @@ extension AppModel {
             await visibilityTask?.value
             guard !windowClosed, origin == fileInteractionSession, navigationRequest == request else { return }
             openedFrom = nil
-            source.open(listing.context == listingContext ? listing.entry(entry.id) ?? entry : entry)
+            // The fresh listing supplies the queue, not the identity of the file the user chose.
+            // Its public row ID is a path; its private row ID survives a content replacement.
+            source.open(entry)
         case .tab(let id, _):
             openBrowser()
             activeBrowser.take(id)
@@ -231,8 +233,19 @@ extension AppModel {
     var canOpenWindows: Bool { AppCenter.severalWindows }
 
     /// A folder, album or file in a window of its own; this one stays as it is.
-    func openInNewWindow(_ entry: ExplorerEntry) {
-        guard canOpenWindows, !entry.inTrash, ofOpenLibrary(entry) else { return }
+    func openInNewWindow(_ selection: ExplorerEntry) {
+        guard canOpenWindows, !selection.inTrash, ofOpenLibrary(selection) else { return }
+        var selected = selection
+        if !selected.folder, selected.vaultID == nil, selected.publicIdentity == nil, let path = selected.publicPath {
+            // Rows synthesized by search or the player may not carry a filesystem identity.
+            // Capture it at the gesture, not after iPadOS finishes creating the new scene.
+            guard let identity = selected.albumRef?.identity ?? identitiesForAction([selected])[path] else {
+                notice = "The original file could not be identified. Refresh the folder and try again."
+                return
+            }
+            selected.publicIdentity = identity
+        }
+        let entry = selected
         let origin = fileInteractionSession, here = location
         if let id = entry.albumID {
             let chain = FileAlbum.chain(to: id, in: playlists)

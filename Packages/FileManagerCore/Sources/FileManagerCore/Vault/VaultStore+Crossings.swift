@@ -237,8 +237,8 @@ extension VaultStore {
 
     /// Stops a crossing for good. Finished items stay; partial copies are removed. Anything that
     /// is already the only copy of a file (its source went away meanwhile) is kept, never discarded.
-    public func cancelCrossing(_ id: UUID, publicRoot: URL) async throws {
-        let s = try current()
+    public func cancelCrossing(_ id: UUID, publicRoot: URL, session token: UUID? = nil) async throws {
+        let s = try current(session: token)
         guard activeCrossings.insert(id).inserted else { throw FMError.unsupported("Pause the transfer before cancelling it.") }
         defer { activeCrossings.remove(id) }
         let folder = crossingFolder(id, s)

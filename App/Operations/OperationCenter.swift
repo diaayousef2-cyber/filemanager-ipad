@@ -40,6 +40,7 @@ enum JobContext {
     /// Continues a paused transfer, and gives it up (keeping what already arrived).
     var resumeAction: (@MainActor () -> Void)?
     var discardAction: (@MainActor () -> Void)?
+    @Published private(set) var discardingCrossing = false
     /// Bytes of a transfer, its recent speed (bytes per second) and when bytes last moved.
     @Published private(set) var bytesDone: Int64 = 0
     @Published private(set) var bytesTotal: Int64 = 0
@@ -101,6 +102,16 @@ enum JobContext {
     }
     /// A paused transfer listed after a restart (or a lock), waiting for Resume or Cancel.
     func markPaused() { sink.flush(closing: true); state = .paused; current = nil; speed = 0 }
+
+    /// Claim the journal before the main actor yields. Keep the row out of finished-history
+    /// trimming while teardown runs; if it fails the same row can be resumed or retried.
+    func beginCrossingDiscard() -> Bool {
+        guard crossingID != nil, !discardingCrossing, state == .paused || state == .cancelled else { return false }
+        if state != .paused { markPaused() }
+        discardingCrossing = true
+        return true
+    }
+    func endCrossingDiscard() { discardingCrossing = false }
 
     /// A quick operation can finish before the first display tick. Summaries must use its
     /// reported numbers, not the previous screen update.

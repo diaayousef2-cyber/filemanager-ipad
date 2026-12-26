@@ -186,6 +186,66 @@ import FileManagerCore
         XCTAssertEqual(try Data(contentsOf: url), Data("replacement".utf8))
     }
 
+    private func waitForResult(_ label: String, until ready: () -> Bool) async throws {
+        let clock = ContinuousClock(), deadline = clock.now + .seconds(6)
+        while !ready() {
+            guard clock.now < deadline else { XCTFail("Timed out waiting for " + label); return }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+    }
+
+    func testNewWindowDoesNotOpenAReplacementAtTheSelectedPublicPath() async throws {
+        let a = AppModel.testing(root), b = AppModel(center: a.center)
+        await a.start(); await b.start()
+        let saved = try await a.publicStore.savePublication(Data("first".utf8), named: "note.txt", in: "Documents")
+        let selected = ExplorerEntry(id: saved.path, name: "note.txt", kind: .text, size: 5, modified: Date(),
+                                     publicPath: saved.path, publicIdentity: saved.identity)
+        let place = ExplorerLocation(destination: .files, breadcrumbs: a.publicBreadcrumbs("Documents"))
+        b.arrival = .asked(AwaitedWindow(request: .file(selected, place), asker: a, session: nil))
+        // The original still exists elsewhere so its filesystem identity cannot be reused.
+        let url = try a.publicStore.fileURL(saved.path)
+        try FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appendingPathComponent("original.txt"))
+        try Data("replacement".utf8).write(to: url)
+        b.notice = nil
+        await b.arrive()
+        try await waitForResult("arrival of the public file") { b.opened != nil || b.notice != nil }
+        XCTAssertNotNil(b.listing.entry(saved.path), "same row ID is present in the new scene")
+        XCTAssertNil(b.opened, "a new occupant of the same path is not what the user selected")
+        XCTAssertNotNil(b.notice)
+        XCTAssertEqual(try Data(contentsOf: url), Data("replacement".utf8))
+        // Explicitly selecting the replacement is a different request and must still work.
+        let c = AppModel(center: a.center)
+        var revised = try XCTUnwrap(b.listing.entry(saved.path))
+        revised.publicIdentity = try XCTUnwrap(PublicFileIdentity.read(url))
+        c.arrival = .asked(AwaitedWindow(request: .file(revised, place), asker: a, session: nil))
+        await c.arrive()
+        try await waitForResult("the newly selected file") { c.opened != nil || c.notice != nil }
+        let opened = try XCTUnwrap(c.opened)
+        XCTAssertEqual(try opened.data(limit: 1024), Data("replacement".utf8))
+        c.closePreview()
+    }
+
+    func testNewWindowDoesNotRebaseASelectedPrivateFileOntoNewContent() async throws {
+        let a = AppModel.testing(root), b = AppModel(center: a.center)
+        await a.start(); await b.start(); try await a.openTestVault()
+        let session = try XCTUnwrap(a.privateAlbumSession)
+        let item = try await a.vault.createText(name: "note.txt", text: "first", parent: nil)
+        let selected = AppModel.entry(item)
+        b.arrival = .asked(AwaitedWindow(request: .file(selected, ExplorerLocation(destination: .files, breadcrumbs: [])), asker: a, session: session))
+        try await a.vault.saveText(item.id, text: "replacement", session: session)
+        b.notice = nil
+        await b.arrive()
+        try await waitForResult("arrival of the private file") { b.opened != nil || b.notice != nil }
+        XCTAssertNotNil(b.listing.entry(selected.id))
+        XCTAssertNil(b.opened, "a stable item ID is not permission to silently rebase the selected version")
+        XCTAssertNotNil(b.notice)
+        let reader = try await a.vault.reader(for: item.id, session: session)
+        let data = try reader.all(limit: 1024)
+        await a.vault.release(reader)
+        XCTAssertEqual(data, Data("replacement".utf8))
+        a.lock(); await a.pendingLock?.value
+    }
+
     func testFailedPrivateSealCannotSuppressAnIndependentPublicDraft() async throws {
         let pub = AppModel.testing(root), secret = AppModel(center: pub.center)
         await pub.start(); await secret.start(); try await secret.openTestVault()
@@ -319,6 +379,54 @@ import FileManagerCore
         XCTAssertTrue(files.contains { $0.id == first.id })
         XCTAssertTrue(files.contains { $0.id == second.id })
         b.lock(); await b.pendingLock?.value
+    }
+
+    func testPausedCrossingCancelWinsSameTurnResumeAndSurvivesClosingItsWindow() async throws {
+        let a = AppModel.testing(root), b = AppModel(center: a.center)
+        await a.start(); await b.start(); try await a.openTestVault()
+        let session = try XCTUnwrap(a.privateAlbumSession)
+        b.arrival = .asked(AwaitedWindow(request: .place(ExplorerLocation(destination: .files, breadcrumbs: [])), asker: a, session: session))
+        await b.arrive()
+        let file = try await a.vault.createText(name: "cancel.txt", text: "keep this original", parent: nil)
+        let id = try await a.vault.planIntoPublic([file.id], folder: "Documents", copy: true, destination: "Documents", session: session)
+        await a.offerInterruptedCrossings()
+        let job = try XCTUnwrap(a.operations.paused.first { $0.crossingID == id })
+        job.cancel(); job.resumeAction?(); job.cancel() // One actor turn: journal teardown hasn't run yet.
+        XCTAssertTrue(job.discardingCrossing)
+        XCTAssertTrue(a.operations.jobs.filter { $0.crossingID == id }.elementsEqual([job], by: { $0 === $1 }))
+        a.center.close(a)
+        try await waitForResult("accepted journal cancellation") { !job.discardingCrossing }
+        XCTAssertFalse(b.operations.jobs.contains { $0.crossingID == id })
+        let journals = await b.vault.crossings()
+        XCTAssertFalse(journals.contains { $0.id == id })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try b.publicStore.fileURL("Documents/cancel.txt").path))
+        let reader = try await b.vault.reader(for: file.id, session: session)
+        let bytes = try reader.all(limit: 1024)
+        await b.vault.release(reader)
+        XCTAssertEqual(bytes, Data("keep this original".utf8))
+        b.lock(); await b.pendingLock?.value
+    }
+
+    func testFailedCrossingDiscardReleasesItsClaimWithoutDroppingTheJournalRow() async throws {
+        let model = AppModel.testing(root)
+        await model.start(); try await model.openTestVault()
+        let session = try XCTUnwrap(model.privateAlbumSession)
+        let file = try await model.vault.createText(name: "retry.txt", text: "original", parent: nil)
+        let id = try await model.vault.planIntoPublic([file.id], folder: "Documents", copy: true, destination: "Documents", session: session)
+        await model.offerInterruptedCrossings()
+        let job = try XCTUnwrap(model.operations.paused.first { $0.crossingID == id })
+        await model.vault.lock() // Inject teardown failure before the window has processed the close.
+        model.notice = nil
+        job.cancel()
+        XCTAssertTrue(job.discardingCrossing)
+        try await waitForResult("failed cancellation to release its claim") { !job.discardingCrossing }
+        XCTAssertNotNil(model.notice)
+        XCTAssertTrue(model.operations.paused.contains { $0 === job })
+        model.lock(); await model.pendingLock?.value
+        try await model.unlock("2468")
+        let journals = await model.vault.crossings()
+        XCTAssertTrue(journals.contains { $0.id == id }, "a failed discard is not a durable cancellation")
+        model.lock(); await model.pendingLock?.value
     }
 
     func testProcessMonitorTracksEachVisibleWindowOnlyOnce() {

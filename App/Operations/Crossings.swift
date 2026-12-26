@@ -127,7 +127,7 @@ extension AppModel {
         // *same* vault session owns the answer when the original window has closed.
         let session = privateAlbumSession, center = center
         job.resumeAction = { [weak center, weak job] in
-            guard let center, let session, let job, job.state == .paused, let id = job.crossingID,
+            guard let center, let session, let job, job.state == .paused, !job.discardingCrossing, let id = job.crossingID,
                   center.operations.jobs.contains(where: { $0 === job }),
                   let owner = center.openWindows.first(where: { $0.inVault && $0.privateAlbumSession == session }) else { return }
             center.operations.remove(job)
@@ -138,13 +138,24 @@ extension AppModel {
         }
         job.discardAction = { [weak center, weak job] in
             guard let center, let session, let job, center.operations.jobs.contains(where: { $0 === job }),
-                  let owner = center.openWindows.first(where: { $0.inVault && $0.privateAlbumSession == session }) else { return }
+                  center.openWindows.contains(where: { $0.inVault && $0.privateAlbumSession == session }) else { return }
             guard let id = job.crossingID else { center.operations.remove(job); return }
-            owner.attempt {
-                try await owner.vault.cancelCrossing(id, publicRoot: owner.publicStore.root)
-                center.operations.remove(job)
-                if owner.privateAlbumSession == session { owner.showToast("Transfer cancelled. Items that already arrived stay.", symbol: "xmark.circle") }
-                owner.refreshSoon()
+            guard job.beginCrossingDiscard() else { return }
+            // The accepted command belongs to the shared queue, not a transient scene.
+            Task { @MainActor in
+                defer { job.endCrossingDiscard() }
+                guard center.operations.jobs.contains(where: { $0 === job }) else { return }
+                do {
+                    try await center.vault.cancelCrossing(id, publicRoot: center.publicStore.root, session: session)
+                    center.operations.remove(job)
+                    let owner = center.openWindows.first { $0.inVault && $0.privateAlbumSession == session }
+                    owner?.showToast("Transfer cancelled. Items that already arrived stay.", symbol: "xmark.circle")
+                    owner?.refreshSoon()
+                } catch {
+                    // The journal could not be retired; its row stays paused and retryable.
+                    let owner = center.openWindows.first { $0.inVault && $0.privateAlbumSession == session }
+                    owner?.notice = FileJob.message(error)
+                }
             }
         }
     }
