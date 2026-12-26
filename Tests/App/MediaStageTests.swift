@@ -1,0 +1,687 @@
+import XCTest
+import Combine
+import VLCKit
+import AVFoundation
+import SwiftUI
+import UIKit
+@testable import FileManager
+import FileManagerCore
+
+@MainActor final class MediaStageTests: XCTestCase {
+    func testTimelineRejectsNonfiniteAndSafelyDisplaysExtremeTimes() {
+        let slider = PrecisionSlider()
+        slider.setPosition(seconds: .greatestFiniteMagnitude, duration: 4)
+        XCTAssertEqual(slider.value, 1); XCTAssertTrue(slider.isEnabled); XCTAssertTrue(slider.accessibilityValue?.hasSuffix("seconds") == true)
+        slider.setPosition(seconds: -.infinity, duration: .nan)
+        XCTAssertEqual(slider.value, 0); XCTAssertFalse(slider.isEnabled); XCTAssertEqual(slider.duration, 0)
+        slider.setPosition(seconds: .nan, duration: .infinity)
+        XCTAssertEqual(slider.value, 0); XCTAssertFalse(slider.isEnabled)
+    }
+
+    /// A main player, seven pictures (no limit), full screen parking and restoring the others, the
+    /// shelf pausing and resuming, docks sharing a side, and every decoder gone after closing.
+    func testMainAndManyPicturesParkPauseAndResume() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let url = try model.publicStore.fileURL("Projects/fixture.mp4"); try await WorkspaceDebugFixture.makeVideo(url, frames: 480)
+        let entry = ExplorerEntry(id: "Projects/fixture.mp4", name: "fixture.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/fixture.mp4")
+        model.present(try await model.open(entry))
+        let first = try XCTUnwrap(stage.mainItem)
+        XCTAssertTrue(stage.state.covering)
+        stage.toPicture(first.id)
+        XCTAssertNil(stage.state.main); XCTAssertFalse(stage.state.covering)
+        for _ in 0..<6 { try await openPicture(model, entry) }
+        XCTAssertEqual(stage.state.pictureCount, 7, "no limit on pictures")
+        model.present(try await model.open(entry))
+        XCTAssertEqual(stage.items.count, 8)
+        try await ready(stage)
+        let pictures = stage.state.windows.filter { $0.mode != .main }.compactMap { stage.item($0.id) }
+        let main = try XCTUnwrap(stage.mainItem)
+        XCTAssertEqual(Set(stage.items.values.compactMap { $0.playback?.player }.map(ObjectIdentifier.init)).count, 8, "independent players")
+        for item in stage.items.values { item.playback?.play() }
+        try await waitUntil("all playing") { stage.items.values.allSatisfy { $0.playback?.playing == true } }
+
+        let big = pictures[2]
+        stage.expand(big.id)
+        XCTAssertEqual(stage.state.expanded?.id, big.id)
+        XCTAssertTrue(pictures.filter { $0 !== big }.allSatisfy { stage.state.window($0.id)?.mode.minimized == true && $0.playback?.playing == false }, "the others are put away and paused")
+        XCTAssertFalse(main.playback?.playing ?? true, "the main player behind waits")
+        XCTAssertTrue(big.playback?.playing == true)
+        stage.restore(pictures[0].id)
+        XCTAssertEqual(stage.state.window(pictures[0].id)?.mode, .shown(.floating)); XCTAssertTrue(pictures[0].playback?.playing == true)
+        stage.collapse()
+        XCTAssertNil(stage.state.expanded)
+        XCTAssertTrue(stage.items.values.allSatisfy { $0.playback?.playing == true }, "everything put away comes back playing")
+
+        stage.minimize(pictures[1].id)
+        XCTAssertFalse(pictures[1].playback?.playing ?? true)
+        stage.restore(pictures[1].id)
+        XCTAssertTrue(pictures[1].playback?.playing == true)
+        for picture in pictures[2...6] { stage.dock(picture.id, side: .leading) }
+        XCTAssertEqual(stage.state.docked(.leading).map(\.id), pictures[2...6].map(\.id), "any number share a side")
+        stage.place(pictures[6].id, at: .swap(pictures[2].id))
+        XCTAssertEqual(stage.state.docked(.leading).first?.id, pictures[6].id, "swapped places")
+        stage.bringToFront(pictures[3].id)
+        XCTAssertEqual(stage.state.docked(.leading).map(\.id)[1], pictures[3].id, "a tap moves nothing in a dock")
+        stage.minimizeDock(.leading)
+        XCTAssertTrue(stage.state.docked(.leading).isEmpty)
+        XCTAssertTrue(pictures[2...6].allSatisfy { stage.state.window($0.id)?.mode == .minimized(.docked(.leading)) && $0.playback?.playing == false }, "the dock went to the shelf")
+
+        let players = stage.items.values.compactMap(\.playback)
+        stage.closeAll()
+        XCTAssertTrue(stage.isEmpty); XCTAssertTrue(players.allSatisfy { $0.player == nil && $0.stopped })
+    }
+
+    /// Each library keeps its own windows: opening the private one takes My Files' windows off the
+    /// stage (paused); locking seals the private ones (readers revoked) and brings My Files' back;
+    /// unlocking again reopens the private ones in their places.
+    func testLibrariesKeepTheirOwnWindows() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let publicPath = "Projects/public.mp4"
+        try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(publicPath))
+        let publicEntry = ExplorerEntry(id: publicPath, name: "public.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: publicPath)
+        try await openPicture(model, publicEntry)
+        let publicItem = try XCTUnwrap(stage.items.values.first)
+        try await ready(stage)
+        publicItem.playback?.play()
+        try await waitUntil("public playing") { publicItem.playback?.playing == true }
+
+        try await model.openTestVault()
+        XCTAssertTrue(stage.isEmpty, "My Files' picture stepped aside")
+        XCTAssertFalse(publicItem.playback?.playing ?? true, "and waits paused")
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 30)).pngData { context in UIColor.systemTeal.setFill(); context.fill(CGRect(x: 0, y: 0, width: 20, height: 30)) }
+        try await model.vault.importData(image, name: "Private.png", parent: nil)
+        let item = try await model.vault.list(parent: nil)[0], entry = AppModel.entry(item)
+        model.present(try await model.open(entry))
+        try await openPicture(model, entry)
+        let privatePicture = try XCTUnwrap(stage.items.values.first { $0.id != stage.mainItem?.id }).id
+        stage.dock(privatePicture, side: .trailing)
+        let readers = stage.items.values.compactMap(\.file.reader)
+        XCTAssertEqual(readers.count, 2)
+
+        model.lock()
+        XCTAssertEqual(Array(stage.items.keys), [publicItem.id], "My Files' picture is back")
+        for reader in readers { XCTAssertThrowsError(try reader.read(offset: 0, count: 1)) }
+        try await waitUntil("public playing again") { publicItem.playback?.playing == true }
+
+        try await model.openTestVault()
+        XCTAssertNil(stage.item(publicItem.id), "and steps aside again")
+        XCTAssertEqual(stage.items.count, 2, "the private windows reopened")
+        XCTAssertEqual(stage.state.window(privatePicture)?.mode, .shown(.docked(.trailing)))
+        XCTAssertNotNil(stage.mainItem)
+        model.lock(); await model.vault.lock()
+    }
+
+    /// With repeat off, a full-screen video that ends closes; a picture waits at its end.
+    func testFullScreenVideoClosesAtItsEndWithoutRepeat() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let path = "Projects/Short.mp4"
+        try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 24)
+        let entry = ExplorerEntry(id: path, name: "Short.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
+        try await openPicture(model, entry)
+        let picture = try XCTUnwrap(stage.items.values.first)
+        model.present(try await model.open(entry))
+        let main = try XCTUnwrap(stage.mainItem)
+        try await ready(stage)
+        for current in [main, picture] { current.playback?.repeatMode = .off; current.playback?.go(to: max(0, (current.playback?.duration ?? 1) - 0.3)); current.playback?.play() }
+        try await waitUntil("the main player closes") { stage.mainItem == nil }
+        XCTAssertNotNil(stage.item(picture.id), "the picture stays")
+    }
+
+    func testEncryptedVLCAndNativePlayersRunTogether() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let stage = model.stage
+        defer { stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("fixture.mp4"); try await WorkspaceDebugFixture.makeVideo(original)
+        try await model.vault.importFile(original, parent: nil)
+        let item = try await model.vault.list(parent: nil)[0], entry = AppModel.entry(item)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model)); window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        model.present(try await model.open(entry))
+        try await openPicture(model, entry); try await openPicture(model, entry)
+        try await ready(stage)
+        let players = stage.state.windows.compactMap { stage.item($0.id)?.playback }
+        for player in players { player.repeatMode = .one }
+        players[0].switchDecoder(); players[1].switchDecoder()
+        let deadline = Date().addingTimeInterval(20)
+        while (players[0].vlc?.videoSize.width ?? 0) <= 0 || (players[1].vlc?.videoSize.width ?? 0) <= 0 || (players[2].player?.currentTime().seconds ?? 0) <= 0.1 {
+            guard Date() < deadline else { XCTFail("Concurrent VLC/native rendering did not initialize"); return }
+            for player in players { XCTAssertNil(player.error) }; try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(players[0].usingVLC); XCTAssertTrue(players[1].usingVLC); XCTAssertFalse(players[2].usingVLC)
+        stage.pauseAll(); players[0].seek(0.5); players[1].seek(1.5); players[2].seek(2.5)
+        let seekDeadline = Date().addingTimeInterval(5)
+        while abs((players[0].vlc?.time.value?.doubleValue ?? -1000) / 1000 - 0.5) > 0.3 || abs((players[1].vlc?.time.value?.doubleValue ?? -1000) / 1000 - 1.5) > 0.3 {
+            guard Date() < seekDeadline else { XCTFail("Concurrent VLC seeks did not settle independently"); return }; try await Task.sleep(for: .milliseconds(50))
+        }
+        stage.closeAll(); for player in players { XCTAssertNil(player.player) }
+        await model.vault.lock()
+    }
+
+    /// Moving a file to Recently Deleted closes every window showing it; opening a new main
+    /// player replaces the old one and releases its reader.
+    func testDeletingAFileClosesItsWindowsAndAMainReplacesTheMain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        let url = try model.publicStore.fileURL("Pictures/Photo.png")
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).pngData { _ in UIColor.red.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 16, height: 16)) }; try data.write(to: url)
+        let photo = ExplorerEntry(id: "Pictures/Photo.png", name: "Photo.png", kind: .image, size: 0, modified: .distantPast, publicPath: "Pictures/Photo.png")
+        let videoPath = "Projects/Mixed.mp4"; try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(videoPath))
+        let video = ExplorerEntry(id: videoPath, name: "Mixed.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: videoPath)
+        model.present(try await model.open(photo))
+        let firstMain = try XCTUnwrap(stage.mainItem)
+        model.present(try await model.open(video))
+        XCTAssertNil(stage.item(firstMain.id)); XCTAssertTrue(firstMain.stopped)
+        XCTAssertEqual(stage.mainItem?.kind, .video)
+        try await openPicture(model, photo)
+        XCTAssertEqual(stage.items.count, 2)
+        model.moveToTrash([photo]); try await model.settled()
+        let deadline = Date().addingTimeInterval(10)
+        while stage.items.count != 1, Date() < deadline { try await Task.sleep(for: .milliseconds(30)) }
+        XCTAssertEqual(stage.items.values.first?.kind, .video, "only the deleted photo's window closed")
+    }
+
+    /// Frame-by-frame: exact frame jumps, single steps, and frames saved in a folder beside the video.
+    func testFrameByFrameJumpsStepsAndSavesFrames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); try? FileManager.default.removeItem(at: root) }
+        let path = "Projects/Frames.mp4"
+        try await WorkspaceDebugFixture.makeVideo(try model.publicStore.fileURL(path), frames: 48)
+        let entry = ExplorerEntry(id: path, name: "Frames.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: path)
+        model.present(try await model.open(entry))
+        let playback = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("frame rate known") { playback.duration > 0 && playback.frameRate > 0 }
+        XCTAssertEqual(playback.fps, 12, accuracy: 0.01); XCTAssertEqual(playback.frameCount, 48)
+        playback.exactSeeking = true
+        playback.go(toFrame: 10)
+        try await waitUntil("frame 10") { playback.currentFrame == 10 && abs((playback.playerSeconds ?? 0) * 12 - 10.25) < 0.3 }
+        playback.stepFrames(1)
+        try await waitUntil("frame 11") { FrameMath.frame(at: playback.playerSeconds ?? 0, fps: 12) == 11 }
+        playback.stepFrames(-10)
+        try await waitUntil("frame 1") { FrameMath.frame(at: playback.playerSeconds ?? 0, fps: 12) == 1 }
+        FrameExport.save([3, 5], playback: playback, entry: entry, model: model) { XCTFail($0) }
+        try await waitUntil("frames saved") { ((try? FileManager.default.contentsOfDirectory(atPath: model.publicStore.fileURL("Projects/Frames Frames").path)) ?? []).count == 2 }
+        let names = try FileManager.default.contentsOfDirectory(atPath: model.publicStore.fileURL("Projects/Frames Frames").path).sorted()
+        XCTAssertEqual(names, ["Frames frame 0003.png", "Frames frame 0005.png"])
+        let image = UIImage(contentsOfFile: try model.publicStore.fileURL("Projects/Frames Frames/" + names[0]).path)
+        XCTAssertEqual(image?.size, CGSize(width: 96, height: 64))
+    }
+
+    /// Two fingers spread on a file: the picture follows them from before it opens, stays where
+    /// they lift, and never opens when they came back together first. A thrown picture flies on its
+    /// own (catching another changes nothing) and lands whole on the screen.
+    func testSpreadPicturesFollowTheFingersAndThrowsLandWhole() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage, live = stage.live
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let url = try model.publicStore.fileURL("Projects/fixture.mp4"); try await WorkspaceDebugFixture.makeVideo(url)
+        let entry = ExplorerEntry(id: "Projects/fixture.mp4", name: "fixture.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/fixture.mp4")
+        let safe = StageRect(x: 0, y: 24, width: 1000, height: 700)
+
+        let id = UUID()
+        stage.spread(id, frame: CGRect(x: 100, y: 100, width: 300, height: 170), place: StageRect(x: 0.1, y: 0.1, width: 0.3, height: 0.24))
+        model.openLoopingPicture(entry, id: id)
+        try await waitUntil("spread picture opens") { stage.item(id) != nil }
+        XCTAssertEqual(stage.state.window(id)?.mode, .shown(.floating))
+        XCTAssertEqual(live.drag?.id, id, "it follows the fingers")
+        stage.spread(id, frame: CGRect(x: 200, y: 150, width: 400, height: 225), place: StageRect(x: 0.2, y: 0.18, width: 0.4, height: 0.32))
+        XCTAssertEqual(live.drag?.frame.width, 400)
+        stage.endSpread(id, close: false)
+        XCTAssertNil(live.drag)
+        XCTAssertEqual(stage.state.window(id)?.frame.x ?? 0, 0.2, accuracy: 0.0001, "it stays where the fingers lifted")
+        XCTAssertEqual(stage.item(id)?.playback?.repeatMode, .one, "it plays over and over")
+
+        stage.spread(id, frame: CGRect(x: -90, y: 150, width: 400, height: 225), place: StageRect(x: -0.09, y: 0.18, width: 0.4, height: 0.32))
+        stage.endSpread(id, close: false)
+        XCTAssertEqual(stage.state.window(id)?.frame.x ?? -1, 0, accuracy: 0.0001, "spread at the edge, it comes wholly onto the screen")
+
+        let closed = UUID()
+        stage.spread(closed, frame: CGRect(x: 0, y: 0, width: 200, height: 120), place: StageRect(x: 0, y: 0, width: 0.2, height: 0.2))
+        stage.endSpread(closed, close: true)
+        model.openLoopingPicture(entry, id: closed)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertNil(stage.item(closed), "fingers closed before it opened: it never shows")
+
+        let second = UUID()
+        stage.spread(second, frame: CGRect(x: 500, y: 400, width: 200, height: 112), place: StageRect(x: 0.5, y: 0.54, width: 0.2, height: 0.16))
+        model.openLoopingPicture(entry, id: second)
+        try await waitUntil("second picture opens") { stage.item(second) != nil }
+        stage.endSpread(second, close: true)
+        XCTAssertNil(stage.item(second), "fingers closed again: it closes")
+
+        // Thrown hard at the trailing edge: it runs past it, comes back and rests whole against it.
+        let start = CGRect(x: 600, y: 300, width: 240, height: 135)
+        live.throwPicture(id, from: start, velocity: CGSize(width: 4000, height: 900), safe: safe)
+        var furthest = 0.0
+        try await waitUntil("the throw lands") {
+            if let frame = live.glides[id] { furthest = max(furthest, Double(frame.maxX)) }
+            return live.glides[id] == nil
+        }
+        XCTAssertGreaterThan(furthest, safe.maxX - 8, "it went past the edge")
+        let landed = try XCTUnwrap(stage.state.window(id)).frame.placed(in: safe)
+        XCTAssertEqual(landed.maxX, safe.maxX - 8, accuracy: 0.5, "it rests against the edge")
+        XCTAssertGreaterThanOrEqual(landed.minY, safe.minY + 8 - 0.5); XCTAssertLessThanOrEqual(landed.maxY, safe.maxY - 8 + 0.5)
+        XCTAssertGreaterThan(landed.minY, Double(start.minY) / 1 - 1, "a diagonal throw kept its way down")
+
+        // Caught mid-flight, it stops where it is.
+        live.throwPicture(id, from: start, velocity: CGSize(width: -3000, height: 0), safe: safe)
+        try await Task.sleep(for: .milliseconds(60))
+        let caught = try XCTUnwrap(live.catchPicture(id))
+        XCTAssertLessThan(caught.minX, start.minX, "it had flown")
+        XCTAssertNil(live.glides[id])
+    }
+
+    func testVLCPreparedLoopHandsOffAndCancelsOnSeek() async throws {
+        try await runLoopFixture(frames: 120, segment: 6..<42)
+    }
+
+    func testVLCTwoSecondABLoop() async throws {
+        try await runLoopFixture(frames: 60, segment: 6..<30)
+    }
+
+    func testVLCTwoSecondRepeatOne() async throws {
+        try await runContinuousRepeatFixture(name: "2s", passes: 9, verifySound: false, direct: false)
+    }
+
+    func testVLCMutedAudioClipContinuousRepeat() async throws {
+        try await runContinuousRepeatFixture(name: "fallback", passes: 5, verifySound: true, direct: true)
+    }
+
+    func testVLCMutedHEVCVariableFrameRateRepeat() async throws {
+        try await runContinuousRepeatFixture(name: "hevc-vfr", passes: 6, verifySound: true, direct: true)
+    }
+
+    func testVLCSeventeenTenthsHEVCWithCameraTimecodeAndAAC() async throws {
+        try await runContinuousRepeatFixture(name: "hevc-17", passes: 6, verifySound: false, direct: true, startsMuted: false)
+    }
+
+    /// Same 51-frame HVC1/AAC/timecode camera fixture, but in the owner's muted Repeat One configuration.
+    func testVLCMutedSeventeenTenthsHEVCRepeatShowsMovingPicturesAtEveryTurn() async throws {
+        try await runContinuousRepeatFixture(name: "hevc-17", passes: 6, verifySound: true, direct: true)
+    }
+
+    private func runContinuousRepeatFixture(name: String, passes: Int, verifySound: Bool, direct: Bool, startsMuted: Bool = true) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = startsMuted
+        let originalLength = name == "hevc-17" ? 1.7 : 2.0
+        let url = try model.publicStore.fileURL("Projects/short.mp4")
+        try WorkspaceDebugFixture.copyLoopVideo(url, name: name)
+        let entry = ExplorerEntry(id: "Projects/short.mp4", name: "short.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/short.mp4")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
+        window.windowLevel = .alert + 1; window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        if direct {
+            var state = PreviewWorkspace.fresh
+            state.usingVLC = true; state.repeatMode = .one; state.wasPlaying = true
+            let opened = try await model.open(entry)
+            XCTAssertTrue(stage.open(opened, queue: [entry], state: state))
+        } else { model.present(try await model.open(entry)) }
+        let p = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("ready") { p.duration > 0 }
+        if !direct {
+            p.switchDecoder()
+            try await waitUntil("VLC draws") { (p.vlc?.videoSize.width ?? 0) > 0 && p.seekable && p.seconds > 0.1 }
+            p.repeatMode = .one
+        }
+        try await waitUntil("continuous VLC input") { p.continuousRepeat && p.vlc?.hasVideoOut == true }
+        if direct { XCTAssertEqual(p.vlcPlayers.count, 1, "repeat was prepared before the first VLC frame") }
+        let decoder = try XCTUnwrap(p.vlc)
+        try await waitUntil("first accepted clock sample") { (p.confirmedContinuousTime ?? -1) >= 0.1 && !p.waiting }
+        let period = p.duration
+        guard period.isFinite, period > 0 else { XCTFail("No usable VLC repeat period"); return }
+        XCTAssertEqual(period, name == "hevc-vfr" ? 1.986953 : originalLength, accuracy: 0.001)
+        XCTAssertEqual(p.muted, startsMuted)
+        if !startsMuted {
+            try await waitUntil("audible track selected on continuous input") {
+                decoder.audioTracks.contains(where: \.isSelected) && decoder.audio?.isMuted == false
+            }
+        }
+        var lastPass = -1, cuts = 0, previousCut: CFTimeInterval?
+        var previousRaw = -1.0
+        let deadline = CACurrentMediaTime() + 25
+        while cuts < passes, CACurrentMediaTime() < deadline {
+            let raw = p.confirmedContinuousTime ?? -1
+            if raw >= 0 {
+                guard raw.isFinite, raw / period < Double(Int.max) else { XCTFail("Invalid accepted VLC clock: \(raw)"); return }
+                guard raw + 0.025 >= previousRaw else { XCTFail("Accepted VLC clock rewound: \(raw) after \(previousRaw)"); return }
+                previousRaw = max(previousRaw, raw)
+                let pass = Int(raw / period)
+                if pass > lastPass, lastPass >= 0 {
+                    let now = CACurrentMediaTime(); cuts += 1
+                    XCTAssertEqual(pass, lastPass + 1, "a whole repeat disappeared between pictures")
+                    if let previousCut { XCTAssertEqual(now - previousCut, period, accuracy: 0.15, "repeat cadence") }
+                    previousCut = now
+                    XCTAssertLessThan(p.timelinePosition(), 0.6, "the slider must reset with the actual repeat")
+                    print("VLC_CONTINUOUS pass=\(pass) accepted=\(raw) decoder=\(decoder.time.value?.doubleValue ?? -1) clock=\(p.timelinePosition())")
+                    // Allow the natural display time of one source frame.
+                    try await Task.sleep(for: .milliseconds(verifySound ? 90 : 40))
+                    let before = root.appendingPathComponent("first-\(cuts).png")
+                    decoder.saveVideoSnapshot(at: before.path, withWidth: 48, andHeight: 32)
+                    let first = try await checkPicture(before, first: true)
+                    try await Task.sleep(for: .milliseconds(300))
+                    let after = root.appendingPathComponent("motion-\(cuts).png")
+                    decoder.saveVideoSnapshot(at: after.path, withWidth: 48, andHeight: 32)
+                    let moved = try await checkPicture(after, first: nil)
+                    XCTAssertGreaterThan(moved, first + 8, "first frame froze at repeat \(cuts)")
+                    XCTAssertLessThan(p.timelinePosition(), 1.2, "no stale seek slider jump after a repeat")
+                }
+                lastPass = max(lastPass, pass)
+            }
+            guard p.vlc === decoder else { XCTFail("The decoder restarted during a continuous pass"); return }
+            guard p.playing && !p.waiting && decoder.hasVideoOut else { XCTFail("Continuous VLC output stalled"); return }
+            XCTAssertGreaterThanOrEqual(p.timelinePosition(), 0)
+            XCTAssertLessThanOrEqual(p.timelinePosition(), period)
+            try await Task.sleep(for: .milliseconds(12))
+        }
+        XCTAssertEqual(cuts, passes)
+        XCTAssertEqual(p.vlcPlayers.count, 1, "only one decoder in steady state")
+        p.go(to: 0.75)
+        try await waitUntil("logical seek after many passes") {
+            let raw = p.confirmedContinuousTime ?? -1
+            return raw > 0.5 && raw < 1.15 && abs(p.seconds - 0.75) < 0.4
+        }
+        p.pause()
+        try await waitUntil("VLC actually paused") { decoder.state == .paused && !decoder.isPlaying }
+        try await Task.sleep(for: .milliseconds(100))
+        let paused = p.seconds
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(p.seconds, paused, accuracy: 0.1)
+        p.play()
+        if verifySound {
+            XCTAssertTrue(p.muted)
+            // Inspect VLC, not just our model. An input with a retained audio track must
+            // unmute without restarting; a video-only input instead needs a replacement.
+            let retained = !decoder.audioTracks.isEmpty
+            p.unmute()
+            try await waitUntil("VLC actually playing a selected, unmuted audio track") {
+                guard let active = p.vlc else { return false }
+                return active.isPlaying && active.audio?.isMuted == false && active.audioTracks.contains(where: \.isSelected)
+            }
+            if retained {
+                XCTAssertTrue(p.vlc === decoder, "no decoder restart for audio that was already present")
+            } else {
+                XCTAssertFalse(p.vlc === decoder, "a video-only source cannot provide the original audio")
+            }
+            if name == "fallback" {
+                try await waitUntil("audible AAC padding no longer requires a seek on every pass") {
+                    p.continuousRepeat && !(p.vlc?.audioTracks.isEmpty ?? true)
+                }
+            }
+            XCTAssertFalse(p.muted)
+            XCTAssertEqual(p.repeatMode, .one)
+        }
+        // The VFR fixture's video period is 1.986953 s; the original container is
+        // 2.000 s. The latter is the oracle only when the original input is restored.
+        p.repeatMode = .off
+        try await waitUntil("original VLC input and container duration restored") {
+            !p.continuousRepeat && p.vlc !== decoder && abs(p.duration - originalLength) < 0.01
+        }
+        XCTAssertEqual(p.duration, originalLength, accuracy: 0.01)
+    }
+
+    /// Clips no endless file can be made of (and everything longer) take turns between two players.
+    func testVLCTwoSecondRepeatWithWaitingPlayer() async throws {
+        PlaybackController.repeatsInMemory = false
+        defer { PlaybackController.repeatsInMemory = true }
+        try await runLoopFixture(frames: 24, segment: 0..<24)
+    }
+
+    private func runLoopFixture(frames: Int, segment: Range<Int>) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = frames != 24
+        let url = try model.publicStore.fileURL("Projects/turn.mp4")
+        try WorkspaceDebugFixture.copyLoopVideo(url, name: frames == 24 ? "fallback" : (frames == 60 ? "ab2" : "ab3"))
+        let entry = ExplorerEntry(id: "Projects/turn.mp4", name: "turn.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/turn.mp4")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model))
+        window.windowLevel = .alert + 1
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        model.present(try await model.open(entry))
+        let p = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("ready") { p.duration > 0 }
+        p.switchDecoder()
+        try await waitUntil("VLC draws") { (p.vlc?.videoSize.width ?? 0) > 0 && p.seekable && p.seconds > 0.1 }
+        let start = Double(segment.lowerBound) / 12, end = Double(segment.upperBound) / 12
+        let mode = start == 0 ? "repeat" : "AB"
+        let label = "\(mode)-\(segment.count)"
+        // Catch even a single publication between display refreshes.
+        var warnings = 0
+        let indexObserver = p.$seekable.sink { if !$0 { warnings += 1 } }
+        defer { indexObserver.cancel() }
+        if start == 0 {
+            XCTAssertEqual(p.duration, 2, accuracy: 0.01)
+            p.repeatMode = .one
+        } else { p.setLoop(ABLoop(start: start, end: end)) }
+        try await checkVLCBoundaries(p, start: start, end: end, label: label)
+        XCTAssertEqual(warnings, 0, "an indexed clip briefly claimed that it could not seek")
+        guard frames == 120 else { return }
+        XCTAssertTrue(p.playing)
+        p.go(to: 3.15)
+        p.beginScrub(); p.scrub(to: 1.5, rate: 1); p.pause(); p.endScrub()
+        let held = p.vlc
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertTrue(p.vlc === held)
+        XCTAssertFalse(p.playing)
+        XCTAssertEqual(p.seconds, 1.5, accuracy: 0.05)
+        try await waitUntil("VLC confirms the last paused scrub frame") {
+            // A fresh A–B input physically begins at A. Independently add
+            // that fixture offset to VLCKit's decoder clock, not the UI clock.
+            abs((held?.time.value?.doubleValue ?? -1000) / 1000 + start - 1.5) < 0.25
+        }
+        XCTAssertEqual(p.seconds, 1.5, accuracy: 0.05)
+        p.clearLoop()
+        XCTAssertEqual(p.vlcPlayers.count, 1)
+        p.repeatMode = .one
+        p.play()
+        p.go(to: p.duration - 2.5)
+        let began = CACurrentMediaTime()
+        var highest = 0.0, last = 0.0, internalTurns = 0
+        try await waitUntil("repeat one hands off near EOF") {
+            if p.vlc != nil && p.vlc !== held && p.seconds < 1.5 { return true }
+            if last - p.seconds > 2 {
+                internalTurns += 1
+                let clocks = p.vlcPlayers.map { "\($0.state.rawValue)@\($0.time.value?.intValue ?? -1)" }
+                print("VLC_REPEAT rewind from=\(last) to=\(p.seconds) original=\(p.vlc === held) clocks=\(clocks)")
+            }
+            last = p.seconds
+            highest = max(highest, last)
+            return false
+        }
+        print("VLC_REPEAT elapsed=\(CACurrentMediaTime() - began) highest=\(highest) last=\(last) internalTurns=\(internalTurns) slots=\(p.vlcPlayers.count) playing=\(p.playing) waiting=\(p.waiting)")
+        XCTAssertGreaterThan(highest, p.duration - 1, "plays through the last second")
+        XCTAssertEqual(internalTurns, 0, "standby wins the first turn")
+        XCTAssertTrue(p.playing)
+        p.pause()
+        p.go(to: 1.5)
+        p.switchToApple()
+        try await waitUntil("Apple restores paused VLC position") { abs((p.playerSeconds ?? -1) - 1.5) < 0.05 }
+        XCTAssertNil(p.vlc)
+        XCTAssertFalse(p.playing)
+    }
+
+    /// Read the decoder output directly. A UIKit snapshot cannot see the
+    /// separate video surface. The fixture uses blue before A and red from B.
+    @discardableResult private func checkPicture(_ path: URL, first: Bool?) async throws -> Int {
+        let deadline = CACurrentMediaTime() + 1
+        while !FileManager.default.fileExists(atPath: path.path), CACurrentMediaTime() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let image = try XCTUnwrap(UIImage(contentsOfFile: path.path)?.cgImage)
+        let pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                            bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        pixel.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let rgb = try XCTUnwrap(pixel.data?.assumingMemoryBound(to: UInt8.self))
+        print("VLC_PICTURE first=\(String(describing: first)) rgb=\(rgb[0]),\(rgb[1]),\(rgb[2])")
+        XCTAssertGreaterThan(Int(rgb[1]), max(Int(rgb[0]), Int(rgb[2])) + 20, "picture outside the green loop")
+        if first == true { XCTAssertLessThan(rgb[1], 140, "the incoming picture should be near A") }
+        if first == false { XCTAssertGreaterThan(rgb[1], 170, "the outgoing picture should be near B") }
+        return Int(rgb[1])
+    }
+
+    private func checkVLCBoundaries(_ p: PlaybackController, start: Double, end: Double, label: String) async throws {
+        var previousCut: CFTimeInterval?
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Snapshot conversion can block the caller. Measure three handoffs
+        // without it, then check the pictures in both directions.
+        var intervals: [Double] = []
+        var decoders = Set<ObjectIdentifier>()
+        for pass in 1...5 {
+            let before = root.appendingPathComponent("before-\(pass).png")
+            let after = root.appendingPathComponent("after-\(pass).png")
+            var requested = false
+            let outgoing = try XCTUnwrap(p.vlc)
+            let began = CACurrentMediaTime()
+            let deadline = began + end - start + 1
+            var nearEnd = false, waitingAtCut = false
+            var trace = [String](), lastTime = -1.0
+            while p.vlc === outgoing && CACurrentMediaTime() < deadline {
+                if p.seconds != lastTime {
+                    lastTime = p.seconds
+                    trace.append("\(Int((CACurrentMediaTime() - began) * 1000))@\(Int(lastTime * 1000))")
+                }
+                if p.seconds > end - 0.75 { nearEnd = true }
+                if pass >= 4, !requested, nearEnd, p.timelinePosition() >= end - 0.21,
+                   outgoing.isPlaying, outgoing.videoSize.width > 0 {
+                    requested = true
+                    outgoing.saveVideoSnapshot(at: before.path, withWidth: 48, andHeight: 32)
+                }
+                if nearEnd && (!p.playing || p.waiting) { waitingAtCut = true }
+                try await Task.sleep(for: .milliseconds(nearEnd ? 8 : 40))
+            }
+            let now = CACurrentMediaTime()
+            let incoming = try XCTUnwrap(p.vlc)
+            decoders.insert(ObjectIdentifier(outgoing))
+            decoders.insert(ObjectIdentifier(incoming))
+            let clocks = p.vlcPlayers.map { "\($0.state.rawValue)@\($0.time.value?.intValue ?? -1)" }
+            let interval = previousCut.map { now - $0 }
+            print("VLC_AB \(label) pass=\(pass) interval=\(interval ?? 0) clocks=\(clocks) waiting=\(waitingAtCut)")
+            print("VLC_TIMING \(label) \(trace.joined(separator: " "))")
+            guard incoming !== outgoing else { XCTFail("No prepared handoff on \(label) pass \(pass)"); return }
+            XCTAssertFalse(waitingAtCut, "playback stalled at the handoff on pass \(pass)")
+            XCTAssertTrue(nearEnd, "pass \(pass) played through the last second")
+            // The old picture stays a moment behind the new one: nothing black between them.
+            let canvas = try XCTUnwrap(incoming.drawable as? UIView)
+            XCTAssertEqual(canvas.alpha, 1)
+            XCTAssertTrue(canvas.superview?.subviews.last === canvas, "the player that took over is on top")
+            XCTAssertTrue(incoming.hasVideoOut, "the visible player needs a live video output")
+            XCTAssertTrue((incoming.drawable as? UIView)?.window != nil)
+            XCTAssertGreaterThanOrEqual(p.seconds, start - 0.001)
+            XCTAssertLessThan(p.seconds, start + 0.5)
+            if pass < 4, let interval { intervals.append(interval) }
+            previousCut = now
+            if pass >= 4 {
+                guard incoming.videoSize.width > 0 else { XCTFail("No video at the cut"); return }
+                incoming.saveVideoSnapshot(at: after.path, withWidth: 48, andHeight: 32)
+                XCTAssertTrue(requested)
+                if requested { try await checkPicture(before, first: false) }
+                let green = try await checkPicture(after, first: true)
+                if start == 0 {
+                    // A valid first picture can still be stuck. The ramp must
+                    // have advanced several frames on the same visible player.
+                    try await Task.sleep(for: .milliseconds(350))
+                    let later = root.appendingPathComponent("motion-\(pass).png")
+                    guard p.vlc === incoming, incoming.hasVideoOut else { XCTFail("lost output after repeat"); return }
+                    incoming.saveVideoSnapshot(at: later.path, withWidth: 48, andHeight: 32)
+                    let moved = try await checkPicture(later, first: nil)
+                    XCTAssertGreaterThan(moved, green + 10, "the first frame froze after the repeat")
+                }
+            }
+        }
+        // A 12 fps fixture, sampled every 8 ms near the cut. Keep XCTest
+        // failure reporting out of the following pass's measurement too.
+        XCTAssertEqual(intervals.count, 2)
+        if start == 0 {
+            print("VLC_REPEAT players=\(decoders.count)")
+            XCTAssertGreaterThanOrEqual(decoders.count, 2, "unsupported containers use prepared decoder handoffs")
+        }
+        for interval in intervals {
+            XCTAssertEqual(interval, end - start, accuracy: 1.0 / 12 + 0.008, "a complete pass without a stop or skip")
+        }
+        try await Task.sleep(for: .milliseconds(200))
+    }
+
+    /// VLC dragging: the picture holds still where the finger rests (it never plays on by itself)
+    /// and letting go there leaves it paused at that place.
+    func testVLCScrubHoldsStillAndStaysPaused() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel.testing(root); await model.start()
+        let stage = model.stage
+        defer { stage.closeAll(); model.muteAllMedia = false; try? FileManager.default.removeItem(at: root) }
+        model.muteAllMedia = true
+        let url = try model.publicStore.fileURL("Projects/scrub.mp4"); try await WorkspaceDebugFixture.makeVideo(url, frames: 240)
+        let entry = ExplorerEntry(id: "Projects/scrub.mp4", name: "scrub.mp4", kind: .video, size: 0, modified: .distantPast, publicPath: "Projects/scrub.mp4")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: StageHost(stage: stage) { Color.clear } preview: { EmptyView() }.environmentObject(model)); window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        model.present(try await model.open(entry))
+        let playback = try XCTUnwrap(stage.mainItem?.playback)
+        try await waitUntil("ready") { playback.duration > 0 }
+        playback.switchDecoder()
+        try await waitUntil("VLC draws") { (playback.vlc?.videoSize.width ?? 0) > 0 && playback.duration > 0 }
+        playback.pause()
+        playback.beginScrub()
+        for target in [1.0, 2.0, 2.5, 3.0] { playback.scrub(to: target, rate: 1); try await Task.sleep(for: .milliseconds(40)) }
+        try await Task.sleep(for: .milliseconds(900))
+        let vlc = try XCTUnwrap(playback.vlc)
+        XCTAssertFalse(vlc.isPlaying, "held still, VLC is paused")
+        let held = (vlc.time.value?.doubleValue ?? -1000) / 1000
+        XCTAssertEqual(held, 3.0, accuracy: 0.4, "it shows where the finger is")
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual((vlc.time.value?.doubleValue ?? -1000) / 1000, held, accuracy: 0.001, "and does not creep on")
+        playback.endScrub()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(playback.playing); XCTAssertFalse(vlc.isPlaying, "let go, it stays paused")
+        XCTAssertEqual(playback.seconds, 3.0, accuracy: 0.05)
+    }
+
+    private func ready(_ stage: MediaStage) async throws {
+        try await waitUntil("players initialize") { stage.items.values.allSatisfy { ($0.playback?.duration ?? 1) > 0 } }
+        for item in stage.items.values { XCTAssertNil(item.playback?.error) }
+    }
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(15)
+        while !condition() {
+            guard Date() < deadline else { XCTFail("Timed out: " + what); return }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+    /// Opens `entry` as a picture and checks that the stage took it.
+    private func openPicture(_ model: AppModel, _ entry: ExplorerEntry, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let opened = try await model.open(entry)
+        XCTAssertTrue(model.stage.open(opened, asPicture: true), "picture opened", file: file, line: line)
+    }
+}

@@ -1,0 +1,2 @@
+tabend
+walk FileManagerUITests/LookTour/testTabs
