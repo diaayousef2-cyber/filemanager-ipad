@@ -14,6 +14,18 @@ extension VaultStore {
     public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:],
                             expectedLocations: [UUID: VaultMoveLocation]? = nil, keeping: [UUID: (id: UUID, storage: UUID)] = [:],
                             scanStamps: [UUID: DuplicateFileStamp] = [:], session token: UUID? = nil) throws {
+        _ = try trashItems(ids, expectedStorage: expectedStorage, expectedLocations: expectedLocations, keeping: keeping, scanStamps: scanStamps, session: token)
+    }
+    public func trashPublications(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:],
+                            expectedLocations: [UUID: VaultMoveLocation]? = nil, keeping: [UUID: (id: UUID, storage: UUID)] = [:],
+                            scanStamps: [UUID: DuplicateFileStamp] = [:], session token: UUID) throws -> [VaultUndoReceipt] {
+        let state = try current(session: token)
+        let changed = try trashItems(ids, expectedStorage: expectedStorage, expectedLocations: expectedLocations, keeping: keeping, scanStamps: scanStamps, session: token)
+        return undoPublications(changed, state: state)
+    }
+    func trashItems(_ ids: [UUID], explicitRoots: Bool = false, expectedStorage: [UUID: UUID] = [:],
+                            expectedLocations: [UUID: VaultMoveLocation]? = nil, keeping: [UUID: (id: UUID, storage: UUID)] = [:],
+                            scanStamps: [UUID: DuplicateFileStamp] = [:], session token: UUID? = nil) throws -> [LibraryItem] {
         let state = try current(session: token), inventory = state.inventory
         // Presented rows must still refer to the content and place the person selected. Validate before
         // collapsing descendants or mutating the inventory. Direct internal callers can use stable IDs alone.
@@ -26,10 +38,10 @@ extension VaultStore {
         // Check retained copies in the same actor transaction as the trash mutation.
         let requested = keeping.isEmpty ? Set<UUID>() : Set(ids)
         var checkedStorage: Set<UUID> = [], packageCache: [UUID?: Bool] = [:]
-        let now = Date()
+        let now = state.removalDate()
         var upserts: [LibraryItem] = []
         // A selected item inside another selected folder stays with that folder.
-        for id in topLevel(ids, in: inventory) {
+        for id in explicitRoots ? ids : topLevel(ids, in: inventory) {
             guard var item = inventory[id], !inventory.isHidden(id) else { throw FMError.invalidPath }
             if let expected = expectedStorage[id], item.storageID != expected { throw FMError.conflict }
             if !scanStamps.isEmpty {
@@ -58,12 +70,13 @@ extension VaultStore {
             item.trashed = now; upserts.append(item)
         }
         try commit(InventoryChange(upserts: upserts))
+        return upserts
     }
     /// Puts items back in their original folder, or the top level when that folder is gone.
     /// A name taken in the meantime receives a numbered suffix.
     @discardableResult
     public func restoreFromTrash(_ ids: [UUID], expectedDeleted: [UUID: Date]? = nil, session token: UUID? = nil) throws -> [LibraryItem] {
-        let inventory = try current(session: token).inventory
+        let state = try current(session: token), inventory = state.inventory
         // A row for a previous removal must not undo a newer removal of the same object.
         if let expectedDeleted {
             for id in ids {
@@ -84,7 +97,8 @@ extension VaultStore {
             return true
         }
         for id in ordered {
-            guard var item = inventory[id], item.trashed != nil else { continue }
+            guard var item = inventory[id], let deletion = item.trashed else { continue }
+            state.sawRemoval(deletion)
             let parent = live(item.parent) ? item.parent : nil
             item.name = try names.claim(item.name, folder: item.folder, in: parent)
             item.parent = parent; item.trashed = nil
@@ -93,6 +107,11 @@ extension VaultStore {
         let result = order.compactMap { restored[$0] }
         try commit(InventoryChange(upserts: result))
         return result
+    }
+    public func restoredPublications(_ ids: [UUID], expectedDeleted: [UUID: Date], session token: UUID) throws -> [VaultUndoReceipt] {
+        let state = try current(session: token)
+        let rows = try restoreFromTrash(ids, expectedDeleted: expectedDeleted, session: token)
+        return undoPublications(rows, state: state)
     }
     /// A restored or re-trashed item is not the tombstone the user confirmed.
     public func deleteFromTrash(_ ids: [UUID], expectedDeleted: [UUID: Date], session token: UUID) throws {

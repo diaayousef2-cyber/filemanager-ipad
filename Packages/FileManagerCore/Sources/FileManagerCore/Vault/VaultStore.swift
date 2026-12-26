@@ -34,6 +34,14 @@ public actor VaultStore {
         let ledger: VaultLedger
         let inventory: Inventory
         let albumSession = UUID()
+        // Two removals in one wall-clock tick (or after a clock reversal) are distinct tombstones.
+        private var lastRemoval = -Double.infinity
+        func removalDate() -> Date {
+            let value = max(Date().timeIntervalSinceReferenceDate, lastRemoval.nextUp)
+            lastRemoval = value
+            return Date(timeIntervalSinceReferenceDate: value)
+        }
+        func sawRemoval(_ date: Date) { lastRemoval = max(lastRemoval, date.timeIntervalSinceReferenceDate) }
         var albumCache: [FileAlbum]?
         var albumStamp: FileSystemSupport.Stamp?
         var annotationMigrationChecked = false

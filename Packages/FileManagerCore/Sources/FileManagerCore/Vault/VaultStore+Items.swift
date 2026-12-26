@@ -17,20 +17,32 @@ extension VaultStore {
         return folder
     }
     /// Publish a complete candidate and retire the original in one journal transaction.
+    @discardableResult
     public func commitImportReplacement(candidate: UUID, replacing original: UUID, named name: String,
-                                        parent: UUID?, session token: UUID, expectedOriginalStorage: UUID? = nil) throws {
-        try publishReplacement(candidate: candidate, replacing: original, named: name, from: parent, to: parent,
-                               session: token, expectedOriginalStorage: expectedOriginalStorage, expectedCandidateStorage: nil)
+                                        parent: UUID?, session token: UUID, expectedOriginalStorage: UUID? = nil,
+                                        expectedCandidate: VaultUndoReceipt? = nil) throws -> (added: VaultUndoReceipt, displaced: VaultUndoReceipt) {
+        let state = try current(session: token)
+        if let expectedCandidate {
+            guard expectedCandidate.id == candidate else { throw FMError.conflict }
+            try validateUndo([expectedCandidate], state: state, deleted: false)
+        }
+        let result = try publishReplacement(candidate: candidate, replacing: original, named: name, from: parent, to: parent,
+                                            session: token, expectedOriginalStorage: expectedOriginalStorage, expectedCandidateStorage: nil)
+        let added = expectedCandidate?.replacingRoot(result.placed) ?? undoPublications([result.placed], state: state)[0]
+        return (added, undoPublications([result.displaced], state: state)[0])
     }
+    @discardableResult
     public func commitMoveReplacement(candidate: UUID, replacing original: UUID, named name: String,
                                       from sourceParent: UUID?, to parent: UUID?, session token: UUID,
-                                      expectedOriginalStorage: UUID? = nil, expectedCandidateStorage: UUID? = nil) throws {
-        try publishReplacement(candidate: candidate, replacing: original, named: name, from: sourceParent, to: parent,
-                               session: token, expectedOriginalStorage: expectedOriginalStorage, expectedCandidateStorage: expectedCandidateStorage)
+                                      expectedOriginalStorage: UUID? = nil, expectedCandidateStorage: UUID? = nil) throws -> (placed: LibraryItem, displaced: VaultUndoReceipt) {
+        let state = try current(session: token)
+        let result = try publishReplacement(candidate: candidate, replacing: original, named: name, from: sourceParent, to: parent,
+                                            session: token, expectedOriginalStorage: expectedOriginalStorage, expectedCandidateStorage: expectedCandidateStorage)
+        return (result.placed, undoPublications([result.displaced], state: state)[0])
     }
     private func publishReplacement(candidate: UUID, replacing original: UUID, named name: String,
                                     from sourceParent: UUID?, to parent: UUID?, session token: UUID,
-                                    expectedOriginalStorage: UUID?, expectedCandidateStorage: UUID?) throws {
+                                    expectedOriginalStorage: UUID?, expectedCandidateStorage: UUID?) throws -> (placed: LibraryItem, displaced: LibraryItem) {
         let s = try current(session: token), inventory = s.inventory
         try PathPolicy.filename(name)
         guard candidate != original, inventory.isLiveFolder(parent),
@@ -44,8 +56,9 @@ extension VaultStore {
               parent != candidate,
               parent.map({ !inventory.ancestors(of: $0).contains(where: { $0.id == candidate }) }) ?? true else { throw FMError.invalidPath }
         replacement.name = name; replacement.parent = parent
-        previous.trashed = Date()
+        previous.trashed = s.removalDate()
         try commit(InventoryChange(upserts: [previous, replacement]))
+        return (replacement, previous)
     }
 
     // MARK: Changing
@@ -104,7 +117,7 @@ extension VaultStore {
     @discardableResult
     public func transfer(_ ids: [UUID], to parent: UUID?, copy: Bool, session token: UUID? = nil) async throws -> [LibraryItem] {
         let s = try current(session: token)
-        return copy ? try await copyItems(ids, to: parent, session: s.albumSession) : try move(ids, to: parent)
+        return copy ? try await copyItems(ids, to: parent, session: s.albumSession).items : try move(ids, to: parent)
     }
     /// Moves are record changes only: one journal entry for the whole selection.
     private func move(_ ids: [UUID], to parent: UUID?) throws -> [LibraryItem] {
@@ -126,7 +139,12 @@ extension VaultStore {
     }
     /// Copies are planned on the actor, re-encrypted off it (each copy is bound to its own
     /// record), and committed at the end against the folder as it is then.
-    private func copyItems(_ ids: [UUID], to parent: UUID?, session token: UUID) async throws -> [LibraryItem] {
+    public func copyPublications(_ ids: [UUID], to parent: UUID?, session token: UUID, besideOriginals: Bool = false) async throws -> [VaultUndoReceipt] {
+        let state = try current(session: token)
+        if besideOriginals { for id in ids { guard let item = state.inventory[id], item.parent == parent else { throw FMError.conflict } } }
+        return try await copyItems(ids, to: parent, session: token, capture: true).receipts
+    }
+    private func copyItems(_ ids: [UUID], to parent: UUID?, session token: UUID, capture: Bool = false) async throws -> (items: [LibraryItem], receipts: [VaultUndoReceipt]) {
         let s = try current(session: token), inventory = s.inventory
         guard inventory.isLiveFolder(parent) else { throw FMError.invalidPath }
         var upserts: [LibraryItem] = [], roots: [(index: Int, wanted: String, style: FileNaming.Style)] = []
@@ -180,7 +198,8 @@ extension VaultStore {
         var names = NameClaims(s.inventory)
         for root in roots { upserts[root.index].name = try names.claim(root.wanted, folder: upserts[root.index].folder, style: root.style, in: parent) }
         try commit(InventoryChange(upserts: upserts), adopting: staged)
-        return roots.map { upserts[$0.index] }
+        let published = roots.map { upserts[$0.index] }
+        return (published, capture ? undoPublications(published, state: s) : [])
     }
     @discardableResult
     public func duplicate(_ ids: [UUID], session token: UUID? = nil) async throws -> [LibraryItem] {
@@ -193,7 +212,7 @@ extension VaultStore {
             if groups[item.parent] == nil { order.append(item.parent) }
             groups[item.parent, default: []].append(id)
         }
-        for parent in order { results += try await copyItems(groups[parent] ?? [], to: parent, session: s.albumSession) }
+        for parent in order { results += try await copyItems(groups[parent] ?? [], to: parent, session: s.albumSession).items }
         return results
     }
     /// Metadata only. Validate the entire resulting graph before one durable commit;
