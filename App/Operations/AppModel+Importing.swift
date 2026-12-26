@@ -182,33 +182,39 @@ extension AppModel {
         let folder = try await vault.createFolder(name: FileNaming.accepted(url.lastPathComponent), parent: parent, uniquing: true, session: token)
         created?(folder.id)
         do {
-            let children: [(url: URL, folder: Bool)] = try await BackgroundWork.run {
-                let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
-                return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys)).compactMap { (child: URL) -> (url: URL, folder: Bool)? in
-                    if Self.isLeftover(child.lastPathComponent) { return nil }
-                    let values = try child.resourceValues(forKeys: keys)
-                    guard values.isSymbolicLink != true else {
-                        if strict { throw FMError.unsupported("The replacement contains a symbolic link and was not installed.") }
-                        return nil
-                    }
-                    if values.isDirectory == true { return (url: child, folder: true) }
-                    if values.isRegularFile == true { return (url: child, folder: false) }
-                    if strict { throw FMError.unsupported("The replacement contains an unsupported file and was not installed.") }
-                    return nil
-                }
-            }
-            for child in children where child.folder {
-                try Task.checkCancellation()
-                do { _ = try await importVaultFolder(child.url, parent: folder.id, session: token, strict: strict, depth: depth + 1) }
-                catch { if strict || Self.stopsJob(error) { throw error }; JobContext.job?.fail(child.url.lastPathComponent, error) }
-            }
-            let result = try await vault.importFiles(children.filter { !$0.folder }.map(\.url), parent: folder.id, session: token)
-            if strict, let failure = result.failures.first { throw FMError.unsupported(failure.name + ": " + failure.message) }
-            for failure in result.failures { JobContext.job?.fail(failure) }
+            try await importVaultChildren(of: url, into: folder.id, session: token, strict: strict, depth: depth)
             return folder.id.uuidString
         } catch {
             if strict && depth == 0 { await takeBack([folder.id], session: token) }
             throw error
         }
+    }
+
+    /// Populate an already-created root so the caller can choose when (and under what
+    /// name) that root is published. The hot child/file import path is shared.
+    func importVaultChildren(of url: URL, into id: UUID, session token: UUID, strict: Bool, depth: Int = 0) async throws {
+        let children: [(url: URL, folder: Bool)] = try await BackgroundWork.run {
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
+            return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys)).compactMap { (child: URL) -> (url: URL, folder: Bool)? in
+                if Self.isLeftover(child.lastPathComponent) { return nil }
+                let values = try child.resourceValues(forKeys: keys)
+                guard values.isSymbolicLink != true else {
+                    if strict { throw FMError.unsupported("The replacement contains a symbolic link and was not installed.") }
+                    return nil
+                }
+                if values.isDirectory == true { return (url: child, folder: true) }
+                if values.isRegularFile == true { return (url: child, folder: false) }
+                if strict { throw FMError.unsupported("The replacement contains an unsupported file and was not installed.") }
+                return nil
+            }
+        }
+        for child in children where child.folder {
+            try Task.checkCancellation()
+            do { _ = try await importVaultFolder(child.url, parent: id, session: token, strict: strict, depth: depth + 1) }
+            catch { if strict || Self.stopsJob(error) { throw error }; JobContext.job?.fail(child.url.lastPathComponent, error) }
+        }
+        let result = try await vault.importFiles(children.filter { !$0.folder }.map(\.url), parent: id, session: token)
+        if strict, let failure = result.failures.first { throw FMError.unsupported(failure.name + ": " + failure.message) }
+        for failure in result.failures { JobContext.job?.fail(failure) }
     }
 }

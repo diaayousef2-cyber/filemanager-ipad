@@ -67,7 +67,7 @@ final class ArchiveTests: XCTestCase {
         let job = try XCTUnwrap(model.extract(AppModel.entry(original), into: .vaultFolder(parent)))
         await job.finished()
         let shown = try await model.vault.list(parent: parent)
-        XCTAssertTrue(shown.isEmpty, "An incomplete extraction must never stand as the finished Work folder")
+        XCTAssertEqual(shown.map(\.name), ["Unfinished extraction - Work"], "Keep recoverable children, but never as the finished Work folder")
         XCTAssertNil(model.history.lastUndo(privateLibrary: true))
         let session = try await model.vault.metadataSession()
         let reader = try await model.vault.reader(for: original.id, session: session)
@@ -85,6 +85,52 @@ final class ArchiveTests: XCTestCase {
         let contents = try await model.vault.reader(for: note.id, session: session)
         XCTAssertEqual(try contents.all(limit: 128), Data("keep".utf8))
         await model.vault.release(contents)
+    }
+
+    @MainActor func testExpiredExtractionSessionLeavesAnIdentifiableRootAndItsBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root)
+        let token = try await model.vault.setupSession(passcode: "2468")
+        do {
+            _ = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { pending in
+                _ = try await model.vault.importData(Data([37]), name: "first.txt", parent: pending.id, session: token)
+                await model.vault.lock() // Last imported child succeeded, but final publication hasn't run.
+            }
+            XCTFail("A locked extraction was presented as complete")
+        } catch { XCTAssertEqual(error as? FMError, .locked) }
+        let reopened = try await model.vault.unlockSession(passcode: "2468")
+        let roots = try await model.vault.list(parent: nil, session: reopened)
+        XCTAssertEqual(roots.map(\.name), ["Unfinished extraction - Work"])
+        let candidate = try XCTUnwrap(roots.first)
+        let children = try await model.vault.list(parent: candidate.id, session: reopened)
+        let first = try XCTUnwrap(children.first { $0.name == "first.txt" })
+        let kept = try await model.vault.reader(for: first.id, session: reopened)
+        XCTAssertEqual(try kept.all(limit: 16), Data([37]))
+        await model.vault.release(kept)
+    }
+
+    @MainActor func testExtractionNeverReclaimsARenamedRootOrOverwritesACompetingFinalName() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root)
+        let token = try await model.vault.setupSession(passcode: "2468")
+        let other = try await model.vault.createFolder(name: "Work", parent: nil, session: token)
+        do {
+            _ = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { pending in
+                try await model.vault.rename(pending.id, name: "Keep my edits", session: token)
+                _ = try await model.vault.importData(Data([51]), name: "my-note.txt", parent: pending.id, session: token)
+            }
+            XCTFail("An extraction reclaimed a renamed root")
+        } catch { XCTAssertEqual(error as? FMError, .conflict) }
+        let retained = try await model.vault.list(parent: nil, session: token)
+        let renamed = try XCTUnwrap(retained.first { $0.name == "Keep my edits" })
+        let notes = try await model.vault.list(parent: renamed.id, session: token)
+        XCTAssertEqual(notes.map(\.name), ["my-note.txt"])
+        let ours = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { _ in }
+        XCTAssertEqual(ours.name, "Work (1)"); XCTAssertNotEqual(ours.id, other.id)
+        let original = try await model.vault.item(other.id)
+        XCTAssertEqual(original.name, "Work"); XCTAssertNil(original.trashed)
     }
 
     /// Minimal stored ZIP producer, independent of the extraction implementation.

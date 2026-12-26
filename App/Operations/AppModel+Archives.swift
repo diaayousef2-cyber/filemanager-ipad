@@ -48,7 +48,7 @@ extension AppModel {
             self.announce(job, "Created “" + name + "”", symbol: "archivebox.fill", undo: ledger.record())
         }
     }
-    /// Extracts an archive into a new folder beside it, or into `target`. The folder appears when everything is in it.
+    /// Extracts an archive into a new folder beside it, or into `target`. Only a complete vault import receives the finished name; interrupted work stays identifiable.
     /// - Parameter salvaging: of a damaged archive, everything that can be read.
     @discardableResult
     func extract(_ entry: ExplorerEntry, into target: FolderTarget? = nil, salvaging: Bool = false) -> FileJob? {
@@ -94,13 +94,10 @@ extension AppModel {
                 guard let session else { throw FMError.locked }
                 var parent = entry.parentID
                 if case .vaultFolder(let chosen)? = target { parent = chosen }
-                // The decoder's result is only ready once every decoded file is in the vault.
-                // Strict import retires its own unfinished root; even an explicitly salvaged archive
-                // must not silently lose a second set of readable files during this final transfer.
-                let made = try await self.importVaultFolder(folder, parent: parent, session: session, strict: true)
-                guard let id = UUID(uuidString: made) else { throw FMError.invalidData }
-                ledger.add(.vaultAdded([id]))
-                self.reveal(made, of: job)
+                let made = try await self.publishPrivateExtraction(named: folder.lastPathComponent, parent: parent, session: session) { candidate in
+                    try await self.importVaultChildren(of: folder, into: candidate.id, session: session, strict: true)
+                }
+                ledger.add(.vaultAdded([made.id])); self.reveal(made.id.uuidString, of: job)
             } else if let path = entry.publicPath {
                 var parent = PublicStore.parent(of: path)
                 if case .publicFolder(let chosen)? = target { parent = chosen }
@@ -113,6 +110,22 @@ extension AppModel {
             self.announce(job, (!left.whole ? "Extracted what can be read of “" : "Extracted “") + entry.name + "”", symbol: "archivebox", undo: ledger.record())
         }
     }
+    /// The candidate's first journal record already says it is unfinished. Lock, process death,
+    /// a full disk or a failed copy cannot expose partial contents under the finished name.
+    /// A failed fill keeps recoverable children: another window may have added items, too.
+    func publishPrivateExtraction(named name: String, parent: UUID?, session: UUID,
+                                  fill: (LibraryItem) async throws -> Void) async throws -> LibraryItem {
+        let pending = try await vault.createFolder(name: FileNaming.accepted("Unfinished extraction - " + name),
+                                                   parent: parent, uniquing: true, session: session)
+        try await fill(pending)
+        try Task.checkCancellation()
+        // Same session, same UUID, same parent and exact original root name. If someone
+        // renamed or moved it meanwhile, leave it alone. A competing final name is kept.
+        let publish = VaultNamedMove(id: pending.id, expected: .init(pending), parent: parent, name: name)
+        guard let made = try await vault.moveWithNames([publish], session: session).first else { throw FMError.invalidData }
+        return made
+    }
+
 }
 
 extension ExplorerEntry {
